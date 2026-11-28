@@ -105,7 +105,7 @@ describe('one-click provider selection', () => {
     expect(opening.tunnel.url).toBe(`https://${TS_DOMAIN}`)
     expect(calls.some((call) => call.args.join(' ') === 'funnel --bg http://127.0.0.1:43128')).toBe(true)
     await opening.tunnel.stop()
-    expect(calls.at(-1)?.args.join(' ')).toBe('funnel off')
+    expect(calls.at(-1)?.args.join(' ')).toBe('funnel --https=443 off')
   })
 
   it('falls back to a cloudflared quick tunnel when funnel is refused', async () => {

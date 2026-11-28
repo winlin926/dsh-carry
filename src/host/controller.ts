@@ -159,7 +159,7 @@ export class HostController {
         return undefined
       },
       beforeIssue: async () => {
-        if (!this.enabled || this.activeMode !== 'public' || this.gateway?.port !== PUBLIC_PORT) {
+        if (!this.enabled || this.activeMode !== 'public' || this.gateway?.port !== this.publicPort) {
           throw new Error('请先开启固定公网连接，再申请证书。')
         }
       },
@@ -215,6 +215,11 @@ export class HostController {
   private nodeStore(): PublicNodeConfig {
     if (!this.publicNodes) throw new Error(this.publicNodesError ?? '公网节点配置不可用。')
     return this.publicNodes
+  }
+
+  /** The port public mode listens on: the configured one, or the fixed target a tunnel forwards to. */
+  private get publicPort(): number {
+    return this.options.config.gatewayPort || PUBLIC_PORT
   }
 
   private migrateDevices(): void {
@@ -610,7 +615,8 @@ export class HostController {
     let launched = false
     try {
       opening = await openQuickPublic({
-        port: PUBLIC_PORT,
+        // The tunnel must reach whatever port public mode actually listens on.
+        port: this.publicPort,
         proxy: await this.quickProxy(),
         log: this.options.logWarn,
       })
@@ -867,7 +873,8 @@ export class HostController {
       throw new Error('当前公网入口由隧道托管 HTTPS，无需申请证书。')
     if (!this.access.domain) throw new Error('请先保存固定公网域名。')
     if (!this.enabled || this.activeMode !== 'public') throw new Error('请先开启“公网连接”，再申请证书。')
-    if (this.gateway?.port !== PUBLIC_PORT) throw new Error('公网监听端口与固定域名转发目标不一致，请先修复端口配置。')
+    if (this.gateway?.port !== this.publicPort)
+      throw new Error('公网监听端口与固定域名转发目标不一致，请先修复端口配置。')
     void this.access.certificates.ensure(true).catch(() => undefined)
   }
 
@@ -1075,7 +1082,7 @@ export class HostController {
           ? await this.systemProxy()
           : undefined,
       publicUrl: this.access.domain,
-      publicPort: PUBLIC_PORT,
+      publicPort: this.publicPort,
       node: {
         name: this.options.discovery.name,
         kind: this.options.discovery.kind,

@@ -213,8 +213,8 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
     async stop() {
       if (stopped) return
       stopped = true
-      // Funnel only: `serve reset` would also remove the user's other serve entries.
-      await command(file, ['funnel', 'off'], 10_000).catch(() => undefined)
+      // Only the 443 entry this plugin opened: another service may use Funnel on its own port.
+      await command(file, ['funnel', '--https=443', 'off'], 10_000).catch(() => undefined)
     },
   }
 }
