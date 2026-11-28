@@ -143,13 +143,9 @@ export function InlineNotice({
   )
 }
 
-export function ActionFeedback({
-  feedback,
-  target,
-}: {
-  feedback: { target: string; text: string } | null
-  target: string
-}): React.ReactElement {
+export type Feedback = { target: string; text: string } | null
+
+export function ActionFeedback({ feedback, target }: { feedback: Feedback; target: string }): React.ReactElement {
   return (
     <span className="dsrc-action-feedback" role="status">
       {feedback?.target === target ? feedback.text : null}

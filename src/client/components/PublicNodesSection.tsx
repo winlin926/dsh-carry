@@ -198,7 +198,11 @@ function NodeRow({
           >
             {publicNodeProtocolLabel(node.protocol, locale)}
           </span>
-          {current ? <span className="dsrc-tag dsrc-online">{text('当前使用', 'Current')}</span> : null}
+          {current ? (
+            <span className="dsrc-tag dsrc-online" title={text('当前公网节点', 'Current public node')}>
+              {text('当前使用', 'Current')}
+            </span>
+          ) : null}
           {node.pending ? <span className="dsrc-tag dsrc-pending">{text('待确认', 'Pending')}</span> : null}
           {change ? <span className="dsrc-tag dsrc-pending">{text('身份待确认', 'Identity changed')}</span> : null}
         </div>

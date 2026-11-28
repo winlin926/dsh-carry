@@ -27,12 +27,6 @@ export function PairingRequestsSection({
         <h3>{text('待确认配对', 'Pairing requests')}</h3>
         <span className="dsrc-tag dsrc-pending">{String(state.requests.length)}</span>
       </div>
-      <p className="dsrc-note">
-        {text(
-          '手机正在等待本机确认。请核对设备名；公网配对还要核对主机指纹。',
-          'Your phone is waiting for approval. Check the device name and, for public connections, compare the host fingerprint.',
-        )}
-      </p>
       {state.requests.map((request) => (
         <div key={request.id} className="dsrc-device dsrc-row">
           <div className="dsrc-device-main">
@@ -58,7 +52,7 @@ export function PairingRequestsSection({
           <div className="dsrc-actions">
             <button
               type="button"
-              className="dsrc-button"
+              className="dsrc-button dsrc-ghost dsrc-sm"
               disabled={disabled}
               onClick={() => {
                 void act('reject', { id: request.id })
@@ -68,13 +62,13 @@ export function PairingRequestsSection({
             </button>
             <button
               type="button"
-              className="dsrc-button dsrc-primary"
+              className="dsrc-button dsrc-primary dsrc-sm"
               disabled={disabled}
               onClick={() => {
                 void act('approve', { id: request.id, name: request.name, fingerprint: state.node.fingerprint })
               }}
             >
-              {text('允许连接', 'Allow connection')}
+              {text('允许连接', 'Allow')}
             </button>
           </div>
         </div>
@@ -158,7 +152,7 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
   const text = useText(locale)
 
   return (
-    <section className="dsrc-surface dsrc-devices" data-section="devices">
+    <section className="dsrc-surface dsrc-device-card" data-section="devices">
       <div className="dsrc-card-head">
         <CardIcon tone="violet">
           <DeviceIcon />
@@ -169,7 +163,7 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
         {state.devices.length ? (
           <button
             type="button"
-            className="dsrc-button dsrc-danger"
+            className="dsrc-button dsrc-ghost dsrc-sm"
             disabled={disabled}
             onClick={() => {
               if (
@@ -195,9 +189,13 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
           ))}
         </div>
       ) : (
-        <p className="dsrc-empty">
-          {text('暂无设备，扫码确认后会显示在这里。', 'Paired devices appear here after you approve their requests.')}
-        </p>
+        <div className="dsrc-empty-centered">
+          <DeviceIcon />
+          <strong>{text('暂无已授权设备', 'No authorized devices')}</strong>
+          <span className="dsrc-muted">
+            {text('扫码确认后会显示在这里。', 'Devices appear here after you approve them.')}
+          </span>
+        </div>
       )}
       {state.repairRequired ? (
         <InlineNotice tone="warn">
@@ -290,7 +288,7 @@ function DeviceRow({
       <div className="dsrc-actions">
         <button
           type="button"
-          className="dsrc-button dsrc-ghost"
+          className="dsrc-button dsrc-ghost dsrc-sm"
           disabled={disabled}
           onClick={() => {
             finished.current = false
@@ -301,7 +299,7 @@ function DeviceRow({
         </button>
         <button
           type="button"
-          className="dsrc-button dsrc-danger"
+          className="dsrc-button dsrc-danger dsrc-sm"
           disabled={disabled}
           onClick={() => {
             if (

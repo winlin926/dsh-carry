@@ -68,7 +68,7 @@ sudo systemctl reload caddy
 
 ### 3. 在 DSH 插件内配置并配对
 
-1. 在电脑端 DSH 打开「远程控制 → 连接设置 → 公网连接」，开启连接。
+1. 在电脑端 DSH 打开「远程控制 → 网络与公网 → 启用公网入口」，开启连接。
 2. 在「固定公网域名」填入 `https://dsh.example.com`（只填 origin，不带路径），点击「保存」。
 3. 点击「检测连通性」，确认 `https://dsh.example.com/.well-known/dsh-remote` 返回正确的主机指纹。
 4. 手机用蜂窝网络扫码，核对两边显示的**主机指纹**一致后在电脑点击「允许连接」。

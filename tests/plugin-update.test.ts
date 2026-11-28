@@ -391,9 +391,7 @@ describe('panel wiring', () => {
     expect(SOURCE).toContain('resolvePluginManager({ manager:')
   })
 
-  it('hides the update card from the phone: only the local panel renders it', () => {
-    expect(SOURCE).toContain(
-      '{state?.local ? <UpdateCard store={update} version={state.version} locale={locale} /> : null}',
-    )
+  it('hides the update controls from the phone: only the local panel wires the store', () => {
+    expect(SOURCE).toContain('store={state?.local ? update : null}')
   })
 })

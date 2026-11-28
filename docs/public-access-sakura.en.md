@@ -47,7 +47,7 @@ In your DNS provider, create a `CNAME` record for `dsh2.yourdomain.com` pointing
 ## Step 4: Set the Domain and Request Certificate in DSH
 
 1. Turn on **Remote Control** in DSH on your computer.
-2. Under **Connection settings → Public connection → Fixed public domain**, enter `https://dsh2.yourdomain.com` (no path) and click **Save**.
+2. Under **Network & public → Fixed public domain**, enter `https://dsh2.yourdomain.com` (no path) and click **Save**.
 3. Click **Check connectivity** to verify both tunnels and DNS reach `127.0.0.1:43128`.
 4. Once reachable, expand **Local HTTPS certificate** and click **Request certificate**. `dsh-carry` obtains a Let's Encrypt certificate via HTTP-01 challenge through the HTTP tunnel and writes it to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default.
 5. When prompted that the certificate has been deployed, **reload the HTTPS tunnel** in the SakuraFrp launcher so `frpc` loads the new certificate.
