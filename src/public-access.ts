@@ -59,6 +59,8 @@ export class PublicAccess {
   private storedDomain: string | null
   /** A temporary tunnel's origin, valid for this process only. */
   private runtimeDomain: string | null = null
+  /** Probes in a row that reported this entry down; a reachable one resets it. */
+  private misses = 0
   lastCheck?: PublicUrlCheck
 
   constructor(private readonly options: PublicAccessOptions) {
@@ -93,6 +95,10 @@ export class PublicAccess {
   get savedDomain(): string | null {
     return this.storedDomain
   }
+  /** How many probes in a row reported this entry down; the Host tolerates a few before it degrades. */
+  get consecutiveMisses(): number {
+    return this.misses
+  }
   /**
    * Admit a tunnel origin without saving it: a quick tunnel's address changes on every start, and
    * leaving it in public-url.json would make the next start believe it still exists.
@@ -102,6 +108,7 @@ export class PublicAccess {
     if (next === this.runtimeDomain) return
     this.runtimeDomain = next
     this.lastCheck = undefined
+    this.misses = 0
   }
 
   setActive(active: boolean): void {
@@ -122,6 +129,7 @@ export class PublicAccess {
     await writePublicUrl(this.settingsFile, next)
     this.storedDomain = next
     this.lastCheck = undefined
+    this.misses = 0
   }
 
   /**
@@ -134,7 +142,11 @@ export class PublicAccess {
     const domain = this.domain
     const detection = await detectPublicNode(domain, { timeoutMs: 24_000, fetch: (url, init) => this.fetch(url, init) })
     const check = this.classify(detection)
-    if (domain === this.domain) this.lastCheck = check
+    // A check that raced a domain switch describes an entry this Host no longer serves.
+    if (domain === this.domain) {
+      this.lastCheck = check
+      this.misses = check.reachable ? 0 : this.misses + 1
+    }
     return check
   }
 

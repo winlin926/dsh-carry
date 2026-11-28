@@ -60,6 +60,12 @@ export function resolveLaunchPlan(
   return { mode, target, fixedPublicPort, wantedPort }
 }
 
+/**
+ * A quick tunnel crosses a public edge that drops a probe now and then while the tunnel itself is
+ * fine. A ready temporary entry is only withdrawn after this many misses in a row.
+ */
+const TEMPORARY_MISS_TOLERANCE = 3
+
 export interface HostControllerOptions {
   storage: string
   legacyStorage: string
@@ -371,6 +377,19 @@ export class HostController {
   private stopMonitor(): void {
     if (this.monitor) clearInterval(this.monitor)
     this.monitor = undefined
+  }
+
+  /**
+   * A ready temporary entry keeps answering after a probe blink: its address is only valid for this
+   * process, so replacing its link with a LAN code would make the phone rescan for nothing.
+   */
+  private get toleratedMiss(): boolean {
+    return (
+      this.quickTemporary &&
+      this.quick.phase === 'ready' &&
+      this.access.lastCheck !== undefined &&
+      this.access.consecutiveMisses < TEMPORARY_MISS_TOLERANCE
+    )
   }
 
   private async probeDomain(): Promise<void> {
@@ -1009,7 +1028,7 @@ export class HostController {
       !!publicBase &&
       (record?.kind === 'service'
         ? !!serviceTicket && tunnel?.connected === true
-        : this.access.lastCheck?.reachable === true)
+        : this.access.lastCheck?.reachable === true || this.toleratedMiss)
     const entry = publicReachable ? 'public' : 'lan'
     const lanLinks = local
       ? this.lanURLs().map((base) => ({
