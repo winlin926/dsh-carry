@@ -1,7 +1,7 @@
 import * as React from 'react'
-import type { ClientLocale, Status } from '../model.js'
+import { noop, type ClientLocale, type Status } from '../model.js'
 import { updateCard, type PluginUpdate, type UpdateSnapshot } from '../plugin-update.js'
-import { ActionFeedback, useText, type Feedback } from './Primitives.js'
+import { ActionFeedback, CardIcon, GearIcon, StatusNote, UpdateIcon, useText } from './Primitives.js'
 
 function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: string) => string) {
   const card = updateCard(snapshot)
@@ -38,76 +38,152 @@ function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: stri
   return { ...card, version, status, action }
 }
 
-interface HostCardProps {
-  state: Status | null
-  store: PluginUpdate | null
-  locale?: ClientLocale
-  feedback: Feedback
-  copy: (value: string, target: string) => Promise<void> | void
-}
+/** Read by a panel without an update store (the phone); it never reaches the screen. */
+const NO_UPDATE = {} as UpdateSnapshot
 
-/** Host identity and the plugin version live together: both answer "which copy am I looking at?". */
-export function HostCard({ state, store, locale, feedback, copy }: HostCardProps): React.ReactElement {
+/**
+ * This computer: host name, fingerprint and plugin version, with the update controls merged in.
+ * Only the computer panel wires the update store; a phone session gets the read-only facts.
+ */
+export function HostCard({
+  state,
+  store,
+  feedback,
+  copy,
+  locale,
+}: {
+  state: Status
+  store: PluginUpdate | null
+  feedback: { target: string; text: string } | null
+  copy: (value: string, target: string) => Promise<void>
+  locale?: ClientLocale
+}): React.ReactElement {
   const text = useText(locale)
-  const snapshot: UpdateSnapshot | null = React.useSyncExternalStore(
-    React.useCallback((notify: () => void) => (store ? store.subscribe(notify) : () => {}), [store]),
-    () => (store ? store.snapshot() : null),
-    () => null,
+  const updateState = React.useSyncExternalStore(
+    React.useCallback((notify: () => void) => store?.subscribe(notify) ?? noop, [store]),
+    () => store?.snapshot() ?? NO_UPDATE,
   )
-  const card = snapshot ? localizedCardText(snapshot, text) : null
-  const working = !!snapshot?.busy
+  const node = state.node
+
+  const hostRows = (
+    <div className="dsrc-host-rows">
+      <div className="dsrc-host-row">
+        <span className="dsrc-kv-label">{text('主机', 'Host')}</span>
+        <span className="dsrc-host-val">
+          {node.name}
+          <span className="dsrc-tag">
+            {node.kind === 'gateway' ? text('隧道网关', 'Tunnel gateway') : text('自托管服务', 'Self-hosted relay')}
+          </span>
+        </span>
+      </div>
+      <div className="dsrc-host-row">
+        <span className="dsrc-kv-label">{text('主机指纹', 'Host fingerprint')}</span>
+        <span className="dsrc-host-val">
+          <code title={node.fingerprint}>{node.fingerprintGroups}</code>
+          {store ? (
+            <span className="dsrc-action-with-feedback">
+              <button
+                type="button"
+                className="dsrc-mini-btn"
+                onClick={() => {
+                  void copy(node.fingerprintGroups, 'fingerprint')
+                }}
+              >
+                {text('复制', 'Copy')}
+              </button>
+              <ActionFeedback feedback={feedback} target="fingerprint" />
+            </span>
+          ) : null}
+        </span>
+      </div>
+    </div>
+  )
+
+  if (!state.local) {
+    return (
+      <section
+        className="dsrc-surface dsrc-bento-card"
+        data-section="settings-readonly"
+        aria-label={text('本机设置', 'Host settings')}
+      >
+        <div className="dsrc-card-head">
+          <CardIcon tone="slate">
+            <GearIcon />
+          </CardIcon>
+          <h3>{text('本机信息', 'This host')}</h3>
+        </div>
+        {hostRows}
+        <div className="dsrc-setting-row">
+          <StatusNote
+            label={text('连接方式', 'Connection mode')}
+            value={state.mode === 'public' ? text('公网连接', 'Public connection') : text('同一 Wi‑Fi', 'Same Wi‑Fi')}
+          />
+          {state.mode === 'public' ? (
+            <StatusNote
+              label={text('线路偏好', 'Route preference')}
+              value={state.line === 'public' ? text('公网优先', 'Public first') : text('局域网优先', 'LAN first')}
+            />
+          ) : null}
+        </div>
+        <p className="dsrc-note">
+          {text(
+            '固定域名、公网节点、开机自启与证书管理只能在电脑端 DSH 修改。',
+            'Fixed domains, public nodes, startup preferences, and certificates can only be changed on the computer.',
+          )}
+        </p>
+      </section>
+    )
+  }
+
+  const card = localizedCardText(updateState, text)
+  const working = updateState.busy
+  const actOnCard = () => {
+    if (updateState.confirm) void store?.update()
+    else if (updateState.phase === 'available') store?.ask()
+    else void store?.check(true)
+  }
 
   return (
-    <section className="dsrc-surface dsrc-host-card" data-section="host">
-      <div className="dsrc-card-head">
-        <h3>{text('本机与版本', 'This host & version')}</h3>
-        <span className="dsrc-spacer" aria-hidden="true" />
-        {card?.version ? <span className="dsrc-tag">{`v${card.version}`}</span> : null}
-        {store && card?.action ? (
+    <section className="dsrc-surface dsrc-bento-card" data-section="host" data-phase={updateState.phase}>
+      <div className="dsrc-bento-head">
+        <div className="dsrc-card-head">
+          <CardIcon tone="slate">
+            <UpdateIcon />
+          </CardIcon>
+          <h3>{text('本机与版本', 'This host & version')}</h3>
+          <span
+            className="dsrc-tag"
+            data-tone={card.tone}
+            title={text(`当前版本 ${card.version}`, `Version ${card.version}`)}
+          >
+            {`v${card.version}`}
+          </span>
+        </div>
+        {updateState.confirm ? (
+          <button type="button" className="dsrc-button" disabled={working} onClick={() => store?.cancel()}>
+            {text('取消', 'Cancel')}
+          </button>
+        ) : null}
+        {card.action ? (
           <button
             type="button"
-            className="dsrc-button dsrc-ghost dsrc-sm"
+            className={updateState.confirm ? 'dsrc-button dsrc-primary' : 'dsrc-mini-btn'}
             disabled={working}
-            onClick={() => {
-              if (snapshot?.confirm) void store.update()
-              else if (snapshot?.phase === 'available') store.ask()
-              else void store.check(true)
-            }}
+            onClick={actOnCard}
           >
-            {working ? text('正在更新…', 'Updating…') : card.action}
+            {working
+              ? updateState.phase === 'checking'
+                ? text('正在检查…', 'Checking…')
+                : text('正在更新…', 'Updating…')
+              : card.action}
           </button>
         ) : null}
       </div>
-
-      {state ? (
-        <div className="dsrc-host-rows">
-          <div className="dsrc-host-row">
-            <span className="dsrc-field-label">{text('主机', 'Host')}</span>
-            <strong>{state.node.name}</strong>
-            <span className="dsrc-tag">
-              {state.node.kind === 'gateway' ? text('网关', 'Gateway') : text('中继', 'Relay')}
-            </span>
-          </div>
-          <div className="dsrc-host-row">
-            <span className="dsrc-field-label">{text('指纹', 'Fingerprint')}</span>
-            <code>{state.node.fingerprintGroups}</code>
-            <button
-              type="button"
-              className="dsrc-ghost dsrc-sm"
-              onClick={() => void copy(state.node.fingerprint, 'fingerprint')}
-            >
-              {text('复制', 'Copy')}
-              <ActionFeedback feedback={feedback} target="fingerprint" />
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {card ? (
-        <p className="dsrc-update-status" data-tone={card.tone} role="status" data-section="plugin-update">
-          {working && !card.action ? text('正在处理，请不要关闭 DSH…', 'Working, keep DSH open…') : card.status}
-        </p>
-      ) : null}
+      {hostRows}
+      <p className="dsrc-update-status" data-tone={card.tone} role="status">
+        {working && !card.action ? text('正在处理，请不要关闭 DSH…', 'Working, keep DSH open…') : card.status}
+      </p>
+      {card.detail ? <p className="dsrc-muted">{card.detail}</p> : null}
     </section>
   )
 }

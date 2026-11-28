@@ -134,7 +134,12 @@ it('keeps a Tailscale funnel address as the saved entry across a restart', async
       expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready', provider: 'tailscale' }),
     )
     const ready = await command('status')
-    expect(ready).toMatchObject({ activeMode: 'public', publicUrl: TS_ORIGIN, phase: 'ready' })
+    expect(ready).toMatchObject({
+      activeMode: 'public',
+      publicUrl: TS_ORIGIN,
+      savedPublicUrl: TS_ORIGIN,
+      phase: 'ready',
+    })
     // Funnel hands out a stable name, so it belongs in the file the next start reads.
     expect(readFileSync(join(storage, 'public-url.json'), 'utf8')).toContain('machine.tail1234.ts.net')
 
@@ -167,7 +172,7 @@ it('rides out a quick tunnel blink, then drops it without leaving a stale addres
       expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready', provider: 'cloudflared' }),
     )
     const ready = await command('status')
-    expect(ready).toMatchObject({ activeMode: 'public', publicUrl: CF_ORIGIN })
+    expect(ready).toMatchObject({ activeMode: 'public', publicUrl: CF_ORIGIN, savedPublicUrl: null })
     // A name that dies with the process is never written, or the next start would trust it.
     expect(existsSync(join(storage, 'public-url.json'))).toBe(false)
 

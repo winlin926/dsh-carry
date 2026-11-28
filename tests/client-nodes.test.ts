@@ -459,7 +459,7 @@ describe('panel UX regressions', () => {
     expect(SOURCE).toContain(`tailscale funnel --bg http://127.0.0.1:\${port}`)
     expect(SOURCE).toContain('if (certificateAttention) setCertOpen(true)')
     expect(SOURCE).toContain('collapsedGateway ? (')
-    expect(SOURCE).toContain('Fixed public domain in Connection settings')
+    expect(SOURCE).toContain('or frp, use Fixed public domain')
   })
 
   it('opens the tokenized pairing URL instead of bare base and saves domains without switching mode', () => {
@@ -472,6 +472,17 @@ describe('panel UX regressions', () => {
     expect(SOURCE).toContain('state?.serviceNode?.pendingPairings.length')
     expect(SOURCE).toContain('servicePairings?: ServicePairing[]')
     expect(SOURCE).toContain("decision === 'approve' ? 'approveServicePairing' : 'rejectServicePairing'")
+  })
+
+  it('marks ephemeral devices, keeps temporary tunnel domains out of fixed-domain inputs, and guards one-click UI state', () => {
+    expect(SOURCE).toContain('ephemeral?: boolean')
+    expect(SOURCE).toContain(
+      "device.ephemeral ? <span className=\"dsrc-tag\">{text('临时', 'Temporary')}</span> : null",
+    )
+    expect(SOURCE).toContain("updateState.phase === 'checking'")
+    expect(SOURCE).toContain('savedPublicUrl?: string | null')
+    expect(SOURCE).toContain('quickNotice.current')
+    expect(SOURCE).toContain('onClose={() => setOpen(false)}')
   })
 })
 

@@ -1,68 +1,27 @@
 import * as React from 'react'
 import { when, type ClientLocale, type Status } from '../model.js'
-import { CardIcon, GearIcon, StatusNote, useText, type Feedback } from './Primitives.js'
+import { CardIcon, GearIcon, StatusNote, useText } from './Primitives.js'
 
 interface AdvancedNetworkSectionProps {
   state: Status
   disabled: boolean
   workingAction: string
-  feedback: Feedback
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
 }
 
-/** Outbound proxy, LAN HTTPS certificate and the phone entry link. Rare enough to stay folded. */
+/** Collapsed at the bottom of the public tab: the computer's outbound proxy, LAN HTTPS and the browser entry. */
 export function AdvancedNetworkSection({
   state,
   disabled,
   workingAction,
-  feedback,
   act,
   locale,
 }: AdvancedNetworkSectionProps): React.ReactElement {
   const text = useText(locale)
   const [proxy, setProxy] = React.useState<string | null>(null)
-  const [open, setOpen] = React.useState(false)
 
   const proxyMode = state.proxyMode ?? 'off'
-  const proxyLabel =
-    proxyMode === 'system'
-      ? text('自动检测', 'Auto-detect')
-      : proxyMode === 'manual'
-        ? text('手动设置', 'Manual')
-        : text('不使用', 'Off')
-
-  if (!state.local) {
-    return (
-      <section className="dsrc-surface" data-section="settings-readonly" aria-label={text('本机设置', 'Host settings')}>
-        <div className="dsrc-card-head">
-          <CardIcon tone="slate">
-            <GearIcon />
-          </CardIcon>
-          <h3>{text('连接设置', 'Connection settings')}</h3>
-        </div>
-        <div className="dsrc-setting-row">
-          <StatusNote
-            label={text('连接方式', 'Connection mode')}
-            value={state.mode === 'public' ? text('公网连接', 'Public connection') : text('同一 Wi‑Fi', 'Same Wi-Fi')}
-          />
-          {state.mode === 'public' ? (
-            <StatusNote
-              label={text('线路偏好', 'Route preference')}
-              value={state.line === 'public' ? text('公网优先', 'Public first') : text('局域网优先', 'LAN first')}
-            />
-          ) : null}
-        </div>
-        <p className="dsrc-note">
-          {text(
-            '固定域名、公网节点、开机自启与证书管理只能在电脑端 DSH 修改。',
-            'Fixed domains, public nodes, startup preferences, and certificates can only be changed on the computer.',
-          )}
-        </p>
-      </section>
-    )
-  }
-
   const proxyDraft = proxy ?? state.manualProxy ?? ''
   const proxyDirty = proxy !== null && proxyDraft.trim() !== (state.manualProxy ?? '')
   let proxyInvalid = false
@@ -74,36 +33,108 @@ export function AdvancedNetworkSection({
       proxyInvalid = true
     }
   }
+  const proxyName =
+    proxyMode === 'system'
+      ? text('自动检测', 'Auto-detect')
+      : proxyMode === 'manual'
+        ? text('手动设置', 'Manual')
+        : text('不使用', 'Off')
 
   const lanCertificate = state.lanTls
   const lanCertificateExpired = !!lanCertificate?.expiresAt && lanCertificate.expiresAt <= Date.now()
   const lanCertificateDue = !!lanCertificate?.expiresAt && lanCertificate.expiresAt - Date.now() <= 30 * 24 * 3600_000
+  const lanCertificateAttention = !!(lanCertificate && (lanCertificate.error || lanCertificateExpired))
 
   return (
-    <details
-      className="dsrc-surface dsrc-preferences"
-      data-section="advanced-network"
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
+    <details className="dsrc-surface dsrc-preferences" data-section="advanced-network" open={lanCertificateAttention}>
       <summary>
         <span className="dsrc-settings-title">
           <CardIcon tone="slate">
             <GearIcon />
           </CardIcon>
-          {text('电脑出站代理与高级网络', 'Desktop proxy & advanced network')}
+          {text('电脑出站代理与高级网络', 'Outbound proxy & advanced network')}
         </span>
-        <span className="dsrc-summary-value">{`${text('代理', 'Proxy')}：${proxyLabel}`}</span>
+        <span className={`dsrc-summary-value${lanCertificateAttention ? ' dsrc-needs-attention' : ''}`}>
+          {lanCertificateAttention
+            ? text('局域网证书需处理', 'LAN certificate needs attention')
+            : `${text('代理：', 'Proxy: ')}${proxyName}`}
+        </span>
       </summary>
       <div className="dsrc-preferences-body">
-        <section className="dsrc-setting-group" aria-label={text('电脑网络代理', 'Computer outbound proxy')}>
+        {lanCertificate ? (
+          <section className="dsrc-setting-group" aria-label={text('局域网 HTTPS', 'LAN HTTPS')}>
+            <div className="dsrc-setting-heading">
+              <h3>{text('局域网 HTTPS', 'LAN HTTPS')}</h3>
+              <span className="dsrc-setting-kicker">{text('固定域名与外部证书', 'Fixed domain & external cert')}</span>
+            </div>
+            <StatusNote
+              label={text('入口', 'Entry')}
+              value={
+                lanCertificate.origin ?? text('开启连接并验证证书后显示', 'Shown after starting and verifying cert')
+              }
+            />
+            <div className="dsrc-setting-row">
+              <StatusNote
+                label={text('证书', 'Certificate')}
+                value={
+                  lanCertificateExpired
+                    ? text('证书已过期', 'Certificate expired')
+                    : lanCertificate.expiresAt
+                      ? text(
+                          `有效至 ${when(lanCertificate.expiresAt, locale)}`,
+                          `Valid until ${when(lanCertificate.expiresAt, locale)}`,
+                        )
+                      : text('尚未读取', 'Not loaded')
+                }
+                tone={
+                  lanCertificateExpired
+                    ? 'danger'
+                    : lanCertificateDue
+                      ? 'warn'
+                      : lanCertificate.expiresAt
+                        ? 'ok'
+                        : 'neutral'
+                }
+              />
+              <button
+                type="button"
+                className="dsrc-button"
+                disabled={disabled || !state.enabled || state.activeMode !== 'lan'}
+                onClick={() => {
+                  void act('reloadLanCertificate')
+                }}
+              >
+                {workingAction === 'reloadLanCertificate'
+                  ? text('正在重载…', 'Reloading…')
+                  : text('重载证书', 'Reload cert')}
+              </button>
+            </div>
+            {lanCertificate.error ? (
+              <p className="dsrc-error" role="alert">
+                {lanCertificate.error}
+              </p>
+            ) : null}
+            <p className="dsrc-note">
+              {text(
+                '证书由外部签发和续期；更新文件后在本机重载。域名、证书路径和固定端口在插件配置中设置。',
+                'Certificates are issued and renewed externally; reload here after updating files. Domain, paths, and port are set in plugin config.',
+              )}
+            </p>
+            <p className="dsrc-note">{state.lanHint}</p>
+          </section>
+        ) : null}
+
+        <section
+          className="dsrc-setting-group"
+          aria-label={text('电脑网络代理与手机入口', 'Desktop proxy & phone entry')}
+        >
           <div className="dsrc-setting-heading">
             <h3>{text('电脑网络代理', 'Computer outbound proxy')}</h3>
             <span className="dsrc-setting-kicker">
-              {text('仅用于域名检测与证书请求', 'Domain checks & certificates only')}
+              {text('仅用于域名检测与证书请求', 'Domain checks & certificate requests only')}
             </span>
           </div>
-          <fieldset className="dsrc-mode" aria-label={text('代理方式', 'Proxy mode')}>
+          <fieldset className="dsrc-mode-switch" aria-label={text('代理方式', 'Proxy mode')}>
             {(
               [
                 ['off', text('不使用', 'Off')],
@@ -177,90 +208,28 @@ export function AdvancedNetworkSection({
               'Used only for domain checks and certificate requests on this computer.',
             )}
           </p>
-        </section>
-
-        {lanCertificate ? (
-          <section className="dsrc-setting-group" aria-label={text('局域网 HTTPS', 'LAN HTTPS')}>
-            <div className="dsrc-setting-heading">
-              <h3>{text('局域网 HTTPS', 'LAN HTTPS')}</h3>
-              <span className="dsrc-setting-kicker">{text('固定域名与外部证书', 'Fixed domain & external cert')}</span>
-            </div>
-            <StatusNote
-              label={text('入口', 'Entry')}
-              value={
-                lanCertificate.origin ?? text('开启连接并验证证书后显示', 'Shown after starting and verifying cert')
-              }
-            />
-            <div className="dsrc-setting-row">
-              <StatusNote
-                label={text('证书', 'Certificate')}
-                value={
-                  lanCertificateExpired
-                    ? text('证书已过期', 'Certificate expired')
-                    : lanCertificate.expiresAt
-                      ? text(
-                          `有效至 ${when(lanCertificate.expiresAt, locale)}`,
-                          `Valid until ${when(lanCertificate.expiresAt, locale)}`,
-                        )
-                      : text('尚未读取', 'Not loaded')
-                }
-                tone={
-                  lanCertificateExpired
-                    ? 'danger'
-                    : lanCertificateDue
-                      ? 'warn'
-                      : lanCertificate.expiresAt
-                        ? 'ok'
-                        : 'neutral'
-                }
-              />
-              <button
-                type="button"
-                className="dsrc-button"
-                disabled={disabled || !state.enabled || state.activeMode !== 'lan'}
-                onClick={() => {
-                  void act('reloadLanCertificate')
-                }}
-              >
-                {workingAction === 'reloadLanCertificate'
-                  ? text('正在重载…', 'Reloading…')
-                  : text('重载证书', 'Reload cert')}
-              </button>
-            </div>
-            {lanCertificate.error ? (
-              <p className="dsrc-error" role="alert">
-                {lanCertificate.error}
+          <div className="dsrc-field dsrc-browser-entry">
+            <span className="dsrc-field-label">{text('手机入口', 'Browser entry')}</span>
+            {state.links[0]?.url ? (
+              <a className="dsrc-button" href={state.links[0].url} target="_blank" rel="noreferrer">
+                {text('在浏览器打开', 'Open in browser')}
+              </a>
+            ) : (
+              <p className="dsrc-note">
+                {text(
+                  '开启远程连接后，这里会给出手机要打开的地址。',
+                  'Enable Remote Control to generate the pairing link.',
+                )}
               </p>
-            ) : null}
+            )}
             <p className="dsrc-note">
               {text(
-                '证书由外部签发和续期；更新文件后在本机重载。域名、证书路径和固定端口在插件配置中设置。',
-                'Certificates are issued and renewed externally; reload here after updating files. Domain, paths, and port are set in plugin config.',
+                '手机使用电脑当前版本的 DSH 界面，界面随宿主更新。',
+                'The phone uses this host’s live DSH interface.',
               )}
             </p>
-            <p className="dsrc-note">{state.lanHint}</p>
-          </section>
-        ) : null}
-
-        <div className="dsrc-field dsrc-browser-entry">
-          <span className="dsrc-field-label">{text('手机入口', 'Browser entry')}</span>
-          {state.links[0]?.url ? (
-            <a className="dsrc-button" href={state.links[0].url} target="_blank" rel="noreferrer">
-              {text('在浏览器打开', 'Open in browser')}
-            </a>
-          ) : (
-            <p className="dsrc-note">
-              {text(
-                '开启远程连接后，这里会给出手机要打开的地址。',
-                'Enable Remote Control to generate the pairing link.',
-              )}
-            </p>
-          )}
-          <p className="dsrc-note">
-            {text('手机使用电脑当前版本的 DSH 界面。', 'The phone uses this host’s live DSH interface.')}
-          </p>
-        </div>
-        {feedback ? null : null}
+          </div>
+        </section>
       </div>
     </details>
   )

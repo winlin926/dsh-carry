@@ -71,6 +71,8 @@ export interface Status {
   manualProxy?: string
   systemProxy?: { url: string; source: string } | null
   publicUrl?: string | null
+  /** Saved fixed-domain entry, kept separate from any active temporary tunnel URL. */
+  savedPublicUrl?: string | null
   publicPort: number
   /** What the public pairing page shows and what the panel confirms: the same name and fingerprint. */
   node: { name: string; kind: 'gateway' | 'service'; protocol: number; fingerprint: string; fingerprintGroups: string }

@@ -1101,6 +1101,7 @@ export class HostController {
           ? await this.systemProxy()
           : undefined,
       publicUrl: this.access.domain,
+      savedPublicUrl: local ? this.access.savedDomain : undefined,
       publicPort: this.publicPort,
       node: {
         name: this.options.discovery.name,

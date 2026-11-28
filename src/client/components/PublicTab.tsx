@@ -1,32 +1,31 @@
 import * as React from 'react'
-import { nodeHost, when, type ClientLocale, type PublicNode, type Status } from '../model.js'
+import { when, type ClientLocale, type PublicNode, type Status } from '../model.js'
+import { AdvancedNetworkSection } from './AdvancedNetworkSection.js'
 import { PublicNodesSection } from './PublicNodesSection.js'
-import { ActionFeedback, CardIcon, NodeIcon, StatusNote, useText, type Feedback } from './Primitives.js'
+import { QuickPublicCard } from './QuickPublicCard.js'
+import { ActionFeedback, CardIcon, GearIcon, NodeIcon, StatusNote, useText } from './Primitives.js'
 
+/** Fixed public domain behind a self-managed proxy or tunnel, or a self-hosted relay node. */
 export type PublicKind = 'domain' | 'relay'
 
 interface PublicTabProps {
   state: Status
   currentNode: PublicNode | null
-  publicKind: PublicKind
-  setPublicKind: (kind: PublicKind) => void
   domainInput: React.RefObject<HTMLInputElement>
   disabled: boolean
   workingAction: string
   workingNode: string
-  feedback: Feedback
+  feedback: { target: string; text: string } | null
   copy: (value: string, target: string) => Promise<void>
   setPublicEnabled: (enabled: boolean) => Promise<void>
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
 }
 
-/** Everything about reaching this host from outside: fixed domain, self-hosted relay, certificate. */
+/** The "Network & public" tab of the computer panel: how this computer is reached from outside the LAN. */
 export function PublicTab({
   state,
   currentNode,
-  publicKind,
-  setPublicKind,
   domainInput,
   disabled,
   workingAction,
@@ -38,8 +37,15 @@ export function PublicTab({
   locale,
 }: PublicTabProps): React.ReactElement {
   const text = useText(locale)
+  const [kind, setKind] = React.useState<PublicKind>('domain')
   const [domain, setDomain] = React.useState<string | null>(null)
   const [certOpen, setCertOpen] = React.useState(false)
+
+  // A node whose identity changed has to be reconfirmed before anything connects through it again.
+  const identityChanged = !!currentNode?.identityChange
+  React.useEffect(() => {
+    if (identityChanged) setKind('relay')
+  }, [identityChanged])
 
   const certificate = state.certificate
   const certificateExpired = !!certificate?.expiresAt && certificate.expiresAt <= Date.now()
@@ -49,9 +55,14 @@ export function PublicTab({
   }, [certificateAttention])
 
   const publicUrl = state.publicUrl ?? ''
+  const qp = state.quickPublic
+  const quickReady = qp?.phase === 'ready'
+  const quickTempReady = quickReady && qp?.provider === 'cloudflared'
+  const fixedPublicUrl =
+    state.savedPublicUrl !== undefined ? (state.savedPublicUrl ?? '') : quickTempReady ? '' : publicUrl
   const isServiceNode = currentNode?.kind === 'service'
-  const domainDraft = domain ?? publicUrl
-  const domainDirty = domain !== null && domainDraft.trim() !== publicUrl
+  const domainDraft = domain ?? fixedPublicUrl
+  const domainDirty = domain !== null && domainDraft.trim() !== fixedPublicUrl
   let domainInvalid = false
   if (domainDirty && domainDraft.trim()) {
     try {
@@ -69,154 +80,9 @@ export function PublicTab({
     }
   }
 
-  const port = state.publicPort
-  const collapsedGateway = isServiceNode && !publicUrl
-
-  const quick = state.quickPublic
-  const quickPhase = quick?.phase ?? 'idle'
-  const tunnelEntry = quickPhase === 'ready'
-  const quickStep = { idle: -1, probing: 0, starting: 1, verifying: 2, ready: 3, error: -1 }[quickPhase]
-  const quickProvider =
-    quick?.provider === 'tailscale'
-      ? 'Tailscale'
-      : quick?.provider === 'cloudflared'
-        ? text('临时隧道', 'Quick tunnel')
-        : text('未选择', 'None')
-  const stepState = (index: number): string => {
-    if (quickPhase === 'ready') return 'done'
-    if (quickPhase === 'error')
-      return quick?.provider && index === 0 ? 'done' : index === (quick?.provider ? 1 : 0) ? 'failed' : 'todo'
-    if (quickStep > index) return 'done'
-    return quickStep === index ? 'active' : 'todo'
-  }
-  const quickSteps = [
-    text('检测环境', 'Check environment'),
-    text('建立通道', 'Open tunnel'),
-    text('验证指纹', 'Verify fingerprint'),
-  ]
-  const quickRunning = quickPhase === 'probing' || quickPhase === 'starting' || quickPhase === 'verifying'
-  const quickLabel =
-    quickPhase === 'probing'
-      ? text('正在检测环境…', 'Checking the environment…')
-      : quickPhase === 'starting'
-        ? text('正在建立通道…', 'Opening the tunnel…')
-        : quickPhase === 'verifying'
-          ? text('正在验证指纹…', 'Verifying the fingerprint…')
-          : quickPhase === 'error'
-            ? text('重试一键开启', 'Try again')
-            : text('一键开启公网', 'Open public access')
-
-  const quickCard = quick ? (
-    <section className="dsrc-surface dsrc-public-card" data-section="quick-public">
-      <div className="dsrc-card-head">
-        <CardIcon tone="teal">
-          <NodeIcon />
-        </CardIcon>
-        <h3>{text('一键开启公网', 'One-click public access')}</h3>
-        <span className="dsrc-tag">{quickProvider}</span>
-      </div>
-      <p className="dsrc-note">
-        {text(
-          '优先用本机已装的 Tailscale；没有就拉起 cloudflared 临时隧道，不会自动下载任何程序。',
-          'Uses the Tailscale already installed here; otherwise it opens a temporary cloudflared tunnel. Nothing is downloaded.',
-        )}
-      </p>
-      <ol className="dsrc-quick-steps">
-        {quickSteps.map((step, index) => (
-          <li key={step} data-state={stepState(index)}>
-            <span className="dsrc-quick-dot" aria-hidden="true" />
-            {step}
-          </li>
-        ))}
-      </ol>
-      {quick.url ? (
-        <div className="dsrc-cmd-row">
-          <code className="dsrc-cmd-code">{quick.url}</code>
-          <div className="dsrc-action-with-feedback">
-            <button
-              type="button"
-              className="dsrc-button dsrc-sm"
-              onClick={() => {
-                void copy(quick.url!, 'quick-url')
-              }}
-            >
-              {text('复制', 'Copy')}
-            </button>
-            <ActionFeedback feedback={feedback} target="quick-url" />
-          </div>
-        </div>
-      ) : null}
-      {quick.phase === 'error' && quick.reason ? <p className="dsrc-error">{quick.reason}</p> : null}
-      {quick.phase !== 'error' && quick.reason ? <p className="dsrc-note">{quick.reason}</p> : null}
-      {quick.installHints?.length ? (
-        <div className="dsrc-cmd-list">
-          {quick.installHints.map((hint) => (
-            <div key={hint.provider} className="dsrc-cmd-item">
-              <span className="dsrc-field-label">{hint.label}</span>
-              <div className="dsrc-cmd-row">
-                <code className="dsrc-cmd-code">{hint.command}</code>
-                <div className="dsrc-action-with-feedback">
-                  <button
-                    type="button"
-                    className="dsrc-button dsrc-sm"
-                    onClick={() => {
-                      void copy(hint.command, `install-${hint.provider}`)
-                    }}
-                  >
-                    {text('复制', 'Copy')}
-                  </button>
-                  <ActionFeedback feedback={feedback} target={`install-${hint.provider}`} />
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      <div className="dsrc-setting-row">
-        {quickPhase === 'ready' ? (
-          <button
-            type="button"
-            className="dsrc-button dsrc-stop"
-            disabled={disabled}
-            onClick={() => {
-              void act('quickPublicStop')
-            }}
-          >
-            {text('关闭公网入口', 'Close public entry')}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="dsrc-button dsrc-primary"
-            disabled={disabled || quickRunning}
-            onClick={() => {
-              void act('quickPublicStart')
-            }}
-          >
-            {quickLabel}
-          </button>
-        )}
-        <span className="dsrc-muted">
-          {text(
-            '要长期固定地址且免费，装一次 Tailscale 后再点一键配置即可。',
-            'For a free long-term address, install Tailscale once and run one-click again.',
-          )}
-        </span>
-      </div>
-      {tunnelEntry && quick?.provider === 'cloudflared' ? (
-        <p className="dsrc-note">
-          {text(
-            '经临时隧道的设备授权只保留在内存中：电脑重启或关闭远程连接后需要重新扫码，手机 Cookie 最长 24 小时。',
-            'Devices paired through a quick tunnel live in memory only: re-pair after a restart, and their cookie lasts at most 24 hours.',
-          )}
-        </p>
-      ) : null}
-    </section>
-  ) : null
-
-  const certificateLabel = tunnelEntry
+  const certificateLabel = quickReady
     ? text('由隧道自动托管 HTTPS', 'HTTPS managed by the tunnel')
-    : !publicUrl
+    : !fixedPublicUrl
       ? text('配置域名后可管理', 'Available after setting a domain')
       : !certificate
         ? text('正在读取证书状态', 'Reading certificate status')
@@ -233,7 +99,9 @@ export function PublicTab({
                   )
                 : text('尚未申请', 'Not issued')
 
-  const commandsTitle = text(`常用反代 / 隧道接入命令（端口 ${port}）`, `Common tunnel & proxy commands (port ${port})`)
+  const port = state.publicPort
+  // A self-hosted relay already carries the public entry; the fixed-domain form only matters once a domain exists.
+  const collapsedGateway = isServiceNode && !publicUrl
   const tunnelCommands = [
     {
       id: 'cmd-ssh',
@@ -260,6 +128,38 @@ export function PublicTab({
     },
   ]
 
+  const commandsBody = (
+    <div className="dsrc-cmd-list">
+      {tunnelCommands.map((item) => (
+        <div key={item.id} className="dsrc-cmd-item">
+          <span className="dsrc-field-label">{item.label}</span>
+          <div className="dsrc-cmd-row">
+            <code className="dsrc-cmd-code">{item.cmd}</code>
+            <div className="dsrc-action-with-feedback">
+              <button
+                type="button"
+                className="dsrc-button"
+                onClick={() => {
+                  void copy(item.cmd, item.id)
+                }}
+              >
+                {text('复制', 'Copy')}
+              </button>
+              <ActionFeedback feedback={feedback} target={item.id} />
+            </div>
+          </div>
+        </div>
+      ))}
+      <p className="dsrc-note">
+        {text(
+          '命令需在电脑终端运行，插件不保存 SSH 密钥或服务器凭据。',
+          'Run these in your computer terminal; this plugin does not store SSH keys or server credentials.',
+        )}
+      </p>
+    </div>
+  )
+
+  const certTitle = text('本机 HTTPS 证书（自管 / SakuraFrp）', 'Local HTTPS certificate (self-managed / SakuraFrp)')
   const certificateBody = (
     <>
       <p className="dsrc-note">
@@ -287,14 +187,14 @@ export function PublicTab({
           className="dsrc-button"
           disabled={
             disabled ||
-            !publicUrl ||
+            !fixedPublicUrl ||
             !!certificate?.pending ||
-            tunnelEntry ||
+            quickReady ||
             !state.enabled ||
             state.activeMode !== 'public'
           }
           title={
-            tunnelEntry
+            quickReady
               ? text('当前隧道已托管 HTTPS，无需申请证书', 'The tunnel already manages HTTPS')
               : !state.enabled || state.activeMode !== 'public'
                 ? text('开启公网连接后可申请证书', 'Enable public connection first to request a certificate')
@@ -319,35 +219,10 @@ export function PublicTab({
     </>
   )
 
-  const certificateFold = (
-    <details className="dsrc-certificate" open={certOpen} onToggle={(event) => setCertOpen(event.currentTarget.open)}>
-      <summary>
-        <span>{text('本机 HTTPS 证书（自管 / SakuraFrp）', 'Local HTTPS certificate (self-managed / SakuraFrp)')}</span>
-        <span className={`dsrc-summary-value${certificateAttention ? ' dsrc-needs-attention' : ''}`}>
-          {certificateLabel}
-        </span>
-      </summary>
-      <div className="dsrc-fold-body">{certificateBody}</div>
-    </details>
-  )
-
-  const buildDomainCard = () => (
-    <section className="dsrc-surface dsrc-public-card" data-section="public-domain">
-      <div className="dsrc-card-head">
-        <CardIcon tone="indigo">
-          <NodeIcon />
-        </CardIcon>
-        <h3>{text('固定公网域名', 'Fixed public domain')}</h3>
-        <span className="dsrc-tag">https</span>
-      </div>
-      <p className="dsrc-note">
-        {text(
-          '将反代或隧道转发到本机端口，手机从该域名访问。',
-          'Point a reverse proxy or tunnel at this host; phones use that domain.',
-        )}
-      </p>
+  const gatewayConfig = (
+    <>
       <div className="dsrc-field dsrc-domain-field">
-        <label htmlFor="dsrc-public-url">{text('域名', 'Domain')}</label>
+        <label htmlFor="dsrc-public-url">{text('公网 HTTPS 地址', 'Public HTTPS address')}</label>
         <div className="dsrc-input">
           <input
             id="dsrc-public-url"
@@ -357,14 +232,14 @@ export function PublicTab({
             placeholder="https://dsh.example.com"
             spellCheck={false}
             autoComplete="off"
-            disabled={disabled || state.activeMode === 'public'}
+            disabled={disabled || state.activeMode === 'public' || quickTempReady}
             aria-invalid={domainInvalid}
             onChange={(event) => setDomain(event.target.value)}
           />
           <button
             type="button"
             className="dsrc-button"
-            disabled={disabled || !domainDirty || domainInvalid || state.activeMode === 'public'}
+            disabled={disabled || !domainDirty || domainInvalid || state.activeMode === 'public' || quickTempReady}
             onClick={() => {
               void act('preferences', { publicUrl: domainDraft.trim() }).then((saved) => {
                 if (saved) setDomain(null)
@@ -383,16 +258,25 @@ export function PublicTab({
           </p>
         ) : null}
         <p className="dsrc-note">
-          {state.activeMode === 'public'
-            ? text('如需修改域名，请先关闭远程连接。', 'Disable Remote Control before changing the domain.')
-            : `http://127.0.0.1:${port}`}
+          {quickTempReady
+            ? text(
+                '当前正在使用临时公网；如需改用固定域名，请先停止临时公网。',
+                'Stop the temporary tunnel before configuring a fixed public domain.',
+              )
+            : state.activeMode === 'public'
+              ? text('如需修改域名，请先关闭远程连接。', 'Disable Remote Control before changing the domain.')
+              : text(
+                  `将反代或隧道（Cloudflare / Tailscale / Caddy / SSH -R / frp）转发到本机端口 ${port}。`,
+                  `Forward your reverse proxy or tunnel (Cloudflare, Tailscale, Caddy, SSH -R, or frp) to local port ${port}.`,
+                )}
         </p>
       </div>
+
       <div className="dsrc-setting-row">
         <button
           type="button"
           className="dsrc-button"
-          disabled={disabled || !publicUrl || domainDirty}
+          disabled={disabled || !fixedPublicUrl || domainDirty || quickTempReady}
           onClick={() => {
             void act('checkPublicUrl')
           }}
@@ -415,122 +299,132 @@ export function PublicTab({
           tone={state.publicUrlCheck ? (state.publicUrlCheck.reachable ? 'ok' : 'danger') : 'neutral'}
         />
       </div>
-      {collapsedGateway ? (
-        <>
-          <div className="dsrc-field">
-            <span className="dsrc-field-label">{commandsTitle}</span>
-            {commandsBody}
-          </div>
-          <div className="dsrc-field dsrc-certificate-inline">
-            <span className="dsrc-field-label">{text('本机 HTTPS 证书', 'Local HTTPS certificate')}</span>
-            {certificateBody}
-          </div>
-        </>
-      ) : (
-        certificateFold
-      )}
-    </section>
-  )
 
-  const commandsBody = (
-    <div className="dsrc-cmd-list">
-      {tunnelCommands.map((item) => (
-        <div key={item.id} className="dsrc-cmd-item">
-          <span className="dsrc-field-label">{item.label}</span>
-          <div className="dsrc-cmd-row">
-            <code className="dsrc-cmd-code">{item.cmd}</code>
-            <div className="dsrc-action-with-feedback">
-              <button
-                type="button"
-                className="dsrc-button dsrc-sm"
-                onClick={() => {
-                  void copy(item.cmd, item.id)
-                }}
-              >
-                {text('复制', 'Copy')}
-              </button>
-              <ActionFeedback feedback={feedback} target={item.id} />
-            </div>
-          </div>
+      {collapsedGateway ? (
+        <div className="dsrc-field dsrc-certificate">
+          <span className="dsrc-field-label">{certTitle}</span>
+          {certificateBody}
         </div>
-      ))}
-      <p className="dsrc-note">
-        {text(
-          '命令需在电脑终端运行，插件不保存 SSH 密钥或服务器凭据。',
-          'Run these in your computer terminal; this plugin does not store SSH keys or server credentials.',
-        )}
-      </p>
-    </div>
+      ) : (
+        <details
+          className="dsrc-networks dsrc-certificate"
+          open={certOpen}
+          onToggle={(event) => setCertOpen(event.currentTarget.open)}
+        >
+          <summary className="dsrc-cert-summary">
+            <span>{certTitle}</span>
+            <span className={`dsrc-summary-value${certificateAttention ? ' dsrc-needs-attention' : ''}`}>
+              {certificateLabel}
+            </span>
+          </summary>
+          <div className="dsrc-field">{certificateBody}</div>
+        </details>
+      )}
+    </>
   )
 
   return (
-    <div className="dsrc-public-tab">
-      {quickCard}
-      <section className="dsrc-public-toolbar" aria-label={text('公网接入方式', 'Public access mode')}>
+    <div className="dsrc-stack">
+      <QuickPublicCard state={state} disabled={disabled} feedback={feedback} copy={copy} act={act} locale={locale} />
+      <div className="dsrc-public-toolbar">
         <div className="dsrc-toolbar-field">
-          <span className="dsrc-field-label">{text('接入方式', 'Access mode')}</span>
-          <fieldset className="dsrc-mode">
-            <button type="button" aria-pressed={publicKind === 'domain'} onClick={() => setPublicKind('domain')}>
-              {text('固定公网域名（反代 / 隧道）', 'Fixed domain (proxy / tunnel)')}
+          <span className="dsrc-field-label">{text('接入方式', 'Access method')}</span>
+          <fieldset className="dsrc-mode-switch" aria-label={text('公网接入方式', 'Public access method')}>
+            <button type="button" aria-pressed={kind === 'domain'} onClick={() => setKind('domain')}>
+              {text('固定公网域名（反代 / 隧道）', 'Fixed public domain (proxy / tunnel)')}
             </button>
-            <button type="button" aria-pressed={publicKind === 'relay'} onClick={() => setPublicKind('relay')}>
+            <button type="button" aria-pressed={kind === 'relay'} onClick={() => setKind('relay')}>
               {text('自托管中继（remote-server）', 'Self-hosted relay (remote-server)')}
             </button>
           </fieldset>
         </div>
-        <div className="dsrc-toolbar-field">
-          <label htmlFor="dsrc-line-preference">{text('线路偏好', 'Route preference')}</label>
-          <select
-            id="dsrc-line-preference"
-            value={state.line ?? 'lan'}
-            disabled={disabled || !state.local}
-            onChange={(event) => {
-              void act('preferences', { line: event.target.value })
-            }}
-          >
-            <option value="lan">{text('局域网优先', 'LAN first')}</option>
-            <option value="public">{text('公网优先', 'Public first')}</option>
-          </select>
-        </div>
-        {publicUrl || isServiceNode ? (
-          quickPhase === 'ready' ? null : (
-            <label className="dsrc-check">
-              <input
-                type="checkbox"
-                checked={state.mode === 'public'}
-                disabled={disabled || !state.local}
-                onChange={(event) => {
-                  void setPublicEnabled(event.target.checked)
-                }}
-              />
-              {text('启用公网入口', 'Enable public entry')}
-            </label>
-          )
+        {publicUrl || isServiceNode || quickReady || state.mode === 'public' ? (
+          <div className="dsrc-toolbar-field">
+            {quickReady ? null : (
+              <label className="dsrc-check">
+                <input
+                  type="checkbox"
+                  checked={state.mode === 'public'}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    void setPublicEnabled(event.target.checked)
+                  }}
+                />
+                {text('启用公网入口', 'Enable public entry')}
+              </label>
+            )}
+            {state.mode === 'public' || quickReady ? (
+              <>
+                <label className="dsrc-field-label" htmlFor="dsrc-line-preference">
+                  {text('线路偏好', 'Route preference')}
+                </label>
+                <select
+                  id="dsrc-line-preference"
+                  className="dsrc-select"
+                  value={state.line ?? 'lan'}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    void act('preferences', { line: event.target.value })
+                  }}
+                >
+                  <option value="lan">{text('局域网优先', 'LAN first')}</option>
+                  <option value="public">{text('公网优先', 'Public first')}</option>
+                </select>
+              </>
+            ) : null}
+          </div>
         ) : null}
-      </section>
+      </div>
 
-      {publicKind === 'domain' ? (
+      {kind === 'domain' ? (
         <div className="dsrc-grid-2">
-          {buildDomainCard()}
-          <section className="dsrc-surface dsrc-public-card" data-section="public-commands">
+          <section className="dsrc-surface dsrc-public-card" data-section="public-domain">
+            <div className="dsrc-card-head">
+              <CardIcon tone="indigo">
+                <GearIcon />
+              </CardIcon>
+              <h3>{text('固定公网域名', 'Fixed public domain')}</h3>
+            </div>
+            {collapsedGateway ? (
+              <details className="dsrc-networks">
+                <summary>
+                  {text(
+                    '固定公网域名设置（自建反代 / 隧道网关）',
+                    'Fixed public domain (self-managed proxy or tunnel)',
+                  )}
+                </summary>
+                <div className="dsrc-field">{gatewayConfig}</div>
+              </details>
+            ) : (
+              gatewayConfig
+            )}
+            <div className="dsrc-setting-row">
+              <StatusNote
+                label={text('本机身份', 'Host identity')}
+                value={`${state.node.name} · ${state.node.kind === 'gateway' ? text('隧道网关', 'Tunnel gateway') : text('自托管服务', 'Self-hosted relay')}`}
+              />
+              <StatusNote label={text('主机指纹', 'Host fingerprint')} value={state.node.fingerprintGroups} />
+            </div>
+            <p className="dsrc-note">
+              {text(
+                '手机首次从公网配对时，页面先显示本机身份与主机指纹；在本机面板确认同一设备名与指纹后，才会下发设备授权。',
+                'For public pairing, the phone displays host identity and fingerprint first; verify them here before approving.',
+              )}
+            </p>
+          </section>
+          <section className="dsrc-surface dsrc-public-card" data-section="tunnel-commands">
             <div className="dsrc-card-head">
               <CardIcon tone="teal">
                 <NodeIcon />
               </CardIcon>
-              <h3>{text('接入命令', 'Access commands')}</h3>
+              <h3>{text('常用反代 / 隧道接入命令', 'Common tunnel & proxy commands')}</h3>
               <span className="dsrc-tag">{`${text('端口', 'Port')} ${port}`}</span>
             </div>
             {commandsBody}
           </section>
         </div>
       ) : (
-        <div className="dsrc-relay-body">
-          <p className="dsrc-note">
-            {text(
-              `在下方添加 https:// 节点并「设为当前」，手机就能通过它访问本机；固定公网域名请切换到「固定公网域名」。`,
-              'Add an https:// node below and set it current so phones can reach this host through it.',
-            )}
-          </p>
+        <div className="dsrc-public-relay">
           <PublicNodesSection
             state={state}
             disabled={disabled}
@@ -539,13 +433,24 @@ export function PublicTab({
             act={act}
             locale={locale}
           />
-          {isServiceNode && currentNode ? (
+          {state.mode === 'public' && isServiceNode ? (
             <p className="dsrc-note">
-              {text(`当前中继：${nodeHost(currentNode.url)}`, `Current relay: ${nodeHost(currentNode.url)}`)}
+              {text(
+                '升级后的自托管节点支持局域网直连和公网自动切换。',
+                'Upgraded self-hosted nodes support LAN direct + public failover.',
+              )}
             </p>
           ) : null}
         </div>
       )}
+
+      <AdvancedNetworkSection
+        state={state}
+        disabled={disabled}
+        workingAction={workingAction}
+        act={act}
+        locale={locale}
+      />
     </div>
   )
 }

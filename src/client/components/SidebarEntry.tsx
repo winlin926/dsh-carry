@@ -159,8 +159,10 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
   })
 
   React.useEffect(() => {
-    if (open) dialog.current?.showModal()
-    else dialog.current?.close()
+    const element = dialog.current
+    if (!element) return
+    if (open && !element.open) element.showModal()
+    else if (!open && element.open) element.close()
   }, [open])
 
   React.useEffect(() => {
@@ -229,6 +231,7 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
         className="dsrc-dialog"
         ref={dialog}
         aria-label={label}
+        onClose={() => setOpen(false)}
         onCancel={() => setOpen(false)}
         onKeyDown={(event) => {
           if (event.key === 'Escape') setOpen(false)

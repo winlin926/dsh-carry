@@ -1,15 +1,14 @@
 import * as React from 'react'
-import { AdvancedNetworkSection } from './components/AdvancedNetworkSection.js'
-import { HostCard } from './components/HostCard.js'
-import { MainConnectionCard, type ConnectionState } from './components/MainConnectionCard.js'
 import {
   AuthorizedDevicesSection,
   PairingRequestsSection,
   ServicePairingsSection,
 } from './components/PairingAndDevices.js'
-import { PublicTab, type PublicKind } from './components/PublicTab.js'
+import { HostCard } from './components/HostCard.js'
+import { MainConnectionCard } from './components/MainConnectionCard.js'
 import { ActionFeedback, InlineNotice, useText } from './components/Primitives.js'
-import { PublicSummaryCard } from './components/SummaryCard.js'
+import { PublicTab } from './components/PublicTab.js'
+import { SummaryCard } from './components/SummaryCard.js'
 import {
   command,
   copyText,
@@ -31,14 +30,14 @@ const PACKAGE_NAME = '@winlin926/dsh-carry'
 let updateStore: PluginUpdate | null = null
 let hostVersion: string | null = null
 
-export type UpdateManagerResolver = () => PluginManagerFace | null
-
 function updateStoreFor(manager: UpdateManagerResolver): PluginUpdate {
   updateStore ??= new PluginUpdate({ packageName: PACKAGE_NAME, manager, installed: () => hostVersion })
   return updateStore
 }
 
 /** The plugin manager arrives after the panel mounts (or never), so the prop is a live resolver. */
+export type UpdateManagerResolver = () => PluginManagerFace | null
+
 export interface PanelProps {
   manager: UpdateManagerResolver
   locale?: ClientLocale
@@ -46,6 +45,9 @@ export interface PanelProps {
 
 type Tab = 'connect' | 'public'
 
+type ConnectionState = 'loading' | 'ready' | 'busy' | 'blocked' | 'error' | 'off'
+
+/** Two tabs on the computer; a phone session gets the connection view only and never the settings. */
 export function RemoteControlPanel({ manager, locale }: PanelProps): React.ReactElement {
   const text = useText(locale)
   const textRef = React.useRef(text)
@@ -64,8 +66,10 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
   const [notice, setNotice] = React.useState('')
   const [copyFallback, setCopyFallback] = React.useState<string | null>(null)
   const [feedback, setFeedback] = React.useState<{ target: string; text: string } | null>(null)
-  const [tab, setTab] = React.useState<Tab>('connect')
-  const [publicKind, setPublicKind] = React.useState<PublicKind>('domain')
+  const [activeTab, setActiveTab] = React.useState<Tab>('connect')
+  const quickNotice = React.useRef(false)
+  const connectTabRef = React.useRef<HTMLButtonElement>(null)
+  const publicTabRef = React.useRef<HTMLButtonElement>(null)
 
   const feedbackTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const confirmAction = (target: string, label: string) => {
@@ -132,6 +136,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
     revision.current++
     setWorkingAction(action)
     setWorkingNode(typeof fields.id === 'string' ? fields.id : '')
+    quickNotice.current = false
     setNotice('')
     setCopyFallback(null)
     setError('')
@@ -156,7 +161,8 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             'Switch queued; reconnect through the new entry.',
           ),
         )
-      else if (action === 'stop') {
+      // Closing the one-click entry closes the remote connection it was holding open.
+      else if (action === 'stop' || action === 'quickPublicStop') {
         setState((previous) =>
           previous
             ? {
@@ -212,19 +218,13 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
       } else if (action === 'rejectServicePairing') {
         setNotice(text('已拒绝该设备的配对请求。', 'Pairing request declined.'))
       } else if (action === 'quickPublicStart') {
+        quickNotice.current = true
         setNotice(
           text(
             '正在开启公网入口：检测环境、建立通道、验证指纹，通过后自动出码。',
             'Opening the public entry: check, tunnel, fingerprint. The QR code appears once it verifies.',
           ),
         )
-      } else if (action === 'quickPublicStop') {
-        setState((previous) =>
-          previous
-            ? { ...previous, enabled: false, activeMode: undefined, phase: 'off', links: [], qr: undefined }
-            : previous,
-        )
-        setNotice(text('公网入口已关闭。', 'Public entry closed.'))
       }
       return true
     } catch (failure) {
@@ -246,6 +246,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
   const copy = async (value: string, target: string) => {
     setFeedback(null)
     setCopyFallback(null)
+    quickNotice.current = false
     setNotice('')
     if (await copyText(value)) {
       confirmAction(target, text('已复制', 'Copied'))
@@ -270,7 +271,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   const domainInput = React.useRef<HTMLInputElement>(null)
   const openPublic = React.useCallback((focus = false) => {
-    setTab('public')
+    setActiveTab('public')
     if (focus) {
       setTimeout(() => {
         domainInput.current?.focus({ preventScroll: true })
@@ -282,8 +283,34 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
     }
   }, [])
   React.useEffect(() => {
-    if (domainBlocked) setTab('public')
+    if (domainBlocked) setActiveTab('public')
   }, [domainBlocked])
+
+  const quickPhase = state?.quickPublic?.phase
+  React.useEffect(() => {
+    if (!quickNotice.current) return
+    if (quickPhase === 'ready' || quickPhase === 'error' || quickPhase === 'idle') {
+      quickNotice.current = false
+      setNotice('')
+    }
+  }, [quickPhase])
+
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const next: Tab | null =
+      event.key === 'ArrowRight' || event.key === 'ArrowLeft'
+        ? activeTab === 'connect'
+          ? 'public'
+          : 'connect'
+        : event.key === 'Home'
+          ? 'connect'
+          : event.key === 'End'
+            ? 'public'
+            : null
+    if (!next) return
+    event.preventDefault()
+    setActiveTab(next)
+    ;(next === 'connect' ? connectTabRef : publicTabRef).current?.focus()
+  }
 
   // A renewed one-time pairing ticket does not invalidate already paired devices.
   const renewing = React.useRef(false)
@@ -410,67 +437,91 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
       ? remoteAdvice[remote.reason]
       : remoteAdvice['host-unavailable']
   const activeRoute = routeName(remote?.route, locale)
+  // Only the phone needs a route line: the computer reads the entry from the tab pills instead.
+  const subtitle = remote
+    ? activeRoute
+      ? `${text('当前线路', 'Active route')} · ${activeRoute}`
+      : remote.entry
+        ? `${text('连接入口', 'Entry')} · ${remote.entry === 'lan' ? text('局域网', 'Local network') : text('公网', 'Public')}`
+        : text('用手机浏览器继续电脑上的会话与审批。', 'Continue your sessions and review approvals on your phone.')
+    : ''
 
   const connectPill = !state
     ? { text: text('读取中', 'Reading'), tone: 'neutral' }
     : state.enabled
-      ? online
-        ? { text: text('已连接', 'Connected'), tone: 'ok' }
-        : { text: text('等待扫码', 'Waiting'), tone: 'warn' }
+      ? state.entry === 'public'
+        ? { text: text('公网', 'Public'), tone: 'ok' }
+        : { text: text('局域网', 'Local network'), tone: 'ok' }
       : { text: text('未开启', 'Off'), tone: 'neutral' }
-  const publicPill = domainBlocked
-    ? { text: text('待配置', 'Incomplete'), tone: 'warn' }
-    : shown === 'public'
-      ? { text: text('已启用', 'On'), tone: 'ok' }
-      : currentNode?.kind === 'service'
-        ? { text: text('中继节点', 'Relay'), tone: 'neutral' }
-        : { text: text('未配置', 'Not set'), tone: 'neutral' }
+  const qp = state?.quickPublic
+  const publicPill =
+    qp?.phase === 'ready' && qp.provider === 'cloudflared'
+      ? { text: text('临时公网', 'Temporary'), tone: 'ok' }
+      : qp?.phase === 'ready' && qp.provider === 'tailscale'
+        ? { text: 'Tailscale', tone: 'ok' }
+        : state?.publicUrl || currentNode?.kind === 'service'
+          ? { text: text('已配置', 'Configured'), tone: 'ok' }
+          : { text: text('未配置', 'Not set'), tone: 'neutral' }
 
   return (
     <div className="dsrc" data-dsh-plugin="dsh-remote-connect">
       <header className="dsrc-head">
-        <h2>{text('远程控制', 'Remote Control')}</h2>
+        <div>
+          <h2>{text('远程控制', 'Remote Control')}</h2>
+          {subtitle ? <p className="dsrc-sub">{subtitle}</p> : null}
+        </div>
         <span className="dsrc-badge" data-state={connectionState} role="status">
           <span className="dsrc-dot" />
           {connectionLabel}
         </span>
       </header>
 
-      <div className="dsrc-tabs" role="tablist" aria-label={text('远程控制面板', 'Remote Control panel')}>
-        <button
-          type="button"
-          role="tab"
-          id="dsrc-tab-connect"
-          aria-selected={tab === 'connect'}
-          aria-controls="dsrc-panel-connect"
-          onClick={() => setTab('connect')}
-        >
-          {text('连接与设备', 'Connection & devices')}
-          <span className="dsrc-pill" data-tone={connectPill.tone}>
-            {connectPill.text}
-          </span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="dsrc-tab-public"
-          aria-selected={tab === 'public'}
-          aria-controls="dsrc-panel-public"
-          onClick={() => setTab('public')}
-        >
-          {text('网络与公网', 'Network & public')}
-          <span className="dsrc-pill" data-tone={publicPill.tone}>
-            {publicPill.text}
-          </span>
-        </button>
-      </div>
+      {state?.local ? (
+        <div className="dsrc-tabs" role="tablist" aria-label={text('远程控制分区', 'Remote Control sections')}>
+          <button
+            ref={connectTabRef}
+            type="button"
+            role="tab"
+            id="dsrc-tab-connect"
+            className="dsrc-tab"
+            aria-selected={activeTab === 'connect'}
+            aria-controls="dsrc-panel-connect"
+            tabIndex={activeTab === 'connect' ? 0 : -1}
+            onClick={() => setActiveTab('connect')}
+            onKeyDown={onTabKeyDown}
+          >
+            {text('连接与设备', 'Connection & Devices')}
+            <span className="dsrc-tab-pill" data-tone={connectPill.tone}>
+              {connectPill.text}
+            </span>
+          </button>
+          <button
+            ref={publicTabRef}
+            type="button"
+            role="tab"
+            id="dsrc-tab-public"
+            className="dsrc-tab"
+            aria-selected={activeTab === 'public'}
+            aria-controls="dsrc-panel-public"
+            tabIndex={activeTab === 'public' ? 0 : -1}
+            onClick={() => setActiveTab('public')}
+            onKeyDown={onTabKeyDown}
+          >
+            {text('网络与公网', 'Network & Public')}
+            <span className="dsrc-tab-pill" data-tone={publicPill.tone}>
+              {publicPill.text}
+            </span>
+          </button>
+        </div>
+      ) : null}
 
-      {statusError ? (
+      {state && statusError ? (
         <InlineNotice tone="warn" action={{ label: text('重试', 'Retry'), onClick: () => void refresh() }}>
-          {text('状态更新失败，当前显示上次结果。', 'Status refresh failed; showing the last result.')}
+          {text('状态更新失败，当前显示上次结果。', 'Status refresh failed; showing the last result. ')}
+          {statusError}
         </InlineNotice>
       ) : null}
-      {error ? <InlineNotice tone="danger">{error}</InlineNotice> : null}
+      {error && error !== state?.error ? <InlineNotice tone="danger">{error}</InlineNotice> : null}
       {notice ? (
         <div className="dsrc-panel-message" data-tone="info" role="status">
           {notice}
@@ -498,7 +549,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
           <div className="dsrc-action-with-feedback">
             <button
               type="button"
-              className="dsrc-button dsrc-sm"
+              className="dsrc-button"
               onClick={() => {
                 void copy(remoteDiagnostics(remote), 'diagnostics')
               }}
@@ -510,17 +561,22 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
         </section>
       ) : null}
 
-      {tab === 'connect' ? (
-        <div id="dsrc-panel-connect" role="tabpanel" aria-labelledby="dsrc-tab-connect" className="dsrc-tab-panel">
+      {activeTab === 'connect' || !state?.local ? (
+        <div id="dsrc-panel-connect" role="tabpanel" aria-labelledby="dsrc-tab-connect">
           <div className="dsrc-hero-split">
             <MainConnectionCard
               state={state}
+              remote={remote}
+              statusError={statusError}
               feedback={feedback}
               workingAction={workingAction}
               disabled={disabled}
               expired={expired}
               domainBlocked={domainBlocked}
               connectionState={connectionState}
+              connectionLabel={connectionLabel}
+              shown={shown}
+              currentNode={currentNode}
               locale={locale}
               refresh={refresh}
               refreshCode={refreshCode}
@@ -546,64 +602,40 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             </div>
           </div>
 
-          <div className="dsrc-bento-row">
-            <PublicSummaryCard
-              state={state}
-              shown={shown}
-              currentNode={currentNode}
-              publicUrl={publicUrl}
-              locale={locale}
-              onOpenPublic={() => setTab('public')}
-            />
-            <HostCard
-              state={state}
-              store={state?.local ? update : null}
-              locale={locale}
-              feedback={feedback}
-              copy={copy}
-            />
-          </div>
-        </div>
-      ) : (
-        <div
-          id="dsrc-panel-public"
-          role="tabpanel"
-          aria-labelledby="dsrc-tab-public"
-          className="dsrc-tab-panel dsrc-tab-panel-flush"
-        >
           {state ? (
-            <>
-              <PublicTab
+            <div className={state.local ? 'dsrc-bento-row' : 'dsrc-stack'}>
+              {state.local ? (
+                <SummaryCard state={state} locale={locale} onOpenPublic={() => setActiveTab('public')} />
+              ) : null}
+              <HostCard
                 state={state}
-                currentNode={currentNode}
-                publicKind={publicKind}
-                setPublicKind={setPublicKind}
-                domainInput={domainInput}
-                disabled={disabled}
-                workingAction={workingAction}
-                workingNode={workingNode}
+                store={state?.local ? update : null}
                 feedback={feedback}
                 copy={copy}
-                setPublicEnabled={setPublicEnabled}
-                act={act}
                 locale={locale}
               />
-              <div className="dsrc-advanced-slot">
-                <AdvancedNetworkSection
-                  state={state}
-                  disabled={disabled}
-                  workingAction={workingAction}
-                  feedback={feedback}
-                  act={act}
-                  locale={locale}
-                />
-              </div>
-            </>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div id="dsrc-panel-public" role="tabpanel" aria-labelledby="dsrc-tab-public">
+          {state ? (
+            <PublicTab
+              state={state}
+              currentNode={currentNode}
+              domainInput={domainInput}
+              disabled={disabled}
+              workingAction={workingAction}
+              workingNode={workingNode}
+              feedback={feedback}
+              copy={copy}
+              setPublicEnabled={setPublicEnabled}
+              act={act}
+              locale={locale}
+            />
           ) : null}
         </div>
       )}
-
-      {activeRoute && tab === 'connect' ? <p className="dsrc-visually-hidden">{activeRoute}</p> : null}
     </div>
   )
 }

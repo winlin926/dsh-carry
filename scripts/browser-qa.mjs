@@ -443,9 +443,10 @@ if (typeof taskSpace !== 'function') {
     )
     results.push('composition Enter ignored; ordinary Enter saves')
     await manage('preferences', { publicUrl: 'https://smoke.example.com' })
-    if (!(await desktop.evaluate(() => document.querySelector('.dsrc-preferences')?.open)))
-      await desktop.click('.dsrc-preferences > summary', { label: '展开连接设置' })
+    await desktop.click('#dsrc-tab-public', { label: '切换到网络与公网页签' })
     await desktop.waitForSelector('.dsrc-domain-field input', { state: 'visible' })
+    if (!(await desktop.evaluate(() => document.querySelector('.dsrc-preferences')?.open)))
+      await desktop.click('.dsrc-preferences > summary', { label: '展开高级网络设置' })
     assert.equal(
       await desktop.evaluate(() =>
         [...document.querySelectorAll('.dsrc-status-label')].some((node) => node.textContent.includes('主机指纹')),
@@ -453,6 +454,8 @@ if (typeof taskSpace !== 'function') {
       true,
       'panel shows the host fingerprint',
     )
+    await desktop.click('#dsrc-tab-connect', { label: '切回连接与设备页签' })
+    await desktop.waitForSelector('.dsrc-url-bar button', { state: 'visible' })
     await desktop.evaluate(() => {
       if (navigator.clipboard)
         Object.defineProperty(navigator.clipboard, 'writeText', {
@@ -463,7 +466,7 @@ if (typeof taskSpace !== 'function') {
         })
       document.execCommand = () => false
     })
-    await desktop.click('.dsrc-pair-link button', { label: '验证链接复制失败反馈' })
+    await desktop.click('.dsrc-url-bar button', { label: '验证链接复制失败反馈' })
     assert.equal(
       await desktop.evaluate(() => document.querySelector('.dsrc-copy-fallback')?.value),
       started.links[0].url,
@@ -498,11 +501,11 @@ if (typeof taskSpace !== 'function') {
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await desktop.waitForFunction(() => window.__qaPoll.held, undefined, { timeout: 5000 })
-    await desktop.click('.dsrc-toggle input', { label: '验证轮询与操作顺序' })
+    await desktop.click('.dsrc-switch-label', { label: '验证轮询与操作顺序' })
     await desktop.waitForFunction(
       () =>
-        document.querySelector('.dsrc-toggle input')?.checked &&
-        !document.querySelector('.dsrc-toggle input')?.disabled,
+        document.querySelector('.dsrc-switch-label input')?.checked &&
+        !document.querySelector('.dsrc-switch-label input')?.disabled,
       undefined,
       { timeout: 5000 },
     )
@@ -511,8 +514,8 @@ if (typeof taskSpace !== 'function') {
       window.__qaPoll.restore()
     })
     await desktop.waitForFunction(() => window.__qaPoll.released, undefined, { timeout: 5000 })
-    assert.equal(await desktop.evaluate(() => document.querySelector('.dsrc-toggle input')?.checked), true)
-    await desktop.click('.dsrc-toggle input', { label: '恢复隔离自动开启设置' })
+    assert.equal(await desktop.evaluate(() => document.querySelector('.dsrc-switch-label input')?.checked), true)
+    await desktop.click('.dsrc-switch-label', { label: '恢复隔离自动开启设置' })
     results.push('late status response cannot overwrite a saved preference')
     const previewPath = '/rc/workspace-file?p=' + encodeURIComponent(connection.preview)
     const opened = await phone.fetch(previewPath)
@@ -538,7 +541,7 @@ if (typeof taskSpace !== 'function') {
       }
     }
     assert.equal(
-      await phone.evaluate(() => !!document.querySelector('.dsrc-update')),
+      await phone.evaluate(() => !!document.querySelector('[data-section="host"], .dsrc-update-status, .dsrc-update')),
       false,
       'phone remote panel must not render update controls',
     )
@@ -560,10 +563,14 @@ if (typeof taskSpace !== 'function') {
     results.push('revocation blocks management and preview immediately')
     await manage('stop')
     await manage('preferences', { mode: 'public', publicUrl: 'https://smoke.example.com' })
+    await desktop.click('#dsrc-tab-public', { label: '切换到网络与公网页签' })
     await desktop.evaluate(() => {
       const details = document.querySelector('.dsrc-preferences')
       if (details) details.open = false
       document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await desktop.click('.dsrc-public-toolbar .dsrc-mode-switch button:nth-of-type(2)', {
+      label: '切换到自托管中继',
     })
     try {
       await desktop.waitForSelector('.dsrc-nodes', { state: 'visible', timeout: 20000 })
@@ -746,19 +753,24 @@ if (typeof taskSpace !== 'function') {
         .catch(() => {})
       results.push('public node panel shows v2 fingerprint groups, trust copy and v1/v2 protocol labels')
     }
-    // 插件更新卡片：先走真实管理器（隔离宿主用 link: 安装，管理器能列出包但没有可更新来源），
-    // 再用模拟管理器验证「可更新 / 确认 / 取消 / 需要重启」四个状态；模拟管理器只在页面内存在。
-    await desktop.waitForSelector('.dsrc-update', { state: 'visible', timeout: 15000 })
+    // 插件更新卡片（合并于「本机与版本」Bento 卡片）：先走真实管理器，再用模拟管理器验证四个状态。
+    await desktop.click('#dsrc-tab-connect', { label: '切回连接与设备页签' })
+    await desktop.waitForSelector('[data-section="host"]', { state: 'visible', timeout: 15000 })
     await desktop.waitForFunction(
-      () => /请通过 DSH 插件管理器手动更新/.test(document.querySelector('.dsrc-update-status')?.textContent ?? ''),
+      () =>
+        /请通过 DSH 插件管理器手动更新/.test(
+          document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
+        ),
       undefined,
       { timeout: 15000 },
     )
     const updateReal = await desktop.evaluate(() => ({
-      version: document.querySelector('.dsrc-update .dsrc-tag')?.textContent ?? '',
-      status: document.querySelector('.dsrc-update-status')?.textContent ?? '',
-      detail: document.querySelector('.dsrc-update .dsrc-muted')?.textContent ?? '',
-      actions: [...document.querySelectorAll('.dsrc-update-actions button')].map((button) => button.textContent.trim()),
+      version: document.querySelector('[data-section="host"] .dsrc-bento-head .dsrc-tag')?.textContent ?? '',
+      status: document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
+      detail: document.querySelector('[data-section="host"] .dsrc-muted')?.textContent ?? '',
+      actions: [...document.querySelectorAll('[data-section="host"] .dsrc-bento-head button')].map((button) =>
+        button.textContent.trim(),
+      ),
     }))
     assert.match(
       updateReal.version,
@@ -808,12 +820,15 @@ if (typeof taskSpace !== 'function') {
     })
     await clickButton(desktop, '检查更新')
     await desktop.waitForFunction(
-      () => /可更新到 0\.9\.9/.test(document.querySelector('.dsrc-update-status')?.textContent ?? ''),
+      () =>
+        /可更新到 0\.9\.9/.test(document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? ''),
       undefined,
       { timeout: 10000 },
     )
     const offered = await desktop.evaluate(() =>
-      [...document.querySelectorAll('.dsrc-update-actions button')].map((button) => button.textContent.trim()),
+      [...document.querySelectorAll('[data-section="host"] .dsrc-bento-head button')].map((button) =>
+        button.textContent.trim(),
+      ),
     )
     assert.deepEqual(
       offered,
@@ -822,12 +837,17 @@ if (typeof taskSpace !== 'function') {
     )
     await clickButton(desktop, '更新到 0.9.9')
     await desktop.waitForFunction(
-      () => /确认更新到 0\.9\.9/.test(document.querySelector('.dsrc-update-status')?.textContent ?? ''),
+      () =>
+        /确认更新到 0\.9\.9/.test(
+          document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
+        ),
       undefined,
       { timeout: 5000 },
     )
     const confirmRow = await desktop.evaluate(() =>
-      [...document.querySelectorAll('.dsrc-update-actions button')].map((button) => button.textContent.trim()),
+      [...document.querySelectorAll('[data-section="host"] .dsrc-bento-head button')].map((button) =>
+        button.textContent.trim(),
+      ),
     )
     assert.deepEqual(
       confirmRow,
@@ -836,7 +856,8 @@ if (typeof taskSpace !== 'function') {
     )
     await clickButton(desktop, '取消')
     await desktop.waitForFunction(
-      () => /可更新到 0\.9\.9/.test(document.querySelector('.dsrc-update-status')?.textContent ?? ''),
+      () =>
+        /可更新到 0\.9\.9/.test(document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? ''),
       undefined,
       { timeout: 5000 },
     )
@@ -844,7 +865,10 @@ if (typeof taskSpace !== 'function') {
     await clickButton(desktop, '更新到 0.9.9')
     await clickButton(desktop, '确认更新')
     await desktop.waitForFunction(
-      () => /已更新到 0\.9\.9，重启 DSH 后生效/.test(document.querySelector('.dsrc-update-status')?.textContent ?? ''),
+      () =>
+        /已更新到 0\.9\.9，重启 DSH 后生效/.test(
+          document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
+        ),
       undefined,
       { timeout: 10000 },
     )
@@ -855,14 +879,16 @@ if (typeof taskSpace !== 'function') {
       'confirm installs exactly once through the manager: ' + JSON.stringify(updateCalls),
     )
     assert.equal(
-      await desktop.evaluate(() => document.querySelector('.dsrc-update .dsrc-tag')?.textContent),
+      await desktop.evaluate(
+        () => document.querySelector('[data-section="host"] .dsrc-bento-head .dsrc-tag')?.textContent,
+      ),
       'v0.9.9',
       'update card must show the installed version after a successful update',
     )
     await desktop.evaluate(() => {
       delete window.__DSH_RC_UPDATE_FIXTURE__
     })
-    await reveal(desktop, '.dsrc-update')
+    await reveal(desktop, '[data-section="host"]')
     await layout(desktop, 'desktop-update')
     results.push('plugin update card: real manager manual hint, confirm and cancel, restart hint')
     passed = true

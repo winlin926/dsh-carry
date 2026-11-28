@@ -71,8 +71,8 @@ export function PublicNodesSection({
       </div>
       <p className="dsrc-note">
         {text(
-          '用于添加与切换自托管中继（remote-server）；Cloudflare、Tailscale、Caddy 或 SSH -R 等自建隧道网关请在右侧「连接设置」填固定域名。',
-          'Add and switch self-hosted relays (remote-server) here. For Cloudflare, Tailscale, Caddy, SSH -R, or frp, configure Fixed public domain in Connection settings.',
+          '用于添加与切换自托管中继（remote-server）；Cloudflare、Tailscale、Caddy 或 SSH -R 等自建隧道网关请改用「固定公网域名」。',
+          'Add and switch self-hosted relays (remote-server) here. For Cloudflare, Tailscale, Caddy, SSH -R, or frp, use Fixed public domain.',
         )}
       </p>
       {service && serviceState ? (
@@ -198,11 +198,7 @@ function NodeRow({
           >
             {publicNodeProtocolLabel(node.protocol, locale)}
           </span>
-          {current ? (
-            <span className="dsrc-tag dsrc-online" title={text('当前公网节点', 'Current public node')}>
-              {text('当前使用', 'Current')}
-            </span>
-          ) : null}
+          {current ? <span className="dsrc-tag dsrc-online">{text('当前使用', 'Current')}</span> : null}
           {node.pending ? <span className="dsrc-tag dsrc-pending">{text('待确认', 'Pending')}</span> : null}
           {change ? <span className="dsrc-tag dsrc-pending">{text('身份待确认', 'Identity changed')}</span> : null}
         </div>
