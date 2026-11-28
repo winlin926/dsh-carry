@@ -102,6 +102,14 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 - **双线路自动容灾**：同一局域网下即使从公网入口打开，插件也会在后台预建 WebRTC 局域网直连；公网线路中断时自动切换，无需重新扫码。离开局域网时，直接打开面板显示的公网地址即可接入。
 - **主机指纹校验**：通过公网首次配对时，手机与电脑会各自显示并核对主机指纹，确认连接到的是你自己的电脑。
 
+自托管中继快速部署（`remote-server/`，需 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`）：
+
+```sh
+git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
+cp .env.example .env   # 填写 SITE_ADDRESS、PUBLIC_ORIGIN (https://...) 与 ACME_EMAIL
+docker compose up -d --build
+```
+
 > **🔒 安全与信任边界：只批准你信任的设备。**
 >
 > - 已配对手机拥有接近本机操作 DSH 的权限。

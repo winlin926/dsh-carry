@@ -97,7 +97,7 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
 
 ## 4. 接入 Host 与手机
 
-1. 在 Host（电脑上的 DSH）的公网节点列表里填 `https://relay.example.com` 并添加。插件会请求
+1. 在 Host（电脑上的 DSH）的「网络与公网 → 自托管中继」里填 `https://relay.example.com` 并添加。插件会请求
    发现文档，显示节点名称、类型（自托管服务）、协议版本（`v2`）与节点指纹（8 组 4 位大写）。
    核对指纹与第 3 节一致后保存。
 2. Host 生成配对二维码（`https://relay.example.com/pair#v=1&ticket=...&key=...`）。
