@@ -37,12 +37,18 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 2. 用手机扫描面板上的二维码，在电脑弹出的确认框核对设备名后点击「允许连接」。
 3. 配对完成后即可在手机浏览器中继续已有会话；之后可随时在电脑「已授权设备」列表中重命名或撤销任意设备。
 
+电脑端面板分为两个页签：「**连接与设备**」（首屏扫码主卡、已授权设备、公网与线路摘要、本机指纹与版本更新）与「**网络与公网**」（一键开启公网、固定公网域名与可复制接入命令、自托管中继、底部折叠的电脑代理与局域网 HTTPS）；插件定位保持浏览器直连，不内置 SSH 客户端或保存 SSH 凭据。
+
 需要在外出或跨网络环境下连接，请参考下方的[公网连接说明](#-离开同一-wi-fi-后怎么连)。
 
 <details>
-<summary><strong>查看电脑端面板截图</strong></summary>
+<summary><strong>查看电脑端面板截图（2 张）</strong></summary>
 
-<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="720" alt="电脑端远程控制面板，显示配对二维码和已授权设备列表" /></p>
+<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="720" alt="电脑端远程控制面板「连接与设备」页签：二维码主卡、已授权设备、公网与线路摘要及本机指纹与版本更新" /></p>
+<p align="center"><em>页签一「连接与设备」：二维码主卡 · 已授权设备 · 公网与线路摘要 · 本机指纹与版本</em></p>
+
+<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="720" alt="电脑端远程控制面板「网络与公网」页签：一键开启公网、固定公网域名与接入命令及自托管中继" /></p>
+<p align="center"><em>页签二「网络与公网」：一键开启公网 · 固定域名与接入命令 · 自托管中继 · 高级网络设置</em></p>
 
 </details>
 
@@ -92,7 +98,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 | **Caddy VPS** | 有云服务器即可，Caddy 自动 HTTPS 反代（可搭配 `SSH -R` 反向隧道连回本机）或 Compose 部署 [`remote-server`](docs/self-host.md) | [Caddy VPS 教程](docs/public-access-caddy.md) |
 | **SakuraFrp** | 国内无 VPS 方案，支持自定义域名与自动申请证书 | [SakuraFrp 教程](docs/public-access-sakura.md) |
 
-- **单码融合入口**：配置好固定域名隧道网关或自托管节点后，公网与局域网共用同一个二维码，默认「局域网优先」，也可在设置中改选「公网优先」。
+- **单码融合入口**：配置好固定域名隧道网关或自托管节点后，公网与局域网共用同一个二维码，默认「局域网优先」，也可在「网络与公网 → 线路偏好」中改选「公网优先」。
 - **双线路自动容灾**：同一局域网下即使从公网入口打开，插件也会在后台预建 WebRTC 局域网直连；公网线路中断时自动切换，无需重新扫码。离开局域网时，直接打开面板显示的公网地址即可接入。
 - **主机指纹校验**：通过公网首次配对时，手机与电脑会各自显示并核对主机指纹，确认连接到的是你自己的电脑。
 

@@ -37,12 +37,18 @@ Pair in three steps:
 2. Scan the QR code on the panel with your phone, confirm the device name on the desktop prompt, and click **Allow connection**.
 3. Resume any existing session in your phone browser; you can rename or revoke paired devices at any time under **Authorized devices** on your computer.
 
+The desktop panel is organized into two tabs: **Connection & Devices** (QR pairing hero card, authorized devices, public access summary, and host fingerprint/updates) and **Network & Public** (one-click public access, fixed domain & copyable tunnel commands, self-hosted relay, plus collapsed outbound proxy & LAN HTTPS settings). Phones connect directly via browser with no built-in SSH client or stored SSH credentials.
+
 Need access outside your local network? See [Connecting from another network](#-connecting-from-another-network).
 
 <details>
-<summary><strong>Show the computer plugin panel</strong></summary>
+<summary><strong>Show the computer plugin panel (2 images)</strong></summary>
 
-<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="720" alt="Remote Control panel on the computer with a pairing QR code and a list of authorized devices" /></p>
+<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="720" alt="Computer Remote Control panel Connection & Devices tab: QR hero card, authorized devices, public routing summary, and host version" /></p>
+<p align="center"><em>Tab 1 — Connection &amp; Devices: QR pairing · authorized devices · public summary · host &amp; version</em></p>
+
+<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="720" alt="Computer Remote Control panel Network & Public tab: one-click public access, fixed domain & tunnel commands, and self-hosted relay" /></p>
+<p align="center"><em>Tab 2 — Network &amp; Public: one-click public · fixed domain &amp; commands · self-hosted relay · advanced network</em></p>
 
 </details>
 
@@ -92,7 +98,7 @@ Pick any option below (no router port forwarding required):
 | **Caddy VPS** | Run Caddy on a VPS with automatic HTTPS (optionally over an `SSH -R` reverse tunnel), or deploy the bundled [`remote-server`](docs/self-host.en.md) | [Caddy VPS guide](docs/public-access-caddy.en.md) |
 | **SakuraFrp** | Mainland China FRP option supporting custom domains | [SakuraFrp guide](docs/public-access-sakura.en.md) |
 
-- **Unified QR entry**: With a fixed-domain HTTPS tunnel gateway or a self-hosted relay node configured, one QR code serves both LAN and public entries—defaulting to **LAN first** (switchable to **Public first** in settings).
+- **Unified QR entry**: With a fixed-domain HTTPS tunnel gateway or a self-hosted relay node configured, one QR code serves both LAN and public entries—defaulting to **LAN first** (switchable to **Public first** under **Network & Public → Route preference**).
 - **Dual-route failover**: Even when you open DSH via your public domain on the same Wi‑Fi, the client brings up a direct LAN WebRTC channel and falls back smoothly if the public route drops, without asking you to scan again. When leaving the LAN, open the public URL shown in the panel.
 - **Host fingerprint verification**: During first-time public pairing, both your phone and computer display the host fingerprint so you can verify you are connecting to your own machine.
 
