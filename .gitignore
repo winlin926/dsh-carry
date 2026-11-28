@@ -11,6 +11,8 @@ package-manifest.json
 .codex/
 .claude/
 .gemini/
+.workbuddy/
+.workbuddy-ai/
 agentworkrecords/
 AGENTS.md
 CLAUDE.md
