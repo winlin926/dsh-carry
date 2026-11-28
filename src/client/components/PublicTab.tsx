@@ -72,22 +72,166 @@ export function PublicTab({
   const port = state.publicPort
   const collapsedGateway = isServiceNode && !publicUrl
 
-  const certificateLabel = !publicUrl
-    ? text('配置域名后可管理', 'Available after setting a domain')
-    : !certificate
-      ? text('正在读取证书状态', 'Reading certificate status')
-      : certificate.pending
-        ? text('正在申请或续期', 'Issuing or renewing')
-        : certificateExpired
-          ? text('证书已过期', 'Certificate expired')
-          : certificate.selfSigned
-            ? text('自签占位证书（frpc）', 'Self-signed placeholder (frpc)')
-            : certificate.expiresAt
-              ? text(
-                  `有效至 ${when(certificate.expiresAt, locale)}`,
-                  `Valid until ${when(certificate.expiresAt, locale)}`,
-                )
-              : text('尚未申请', 'Not issued')
+  const quick = state.quickPublic
+  const quickPhase = quick?.phase ?? 'idle'
+  const tunnelEntry = quickPhase === 'ready'
+  const quickStep = { idle: -1, probing: 0, starting: 1, verifying: 2, ready: 3, error: -1 }[quickPhase]
+  const quickProvider =
+    quick?.provider === 'tailscale'
+      ? 'Tailscale'
+      : quick?.provider === 'cloudflared'
+        ? text('临时隧道', 'Quick tunnel')
+        : text('未选择', 'None')
+  const stepState = (index: number): string => {
+    if (quickPhase === 'ready') return 'done'
+    if (quickPhase === 'error')
+      return quick?.provider && index === 0 ? 'done' : index === (quick?.provider ? 1 : 0) ? 'failed' : 'todo'
+    if (quickStep > index) return 'done'
+    return quickStep === index ? 'active' : 'todo'
+  }
+  const quickSteps = [
+    text('检测环境', 'Check environment'),
+    text('建立通道', 'Open tunnel'),
+    text('验证指纹', 'Verify fingerprint'),
+  ]
+  const quickRunning = quickPhase === 'probing' || quickPhase === 'starting' || quickPhase === 'verifying'
+  const quickLabel =
+    quickPhase === 'probing'
+      ? text('正在检测环境…', 'Checking the environment…')
+      : quickPhase === 'starting'
+        ? text('正在建立通道…', 'Opening the tunnel…')
+        : quickPhase === 'verifying'
+          ? text('正在验证指纹…', 'Verifying the fingerprint…')
+          : quickPhase === 'error'
+            ? text('重试一键开启', 'Try again')
+            : text('一键开启公网', 'Open public access')
+
+  const quickCard = quick ? (
+    <section className="dsrc-surface dsrc-public-card" data-section="quick-public">
+      <div className="dsrc-card-head">
+        <CardIcon tone="teal">
+          <NodeIcon />
+        </CardIcon>
+        <h3>{text('一键开启公网', 'One-click public access')}</h3>
+        <span className="dsrc-tag">{quickProvider}</span>
+      </div>
+      <p className="dsrc-note">
+        {text(
+          '优先用本机已装的 Tailscale；没有就拉起 cloudflared 临时隧道，不会自动下载任何程序。',
+          'Uses the Tailscale already installed here; otherwise it opens a temporary cloudflared tunnel. Nothing is downloaded.',
+        )}
+      </p>
+      <ol className="dsrc-quick-steps">
+        {quickSteps.map((step, index) => (
+          <li key={step} data-state={stepState(index)}>
+            <span className="dsrc-quick-dot" aria-hidden="true" />
+            {step}
+          </li>
+        ))}
+      </ol>
+      {quick.url ? (
+        <div className="dsrc-cmd-row">
+          <code className="dsrc-cmd-code">{quick.url}</code>
+          <div className="dsrc-action-with-feedback">
+            <button
+              type="button"
+              className="dsrc-button dsrc-sm"
+              onClick={() => {
+                void copy(quick.url!, 'quick-url')
+              }}
+            >
+              {text('复制', 'Copy')}
+            </button>
+            <ActionFeedback feedback={feedback} target="quick-url" />
+          </div>
+        </div>
+      ) : null}
+      {quick.phase === 'error' && quick.reason ? <p className="dsrc-error">{quick.reason}</p> : null}
+      {quick.phase !== 'error' && quick.reason ? <p className="dsrc-note">{quick.reason}</p> : null}
+      {quick.installHints?.length ? (
+        <div className="dsrc-cmd-list">
+          {quick.installHints.map((hint) => (
+            <div key={hint.provider} className="dsrc-cmd-item">
+              <span className="dsrc-field-label">{hint.label}</span>
+              <div className="dsrc-cmd-row">
+                <code className="dsrc-cmd-code">{hint.command}</code>
+                <div className="dsrc-action-with-feedback">
+                  <button
+                    type="button"
+                    className="dsrc-button dsrc-sm"
+                    onClick={() => {
+                      void copy(hint.command, `install-${hint.provider}`)
+                    }}
+                  >
+                    {text('复制', 'Copy')}
+                  </button>
+                  <ActionFeedback feedback={feedback} target={`install-${hint.provider}`} />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      <div className="dsrc-setting-row">
+        {quickPhase === 'ready' ? (
+          <button
+            type="button"
+            className="dsrc-button dsrc-stop"
+            disabled={disabled}
+            onClick={() => {
+              void act('quickPublicStop')
+            }}
+          >
+            {text('关闭公网入口', 'Close public entry')}
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="dsrc-button dsrc-primary"
+            disabled={disabled || quickRunning}
+            onClick={() => {
+              void act('quickPublicStart')
+            }}
+          >
+            {quickLabel}
+          </button>
+        )}
+        <span className="dsrc-muted">
+          {text(
+            '要长期固定地址且免费，装一次 Tailscale 后再点一键配置即可。',
+            'For a free long-term address, install Tailscale once and run one-click again.',
+          )}
+        </span>
+      </div>
+      {tunnelEntry && quick?.provider === 'cloudflared' ? (
+        <p className="dsrc-note">
+          {text(
+            '经临时隧道的设备授权只保留在内存中：电脑重启或关闭远程连接后需要重新扫码，手机 Cookie 最长 24 小时。',
+            'Devices paired through a quick tunnel live in memory only: re-pair after a restart, and their cookie lasts at most 24 hours.',
+          )}
+        </p>
+      ) : null}
+    </section>
+  ) : null
+
+  const certificateLabel = tunnelEntry
+    ? text('由隧道自动托管 HTTPS', 'HTTPS managed by the tunnel')
+    : !publicUrl
+      ? text('配置域名后可管理', 'Available after setting a domain')
+      : !certificate
+        ? text('正在读取证书状态', 'Reading certificate status')
+        : certificate.pending
+          ? text('正在申请或续期', 'Issuing or renewing')
+          : certificateExpired
+            ? text('证书已过期', 'Certificate expired')
+            : certificate.selfSigned
+              ? text('自签占位证书（frpc）', 'Self-signed placeholder (frpc)')
+              : certificate.expiresAt
+                ? text(
+                    `有效至 ${when(certificate.expiresAt, locale)}`,
+                    `Valid until ${when(certificate.expiresAt, locale)}`,
+                  )
+                : text('尚未申请', 'Not issued')
 
   const commandsTitle = text(`常用反代 / 隧道接入命令（端口 ${port}）`, `Common tunnel & proxy commands (port ${port})`)
   const tunnelCommands = [
@@ -141,11 +285,20 @@ export function PublicTab({
         <button
           type="button"
           className="dsrc-button"
-          disabled={disabled || !publicUrl || !!certificate?.pending || !state.enabled || state.activeMode !== 'public'}
+          disabled={
+            disabled ||
+            !publicUrl ||
+            !!certificate?.pending ||
+            tunnelEntry ||
+            !state.enabled ||
+            state.activeMode !== 'public'
+          }
           title={
-            !state.enabled || state.activeMode !== 'public'
-              ? text('开启公网连接后可申请证书', 'Enable public connection first to request a certificate')
-              : undefined
+            tunnelEntry
+              ? text('当前隧道已托管 HTTPS，无需申请证书', 'The tunnel already manages HTTPS')
+              : !state.enabled || state.activeMode !== 'public'
+                ? text('开启公网连接后可申请证书', 'Enable public connection first to request a certificate')
+                : undefined
           }
           onClick={() => {
             void act('certificate')
@@ -312,6 +465,7 @@ export function PublicTab({
 
   return (
     <div className="dsrc-public-tab">
+      {quickCard}
       <section className="dsrc-public-toolbar" aria-label={text('公网接入方式', 'Public access mode')}>
         <div className="dsrc-toolbar-field">
           <span className="dsrc-field-label">{text('接入方式', 'Access mode')}</span>
@@ -339,17 +493,19 @@ export function PublicTab({
           </select>
         </div>
         {publicUrl || isServiceNode ? (
-          <label className="dsrc-check">
-            <input
-              type="checkbox"
-              checked={state.mode === 'public'}
-              disabled={disabled || !state.local}
-              onChange={(event) => {
-                void setPublicEnabled(event.target.checked)
-              }}
-            />
-            {text('启用公网入口', 'Enable public entry')}
-          </label>
+          quickPhase === 'ready' ? null : (
+            <label className="dsrc-check">
+              <input
+                type="checkbox"
+                checked={state.mode === 'public'}
+                disabled={disabled || !state.local}
+                onChange={(event) => {
+                  void setPublicEnabled(event.target.checked)
+                }}
+              />
+              {text('启用公网入口', 'Enable public entry')}
+            </label>
+          )
         ) : null}
       </section>
 

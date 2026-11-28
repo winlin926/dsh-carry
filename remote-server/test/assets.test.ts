@@ -125,7 +125,9 @@ test('assets are namespaced per Host and never share cache entries', async () =>
   }
 })
 
-test('asset publishing and serving reject damaged input without 500s', async () => {
+// The burst below opens 160 connections at once; Windows CI occasionally needs more than the
+// suite-wide 20s to drain them, so this one case gets its own budget.
+test('asset publishing and serving reject damaged input without 500s', { timeout: 60_000 }, async () => {
   const node = await startNode({ ASSET_MAX_BYTES: '1024' })
   const host = await registerHost(node, hostRegistration())
   try {

@@ -38,6 +38,11 @@ export interface Device {
    * panel with its device name, but never accepted again — the device must pair afresh.
    */
   requiresRepair?: boolean
+  /**
+   * Paired through a temporary public entry: kept in memory only, so it is gone when this process
+   * ends. The phone can reconnect while the computer keeps running.
+   */
+  ephemeral?: boolean
 }
 interface Pending {
   id: string
@@ -51,6 +56,8 @@ interface Pending {
   collected?: boolean
   /** True only after the browser confirmed the host fingerprint on the public pairing page. */
   nodeConfirmed: boolean
+  /** A temporary public entry issues a memory-only authorization. */
+  ephemeral: boolean
 }
 /** A refused confirmation, kept in memory for the panel; never persisted. */
 export interface PairingFailure {
@@ -181,7 +188,8 @@ export class PairingService {
         temporary,
         JSON.stringify({
           version: 1,
-          devices: [...this.devices.values()],
+          // Temporary authorizations never reach disk: they must not outlive this process.
+          devices: [...this.devices.values()].filter((device) => device.ephemeral !== true),
           ...(this.revokedRelays.size ? { revokedRelays: [...this.revokedRelays] } : {}),
         }),
         { mode: 0o600 },
@@ -196,12 +204,15 @@ export class PairingService {
     const expired = [...this.devices.values()].filter((d) => this.now() - d.lastSeenAt >= this.idleMs)
     if (expired.length) {
       for (const device of expired) this.devices.delete(device.id)
-      try {
-        this.save()
-      } catch (error) {
-        for (const device of expired) this.devices.set(device.id, device)
-        throw error
-      }
+      // Only a durable record has to be rewritten; a temporary one never left memory.
+      const durable = expired.filter((device) => device.ephemeral !== true)
+      if (durable.length)
+        try {
+          this.save()
+        } catch (error) {
+          for (const device of expired) this.devices.set(device.id, device)
+          throw error
+        }
       for (const device of expired) this.disconnectDevice(device.id)
     }
     for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.pending.delete(id)
@@ -226,6 +237,7 @@ export class PairingService {
     model?: string,
     via: PairingEntry = 'lan',
     nodeConfirmed = false,
+    ephemeral = false,
   ): { id: string; key: string; expiresAt: number } {
     this.expire()
     if (!this.token || this.now() >= this.token.expiresAt || !matches(token, this.token.hash))
@@ -243,6 +255,7 @@ export class PairingService {
       keyHash: hash(key),
       state: 'pending',
       nodeConfirmed: via === 'lan' || nodeConfirmed,
+      ephemeral: ephemeral && via === 'public',
     })
     this.failureState = undefined
     return { id, key, expiresAt }
@@ -274,16 +287,26 @@ export class PairingService {
     // computer's panel confirms the same device and the same fingerprint before a cookie is issued.
     if (claim.via === 'public' && !claim.nodeConfirmed)
       throw new Error('浏览器还没有确认本机指纹，请重新打开配对页确认。')
-    const credential = this.registerDevice(claim.name, claim.host, claim.via)
+    const credential = this.registerDevice(claim.name, claim.host, claim.via, undefined, claim.ephemeral)
     claim.state = 'approved'
     claim.credential = credential
     this.failureState = undefined
   }
-  private registerDevice(name: string, host?: string, via?: PairingEntry, deviceId: string = randomUUID()): string {
+  private registerDevice(
+    name: string,
+    host?: string,
+    via?: PairingEntry,
+    deviceId: string = randomUUID(),
+    ephemeral = false,
+  ): string {
     let replaced: Device | undefined
-    if (this.devices.size >= MAX_DEVICES) {
+    if (ephemeral) {
+      // Temporary authorizations share one cap of their own: they may never evict a durable device.
+      const temporary = [...this.devices.values()].filter((device) => device.ephemeral === true)
+      if (temporary.length >= MAX_DEVICES) replaced = temporary.sort((a, b) => a.lastSeenAt - b.lastSeenAt)[0]
+    } else if (this.devices.size >= MAX_DEVICES) {
       replaced = [...this.devices.values()]
-        .filter((d) => !d.id.startsWith('relay-') && !this.options.isOnline?.(d.id))
+        .filter((d) => d.ephemeral !== true && !d.id.startsWith('relay-') && !this.options.isOnline?.(d.id))
         .sort((a, b) => a.lastSeenAt - b.lastSeenAt)[0]
       if (!replaced) throw new Error(`已有 ${MAX_DEVICES} 台设备在线，请先撤销不再使用的设备。`)
     }
@@ -297,16 +320,18 @@ export class PairingService {
       lastSeenAt: now,
       ...(host ? { host: host.toLowerCase() } : {}),
       ...(via ? { via } : {}),
+      ...(ephemeral ? { ephemeral: true } : {}),
     }
     if (replaced) this.devices.delete(replaced.id)
     this.devices.set(deviceId, device)
-    try {
-      this.save()
-    } catch (error) {
-      this.devices.delete(deviceId)
-      if (replaced) this.devices.set(replaced.id, replaced)
-      throw error
-    }
+    if (!ephemeral)
+      try {
+        this.save()
+      } catch (error) {
+        this.devices.delete(deviceId)
+        if (replaced) this.devices.set(replaced.id, replaced)
+        throw error
+      }
     if (replaced) this.disconnectDevice(replaced.id)
     return `${deviceId}.${secret}`
   }
@@ -314,11 +339,18 @@ export class PairingService {
     const claim = this.pending.get(id)
     if (claim?.state === 'pending') claim.state = 'rejected'
   }
-  claim(id: string, key: string): { state: 'pending' | 'approved' | 'rejected'; credential?: string } {
+  claim(
+    id: string,
+    key: string,
+  ): { state: 'pending' | 'approved' | 'rejected'; credential?: string; ephemeral?: boolean } {
     this.expire()
     const claim = this.pending.get(id)
     if (!claim || !matches(key, claim.keyHash)) throw new PairingError('claim_invalid', '配对请求已失效。')
-    const result = { state: claim.state, credential: claim.credential }
+    const result = {
+      state: claim.state,
+      credential: claim.credential,
+      ...(claim.state === 'approved' && claim.ephemeral ? { ephemeral: true } : {}),
+    }
     if (claim.state === 'approved') claim.collected = true
     else if (claim.state === 'rejected') this.pending.delete(id)
     return result
@@ -373,6 +405,7 @@ export class PairingService {
     if (this.now() - device.lastSeenAt >= 60_000) {
       const previous = device.lastSeenAt
       device.lastSeenAt = this.now()
+      if (device.ephemeral) return device
       try {
         this.save()
       } catch (error) {
@@ -390,16 +423,25 @@ export class PairingService {
     const previous = this.devices.get(id)
     const relay = /^relay-[a-f0-9]{64}$/.test(id) && !this.revokedRelays.has(id)
     if (!previous && !relay) return
+    const ephemeral = previous?.ephemeral === true
     if (relay) this.revokedRelays.add(id)
     this.devices.delete(id)
     try {
-      this.save()
+      // A temporary authorization was never on disk, so revoking it writes nothing.
+      if (!ephemeral) this.save()
     } catch (error) {
       if (previous) this.devices.set(id, previous)
       if (relay) this.revokedRelays.delete(id)
       throw error
     }
     this.disconnectDevice(id)
+  }
+  /** Drop every memory-only authorization; used when the temporary public entry closes. */
+  clearEphemeral(): number {
+    const temporary = [...this.devices.values()].filter((device) => device.ephemeral === true)
+    for (const device of temporary) this.devices.delete(device.id)
+    for (const device of temporary) this.disconnectDevice(device.id)
+    return temporary.length
   }
   private disconnectDevice(id: string): void {
     this.options.onRevoke?.(id)
@@ -413,6 +455,7 @@ export class PairingService {
     if (!next) throw new Error('设备名称不能为空。')
     const previous = device.name
     device.name = next
+    if (device.ephemeral) return
     try {
       this.save()
     } catch (error) {

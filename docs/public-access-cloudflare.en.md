@@ -10,7 +10,7 @@ Even behind carrier-grade NAT (CGNAT) with no public IPv4 address or router port
 Phone Browser ──HTTPS/WSS──▶ Cloudflare Edge ──Tunnel (QUIC/HTTP2:7844)──▶ Desktop cloudflared ──HTTP──▶ 127.0.0.1:43128
 ```
 
-> **Do not use temporary `*.trycloudflare.com` quick tunnels.** Quick tunnel domains change on restart, and `dsh-carry` intentionally rejects and prunes pairings tied to ephemeral `.trycloudflare.com` or `.lhr.life` hostnames. Create a **Named Tunnel** attached to your own domain.
+> **`*.trycloudflare.com` quick tunnels are for temporary trials only.** The panel's one-click public entry opens one when Tailscale is not installed, but its address changes on every start, its pairings live in memory only (cookie lifetime at most 24 hours), and it must be paired again after closing Remote Control or restarting DSH. For a long-lived entry, create a **Named Tunnel** attached to your own domain as described below.
 >
 > **Do not click "Request certificate" in DSH.** Cloudflare handles TLS automatically at its edge and forwards HTTP to `127.0.0.1:43128`. In DSH, simply save your `https://` origin and click **Check connectivity**.
 

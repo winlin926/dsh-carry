@@ -27,11 +27,16 @@ export function PublicSummaryCard({
     : shown === 'public'
       ? { text: service ? text('中继入口', 'Relay entry') : text('公网入口', 'Public entry'), tone: 'ok' }
       : { text: text('局域网直连', 'LAN direct'), tone: 'ok' }
-  const publicState = service
-    ? { text: text('中继已启用', 'Relay on'), tone: 'ok' }
-    : publicUrl
-      ? { text: text('已配置', 'Configured'), tone: 'ok' }
-      : { text: text('未配置', 'Not set'), tone: 'warn' }
+  const publicState =
+    state?.quickPublic?.phase === 'ready'
+      ? state.quickPublic.provider === 'tailscale'
+        ? { text: text('Tailscale 公网', 'Tailscale public'), tone: 'ok' }
+        : { text: text('临时公网', 'Temporary public'), tone: 'ok' }
+      : service
+        ? { text: text('中继已启用', 'Relay on'), tone: 'ok' }
+        : publicUrl
+          ? { text: text('固定公网', 'Fixed public'), tone: 'ok' }
+          : { text: text('未配置', 'Not set'), tone: 'warn' }
   const line =
     state?.line === 'public'
       ? { text: text('公网优先', 'Public first'), tone: 'neutral' }

@@ -98,6 +98,22 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       return controller.status(local)
     },
   },
+  quickPublicStart: {
+    localOnly: true,
+    localOnlyMessage: '一键开启公网只能在本机面板执行。',
+    run: async (controller, _input, local) => {
+      await controller.quickPublicStart()
+      return controller.status(local)
+    },
+  },
+  quickPublicStop: {
+    localOnly: true,
+    localOnlyMessage: '一键开启公网只能在本机面板执行。',
+    run: async (controller, _input, local) => {
+      await controller.quickPublicStop()
+      return controller.status(local)
+    },
+  },
   certificate: {
     localOnly: true,
     localOnlyMessage: '证书只能在本机面板管理。',

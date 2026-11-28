@@ -30,6 +30,10 @@ import { PREVIEW_WORKER_PATH, previewWorkerScript } from './preview-worker.js'
 import { DIRECT_MARK, DIRECT_SIGNAL_PATH, RELAY_MARK } from './direct/protocol.js'
 
 export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
+/** A durable authorization keeps its browser cookie for 30 days, sliding with use. */
+const COOKIE_MAX_AGE = 2592000
+/** A temporary public entry ends with this process, so its cookie ends with the day. */
+const EPHEMERAL_COOKIE_MAX_AGE = 86400
 /** The paired browser asks this same-host route whether the LAN entry is the same computer. */
 export const FALLBACK_PATH = '/rc/fallback'
 // One header translation is shared with the service-node tunnel; the constant lives with it.
@@ -64,6 +68,11 @@ export interface GatewayOptions {
   lanTls?: LanTlsMaterial
   /** Fixed-domain public entry: its domain admits the tunnel, and its mode turns on the double confirmation. */
   public?: () => PublicAccess | undefined
+  /**
+   * True while the public entry is a temporary tunnel: its pairings stay in memory and its cookie
+   * expires with the working day instead of the usual 30 days.
+   */
+  ephemeral?: () => boolean
   /** This computer's LAN origin while a public entry is running, for the same-host fallback. */
   lanFallback?: () => string | undefined
   /** Compress the WebSocket legs; a phone with a long session history spends most of its time here. */
@@ -287,12 +296,12 @@ export class Gateway {
   private device(req: IncomingMessage): Device | undefined {
     return this.directDevice(req) ?? this.relayDevice(req) ?? this.options.pairing.authenticate(cookie(req))
   }
-  private cookieHeader(credential: string, secure: boolean): string {
+  private cookieHeader(credential: string, secure: boolean, maxAgeSeconds = COOKIE_MAX_AGE): string {
     // Trust forwarded protocol only after fixed-domain Host admission; the reverse proxy or tunnel targets this private port.
     // Lax, not Strict: a link opened from another app (a QR scanner, a chat, a home-screen shortcut) is a
     // cross-site navigation, and Strict would leave a paired device looking unpaired. Cross-site requests
     // other than opening the app page are still refused below.
-    return `dsh_rc=${credential}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secure ? '; Secure' : ''}`
+    return `dsh_rc=${credential}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
   }
   private rate(req: IncomingMessage): boolean {
     const claim = req.url?.startsWith('/rc/pair/claim') === true
@@ -479,12 +488,18 @@ export class Gateway {
               typeof input.model === 'string' ? input.model : undefined,
               publicRequest ? 'public' : 'lan',
               publicRequest,
+              publicRequest && this.options.ephemeral?.() === true,
             ),
           )
         } else {
           const result = this.options.pairing.claim(String(input.id ?? ''), String(input.key ?? ''))
           if (result.credential)
-            res.setHeader('set-cookie', this.cookieHeader(result.credential, !!this.lanTls || publicRequest))
+            res.setHeader(
+              'set-cookie',
+              result.ephemeral
+                ? this.cookieHeader(result.credential, true, EPHEMERAL_COOKIE_MAX_AGE)
+                : this.cookieHeader(result.credential, !!this.lanTls || publicRequest),
+            )
           json(res, 200, { state: result.state })
         }
       } catch (error) {
@@ -646,9 +661,15 @@ export class Gateway {
       }
       return
     }
-    // Renew the browser expiry along with the durable 30-day idle authorization.
+    // Renew the browser expiry along with the durable 30-day idle authorization; a temporary entry
+    // renews only its 24-hour cookie, because the authorization itself dies with this process.
     if (!directDevice && !relayDevice)
-      res.setHeader('set-cookie', this.cookieHeader(cookie(req)!, !!this.lanTls || publicRequest))
+      res.setHeader(
+        'set-cookie',
+        device.ephemeral
+          ? this.cookieHeader(cookie(req)!, true, EPHEMERAL_COOKIE_MAX_AGE)
+          : this.cookieHeader(cookie(req)!, !!this.lanTls || publicRequest),
+      )
     const untrack = this.track(device.id, () => {
       req.destroy()
       res.destroy()

@@ -387,6 +387,16 @@ export const CSS = `
   color: var(--rc-ink); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px; line-height: 1.45; word-break: break-all; white-space: normal;
 }
+/* one-click public access: three quiet steps, not a progress bar */
+.dsrc-quick-steps { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; }
+.dsrc-quick-steps li { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--rc-muted); }
+.dsrc-quick-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--rc-line); }
+.dsrc-quick-steps li[data-state="done"] { color: var(--rc-ink); }
+.dsrc-quick-steps li[data-state="done"] .dsrc-quick-dot { background: var(--rc-success); }
+.dsrc-quick-steps li[data-state="active"] { color: var(--rc-ink); }
+.dsrc-quick-steps li[data-state="active"] .dsrc-quick-dot { background: var(--rc-accent); }
+.dsrc-quick-steps li[data-state="failed"] { color: var(--rc-danger); }
+.dsrc-quick-steps li[data-state="failed"] .dsrc-quick-dot { background: var(--rc-danger); }
 
 /* public nodes */
 .dsrc-nodes { display: grid; gap: 8px; min-width: 0; }

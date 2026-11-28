@@ -24,6 +24,14 @@ import {
 import { isProxyMode, loadPreferences, savePreferencesFile } from './preferences.js'
 import type { PublicNodeDeps } from './public-node-actions.js'
 import {
+  QuickPublicError,
+  openQuickPublic,
+  waitForPublicEntry,
+  type QuickPublicOpening,
+  type QuickPublicState,
+  type QuickPublicTunnel,
+} from './quick-public.js'
+import {
   IDENTITY_CHANGE_ERROR,
   type HostPluginConfig,
   type LaunchPlan,
@@ -95,6 +103,14 @@ export class HostController {
   private serviceQrInflight: Promise<void> | undefined
   private serviceUnregisterNotice: { origin: string; message: string } | undefined
   private error: string | undefined
+  /** The one-click public entry: chosen provider, address and the step it is on. */
+  private quick: QuickPublicState = { phase: 'idle', provider: null }
+  private quickTunnel: QuickPublicTunnel | undefined
+  /** True while the live public entry is a temporary tunnel rather than a saved domain. */
+  private quickTemporary = false
+  private quickBusy = false
+  /** Set while launch() restarts the gateway underneath a tunnel it must not close. */
+  private keepQuick = false
 
   constructor(private readonly options: HostControllerOptions) {
     this.prefsFile = join(options.storage, 'preferences.json')
@@ -179,6 +195,8 @@ export class HostController {
     this.upstreamAuth.dispose()
     void this.access.certificates.stop()
     void this.access.resetOutbound()
+    // Unloading the plugin must not leave a cloudflared process behind.
+    void this.closeQuickPublic()
   }
 
   isInternalRequest(req: Parameters<HostUpstreamAuth['isInternalRequest']>[0]): boolean {
@@ -389,17 +407,28 @@ export class HostController {
     const channels = this.directHost
     this.directHost = undefined
     await channels?.close()
+    // A temporary public entry belongs to the gateway that just closed: its process and its
+    // memory-only authorizations end here unless launch() is restarting underneath it.
+    if (!this.keepQuick) await this.closeQuickPublic()
     await this.reconcileServiceNode()
   }
 
   async start(): Promise<void> {
+    return this.launch(this.preferences.mode)
+  }
+
+  /**
+   * Opens the gateway in `mode`. A temporary public entry calls this with 'public' while the saved
+   * preference stays 'lan', so the next start does not look for a tunnel that no longer exists.
+   */
+  private async launch(mode: Mode): Promise<void> {
     if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
     const node = this.currentNode()
     const target = resolvePublicTarget(node, this.access.domain)
     const serviceNodeMode = target.kind === 'service'
     // A node that started presenting another identity may not be connected through until confirmed.
-    if (this.preferences.mode === 'public' && node?.identityChange) throw new Error(IDENTITY_CHANGE_ERROR)
-    if (this.preferences.mode === 'public' && !serviceNodeMode && !this.access.domain)
+    if (mode === 'public' && node?.identityChange) throw new Error(IDENTITY_CHANGE_ERROR)
+    if (mode === 'public' && !serviceNodeMode && !this.access.domain)
       throw new Error('请先添加公网节点并设为当前，再开启“公网连接”。')
 
     this.busy = true
@@ -408,7 +437,6 @@ export class HostController {
     let next: Gateway | undefined
     let stopped = false
     try {
-      const mode = this.preferences.mode
       let tls: LanTlsMaterial | undefined
       if (mode === 'lan' && this.options.config.lanTls) {
         try {
@@ -439,6 +467,7 @@ export class HostController {
           lanTls: tls,
           addresses: lanAddresses,
           public: mode === 'public' ? () => this.access : undefined,
+          ephemeral: () => this.quickTemporary,
           // This same computer's LAN entry, handed only to an authorized public page through the
           // injected boot context; the fallback target never comes from the phone.
           lanFallback: () => {
@@ -535,6 +564,130 @@ export class HostController {
     }
   }
 
+  /** Where the tunnel process should send its own outbound traffic. */
+  private async quickProxy(): Promise<string | undefined> {
+    if (this.preferences.proxyMode === 'manual') return this.preferences.proxy
+    if (this.preferences.proxyMode === 'system') return (await this.systemProxy(true))?.url
+    return undefined
+  }
+
+  /** Ends the tunnel, forgets a runtime-only domain and drops memory-only authorizations. */
+  private async closeQuickPublic(): Promise<void> {
+    const tunnel = this.quickTunnel
+    this.quickTunnel = undefined
+    this.quickTemporary = false
+    this.quick = { phase: 'idle', provider: null }
+    if (tunnel) {
+      try {
+        await tunnel.stop()
+      } catch {
+        /* the process is gone either way */
+      }
+    }
+    this.access.setRuntimeDomain(null)
+    this.pairing.clearEphemeral()
+  }
+
+  /**
+   * One button, three steps: find a provider, open a tunnel, then let the public entry prove it is
+   * this computer. The pairing code appears only after that proof, never before.
+   */
+  async quickPublicStart(): Promise<void> {
+    if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
+    if (this.quick.phase === 'ready') return
+    this.quickBusy = true
+    this.quick = { phase: 'probing', provider: null }
+    // Runs in the background: the panel polls status and shows each step as it happens, instead of
+    // one long request that reports nothing until the very end.
+    void this.runQuickPublic()
+  }
+
+  private async runQuickPublic(): Promise<void> {
+    const previousDomain = this.access.savedDomain
+    const previousMode = this.preferences.mode
+    let opening: QuickPublicOpening | undefined
+    let launched = false
+    try {
+      opening = await openQuickPublic({
+        port: PUBLIC_PORT,
+        proxy: await this.quickProxy(),
+        log: this.options.logWarn,
+      })
+      // The plugin may have unloaded while the tunnel was starting: never leave its process behind.
+      if (this.disposed) {
+        await opening.tunnel.stop()
+        this.quick = { phase: 'idle', provider: null }
+        return
+      }
+      this.quickTunnel = opening.tunnel
+      this.quickTemporary = opening.provider === 'cloudflared'
+      this.quick = {
+        phase: 'starting',
+        provider: opening.provider,
+        url: opening.tunnel.url,
+        ...(opening.reason ? { reason: opening.reason } : {}),
+      }
+      // Tailscale gives a stable address worth keeping; a quick tunnel's address dies with it.
+      if (this.quickTemporary) this.access.setRuntimeDomain(opening.tunnel.url)
+      else await this.access.saveDomain(opening.tunnel.url)
+      this.keepQuick = true
+      try {
+        await this.launch('public')
+      } finally {
+        this.keepQuick = false
+      }
+      launched = true
+      this.gateway?.allowAuthority(new URL(opening.tunnel.url).host)
+      this.qr = undefined
+      this.quick = { ...this.quick, phase: 'verifying' }
+      const reachable = await waitForPublicEntry({
+        probe: async () => (await this.access.checkDomain()).reachable,
+        timeoutMs: this.quickTemporary ? 60_000 : 30_000,
+      })
+      if (!reachable) throw new QuickPublicError('公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。')
+      this.qr = this.pairing.issue()
+      this.quick = {
+        phase: 'ready',
+        provider: opening.provider,
+        url: opening.tunnel.url,
+        ...(opening.reason ? { reason: opening.reason } : {}),
+      }
+    } catch (failure) {
+      const reason = failure instanceof Error ? failure.message : '一键开启公网失败。'
+      const installHints = failure instanceof QuickPublicError ? failure.installHints : undefined
+      await this.closeQuickPublic()
+      if (opening?.provider === 'tailscale') {
+        try {
+          await this.access.saveDomain(previousDomain ?? '')
+        } catch {
+          /* the next save retries; the panel already shows the failure */
+        }
+        this.preferences = { ...this.preferences, mode: previousMode }
+      }
+      if (launched && this.enabled) await this.stop()
+      this.quick = {
+        phase: 'error',
+        provider: opening?.provider ?? null,
+        reason,
+        ...(installHints?.length ? { installHints } : {}),
+      }
+    } finally {
+      this.quickBusy = false
+    }
+  }
+
+  /** Closing the one-click entry closes the remote connection it was holding open. */
+  async quickPublicStop(): Promise<void> {
+    if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
+    this.quickBusy = true
+    try {
+      await this.stop()
+    } finally {
+      this.quickBusy = false
+    }
+  }
+
   async reloadLanCertificate(): Promise<void> {
     if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
     if (!this.options.config.lanTls || !this.enabled || this.activeMode !== 'lan' || !this.gateway)
@@ -558,7 +711,7 @@ export class HostController {
   }
 
   async switchMode(local: boolean): Promise<Record<string, unknown> | { switching: true; mode: Mode }> {
-    if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
+    if (this.busy || this.quickBusy) throw new Error('连接操作正在进行，请稍后再试。')
     if (this.preferences.mode === this.activeMode && this.enabled) return this.status(local)
     if (local) {
       await this.start()
@@ -646,7 +799,8 @@ export class HostController {
 
   async updatePreferences(input: Record<string, unknown>, local: boolean): Promise<void> {
     const previous = this.preferences
-    const previousDomain = this.access.domain
+    const previousDomain = this.access.savedDomain
+    if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
     if (this.busy && Object.keys(input).some((key) => key !== 'action')) throw new Error('请等待当前连接操作完成。')
     const next: Preferences = { ...this.preferences }
     if (typeof input.autoStart === 'boolean') next.autoStart = input.autoStart
@@ -709,6 +863,8 @@ export class HostController {
   }
 
   requestCertificate(): void {
+    if (this.quickTemporary || this.quick.phase === 'ready')
+      throw new Error('当前公网入口由隧道托管 HTTPS，无需申请证书。')
     if (!this.access.domain) throw new Error('请先保存固定公网域名。')
     if (!this.enabled || this.activeMode !== 'public') throw new Error('请先开启“公网连接”，再申请证书。')
     if (this.gateway?.port !== PUBLIC_PORT) throw new Error('公网监听端口与固定域名转发目标不一致，请先修复端口配置。')
@@ -889,19 +1045,21 @@ export class HostController {
           : null
     const phase = identityBlocked
       ? 'error'
-      : this.enabled && this.activeMode === 'public' && record?.kind === 'service'
-        ? tunnel?.connected
-          ? 'ready'
-          : 'connecting'
-        : this.enabled
-          ? 'ready'
-          : this.error
-            ? 'error'
-            : 'off'
+      : this.quick.phase === 'probing' || this.quick.phase === 'starting' || this.quick.phase === 'verifying'
+        ? 'connecting'
+        : this.enabled && this.activeMode === 'public' && record?.kind === 'service'
+          ? tunnel?.connected
+            ? 'ready'
+            : 'connecting'
+          : this.enabled
+            ? 'ready'
+            : this.error
+              ? 'error'
+              : 'off'
     const lastError = identityBlocked ? IDENTITY_CHANGE_ERROR : this.error
     return {
       enabled: this.enabled,
-      busy: this.busy,
+      busy: this.busy || this.quickBusy,
       mode: this.preferences.mode,
       line: this.preferences.line,
       entry,
@@ -910,8 +1068,10 @@ export class HostController {
       proxyConfigured: !!this.preferences.proxy,
       proxyMode: this.preferences.proxyMode,
       manualProxy: local ? this.preferences.proxy : undefined,
+      /** The one-click entry's step and provider; only this computer can act on it. */
+      quickPublic: local ? this.quick : undefined,
       systemProxy:
-        this.preferences.proxyMode === 'system' && this.preferences.mode === 'public'
+        this.preferences.proxyMode === 'system' && (this.preferences.mode === 'public' || this.activeMode === 'public')
           ? await this.systemProxy()
           : undefined,
       publicUrl: this.access.domain,
@@ -926,7 +1086,7 @@ export class HostController {
       pairingFailure: local ? this.pairing.failure() : undefined,
       repairRequired: devices.filter((device) => device.requiresRepair).length,
       publicUrlCheck: local ? this.access.lastCheck : undefined,
-      certificate: local && this.access.domain ? await this.access.certificateStatus() : undefined,
+      certificate: local && this.access.savedDomain ? await this.access.certificateStatus() : undefined,
       lanTls: this.options.config.lanTls
         ? { origin: this.lanTls?.origin, expiresAt: this.lanTls?.expiresAt, error: this.lanTlsError }
         : undefined,

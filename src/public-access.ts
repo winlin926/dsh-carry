@@ -49,24 +49,27 @@ export interface PublicAccessOptions {
 
 export class PublicAccess {
   readonly instanceId = randomUUID()
-  domain: string | null
   readonly challengeDir: string
   readonly certificates: CertificateManager
   private readonly settingsFile: string
   private readonly now: () => number
   private outbound?: { address?: string; client: OutboundProxy }
   private active = false
+  /** The domain saved for the fixed entry; only this one is written and issued certificates for. */
+  private storedDomain: string | null
+  /** A temporary tunnel's origin, valid for this process only. */
+  private runtimeDomain: string | null = null
   lastCheck?: PublicUrlCheck
 
   constructor(private readonly options: PublicAccessOptions) {
     this.now = options.now ?? Date.now
     this.settingsFile = join(options.storage, 'public-url.json')
-    this.domain = existsSync(this.settingsFile)
+    this.storedDomain = existsSync(this.settingsFile)
       ? readPublicUrl(this.settingsFile)
       : readPublicUrl(join(options.legacyStorage, 'settings.json'))
     this.challengeDir = join(options.storage, 'acme', 'challenge')
     this.certificates = createCertificateManager({
-      domain: () => (this.domain ? new URL(this.domain).hostname : undefined),
+      domain: () => (this.storedDomain ? new URL(this.storedDomain).hostname : undefined),
       stateDir: join(options.storage, 'acme'),
       legacyStateDir: join(this.options.legacyStorage, 'acme'),
       challengeDir: this.challengeDir,
@@ -74,12 +77,31 @@ export class PublicAccess {
       proxyAddress: options.proxy,
       log: options.log,
       beforeIssue: async (domain) => {
-        if (domain !== (this.domain ? new URL(this.domain).hostname : undefined))
+        if (domain !== (this.storedDomain ? new URL(this.storedDomain).hostname : undefined))
           throw new Error('公网域名已变更，请按新域名重新申请证书。')
         if (!this.active) throw new Error('远程连接未开启或公网监听已停止，不能申请证书。')
         await options.beforeIssue?.()
       },
     })
+  }
+
+  /** What this Host currently admits: a temporary tunnel's origin wins over the saved one. */
+  get domain(): string | null {
+    return this.runtimeDomain ?? this.storedDomain
+  }
+  /** The fixed entry's domain; a temporary tunnel never touches it. */
+  get savedDomain(): string | null {
+    return this.storedDomain
+  }
+  /**
+   * Admit a tunnel origin without saving it: a quick tunnel's address changes on every start, and
+   * leaving it in public-url.json would make the next start believe it still exists.
+   */
+  setRuntimeDomain(raw: string | null): void {
+    const next = raw ? normalizePublicUrl(raw) : null
+    if (next === this.runtimeDomain) return
+    this.runtimeDomain = next
+    this.lastCheck = undefined
   }
 
   setActive(active: boolean): void {
@@ -90,15 +112,15 @@ export class PublicAccess {
   }
 
   async migrate(): Promise<void> {
-    if (!existsSync(this.settingsFile) && this.domain) await writePublicUrl(this.settingsFile, this.domain)
+    if (!existsSync(this.settingsFile) && this.storedDomain) await writePublicUrl(this.settingsFile, this.storedDomain)
     await migrateLegacyAccountKey(join(this.options.storage, 'acme'), join(this.options.legacyStorage, 'acme'))
   }
 
   async saveDomain(raw: string): Promise<void> {
     const next = normalizePublicUrl(raw)
-    if (next === this.domain) return
+    if (next === this.storedDomain) return
     await writePublicUrl(this.settingsFile, next)
-    this.domain = next
+    this.storedDomain = next
     this.lastCheck = undefined
   }
 

@@ -1,0 +1,332 @@
+import { EventEmitter } from 'node:events'
+import { mkdtempSync, existsSync, rmSync, readFileSync } from 'node:fs'
+import { createServer, request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ChildProcess } from 'node:child_process'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  QuickPublicError,
+  detectQuickPublicTools,
+  installHints,
+  openQuickPublic,
+  waitForPublicEntry,
+  type QuickPublicCommand,
+  type QuickPublicOptions,
+} from '../src/host/quick-public.js'
+import { PairingService } from '../src/pairing.js'
+import { PublicAccess } from '../src/public-access.js'
+import { Gateway } from '../src/gateway.js'
+
+const folders: string[] = []
+afterEach(() => {
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
+})
+function folder(): string {
+  const value = mkdtempSync(join(tmpdir(), 'dsh-rc-quick-'))
+  folders.push(value)
+  return value
+}
+
+const TS_DOMAIN = 'machine.tail1234.ts.net'
+const CF_DOMAIN = 'calm-river-1234.trycloudflare.com'
+
+interface CommandCall {
+  file: string
+  args: string[]
+}
+
+/** A command double: Tailscale answers like a logged-in node, cloudflared is absent by default. */
+function fakeCommand(options: { tailscale?: boolean; funnel?: boolean } = {}): {
+  command: QuickPublicCommand
+  calls: CommandCall[]
+} {
+  const calls: CommandCall[] = []
+  const command: QuickPublicCommand = async (file, args) => {
+    calls.push({ file, args })
+    const tailscale = options.tailscale !== false
+    if (tailscale && file.includes('tailscale')) {
+      if (args[0] === 'version') return { ok: true, stdout: '1.80.0\n', stderr: '', missing: false }
+      if (args[0] === 'status')
+        return {
+          ok: true,
+          stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${TS_DOMAIN}.` } }),
+          stderr: '',
+          missing: false,
+        }
+      if (args[0] === 'funnel' && args[1] === '--bg') {
+        if (options.funnel === false)
+          return {
+            ok: false,
+            stdout: '',
+            stderr: 'funnel is not allowed: access denied by tailnet ACL',
+            missing: false,
+          }
+        return {
+          ok: true,
+          stdout: `Available on the internet:\n\nhttps://${TS_DOMAIN}/\n`,
+          stderr: '',
+          missing: false,
+        }
+      }
+      return { ok: true, stdout: '', stderr: '', missing: false }
+    }
+    if (file.includes('cloudflared'))
+      return { ok: true, stdout: 'cloudflared version 2026.7.2\n', stderr: '', missing: false }
+    return { ok: false, stdout: '', stderr: '', missing: true }
+  }
+  return { command, calls }
+}
+
+class FakeChild extends EventEmitter {
+  readonly stdout = new EventEmitter()
+  readonly stderr = new EventEmitter()
+  exitCode: number | null = null
+  signalCode: string | null = null
+  pid = 4242
+  killed = false
+  kill(): boolean {
+    this.killed = true
+    this.exitCode = 0
+    this.emit('exit', 0)
+    return true
+  }
+}
+
+function quickOptions(overrides: Partial<QuickPublicOptions> = {}): QuickPublicOptions {
+  return { port: 43128, platform: 'linux', env: {}, ...overrides }
+}
+
+describe('one-click provider selection', () => {
+  it('uses Tailscale funnel and keeps the fixed ts.net address', async () => {
+    const { command, calls } = fakeCommand()
+    const opening = await openQuickPublic(quickOptions({ command }))
+    expect(opening.provider).toBe('tailscale')
+    expect(opening.tunnel.url).toBe(`https://${TS_DOMAIN}`)
+    expect(calls.some((call) => call.args.join(' ') === 'funnel --bg http://127.0.0.1:43128')).toBe(true)
+    await opening.tunnel.stop()
+    expect(calls.at(-1)?.args.join(' ')).toBe('funnel off')
+  })
+
+  it('falls back to a cloudflared quick tunnel when funnel is refused', async () => {
+    const { command } = fakeCommand({ funnel: false })
+    const child = new FakeChild()
+    let spawned: { file: string; args: string[]; env: NodeJS.ProcessEnv } | undefined
+    const opening = await openQuickPublic(
+      quickOptions({
+        command,
+        spawn: (file, args, env) => {
+          spawned = { file, args, env }
+          setTimeout(() => {
+            child.stderr.emit(
+              'data',
+              Buffer.from(`INF |  https://${CF_DOMAIN}  |\nINF |  Your quick Tunnel is ready  |\n`),
+            )
+          }, 0)
+          return child as unknown as ChildProcess
+        },
+      }),
+    )
+    expect(opening.provider).toBe('cloudflared')
+    expect(opening.tunnel.url).toBe(`https://${CF_DOMAIN}`)
+    expect(opening.reason).toContain('ACL')
+    expect(spawned?.args).toEqual([
+      'tunnel',
+      '--no-autoupdate',
+      '--protocol',
+      'http2',
+      '--url',
+      'http://127.0.0.1:43128',
+    ])
+    await opening.tunnel.stop()
+    expect(child.killed).toBe(true)
+  })
+
+  it('hands the computer proxy to the tunnel process', async () => {
+    const { command } = fakeCommand({ tailscale: false })
+    const child = new FakeChild()
+    let env: NodeJS.ProcessEnv | undefined
+    const opening = await openQuickPublic(
+      quickOptions({
+        command,
+        proxy: 'http://127.0.0.1:7897',
+        spawn: (_file, _args, childEnv) => {
+          env = childEnv
+          setTimeout(() => child.stderr.emit('data', Buffer.from(`https://${CF_DOMAIN}\n`)), 0)
+          return child as unknown as ChildProcess
+        },
+      }),
+    )
+    expect(env?.HTTPS_PROXY).toBe('http://127.0.0.1:7897')
+    expect(env?.HTTP_PROXY).toBe('http://127.0.0.1:7897')
+    await opening.tunnel.stop()
+  })
+
+  it('reports copyable install commands when neither provider exists', async () => {
+    const missing: QuickPublicCommand = async () => ({ ok: false, stdout: '', stderr: '', missing: true })
+    const error = await openQuickPublic(quickOptions({ command: missing, platform: 'win32' })).catch(
+      (failure) => failure,
+    )
+    expect(error).toBeInstanceOf(QuickPublicError)
+    expect(error.installHints?.map((hint: { command: string }) => hint.command)).toEqual([
+      'winget install --id Tailscale.Tailscale -e',
+      'winget install --id Cloudflare.cloudflared -e',
+    ])
+    expect(installHints('darwin').map((hint) => hint.command)).toContain('brew install cloudflared')
+    expect(await detectQuickPublicTools(quickOptions({ command: missing }))).toEqual({})
+  })
+})
+
+describe('public entry verification', () => {
+  it('polls until the address answers with this computer, then stops', async () => {
+    let calls = 0
+    const reachable = await waitForPublicEntry({
+      probe: async () => ++calls >= 3,
+      timeoutMs: 10_000,
+      intervalMs: 1,
+      sleep: async () => {},
+    })
+    expect(reachable).toBe(true)
+    expect(calls).toBe(3)
+  })
+
+  it('gives up when the deadline passes', async () => {
+    let clock = 0
+    const reachable = await waitForPublicEntry({
+      probe: async () => false,
+      timeoutMs: 5,
+      intervalMs: 5,
+      now: () => clock,
+      sleep: async () => {
+        clock += 5
+      },
+    })
+    expect(reachable).toBe(false)
+  })
+})
+
+describe('temporary authorizations', () => {
+  function ephemeralPairing() {
+    const root = folder()
+    const service = new PairingService({ file: join(root, 'devices.json') })
+    const qr = service.issue()
+    const claim = service.request(qr.token, 'iPhone', `https://${CF_DOMAIN}`, undefined, 'public', true, true)
+    service.approve(claim.id)
+    const credential = service.claim(claim.id, claim.key).credential!
+    return { root, service, credential }
+  }
+
+  it('keeps an ephemeral device in memory and out of devices.json', () => {
+    const { root, service, credential } = ephemeralPairing()
+    expect(service.authenticate(credential)?.ephemeral).toBe(true)
+    expect(service.list().some((device) => device.ephemeral)).toBe(true)
+    expect(existsSync(join(root, 'devices.json'))).toBe(false)
+    // Restarting the Host loses the authorization entirely.
+    const reopened = new PairingService({ file: join(root, 'devices.json') })
+    expect(reopened.authenticate(credential)).toBeUndefined()
+  })
+
+  it('clears every temporary device when the tunnel closes', () => {
+    const { service, credential } = ephemeralPairing()
+    expect(service.clearEphemeral()).toBe(1)
+    expect(service.authenticate(credential)).toBeUndefined()
+    expect(service.list()).toHaveLength(0)
+  })
+
+  it('never evicts a durable device to make room for a temporary one', () => {
+    const root = folder()
+    const service = new PairingService({ file: join(root, 'devices.json') })
+    const qr = service.issue()
+    const durable = service.request(qr.token, 'iPad', '192.168.1.9:43128')
+    service.approve(durable.id)
+    service.claim(durable.id, durable.key)
+    for (let index = 0; index < 40; index += 1) {
+      const next = service.request(qr.token, 'iPhone', `https://${CF_DOMAIN}`, undefined, 'public', true, true)
+      service.approve(next.id)
+      service.claim(next.id, next.key)
+    }
+    expect(service.list().filter((device) => device.ephemeral === true)).toHaveLength(32)
+    expect(service.list().filter((device) => device.ephemeral !== true)).toHaveLength(1)
+    expect(JSON.parse(readFileSync(join(root, 'devices.json'), 'utf8')).devices).toHaveLength(1)
+  })
+
+  it('issues a 24-hour Secure cookie for a temporary public session', async () => {
+    const root = folder()
+    const upstream = createServer((_req, res) => res.end('private'))
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    const upstreamPort = (upstream.address() as { port: number }).port
+    const access = new PublicAccess({
+      storage: join(root, 'new'),
+      legacyStorage: join(root, 'legacy'),
+      certificateDir: join(root, 'cert'),
+      proxy: async () => undefined,
+      identity: { hostId: 'A'.repeat(43), fingerprint: 'a'.repeat(32) },
+    })
+    access.setRuntimeDomain(`https://${CF_DOMAIN}`)
+    expect(access.savedDomain).toBeNull()
+    const pairing = new PairingService({ file: join(root, 'devices.json') })
+    const discovery = {
+      protocol: 1 as const,
+      kind: 'gateway' as const,
+      name: 'DeepSeek Harness',
+      version: '0.7.2',
+      capabilities: ['pairing' as const],
+      hostId: 'A'.repeat(43),
+      fingerprint: 'a'.repeat(32),
+    }
+    const gateway = new Gateway({
+      pairing,
+      upstreamPort,
+      upstreamCookie: () => 'host=1',
+      manage: async () => ({}),
+      index: async () => '',
+      public: () => access,
+      ephemeral: () => true,
+      discovery,
+      boot: () => '',
+    })
+    await gateway.listen('127.0.0.1')
+    const host = CF_DOMAIN
+    const origin = { origin: `https://${CF_DOMAIN}`, 'content-type': 'application/json' }
+    const call = (path: string, method = 'GET', headers: Record<string, string> = {}, data?: unknown) =>
+      new Promise<{ status: number; body: string; cookie: string }>((resolve, reject) => {
+        const req = request(
+          { hostname: '127.0.0.1', port: gateway.port, path, method, headers: { host, ...headers } },
+          (res) => {
+            let body = ''
+            res.on('data', (chunk) => (body += chunk))
+            res.on('end', () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body,
+                cookie: res.headers['set-cookie']?.[0] ?? '',
+              }),
+            )
+          },
+        )
+        req.on('error', reject)
+        req.end(data === undefined ? undefined : JSON.stringify(data))
+      })
+    try {
+      const qr = pairing.issue()
+      const requested = await call('/rc/pair/request', 'POST', origin, { token: qr.token, fingerprint: 'a'.repeat(32) })
+      expect(requested.status).toBe(200)
+      const ticket = JSON.parse(requested.body)
+      pairing.approve(ticket.id)
+      const claimed = await call('/rc/pair/claim', 'POST', origin, { id: ticket.id, key: ticket.key })
+      expect(claimed.status).toBe(200)
+      expect(claimed.cookie).toContain('Max-Age=86400')
+      expect(claimed.cookie).toContain('; Secure')
+      // The authorization is usable while the process runs...
+      expect(pairing.authenticate(claimed.cookie.split(';')[0]?.replace('dsh_rc=', ''))?.ephemeral).toBe(true)
+      // ...and never reaches the file the next start reads.
+      expect(existsSync(join(root, 'devices.json'))).toBe(false)
+    } finally {
+      await gateway.close()
+      await new Promise<void>((resolve) => {
+        upstream.closeAllConnections()
+        upstream.close(() => resolve())
+      })
+    }
+  })
+})

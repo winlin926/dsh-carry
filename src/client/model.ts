@@ -43,6 +43,21 @@ export interface ServiceNodeState {
   lastError?: string
   pendingPairings: ServicePairing[]
 }
+export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
+export type QuickPublicProvider = 'tailscale' | 'cloudflared'
+export interface QuickPublicInstallHint {
+  provider: QuickPublicProvider
+  label: string
+  command: string
+}
+/** The one-click public entry: which provider was chosen, its address and the step it reached. */
+export interface QuickPublicState {
+  phase: QuickPublicPhase
+  provider: QuickPublicProvider | null
+  url?: string
+  reason?: string
+  installHints?: QuickPublicInstallHint[]
+}
 export interface Status {
   enabled: boolean
   busy: boolean
@@ -97,8 +112,12 @@ export interface Status {
     via?: Way
     route?: RemoteSnapshot['route']
     requiresRepair?: boolean
+    /** Paired through a temporary public entry: kept in memory, gone when the computer restarts. */
+    ephemeral?: boolean
   }>
   lanHint: string
+  /** Present only on the computer panel; the phone reads its own entry instead. */
+  quickPublic?: QuickPublicState
   /** Public entries recorded on this Host; the panel adds, probes and chooses among them. */
   publicNodes?: { current: string | null; list: PublicNode[]; pendingReview: boolean }
   /** Present only while this Host is connected through a self-hosted public node. */

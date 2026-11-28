@@ -10,9 +10,10 @@
 | 条件请求 | 宿主已发出的 `etag` | 原样透传；`304` 只补 `vary`，不加 `content-encoding`、不重复压缩，`range` 请求也不重压 |
 | WebSocket 传输 | `ws`（`perMessageDeflate` + 隧道分片） | 手机与宿主两端默认启用压缩以加快长会话首屏（`websocketCompression: false` 可关掉）；公网中继隧道超长消息自动分片传输与重组 |
 | 扫码配对 | `PairingService`、`manage` | 首次批准只能在本机面板完成；公网入口先展示节点身份并按主机指纹双端确认 |
-| 设备与撤销 | `devices.json`、网关注册表 | 撤销后立即断开该设备的在线连接与文件预览；旧公网授权在升级时显式标记为需重新配对 |
+| 设备与撤销 | `devices.json`、网关注册表 | 撤销后立即断开该设备的在线连接与文件预览；旧公网授权在升级时显式标记为需重新配对；经临时公网入口配对的设备只留在内存中，Cookie 最长 24 小时，关闭入口即清理 |
 | 局域网入口 | 网卡枚举 | 虚拟网卡 / 隧道地址排在最后，不可达地址不展示 |
 | 公网入口 | 固定域名 + 节点发现 | 只接受 HTTPS origin；连通性检测校验 `kind`、`protocol` 与主机指纹，失败分类为不可达 / 非本机 / 证书域名错误 |
+| 一键公网 | `tailscale funnel` / `cloudflared` 子进程 | 优先本机已装的 Tailscale（域名写入固定公网配置）；否则拉起 `cloudflared --protocol http2` 临时隧道并经代理注入；两者都没装时只返回可复制的 winget/brew 命令，不下载二进制 |
 | 自托管节点 | `remote-server` + `/v1/tunnel` | Host 主动连出，按主机与设备授权转发 HTTP/SSE/WebSocket；服务节点身份与主机身份分离 |
 | 插件更新 | 官方插件管理器 | 仅本机面板检查与安装兼容正式版；重启要求由管理器结果决定 |
 | 双线路重连 | 同源探测、WebRTC DataChannel | 在已授权页面协商直连并验证可达性。HTTP、WebSocket、SSE 使用当前线路，切换时恢复宿主连接。无公共 STUN/TURN 依赖 |

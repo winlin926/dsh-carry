@@ -211,12 +211,26 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
         )
       } else if (action === 'rejectServicePairing') {
         setNotice(text('已拒绝该设备的配对请求。', 'Pairing request declined.'))
+      } else if (action === 'quickPublicStart') {
+        setNotice(
+          text(
+            '正在开启公网入口：检测环境、建立通道、验证指纹，通过后自动出码。',
+            'Opening the public entry: check, tunnel, fingerprint. The QR code appears once it verifies.',
+          ),
+        )
+      } else if (action === 'quickPublicStop') {
+        setState((previous) =>
+          previous
+            ? { ...previous, enabled: false, activeMode: undefined, phase: 'off', links: [], qr: undefined }
+            : previous,
+        )
+        setNotice(text('公网入口已关闭。', 'Public entry closed.'))
       }
       return true
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : text('操作失败。', 'Action failed.'))
       // The Host records a failed probe too, so show the refreshed row even though the call failed.
-      if (action === 'addPublicNode' || action === 'checkPublicNode') {
+      if (action === 'addPublicNode' || action === 'checkPublicNode' || action === 'quickPublicStart') {
         setTimeout(() => {
           void refresh()
         }, 200)

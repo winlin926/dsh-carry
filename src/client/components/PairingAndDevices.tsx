@@ -258,6 +258,7 @@ function DeviceRow({
             {device.requiresRepair ? (
               <span className="dsrc-tag dsrc-pending">{text('需重新配对', 'Re-pair required')}</span>
             ) : null}
+            {device.ephemeral ? <span className="dsrc-tag">{text('临时', 'Temporary')}</span> : null}
             {device.online ? <span className="dsrc-tag dsrc-online">{text('在线', 'Online')}</span> : null}
           </div>
         ) : (
