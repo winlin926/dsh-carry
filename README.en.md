@@ -79,6 +79,12 @@ Need access outside your local network? See [Connecting from another network](#-
 
 Pick any option below (no router port forwarding required):
 
+**No domain or server to set up?** Open **Network & public → One-click public access** and the plugin picks the entry available on this computer:
+
+- **Tailscale installed and signed in** (with MagicDNS / HTTPS / Funnel enabled): `tailscale funnel` obtains a stable `*.ts.net` address and saves it.
+- **`cloudflared` installed** (automatic fallback when Tailscale is unavailable): opens a temporary `*.trycloudflare.com` tunnel with no domain or account; authorizations stay in memory, cookies last at most 24 hours, and the entry is gone once you turn Remote Control off or restart DSH.
+- **Neither installed**: the panel shows copyable `winget` / `brew` commands for your system. Nothing is downloaded automatically.
+
 | Option | Highlights | Guide |
 | --- | --- | --- |
 | **Cloudflare Tunnel** | Use a domain on Cloudflare DNS, no VPS, automatic HTTPS | [Cloudflare Tunnel guide](docs/public-access-cloudflare.en.md) |

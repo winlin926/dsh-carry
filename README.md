@@ -79,6 +79,12 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 按你的网络与资源条件任选一种即可（电脑无需开放路由器入站端口）：
 
+**不想准备域名或服务器？** 打开「网络与公网 → 一键开启公网」，插件按本机环境自动接入：
+
+- **已安装并登录 Tailscale**（开启 MagicDNS / HTTPS / Funnel）：自动通过 `tailscale funnel` 获取固定 `*.ts.net` 地址并保存。
+- **已安装 `cloudflared`**（无 Tailscale 时自动降级）：拉起临时公网隧道（`*.trycloudflare.com`），无需域名和账号；授权仅存内存、Cookie 最长 24 小时，关闭远程连接或重启 DSH 后自动失效。
+- **两者均未安装**：面板提供对应系统的 `winget` / `brew` 安装命令一键复制（插件不自动下载二进制）。
+
 | 方案 | 特点 | 教程 |
 | --- | --- | --- |
 | **Cloudflare Tunnel** | 有 Cloudflare 域名即可，免 VPS、边缘自动 HTTPS | [Cloudflare Tunnel 教程](docs/public-access-cloudflare.md) |
