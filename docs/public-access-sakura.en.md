@@ -23,6 +23,8 @@ This walkthrough covers Windows + `dsh-carry` + SakuraFrp from scratch without a
 
 Register a domain (or reuse an existing one—e.g. subdomain `dsh2.yourdomain.com`) and pick a DNS host (such as Cloudflare DNS or your registrar's DNS).
 
+*(If you prefer not to buy a domain, use **Network & Public → One-click public access** instead—see the [3-minute Tailscale beginner guide](public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access).)*
+
 ## Step 2: Create Two Tunnels in SakuraFrp
 
 1. Sign in at [SakuraFrp](https://natfrp.com/) and complete verification, ensuring your account allows at least **2 tunnels**.

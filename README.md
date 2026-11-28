@@ -15,6 +15,11 @@
 
 `dsh-carry` 是 DeepSeek Harness（DSH）的远程控制插件，让你用手机浏览器接入电脑上正在运行的 DSH 实例。扫码配对后即可继续会话、审批工具请求、查看工作区文件或预览 HTML 页面——可用的会话、模型与工具完全由电脑端宿主决定，手机只是另一块屏幕。
 
+- **手机浏览器扫码即用**：无需安装独立 App，配对后直接续聊、审批工具与预览文件。
+- **免域名、免服务器一键开启公网**：装好 Tailscale 后点一下即得免费固定 HTTPS 地址（无 Tailscale 时自动降级为 `cloudflared` 临时隧道）。
+- **局域网 / 公网单码无感切换**：同时配置公网与局域网时自动建立 WebRTC 局域网直连，线路波动无感切换。
+- **双端主机指纹校验**：首次公网配对核对主机指纹，已授权设备可随时在电脑端重命名或撤销。
+
 <p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="320" alt="手机上回复提问卡片、查看工具执行结果并打开工作区 HTML 预览的实机录屏" /></p>
 <p align="center"><em>26 秒实机录屏：回答提问卡片 · 查看工具输出 · 打开工作区 HTML 预览</em></p>
 
@@ -59,6 +64,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
   <tr><td>离开工位，长任务仍在运行</td><td>打开电脑上的会话，实时查看回复并继续发送后续指令。</td></tr>
   <tr><td>工具请求正在等待授权</td><td>直接在宿主同步界面中审查详情并决定是否批准执行。</td></tr>
   <tr><td>需要核对生成产物或网页</td><td>点击工作区文件链接直接下载，或在浏览器中预览 HTML 页面。</td></tr>
+  <tr><td>出门在外或跨网络访问</td><td>在电脑端点击「一键开启公网」（或绑定自有域名），手机蜂窝网络直接扫码续聊。</td></tr>
   <tr><td>同时配置了公网与局域网</td><td>公网访问且同处局域网时自动建立 WebRTC 直连，主线波动时无感切换、无需重新扫码。</td></tr>
 </table>
 
@@ -85,16 +91,18 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 按你的网络与资源条件任选一种即可（电脑无需开放路由器入站端口）：
 
-**不想准备域名或服务器？** 打开「网络与公网 → 一键开启公网」，插件按本机环境自动接入：
+**新手推荐 · 不想买域名或服务器？** 打开「网络与公网 → **一键开启公网**」，插件会自动检测本机环境并完成通道建立与指纹校验：
 
-- **已安装并登录 Tailscale**（开启 MagicDNS / HTTPS / Funnel）：自动通过 `tailscale funnel` 获取固定 `*.ts.net` 地址并保存。
+- **已安装并登录 Tailscale**（推荐，个人非商用免费）：自动通过 `tailscale funnel` 获取固定 `*.ts.net` HTTPS 地址并保存，重启不变。还没用过 Tailscale？看 [零基础 3 分钟开通指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启公网)。
 - **已安装 `cloudflared`**（无 Tailscale 时自动降级）：拉起临时公网隧道（`*.trycloudflare.com`），无需域名和账号；授权仅存内存、Cookie 最长 24 小时，关闭远程连接或重启 DSH 后自动失效。
-- **两者均未安装**：面板提供对应系统的 `winget` / `brew` 安装命令一键复制（插件不自动下载二进制）。
+- **两者均未安装**：Windows / macOS 面板提供对应系统的 `winget` / `brew` 安装命令一键复制（Linux 可运行 `curl -fsSL https://tailscale.com/install.sh | sh` 安装 Tailscale；插件不会在后台自动下载二进制）。
+
+如果你已有域名、云服务器或偏好手动配置，可按需选择以下方案：
 
 | 方案 | 特点 | 教程 |
 | --- | --- | --- |
+| **Tailscale（推荐 · 支持一键开启）** | 免域名、免 VPS；`funnel` 支持插件一键开启且手机免装 App，`serve` 仅本人设备可连 | [Tailscale 教程](docs/public-access-tailscale.md) |
 | **Cloudflare Tunnel** | 有 Cloudflare 域名即可，免 VPS、边缘自动 HTTPS | [Cloudflare Tunnel 教程](docs/public-access-cloudflare.md) |
-| **Tailscale** | 免域名；`serve` 仅本人设备可连，`funnel` 任意浏览器直连 | [Tailscale 教程](docs/public-access-tailscale.md) |
 | **Caddy VPS** | 有云服务器即可，Caddy 自动 HTTPS 反代（可搭配 `SSH -R` 反向隧道连回本机）或 Compose 部署 [`remote-server`](docs/self-host.md) | [Caddy VPS 教程](docs/public-access-caddy.md) |
 | **SakuraFrp** | 国内无 VPS 方案，支持自定义域名与自动申请证书 | [SakuraFrp 教程](docs/public-access-sakura.md) |
 

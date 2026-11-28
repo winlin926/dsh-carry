@@ -4,28 +4,53 @@
 
 # Connecting via Tailscale (`serve`, `funnel`, & Clash/Mihomo)
 
-If you prefer not to buy a domain or rent a VPS, **Tailscale** (v1.52+) provides a stable `https://<machine>.<your-tailnet>.ts.net` hostname with automatic HTTPS certificates.
+If you prefer not to buy a domain or rent a VPS, **Tailscale** (v1.52+) provides a stable `https://<machine>.<your-tailnet>.ts.net` hostname with automatic HTTPS certificates. Personal non-commercial use is free on the [Tailscale Personal plan](https://tailscale.com/pricing) (no credit card required).
 
 `dsh-carry` works with two Tailscale exposure modes:
 
-| Mode | Command on Desktop | Phone Connection | Who can reach the URL? |
+| Mode | Desktop Setup | Phone Connection | Who can reach the URL? |
 | --- | --- | --- | --- |
-| **`tailscale serve` (Private, recommended)** | `tailscale serve --bg http://127.0.0.1:43128` | Tailscale app on phone, **or embedded via FlClash / Clash / OpenClash** | Strictly private to devices on your tailnet (never exposed publicly) |
-| **`tailscale funnel` (Zero phone app)** | `tailscale funnel --bg http://127.0.0.1:43128` | **Any phone browser** | Public HTTPS via Tailscale edge (works alongside phone VPN proxies with no conflict) |
+| **`tailscale funnel` (Recommended for beginners · One-click ready)** | **Click "Open public access" in the plugin panel** (or run `tailscale funnel --bg http://127.0.0.1:43128`) | **Any phone browser** | Public HTTPS via Tailscale edge; no phone app required and works alongside phone VPN proxies with no conflict |
+| **`tailscale serve` (Advanced private mode)** | Run `tailscale serve --bg http://127.0.0.1:43128` | Tailscale app on phone, **or embedded via FlClash / Clash / OpenClash** | Strictly private to devices on your tailnet (never exposed publicly) |
 
 > **Do not click "Request certificate" in DSH.** Tailscale automatically provisions and renews Let's Encrypt TLS certificates for your `*.ts.net` domain and proxies requests to `http://127.0.0.1:43128`.
 
 ---
 
-## 1. Desktop Setup
+## 3-Minute Tailscale Setup for Beginners (With One-Click Public Access)
 
-### Prerequisites
+Never used Tailscale before? Follow these 4 steps to get a free, stable public HTTPS URL that persists across restarts—**no domain purchase, no VPS, and no manual tunnel commands or domain entry needed**.
 
-1. Install and sign in to [Tailscale](https://tailscale.com/download) (v1.52+) on the computer running DSH (run commands with `sudo` on Linux/macOS, or an Administrator terminal on Windows).
-2. Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns):
-   - Enable **MagicDNS**
-   - Enable **HTTPS Certificates**
-3. **Only required for `tailscale funnel`** (skip for `serve`): Tailscale blocks Funnel in ACLs by default. Add a `nodeAttrs` rule under **Access Controls** allowing Funnel for your user or tag:
+### Step 1: Install and Sign In to Tailscale (~1 min)
+
+Install Tailscale on the computer running DSH (either use the graphical installer from the [Tailscale download page](https://tailscale.com/download) or run the command for your OS):
+
+- **Windows (PowerShell / Terminal)**:
+  ```sh
+  winget install --id Tailscale.Tailscale -e
+  ```
+- **macOS (Homebrew)**:
+  ```sh
+  brew install --cask tailscale
+  ```
+- **Linux**:
+  ```sh
+  curl -fsSL https://tailscale.com/install.sh | sh
+  sudo tailscale up
+  ```
+
+Launch Tailscale and sign in with a personal account (GitHub, Google, Apple, or Microsoft—signing up with a personal account automatically starts on the free [Personal plan](https://tailscale.com/docs/account/manage-plans/free-plans-discounts)). Confirm that the Tailscale icon in your system tray or menu bar shows **Connected**.
+
+### Step 2: Enable HTTPS Certificates in Admin Console (~30 sec)
+
+Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns):
+
+1. Verify **MagicDNS** is enabled (enabled by default for new tailnets; see the [MagicDNS docs](https://tailscale.com/docs/features/magicdns)).
+2. Scroll down to **HTTPS Certificates**, click **Enable HTTPS**, and confirm the prompt (see the [HTTPS Certificates docs](https://tailscale.com/docs/how-to/set-up-https-certificates)).
+
+### Step 3: Allow Funnel in Access Controls (~1 min)
+
+Tailscale disables public Funnel in ACLs by default. Open [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls), add or merge the `nodeAttrs` block below inside the top-level `{ ... }` JSON policy, and click **Save**:
 
 ```json
 "nodeAttrs": [
@@ -41,6 +66,36 @@ If you prefer not to buy a domain or rent a VPS, **Tailscale** (v1.52+) provides
   }
 ]
 ```
+
+> **Tip:** If your policy already has a `"nodeAttrs": [ ... ]` array, append the `{ "target": ... }` entry to that existing array rather than creating a duplicate `"nodeAttrs"` key.
+
+### Step 4: Click "Open public access" in DSH (~30 sec)
+
+1. In DSH on your computer, open **Remote Control → Network & Public**.
+2. Locate the **One-click public access** card at the top and click **Open public access** (if you tried earlier and saw install commands, click **Retry**).
+3. Wait for the three-step progress indicator: **1. Probing → 2. Starting → 3. Verifying**.
+4. Once **Tailscale public access ready** appears, the plugin has automatically saved `https://<machine>.<your-tailnet>.ts.net` as your fixed public domain—it remains unchanged across DSH or computer restarts.
+5. Switch back to **Connection & Devices**, turn off Wi‑Fi on your phone (use cellular data), scan the QR code, verify that the **host fingerprint** matches on both screens, and click **Allow connection**.
+
+> **Troubleshooting one-click errors**
+> - **If Tailscale is not running or signed in**: Open the desktop Tailscale app, confirm it is signed in and connected, then click **Retry**.
+> - **If HTTPS certificates are not enabled**: Return to Step 2 and verify both **MagicDNS** and **HTTPS Certificates** are enabled under DNS.
+> - **If Funnel is blocked by your ACL**: Return to Step 3 and verify you clicked **Save** after adding `allowFunnel: true` under Access Controls.
+> - **Need to pause public access later?** Click **Stop Funnel** on the One-click public access card (the plugin only stops its own port-443 Funnel entry without touching other ports).
+
+---
+
+## 1. Manual Desktop Setup (Private `serve` or Manual `funnel`)
+
+Follow this section if you want **private tailnet-only `serve` access** or prefer managing Tailscale forwarding manually from the command line.
+
+### Prerequisites
+
+1. Install and sign in to [Tailscale](https://tailscale.com/download) (v1.52+) on the computer running DSH (run commands with `sudo` on Linux/macOS, or an Administrator terminal on Windows).
+2. Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns):
+   - Confirm **MagicDNS** is enabled
+   - Enable **HTTPS Certificates**
+3. **Only required for `tailscale funnel`** (skip for `serve`): Add the `allowFunnel: true` `nodeAttrs` rule under **Access Controls** as shown in Step 3 above.
 
 ### Start Forwarding to Gateway Port `43128`
 

@@ -10,6 +10,8 @@
 手机浏览器 ──HTTPS/WSS──▶ Cloudflare 边缘 ──Tunnel (QUIC/HTTP2:7844)──▶ 本机 cloudflared ──HTTP──▶ 127.0.0.1:43128
 ```
 
+> **不想购买域名、只想免费拿到固定公网地址？** 推荐优先参考 [Tailscale 零基础开通指南](public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启公网) 并配合面板「一键开启公网」使用。
+>
 > **`*.trycloudflare.com` 快速隧道只用于临时试用：** 面板的「一键开启公网」在没有 Tailscale 时会自动拉起它，但地址每次启动都会变，配对授权只留在内存中（Cookie 最长 24 小时），关闭远程连接或重启 DSH 后需要重新扫码。需要长期可用时，请按本文创建绑定自己域名的 **Named Tunnel**。
 >
 > **不需要点击「申请证书」：** Cloudflare 边缘网络自动提供正式 HTTPS 证书，并以 HTTP 回源到本机 `127.0.0.1:43128`。在 DSH 里只需保存域名并点击「检测连通性」。

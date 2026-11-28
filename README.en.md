@@ -15,6 +15,11 @@
 
 `dsh-carry` is a remote-control plugin for DeepSeek Harness (DSH) that lets you reach your running DSH instance from a phone browser. After a one-time QR scan pairing, you can continue conversations, approve tool calls, download workspace files, and preview HTML outputs—everything served directly by your host computer.
 
+- **Scan and go in your phone browser**: No native mobile app required—continue chats, approve tools, and preview workspace files immediately.
+- **One-click public access with no domain or VPS**: With Tailscale installed, one click sets up a free, stable HTTPS URL (or falls back automatically to a temporary `cloudflared` tunnel).
+- **Unified QR with seamless LAN/public failover**: When both routes are configured, a background LAN WebRTC channel takes over smoothly without re-scanning.
+- **Host fingerprint verification**: Confirm matching fingerprints on both screens during first public pairing, and rename or revoke any device from your computer.
+
 <p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="320" alt="Screen recording: answering a question card, watching a tool run, and opening an HTML preview on a phone" /></p>
 <p align="center"><em>26-second phone recording: question card · tool output · workspace HTML preview</em></p>
 
@@ -59,6 +64,7 @@ Need access outside your local network? See [Connecting from another network](#-
   <tr><td>A long task is still running after you step away</td><td>Open the same session, follow streaming replies, and send follow-ups.</td></tr>
   <tr><td>A tool call is waiting for confirmation</td><td>Inspect the request in the synced host UI and approve or decline it.</td></tr>
   <tr><td>You want to review generated files or pages</td><td>Download workspace files directly or preview HTML outputs in the browser.</td></tr>
+  <tr><td>You are away from home or off Wi‑Fi</td><td>Click <strong>One-click public access</strong> on your computer (or bind your own domain) and connect over cellular.</td></tr>
   <tr><td>Both public and LAN routes are configured</td><td>Establish a background LAN WebRTC channel automatically and fail over without re-scanning.</td></tr>
 </table>
 
@@ -85,16 +91,18 @@ Need access outside your local network? See [Connecting from another network](#-
 
 Pick any option below (no router port forwarding required):
 
-**No domain or server to set up?** Open **Network & public → One-click public access** and the plugin picks the entry available on this computer:
+**Recommended for quick setup — no domain or VPS?** Open **Network & Public → One-click public access** and the plugin detects your local tools, opens the tunnel, and verifies your host fingerprint automatically:
 
-- **Tailscale installed and signed in** (with MagicDNS / HTTPS / Funnel enabled): `tailscale funnel` obtains a stable `*.ts.net` address and saves it.
+- **Tailscale installed and signed in** (recommended; free for non-commercial personal use): runs `tailscale funnel` to obtain a stable `*.ts.net` HTTPS URL and saves it across restarts. New to Tailscale? Follow the [3-minute beginner setup guide](docs/public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access).
 - **`cloudflared` installed** (automatic fallback when Tailscale is unavailable): opens a temporary `*.trycloudflare.com` tunnel with no domain or account; authorizations stay in memory, cookies last at most 24 hours, and the entry is gone once you turn Remote Control off or restart DSH.
-- **Neither installed**: the panel shows copyable `winget` / `brew` commands for your system. Nothing is downloaded automatically.
+- **Neither installed**: on Windows and macOS, the panel shows copyable `winget` / `brew` commands (on Linux, install Tailscale with `curl -fsSL https://tailscale.com/install.sh | sh`). The plugin never downloads binaries automatically.
+
+If you already own a domain, run a VPS, or prefer manual setup, choose any guide below:
 
 | Option | Highlights | Guide |
 | --- | --- | --- |
+| **Tailscale (Recommended · One-click)** | No custom domain or VPS; `funnel` works with One-click public access (no phone app), `serve` stays strictly private to your tailnet | [Tailscale guide](docs/public-access-tailscale.en.md) |
 | **Cloudflare Tunnel** | Use a domain on Cloudflare DNS, no VPS, automatic HTTPS | [Cloudflare Tunnel guide](docs/public-access-cloudflare.en.md) |
-| **Tailscale** | No custom domain needed (`serve` for private tailnet, `funnel` for any phone browser) | [Tailscale guide](docs/public-access-tailscale.en.md) |
 | **Caddy VPS** | Run Caddy on a VPS with automatic HTTPS (optionally over an `SSH -R` reverse tunnel), or deploy the bundled [`remote-server`](docs/self-host.en.md) | [Caddy VPS guide](docs/public-access-caddy.en.md) |
 | **SakuraFrp** | Mainland China FRP option supporting custom domains | [SakuraFrp guide](docs/public-access-sakura.en.md) |
 

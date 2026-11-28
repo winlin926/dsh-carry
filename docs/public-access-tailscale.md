@@ -4,28 +4,53 @@
 
 # 用 Tailscale 让手机从公网连接电脑
 
-如果你不想购买域名、也不想折腾云服务器或端口映射，只要在电脑上装好 **Tailscale**（v1.52+），就能拿到稳定的 `https://<机器名>.<tailnet>.ts.net` 地址并由 Tailscale 自动托管 HTTPS 证书。
+如果你不想购买域名、也不想折腾云服务器或端口映射，只要在电脑上装好 **Tailscale**（v1.52+），就能拿到稳定的 `https://<机器名>.<tailnet>.ts.net` 地址并由 Tailscale 自动托管 HTTPS 证书。个人非商用可免费使用 [Tailscale Personal 计划](https://tailscale.com/pricing)（免信用卡）。
 
 `dsh-carry` 搭配 Tailscale 时有两种暴露方式：
 
-| 模式 | 电脑端命令 | 手机端接入方式 | 访问范围与适用场景 |
+| 模式 | 电脑端配置方式 | 手机端接入方式 | 访问范围与适用场景 |
 | --- | --- | --- | --- |
-| **`tailscale serve`（推荐私密方案）** | `tailscale serve --bg http://127.0.0.1:43128` | 手机安装 Tailscale，**或在 FlClash / Clash / OpenClash 内置接入** | **完全不暴露到公网**，仅自己 Tailnet 内设备可访问 |
-| **`tailscale funnel`（免配手机方案）** | `tailscale funnel --bg http://127.0.0.1:43128` | **任意手机浏览器直接扫码** | 经 Tailscale 公网边缘开放 HTTPS；即使手机常开 Clash/VPN 也不抢槽位 |
+| **`tailscale funnel`（新手推荐 · 支持一键开启）** | **在插件面板点「一键开启公网」**（或手动执行 `tailscale funnel --bg http://127.0.0.1:43128`） | **任意手机浏览器直接扫码** | 经 Tailscale 公网边缘开放 HTTPS；免装手机端 App，即使手机常开 Clash/VPN 也不抢槽位 |
+| **`tailscale serve`（进阶私密方案）** | 手动执行 `tailscale serve --bg http://127.0.0.1:43128` | 手机安装 Tailscale，**或在 FlClash / Clash / OpenClash 内置接入** | **完全不暴露到公网**，仅自己 Tailnet 内设备可访问 |
 
 > **不需要在 DSH 里点击「申请证书」：** Tailscale 会自动向 Let's Encrypt 申请并维护 `*.ts.net` 的 HTTPS 证书，然后转发给本机 `http://127.0.0.1:43128`。
 
 ---
 
-## 一、电脑端配置
+## 零基础 3 分钟开通 Tailscale（配合一键开启公网）
 
-### 前置准备
+如果你从来没有用过 Tailscale，按下面 4 步就能免费拿到一个重启不变的固定公网 HTTPS 地址，**不需要买域名、不需要云服务器，也不用手动敲隧道命令或填写域名**。
 
-1. 在电脑上安装并登录 [Tailscale](https://tailscale.com/download)（v1.52 或更新版本；Windows 请用管理员权限终端运行，Linux/macOS 前加 `sudo`）。
-2. 登录 [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns)：
-   - 开启 **MagicDNS**；
-   - 开启 **HTTPS Certificates**。
-3. **仅 `tailscale funnel` 需要此步**（`serve` 模式可跳过）：Tailscale 默认在 ACL 中禁止 Funnel，需在控制台 **Access Controls** 的 JSON 策略里加入 `nodeAttrs` 放行规则：
+### 第 1 步：安装并登录 Tailscale（约 1 分钟）
+
+在运行 DSH 的电脑上安装客户端（可直接从 [Tailscale 官网下载页](https://tailscale.com/download) 下载图形安装包，或用终端一键安装）：
+
+- **Windows（PowerShell / 终端）**：
+  ```sh
+  winget install --id Tailscale.Tailscale -e
+  ```
+- **macOS（Homebrew）**：
+  ```sh
+  brew install --cask tailscale
+  ```
+- **Linux**：
+  ```sh
+  curl -fsSL https://tailscale.com/install.sh | sh
+  sudo tailscale up
+  ```
+
+安装完成后启动 Tailscale，使用 GitHub、Google、Apple 或 Microsoft 等个人账号登录（使用常见个人邮箱/账号登录默认即进入免费的 [Personal 计划](https://tailscale.com/docs/account/manage-plans/free-plans-discounts)）。确认系统托盘或菜单栏里的 Tailscale 图标处于**已连接（Connected）**状态。
+
+### 第 2 步：在控制台开启 HTTPS 证书（约 30 秒）
+
+打开 [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns)：
+
+1. 确认 **MagicDNS** 已开启（新创建的 Tailnet 默认已开启，参考 [MagicDNS 文档](https://tailscale.com/docs/features/magicdns)）。
+2. 下滑找到 **HTTPS Certificates**，点击 **Enable HTTPS** 并确认提示（参考 [HTTPS 证书文档](https://tailscale.com/docs/how-to/set-up-https-certificates)）。
+
+### 第 3 步：放行 Funnel 权限（约 1 分钟）
+
+Tailscale 默认在策略中关闭公网 Funnel。打开 [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls)，在 JSON 策略的大括号 `{ ... }` 内加入或合并下面这段 `nodeAttrs` 规则，然后点击 **Save** 保存：
 
 ```json
 "nodeAttrs": [
@@ -41,6 +66,36 @@
   }
 ]
 ```
+
+> **提示：** 如果原有策略里已经存在 `"nodeAttrs": [ ... ]`，把里面 `{ "target": ... }` 这一项追加到数组中即可，不要重复写两个 `"nodeAttrs"` 键。
+
+### 第 4 步：回到 DSH 点击「一键开启公网」（约 30 秒）
+
+1. 打开电脑端 DSH 侧栏的 **「远程控制」→「网络与公网」** 页签。
+2. 找到顶部的 **「一键开启公网」** 卡片，点击 **「一键开启公网」**（如果之前点过且显示安装提示，此时点击 **「重新检测」**）。
+3. 等待面板走完三步进度：**1. 检测环境 → 2. 建立通道 → 3. 验证指纹**。
+4. 看到 **「Tailscale 固定公网已就绪」** 后，插件已经自动把 `https://<机器名>.<你的tailnet>.ts.net` 写入「固定公网域名」；以后重启 DSH 或电脑，公网地址也不会变化。
+5. 切回 **「连接与设备」** 页签，手机关闭 Wi‑Fi（使用蜂窝网络）扫描二维码，核对手机与电脑两端显示的**主机指纹**一致后点击「允许连接」，即可随时随地远程控制。
+
+> **如果一键开启报错怎么办？**
+> - 提示 **「Tailscale 未运行或未登录」**：打开桌面 Tailscale 客户端确认已登录并处于连接状态，再点「重新检测」。
+> - 提示 **「Tailscale 未开启 HTTPS 证书」**：回到第 2 步，确认 DNS 页面里 **MagicDNS** 和 **HTTPS Certificates** 均已开启。
+> - 提示 **「Tailscale ACL 未放行 Funnel」**：回到第 3 步，检查 Access Controls 中的 `allowFunnel: true` 是否已点击 **Save** 保存。
+> - 以后想临时关闭公网入口时，在「一键开启公网」卡片点击 **「关闭 Funnel」** 即可（插件只会关闭自己占用的 443 端口转发，不影响其他端口）。
+
+---
+
+## 一、手动配置电脑端（私密 `serve` 或手动 `funnel`）
+
+如果你希望使用**仅自己 Tailnet 设备可访问的私密 `serve` 模式**，或想在命令行手动管理转发规则，可按以下方式操作。
+
+### 前置准备
+
+1. 在电脑上安装并登录 [Tailscale](https://tailscale.com/download)（v1.52 或更新版本；Windows 请用管理员权限终端运行，Linux/macOS 前加 `sudo`）。
+2. 登录 [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns)：
+   - 确认开启 **MagicDNS**；
+   - 开启 **HTTPS Certificates**。
+3. **仅 `tailscale funnel` 需要此步**（`serve` 模式可跳过）：按上方「第 3 步：放行 Funnel 权限」在 **Access Controls** 中加入 `allowFunnel: true`。
 
 ### 启动转发（指向网关端口 `43128`）
 
