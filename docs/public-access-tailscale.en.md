@@ -69,13 +69,13 @@ Funnel requires permission in your tailnet policy. Open [Tailscale Admin Console
 2. Locate the **One-click public access** card at the top and click **Open public access** (if you saw an error or install commands earlier, click **Retry**).
 3. Wait for the three-step progress indicator: **1. Probing → 2. Starting → 3. Verifying**.
 4. Once **Tailscale public access ready** appears, the plugin has automatically saved `https://<machine>.<your-tailnet>.ts.net` as your fixed public domain—it remains unchanged across DSH or computer restarts.
-5. Switch back to **Connection & Devices**, turn off Wi‑Fi on your phone (use cellular data), scan the QR code, verify that the **host fingerprint** matches on both screens, and click **Allow connection**.
+5. Back in **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow connection** on your computer.
 
 > **Troubleshooting one-click errors**
 > - **If Tailscale is not running or signed in**: Open the desktop Tailscale app, confirm it is signed in and connected, then click **Retry**.
 > - **If HTTPS certificates are not enabled**: Return to Step 2 and verify both **MagicDNS** and **HTTPS Certificates** are enabled under DNS.
 > - **If Funnel is blocked by your ACL**: Return to Step 3, add `"attr": ["funnel"]` to the device’s `nodeAttrs` entry, click **Save**, and then click **Retry** in the plugin panel.
-> - **Need to pause public access later?** Click **Stop Funnel** on the One-click public access card (the plugin only stops its own port-443 Funnel entry without touching other ports).
+> - While setup is in progress, click **Cancel** to restore the previous connection entry. Once Funnel is ready, click **Stop Funnel** to close its port 443 forwarding.
 
 ---
 

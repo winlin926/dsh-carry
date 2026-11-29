@@ -363,7 +363,7 @@ it.each(['request', 'claim'] as const)('only retries a known claim after a faile
   await view.ready
   const { enter, state } = view.elements
   expect(view.location.hash).toBe('')
-  expect(state.textContent).toContain(failed === 'request' ? '无法确认配对请求是否送达' : '请检查网络后重试')
+  expect(state.textContent).toContain(failed === 'request' ? '拒绝这次旧申请（如有）' : '请留在此页点「重新检查连接」')
   expect(enter.hidden).toBe(failed === 'request')
   await enter.onclick!()
   expect(view.location.replaced).toBe(failed === 'request' ? '' : '/')
@@ -374,7 +374,7 @@ it.each(['request', 'claim'] as const)('only retries a known claim after a faile
 
 it.each([
   [400, 'qr_invalid', '二维码已失效', false],
-  [429, undefined, '无法确认配对请求是否送达', false],
+  [429, undefined, '未收到配对结果', false],
   [429, 'pairing_busy', '配对请求过多', true],
 ] as const)('handles an initial pairing refusal (%s, %s)', async (status, code, message, retry) => {
   let requests = 0

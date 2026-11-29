@@ -71,8 +71,8 @@ curl -fsS https://relay.example.com/.well-known/dsh-remote
 ## 4. Connect Your Computer and Phone
 
 1. Open DSH on your computer → **Remote Control** → add `https://relay.example.com` under **Network & Public → Self-hosted relay**. Check that the displayed **node fingerprint** (8 groups of 4 uppercase hex characters) matches your relay, then save and select it.
-2. Enable **Remote Control** to display the pairing QR code (`https://relay.example.com/pair#v=1&ticket=...&key=...`).
-3. Scan the QR code with your phone browser. Confirm that the **target computer fingerprint** displayed on your phone matches the host fingerprint shown in DSH on your computer, tap **Confirm this computer** on your phone, and click **Allow** on your computer. Both independent confirmations must complete before the ticket expires (≤5 minutes).
+2. With the relay selected, turn on **Enable public entry** and **Enable Remote Control**. When the relay is ready, **Connection & Devices** shows a public QR code (`https://relay.example.com/pair#v=1&ticket=...&key=...`).
+3. Scan the code over cellular data or another Wi‑Fi network. Match the **target computer fingerprint** on both devices, tap **Confirm this computer** on your phone, then verify the device name and click **Allow connection** on your computer. Both confirmations must arrive before the ticket expires (≤5 minutes). If your connection drops, stay on the pairing page to retry.
 
 Multiple computers can share the same `remote-server` instance; each Host's devices, pairings, cached assets, and tunnel traffic remain strictly isolated.
 

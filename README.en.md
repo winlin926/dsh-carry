@@ -39,9 +39,10 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 Pair in three steps:
 
 1. Open **Remote Control** in the DSH sidebar on your computer and choose how to pair.
-   - **First pairing over LAN**. Connect your phone and computer to the same Wi‑Fi network, then click **Enable Remote Control** under **Connection & Devices**.
-   - **First pairing over the internet**. Under **Network & Public**, use **One-click public access**. For a configured fixed-domain gateway or self-hosted relay, turn on **Enable public entry**. If Remote Control is off, click **Enable Remote Control** under **Connection & Devices**. Once the public entry is ready, scan from cellular data or another Wi‑Fi network.
-2. Scan the QR code under **Connection & Devices**. For public pairing, verify the host fingerprint on your phone first. Then confirm the device name on your computer and click **Allow connection**.
+   - **Local network**. Connect both devices to the same LAN. Your computer can use Ethernet while your phone uses the router's Wi‑Fi. Click **Enable Remote Control** under **Connection & Devices**. If the scan does not connect, use **Can't connect after scanning? Try another address** to switch the main QR code.
+   - **Public gateway**. Use **One-click public access** under **Network & Public**. If you have a fixed domain, save it first and turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
+   - **Self-hosted relay**. Add the relay under **Network & Public → Self-hosted relay**, verify the node fingerprint, and select it as the current node. Then enable the public entry and Remote Control.
+2. Scan the QR code under **Connection & Devices**. A code marked **Public entry** works for first-time pairing over cellular data or another Wi‑Fi network. Match the host fingerprint on both devices and confirm on your phone. Then check the device name on your computer and click **Allow connection**.
 3. Resume any existing session in your phone browser; you can rename or revoke paired devices at any time under **Authorized devices** on your computer.
 
 The desktop panel is organized into two tabs: **Connection & Devices** (QR pairing hero card, authorized devices, public access summary, and host fingerprint/updates) and **Network & Public** (one-click public access, fixed domain & copyable tunnel commands, self-hosted relay, plus collapsed outbound proxy & LAN HTTPS settings). Phones connect directly via browser with no built-in SSH client or stored SSH credentials.

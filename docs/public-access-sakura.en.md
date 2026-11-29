@@ -15,7 +15,7 @@ This walkthrough covers Windows + `dsh-carry` + SakuraFrp from scratch without a
 - A Windows computer running DSH with `dsh-carry` installed.
 - A domain whose DNS records you control.
 - A SakuraFrp account supporting custom domains with both HTTP and HTTPS tunnels (at least 2 available tunnels) and its Windows launcher.
-- A phone on cellular data (off Wi‑Fi) for initial certificate testing and verification.
+- A phone with cellular data to verify access from another network.
 
 *(Check renewal prices, TLD restrictions, and mainland ICP filing requirements if picking mainland nodes.)*
 
@@ -48,18 +48,18 @@ In your DNS provider, create a `CNAME` record for `dsh2.yourdomain.com` pointing
 
 ## Step 4: Set the Domain and Request Certificate in DSH
 
-1. Turn on **Remote Control** in DSH on your computer.
+1. Open **Remote Control** in DSH on your computer.
 2. Under **Network & public → Fixed public domain**, enter `https://dsh2.yourdomain.com` (no path) and click **Save**.
-3. Click **Check connectivity** to verify both tunnels and DNS reach `127.0.0.1:43128`.
-4. Once reachable, expand **Local HTTPS certificate** and click **Request certificate**. `dsh-carry` obtains a Let's Encrypt certificate via HTTP-01 challenge through the HTTP tunnel and writes it to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default.
+3. Turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
+4. Expand **Local HTTPS certificate** and click **Request certificate**. The plugin uses the HTTP tunnel for the Let's Encrypt HTTP-01 challenge and writes the certificate to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default. If issuance fails, check the tunnels, CNAME and forwarding port.
 5. When prompted that the certificate has been deployed, **reload the HTTPS tunnel** in the SakuraFrp launcher so `frpc` loads the new certificate.
 
 ## Step 5: Verify From Your Phone
 
 1. Click **Check connectivity** again in DSH and verify it passes.
-2. Switch **Remote Control** to **Public first** (or Public mode).
-3. Turn off Wi‑Fi on your phone, scan the QR code over cellular data, match the **host fingerprint** shown on both screens, and click **Allow connection** on your computer.
-4. Keep an eye on renewals: `dsh-carry` handles renewal requests, and when it prompts to reload, reload the HTTPS tunnel in the SakuraFrp launcher.
+2. In **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network.
+3. Match the **host fingerprint** on both screens, confirm on your phone, then check the device name and click **Allow connection** on your computer.
+4. When DSH reports that it has renewed the certificate, reload the HTTPS tunnel in the SakuraFrp launcher.
 
 ## Security & Cost Boundary
 

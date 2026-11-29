@@ -70,10 +70,10 @@ sudo systemctl reload caddy
 
 ### 3. Configure DSH and Pair Your Phone
 
-1. Open DSH on your computer → **Remote Control → Network & public → Enable public entry**, and enable remote access.
-2. Enter `https://dsh.example.com` (origin only, no trailing path) and save.
+1. Open **Remote Control → Network & Public** in DSH. Enter `https://dsh.example.com` under **Fixed public domain**, without a path, and save.
+2. Turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
 3. Click **Check connectivity** to confirm `GET https://dsh.example.com/.well-known/dsh-remote` returns your computer's fingerprint.
-4. Scan the pairing QR code over cellular data (off Wi‑Fi), verify that the **host fingerprint** matches on both devices, and click **Allow connection** on your computer.
+4. In **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, confirm on your phone, then click **Allow connection** on your computer.
 
 ## Security Boundary
 

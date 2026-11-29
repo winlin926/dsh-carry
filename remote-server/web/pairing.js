@@ -9,8 +9,8 @@ const copy = {
   title: ['DSH Remote 配对', 'Pair with DSH Remote'],
   scanTitle: ['等待配对二维码', 'Scan a pairing QR code'],
   scan: [
-    '请在电脑的「远程控制」面板生成二维码，再用手机扫描。',
-    'Generate a QR code in the Remote Control panel on your computer, then scan it with your phone.',
+    '请在电脑的「远程控制」面板选用此中继，等公网入口就绪后扫描配对二维码。',
+    'Select this relay in Remote Control on your computer, then scan the pairing QR code once the public entry is ready.',
   ],
   once: ['二维码在有效期内只能使用一次。', 'The QR code can be used once before it expires.'],
   trust: [
@@ -41,8 +41,8 @@ const copy = {
   waiting: ['已在手机上确认，请在电脑上批准。', 'Confirmed on this phone. Approve the request on your computer.'],
   checking: ['正在查询原配对申请…', 'Checking the existing pairing request…'],
   checkFailed: [
-    '暂时无法获取结果。网络恢复后可查询这次申请。',
-    'The result is unavailable. Check this request again when your connection returns.',
+    '暂时无法获取结果。请留在此页，网络恢复后点「重试」查询原申请。',
+    'The result is unavailable. Stay on this page and tap Try again when your connection returns.',
   ],
   decisionPending: [
     '节点尚未收到手机的选择，请核对指纹后重新确认或拒绝。',
@@ -82,8 +82,8 @@ const copy = {
     'The computer is offline. Turn on the remote connection on your computer, then scan again.',
   ],
   claimUnknown: [
-    '未收到申请结果。请在电脑上检查待确认的申请，拒绝旧申请后生成新二维码。',
-    'No pairing result arrived. Check for a pending request on your computer, reject it if present, and generate a new QR code.',
+    '未收到配对结果。请在电脑上检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。',
+    'No pairing result arrived. On your computer, decline this pending request if it appears, then refresh and scan the QR code.',
   ],
   sessionMissing: [
     '双方已确认，但浏览器未取得这台电脑的访问权限。请在电脑上生成新二维码后扫描。',
