@@ -5,6 +5,7 @@ import { WebSocketServer } from 'ws'
 import type WebSocket from 'ws'
 import type { RawData } from 'ws'
 import {
+  TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_IDLE_TIMEOUT_MS,
   TUNNEL_WS_MESSAGE_MAX,
   assembleTunnelWsFrame,
@@ -25,6 +26,10 @@ import { clientIp, originAllowed } from '../security.js'
 import type { TunnelHub } from './hub.js'
 import { isNodeOwnedPath } from './paths.js'
 import { HOST_OFFLINE_MESSAGE, SESSION_REQUIRED_MESSAGE, type TunnelCapacity } from './shared.js'
+
+const INBOUND_QUEUE_LIMIT = TUNNEL_WS_MESSAGE_MAX + TUNNEL_BACKPRESSURE_HIGH_WATER
+const MIN_QUEUED_MESSAGE_BYTES = 1024
+const CLIENT_PENDING_SEND_LIMIT = 4096
 
 const STATUS_TEXT: Record<number, string> = {
   400: 'Bad Request',
@@ -59,6 +64,10 @@ interface WsExchange {
   done: boolean
   timer: NodeJS.Timeout | null
   pendingMessage?: TunnelWsMessageAssembly
+  pendingSends: number
+  sendQueue: Promise<void>
+  queuedBytes: number
+  abort: AbortController
 }
 
 function toBuffer(data: RawData): Buffer {
@@ -87,6 +96,7 @@ function closeEndpoint(client: WebSocket | null, socket: Duplex, code: number, r
   if (client) {
     try {
       client.close(code, reason)
+      if (client.isPaused) client.resume()
     } catch {
       client.terminate()
     }
@@ -123,10 +133,7 @@ export class WsTunnelProxy {
   closeDeviceOnHost(hostId: string, deviceId: string): void {
     for (const exchange of this.exchanges.values()) {
       if (exchange.hostId !== hostId || exchange.deviceId !== deviceId) continue
-      const reason = 'relationship revoked'
-      this.settle(exchange)
-      this.deps.hub.sendHostFrame(hostId, { t: 'ws.close', id: exchange.id, code: 4004, reason })
-      closeEndpoint(exchange.client, exchange.socket, 4004, reason)
+      this.closeExchange(exchange, 4004, 'relationship revoked')
     }
   }
 
@@ -174,6 +181,10 @@ export class WsTunnelProxy {
         client: null,
         done: false,
         timer: null,
+        pendingSends: 0,
+        sendQueue: Promise.resolve(),
+        queuedBytes: 0,
+        abort: new AbortController(),
       }
       this.exchanges.set(id, exchange)
       this.deps.capacity.acquire(deviceId, hostId)
@@ -254,32 +265,30 @@ export class WsTunnelProxy {
       return
     }
     const client = exchange.client
-    if (!client || exchange.done) return
+    if (!client || client.readyState !== client.OPEN || exchange.done) return
+    // Leave room for one complete message at the protocol's existing size limit.
+    if (client.bufferedAmount >= TUNNEL_BACKPRESSURE_HIGH_WATER || exchange.pendingSends >= CLIENT_PENDING_SEND_LIMIT) {
+      this.closeExchange(exchange, 1013, 'client send buffer full')
+      return
+    }
     this.touch(exchange)
     const assembled = assembleTunnelWsFrame(exchange.pendingMessage, frame, payload)
     if (assembled.status === 'error') {
-      this.deps.hub.sendHostFrame(exchange.hostId, {
-        t: 'ws.close',
-        id: exchange.id,
-        code: assembled.code,
-        reason: assembled.reason,
-      })
-      this.settle(exchange)
-      closeEndpoint(client, exchange.socket, assembled.code, assembled.reason)
+      this.closeExchange(exchange, assembled.code, assembled.reason)
       return
     }
     exchange.pendingMessage = assembled.pending
     if (assembled.status !== 'message') return
     try {
-      client.send(Buffer.from(assembled.data), { binary: assembled.binary })
+      exchange.pendingSends++
+      const data = assembled.data === payload ? Buffer.from(payload) : assembled.data
+      client.send(data, { binary: assembled.binary }, (error) => {
+        exchange.pendingSends--
+        if (error) this.closeExchange(exchange, 1011, 'client send failed')
+      })
     } catch (error) {
       this.deps.logger.warn({ event: 'tunnel.ws.send.failed', hostId, id: exchange.id, error })
-      this.settle(exchange)
-      try {
-        client.terminate()
-      } catch {
-        // The client socket is already gone.
-      }
+      this.closeExchange(exchange, 1011, 'client send failed')
     }
   }
 
@@ -320,32 +329,48 @@ export class WsTunnelProxy {
     }
     exchange.client = client
     this.touch(exchange)
-    client.on('message', (data, isBinary) => {
-      this.touch(exchange)
-      if (exchange.done) return
-      const buffer = toBuffer(data)
-      for (const slice of splitTunnelWsPayload(buffer)) {
-        this.deps.hub.sendHostFrame(
-          exchange.hostId,
-          { t: 'ws.frame', id: exchange.id, binary: isBinary, ...(slice.fin ? {} : { fin: false }) },
-          slice.payload,
-        )
-      }
-    })
+    client.on('message', (data, isBinary) => this.queueClientMessage(exchange, client, toBuffer(data), isBinary))
     client.on('close', (code, reason) => {
-      if (exchange.done) return
-      this.deps.hub.sendHostFrame(exchange.hostId, {
-        t: 'ws.close',
-        id: exchange.id,
-        code: sendableCloseCode(code, 1000),
-        reason: reason.toString().slice(0, 120),
-      })
-      this.settle(exchange)
+      const close = () => this.closeExchange(exchange, sendableCloseCode(code, 1000), reason.toString().slice(0, 120))
+      if (code !== 1006 && exchange.queuedBytes) void exchange.sendQueue.then(close)
+      else close()
     })
     client.on('error', () => {
       // A socket error is always followed by close.
     })
     client.on('pong', () => this.touch(exchange))
+  }
+
+  private queueClientMessage(exchange: WsExchange, client: WebSocket, data: Buffer, binary: boolean): void {
+    if (exchange.done) return
+    this.touch(exchange)
+    const bytes = Math.max(data.byteLength, MIN_QUEUED_MESSAGE_BYTES)
+    if (exchange.queuedBytes + bytes > INBOUND_QUEUE_LIMIT) {
+      this.closeExchange(exchange, 1013, 'host send queue full')
+      return
+    }
+    // Pausing TCP does not stop messages that ws already buffered from being emitted.
+    if (exchange.queuedBytes === 0) client.pause()
+    exchange.queuedBytes += bytes
+    exchange.sendQueue = exchange.sendQueue
+      .then(async () => {
+        if (exchange.done) return
+        for (const { payload, fin } of splitTunnelWsPayload(data)) {
+          const sent = await this.deps.hub.sendHostFrameAsync(
+            exchange.hostId,
+            { t: 'ws.frame', id: exchange.id, binary, ...(fin ? {} : { fin: false }) },
+            payload,
+            exchange.abort.signal,
+          )
+          if (sent) continue
+          this.closeExchange(exchange, 1013, 'host send stalled')
+          return
+        }
+      })
+      .finally(() => {
+        exchange.queuedBytes -= bytes
+        if (!exchange.done && exchange.queuedBytes === 0) client.resume()
+      })
   }
 
   private touch(exchange: WsExchange): void {
@@ -358,15 +383,21 @@ export class WsTunnelProxy {
   private onTimeout(exchange: WsExchange): void {
     if (exchange.done) return
     this.deps.logger.warn({ event: 'tunnel.ws.timeout', hostId: exchange.hostId, id: exchange.id })
-    this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code: 1001, reason: 'idle timeout' })
-    const client = exchange.client
+    this.closeExchange(exchange, 1001, 'idle timeout')
+  }
+
+  private closeExchange(exchange: WsExchange, code: number, reason: string): void {
+    if (exchange.done) return
     this.settle(exchange)
-    closeEndpoint(client, exchange.socket, 1001, 'idle timeout')
+    this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code, reason })
+    closeEndpoint(exchange.client, exchange.socket, code, reason)
   }
 
   private settle(exchange: WsExchange): void {
     if (exchange.done) return
     exchange.done = true
+    exchange.abort.abort()
+    exchange.pendingMessage = undefined
     if (exchange.timer) {
       clearTimeout(exchange.timer)
       exchange.timer = null
