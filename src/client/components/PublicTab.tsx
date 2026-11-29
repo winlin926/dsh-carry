@@ -11,7 +11,7 @@ export type PublicKind = 'domain' | 'relay'
 interface PublicTabProps {
   state: Status
   currentNode: PublicNode | null
-  domainInput: React.RefObject<HTMLInputElement>
+  domainInput: React.RefObject<HTMLInputElement | null>
   disabled: boolean
   workingAction: string
   workingNode: string
