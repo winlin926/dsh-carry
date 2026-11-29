@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useText } from './components/Primitives.js'
-import { command, copyText, remoteRuntime, type ClientLocale, type Status } from './model.js'
+import { checkedAtLabel, command, copyText, remoteRuntime, type ClientLocale, type Status } from './model.js'
 import { PluginUpdate, type PluginManagerFace } from './plugin-update.js'
 
 const PACKAGE_NAME = '@winlin926/dsh-carry'
@@ -24,6 +24,20 @@ type Tab = 'connect' | 'public'
 
 type ConnectionState = 'loading' | 'ready' | 'busy' | 'blocked' | 'error' | 'off'
 
+export function statusSnapshotKey(state: Status | null, now = Date.now()): string {
+  if (!state) return ''
+  const certificate = state.certificate?.expiresAt
+  const lanCertificate = state.lanTls?.expiresAt
+  return JSON.stringify([
+    state,
+    !!state.expiresAt && now >= state.expiresAt,
+    !!certificate && now >= certificate,
+    !!lanCertificate && now >= lanCertificate,
+    !!lanCertificate && lanCertificate - now <= 30 * 24 * 3600_000,
+    state.publicNodes?.list.map((node) => checkedAtLabel(node.lastCheckAt, now)),
+  ])
+}
+
 export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLocale) {
   const text = useText(locale)
   const textRef = React.useRef(text)
@@ -34,9 +48,18 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     runtime?.getSnapshot ?? (() => null),
     () => null,
   )
-  const [state, setState] = React.useState<Status | null>(null)
+  const [panelStatus, setPanelStatus] = React.useState({ state: null as Status | null, statusError: '', key: '' })
+  const { state, statusError } = panelStatus
+  const displayed = React.useRef(panelStatus)
+  const updateStatus = React.useCallback((state: Status | null, statusError = displayed.current.statusError) => {
+    const key = statusSnapshotKey(state)
+    if (displayed.current.key === key && displayed.current.statusError === statusError) return false
+    const next = { state, statusError, key }
+    displayed.current = next
+    setPanelStatus(next)
+    return true
+  }, [])
   const [error, setError] = React.useState('')
-  const [statusError, setStatusError] = React.useState('')
   const [workingAction, setWorkingAction] = React.useState('')
   const [workingNode, setWorkingNode] = React.useState('')
   const [notice, setNotice] = React.useState('')
@@ -57,6 +80,38 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const pending = React.useRef(false)
   const revision = React.useRef(0)
   const acting = React.useRef(false)
+  const renewing = React.useRef(false)
+
+  const renewExpired = React.useCallback(
+    (state: Status | null) => {
+      if (
+        !state?.local ||
+        !state.enabled ||
+        !state.expiresAt ||
+        Date.now() < state.expiresAt ||
+        state.busy ||
+        acting.current ||
+        renewing.current ||
+        state.requests.length ||
+        state.serviceNode?.pendingPairings.length
+      )
+        return
+
+      renewing.current = true
+      const ticket = ++revision.current
+      void command({ action: 'refresh' })
+        .then(
+          (data) => {
+            if (mounted.current && ticket === revision.current) updateStatus(data)
+          },
+          () => {},
+        )
+        .finally(() => {
+          renewing.current = false
+        })
+    },
+    [updateStatus],
+  )
 
   const refresh = React.useCallback(async () => {
     if (pending.current || acting.current || document.hidden) return
@@ -64,20 +119,19 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     const ticket = revision.current
     try {
       const data = await command({ action: 'status' })
-      if (mounted.current && ticket === revision.current) {
-        setState(data)
-        setStatusError('')
-      }
+      // An unchanged poll still retries an expired QR code if a previous renewal failed.
+      if (mounted.current && ticket === revision.current && !updateStatus(data, '')) renewExpired(data)
     } catch (failure) {
       if (mounted.current && ticket === revision.current) {
-        setStatusError(
+        updateStatus(
+          displayed.current.state,
           failure instanceof Error ? failure.message : textRef.current('状态读取失败。', 'Failed to read status.'),
         )
       }
     } finally {
       pending.current = false
     }
-  }, [])
+  }, [renewExpired, updateStatus])
 
   React.useEffect(() => {
     mounted.current = true
@@ -116,7 +170,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     setError('')
     try {
       const data = await command({ action, ...fields })
-      if (data.links) setState(data)
+      if (data.links) updateStatus(data)
       if (action === 'certificate')
         setNotice(
           text('证书申请或续期已开始，状态会自动更新。', 'Certificate request started; status updates automatically.'),
@@ -136,20 +190,17 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           ),
         )
       else if (action === 'stop' || action === 'quickPublicStop') {
-        if (action === 'stop') {
-          setState((previous) =>
-            previous
-              ? {
-                  ...previous,
-                  enabled: false,
-                  activeMode: undefined,
-                  phase: 'off',
-                  links: [],
-                  requests: [],
-                  qr: undefined,
-                }
-              : previous,
-          )
+        const previous = displayed.current.state
+        if (action === 'stop' && previous) {
+          updateStatus({
+            ...previous,
+            enabled: false,
+            activeMode: undefined,
+            phase: 'off',
+            links: [],
+            requests: [],
+            qr: undefined,
+          })
         }
         if (fields.cancel === true) {
           if (data.quickPublic?.phase === 'idle') setNotice(text('已取消开启公网。', 'Public access setup canceled.'))
@@ -280,33 +331,10 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     }
   }, [quickPhase])
 
-  // A renewed one-time pairing ticket does not invalidate already paired devices.
-  const renewing = React.useRef(false)
   const pendingPairingsCount = (state?.requests.length ?? 0) + (state?.serviceNode?.pendingPairings.length ?? 0)
   React.useEffect(() => {
-    if (
-      !state?.local ||
-      !state.enabled ||
-      !expired ||
-      state.busy ||
-      acting.current ||
-      renewing.current ||
-      pendingPairingsCount
-    )
-      return
-    renewing.current = true
-    const ticket = ++revision.current
-    void command({ action: 'refresh' })
-      .then(
-        (data) => {
-          if (mounted.current && ticket === revision.current) setState(data)
-        },
-        () => {},
-      )
-      .finally(() => {
-        renewing.current = false
-      })
-  }, [state, expired, pendingPairingsCount])
+    if (expired) renewExpired(state)
+  }, [state, expired, renewExpired])
 
   const setPublicEnabled = async (publicEnabled: boolean) => {
     const mode = publicEnabled ? 'public' : 'lan'
