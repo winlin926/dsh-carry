@@ -8,7 +8,7 @@ export interface PublicNodeDeps {
   clearUnregisterNoticeIfOrigin: (origin: string) => void
   onSelectGatewayDomain: (url: string) => Promise<void>
   onSwitchToServiceNode: () => Promise<void>
-  onRemoveGatewayNode: (origin: string, wasCurrent: boolean) => Promise<void>
+  onRemoveGatewayNode: (origin: string) => Promise<void>
   onRemoveServiceNode: (origin: string) => Promise<void>
   onForgetNonServiceNode: (origin: string) => Promise<void>
   onPruneDevicesForOrigin: (origin: string) => void
@@ -184,21 +184,13 @@ export async function handleSetCurrentPublicNode(
   // address any more; it cannot become the current node.
   if (record.identityChange !== null) throw new Error(IDENTITY_CHANGE_ERROR)
   const { enabledPublic, busy } = deps.isPublicActiveAndBusy()
-  if (enabledPublic && busy) throw new Error('请等待当前连接操作完成。')
+  if (busy) throw new Error('请等待当前连接操作完成。')
   // A gateway node's public entry still rides on the saved domain; a service node's entry is the
   // tunnel itself and leaves PublicAccess alone (clearing any domain owned by a saved gateway node).
   if (record.kind === 'gateway') await deps.onSelectGatewayDomain(record.url)
   else if (record.kind === 'service') await deps.onSwitchToServiceNode()
   store.setCurrent(id)
-  if (enabledPublic) {
-    if (record.kind === 'service') {
-      await deps.reconcile()
-    } else {
-      await deps.onRestartPublicGateway()
-    }
-  } else {
-    await deps.reconcile()
-  }
+  if (enabledPublic) await deps.onRestartPublicGateway()
   return record
 }
 
@@ -208,11 +200,11 @@ export async function handleRemovePublicNode(
 ): Promise<{ origin: string }> {
   const store = deps.nodeStore()
   const id = String(input.id ?? '')
-  const wasCurrent = store.current === id
+  if (deps.isPublicActiveAndBusy().busy) throw new Error('请等待当前连接操作完成。')
   const record = store.list().find((item) => item.id === id)
   const removed = store.remove(id)
   if (!removed) throw new Error('公网节点不存在。')
-  if (record?.kind === 'gateway') await deps.onRemoveGatewayNode(removed.origin, wasCurrent)
+  if (record?.kind === 'gateway') await deps.onRemoveGatewayNode(removed.origin)
   if (record?.kind === 'service') await deps.onRemoveServiceNode(removed.origin)
   else await deps.onForgetNonServiceNode(removed.origin)
   deps.onPruneDevicesForOrigin(removed.origin)

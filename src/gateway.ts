@@ -362,7 +362,7 @@ export class Gateway {
   }
   /** The LAN origin of this same computer while the public entry runs; nothing else may be a fallback target. */
   private lanFallback(): string | undefined {
-    if (this.lanTls || !this.options.public?.()) return undefined
+    if (this.lanTls) return undefined
     return this.options.lanFallback?.()
   }
   /**

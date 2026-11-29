@@ -6,7 +6,7 @@ type PairingTicket = { token: string; expiresAt: number }
 type RelayTicket = { url: string; expiresAt: number }
 
 type PublicEntry =
-  | { kind: 'gateway'; base: string; reachable: boolean }
+  | { kind: 'gateway' | 'quick'; base: string; reachable: boolean }
   | { kind: 'service'; base: string; connected?: boolean; ticket?: RelayTicket }
 
 export function pairingEntryStatus(
@@ -18,7 +18,7 @@ export function pairingEntryStatus(
   const service = publicEntry?.kind === 'service' ? publicEntry : undefined
   const ticket =
     service?.connected && service.ticket && service.ticket.expiresAt > Date.now() ? service.ticket : undefined
-  const gateway = publicEntry?.kind === 'gateway' && publicEntry.reachable ? publicEntry : undefined
+  const gateway = publicEntry && publicEntry.kind !== 'service' && publicEntry.reachable ? publicEntry : undefined
   const entry: Mode = ticket || gateway ? 'public' : 'lan'
   if (!local) return { entry, expiresAt: undefined, links: [] }
 

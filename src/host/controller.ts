@@ -32,34 +32,7 @@ import {
   type QuickPublicState,
   type QuickPublicTunnel,
 } from './quick-public.js'
-import {
-  IDENTITY_CHANGE_ERROR,
-  type HostPluginConfig,
-  type LaunchPlan,
-  type Mode,
-  type Preferences,
-  type PublicTarget,
-} from './types.js'
-
-export function resolvePublicTarget(
-  currentNode: PublicNodeRecord | undefined,
-  accessDomain: string | null | undefined,
-): PublicTarget {
-  if (currentNode?.kind === 'service') return { kind: 'service', record: currentNode }
-  const origin = currentNode?.kind === 'gateway' ? currentNode.url : accessDomain
-  return origin ? { kind: 'gateway', origin } : { kind: 'none' }
-}
-
-export function resolveLaunchPlan(
-  mode: Mode,
-  target: PublicTarget,
-  configPort: number | undefined,
-  savedPort: number | undefined,
-): LaunchPlan {
-  const fixedPublicPort = mode === 'public' && target.kind !== 'service'
-  const wantedPort = configPort || (fixedPublicPort ? PUBLIC_PORT : savedPort || 0)
-  return { mode, target, fixedPublicPort, wantedPort }
-}
+import { IDENTITY_CHANGE_ERROR, type HostPluginConfig, type LaunchPlan, type Mode, type Preferences } from './types.js'
 
 /**
  * A quick tunnel crosses a public edge that drops a probe now and then while the tunnel itself is
@@ -93,15 +66,15 @@ export class HostController {
   private readonly upstreamAuth: HostUpstreamAuth
   private credentialTimer: ReturnType<typeof setInterval>
   private monitor: ReturnType<typeof setInterval> | undefined
-  private probing = false
+  private probing: LaunchPlan | undefined
   private detectedProxy: { at: number; value: SystemProxy | null } | undefined
   private gateway: Gateway | undefined
   private lanTls: LanTlsMaterial | undefined
   private lanTlsError: string | undefined
-  private enabled = false
   private busy = false
   private disposed = false
-  private activeMode: Mode | undefined
+  private activePlan: LaunchPlan | undefined
+  private preferredLanBase: string | undefined
   private generation = 0
   private qr: { token: string; expiresAt: number } | undefined
   private directHost: DirectHost | undefined
@@ -115,8 +88,6 @@ export class HostController {
   /** The one-click public entry: chosen provider, address and the step it is on. */
   private quick: QuickPublicState = { phase: 'idle', provider: null }
   private quickTunnel: QuickPublicTunnel | undefined
-  /** True while the live public entry is a temporary tunnel rather than a saved domain. */
-  private quickTemporary = false
   private quickBusy = false
   private quickTask?: { abort: AbortController; done: Promise<void> }
 
@@ -167,7 +138,8 @@ export class HostController {
         return undefined
       },
       beforeIssue: async () => {
-        if (!this.enabled || this.activeMode !== 'public' || this.gateway?.port !== this.publicPort) {
+        const plan = this.activePlan
+        if (plan?.kind !== 'gateway' || plan.port !== this.publicPort || plan.origin !== this.access.savedDomain) {
           throw new Error('请先开启固定公网连接，再申请证书。')
         }
       },
@@ -213,6 +185,27 @@ export class HostController {
     return this.enabled
   }
 
+  private get enabled(): boolean {
+    return this.activePlan !== undefined
+  }
+
+  private get activeMode(): Mode | undefined {
+    return this.activePlan && (this.activePlan.kind === 'lan' ? 'lan' : 'public')
+  }
+
+  private get publicGatewayPlan() {
+    const plan = this.activePlan
+    return plan?.kind === 'gateway' || plan?.kind === 'quick' ? plan : undefined
+  }
+
+  private planNode(plan: LaunchPlan | undefined): PublicNodeRecord | undefined {
+    if (plan?.kind !== 'gateway' && plan?.kind !== 'service') return undefined
+    if (!plan.nodeId) return undefined
+    return this.publicNodes
+      ?.list()
+      .find((record) => record.id === plan.nodeId && record.kind === plan.kind && record.url === plan.origin)
+  }
+
   currentNode(): PublicNodeRecord | undefined {
     const current = this.publicNodes?.current
     return current ? this.publicNodes?.list().find((record) => record.id === current) : undefined
@@ -247,9 +240,18 @@ export class HostController {
   }
 
   private lanURLs(): string[] {
-    const port = this.gateway?.port
-    if (!this.enabled || !port) return []
-    return this.lanTls ? [this.lanTls.origin] : lanAddresses().map((ip) => `http://${ip}:${port}`)
+    const port = this.activePlan?.port
+    if (!port) return []
+    if (this.lanTls) return [this.lanTls.origin]
+    const bases = [...new Set(lanAddresses())].map((ip) => `http://${ip}:${port}`)
+    const preferred = this.preferredLanBase
+    return preferred && bases.includes(preferred) ? [preferred, ...bases.filter((base) => base !== preferred)] : bases
+  }
+
+  selectLanAddress(base: unknown): void {
+    if (typeof base !== 'string' || !this.lanURLs().includes(base))
+      throw new Error('该局域网地址已不可用，请选择当前可用的地址。')
+    this.preferredLanBase = base
   }
 
   private async systemProxy(fresh = false, signal?: AbortSignal): Promise<SystemProxy | null> {
@@ -263,7 +265,7 @@ export class HostController {
 
   private direct(): DirectHost {
     this.directHost ??= new DirectHost({
-      port: () => this.gateway?.port ?? 0,
+      port: () => this.activePlan?.port ?? 0,
       log: (message) => {
         try {
           this.options.logWarn?.(`[direct] ${message}`)
@@ -308,38 +310,28 @@ export class HostController {
       } catch {
         /* ServiceNode.lastError carries the Chinese reason the panel shows */
       } finally {
-        this.serviceQrInflight = undefined
+        if (this.serviceNode === node) this.serviceQrInflight = undefined
       }
     })()
     return this.serviceQrInflight
   }
 
-  async reconcileServiceNode(): Promise<void> {
-    const record = this.currentNode()
+  private async reconcileServiceNode(): Promise<void> {
+    const plan = this.activePlan?.kind === 'service' ? this.activePlan : undefined
+    const record = this.planNode(plan)
     // A node whose identity changed is used for nothing until the user confirms it: the tunnel must
     // not register this Host with a node that may be someone else now.
-    const wanted =
-      this.enabled &&
-      this.activeMode === 'public' &&
-      this.preferences.mode === 'public' &&
-      record?.kind === 'service' &&
-      record.identityChange === null
-        ? record.url
-        : undefined
+    const wanted = record?.identityChange === null ? record.url : undefined
     if (this.serviceNode && this.serviceNode.status().origin !== wanted) {
       const previous = this.serviceNode
       this.serviceNode = undefined
       this.serviceQr = undefined
+      this.serviceQrInflight = undefined
       this.clearRelay()
       await previous.stop()
     }
-    if (!wanted) {
-      this.serviceQr = undefined
-      this.clearRelay()
-      return
-    }
-    if (this.serviceNode || this.disposed) return
-    const scope = record?.node?.id ?? record?.fingerprint ?? wanted
+    if (!plan || !record || !wanted || this.serviceNode || this.disposed || this.activePlan !== plan) return
+    const scope = record.node?.id ?? record.fingerprint ?? wanted
     this.relayMark = `${randomUUID()}:`
     const mark = this.relayMark
     const node = new ServiceNode({
@@ -352,11 +344,12 @@ export class HostController {
       storage: this.options.storage,
       log: (event, fields) => this.logServiceNode(event, fields),
       relayTarget: (device) => {
-        if (this.relayMark !== mark || !this.gateway || this.currentNode()?.identityChange !== null) return undefined
+        if (this.relayMark !== mark || this.activePlan !== plan || this.planNode(plan)?.identityChange !== null)
+          return undefined
         const id = this.pairing.admitRelay(scope, device)
         if (!id) return undefined
         this.relayDevices.add(id)
-        return { port: this.gateway.port, mark: mark + id }
+        return { port: plan.port, mark: mark + id }
       },
       relayPairComplete: (id) => {
         if (this.relayMark === mark) this.pairing.confirmRelay(scope, id)
@@ -387,7 +380,8 @@ export class HostController {
    */
   private get toleratedMiss(): boolean {
     return (
-      this.quickTemporary &&
+      this.activePlan?.kind === 'quick' &&
+      this.activePlan.temporary &&
       this.quick.phase === 'ready' &&
       this.access.lastCheck !== undefined &&
       this.access.consecutiveMisses < TEMPORARY_MISS_TOLERANCE
@@ -395,17 +389,18 @@ export class HostController {
   }
 
   private async probeDomain(): Promise<void> {
-    if (this.probing || !this.enabled || this.activeMode !== 'public' || !this.access.domain) return
-    this.probing = true
+    const plan = this.publicGatewayPlan
+    if (!plan || this.probing === plan) return
+    this.probing = plan
     try {
       // One failed sample is a blink, not a diagnosis: a handshake can abort on a single probe
       // while the entry is fine for every phone. Probe again before the panel is told it is down.
-      const first = await this.access.checkDomain()
-      if (!first.reachable && this.enabled && this.activeMode === 'public') await this.access.checkDomain()
+      const first = await this.access.checkDomain(undefined, plan.origin)
+      if (!first.reachable && this.activePlan === plan) await this.access.checkDomain(undefined, plan.origin)
     } catch {
       /* the check reports its own failures */
     } finally {
-      this.probing = false
+      if (this.probing === plan) this.probing = undefined
     }
   }
 
@@ -418,10 +413,10 @@ export class HostController {
 
   private async stopGateway(): Promise<void> {
     ++this.generation
-    this.enabled = false
-    this.activeMode = undefined
+    this.activePlan = undefined
     this.lanTls = undefined
     this.access.setActive(false)
+    this.access.setRuntimeDomain(null)
     this.qr = undefined
     this.pairing.invalidate()
     this.stopMonitor()
@@ -443,30 +438,34 @@ export class HostController {
       await task.done
     }
     await this.stopGateway()
+    this.preferredLanBase = undefined
     await this.closeQuickPublic()
   }
 
   async start(): Promise<void> {
     if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
-    return this.launch(this.preferences.mode, { replaceQuick: true })
+    await this.launch(this.savedLaunchPlan(this.preferences.mode), { replaceQuick: true })
   }
 
-  /**
-   * Opens the gateway in `mode`. A temporary public entry calls this with 'public' while the saved
-   * preference stays 'lan', so the next start does not look for a tunnel that no longer exists.
-   */
+  private savedLaunchPlan(mode: Mode): LaunchPlan {
+    const port = this.options.config.gatewayPort || this.preferences.port || 0
+    if (mode === 'lan') return { kind: 'lan', port }
+    const node = this.currentNode()
+    if (node?.identityChange) throw new Error(IDENTITY_CHANGE_ERROR)
+    if (node?.kind === 'service') return { kind: 'service', origin: node.url, nodeId: node.id, port }
+    const origin = this.access.savedDomain
+    if (!origin) throw new Error('请先添加公网节点并设为当前，再开启“公网连接”。')
+    return { kind: 'gateway', origin, nodeId: node?.url === origin ? node.id : undefined, port: this.publicPort }
+  }
+
   private async launch(
-    mode: Mode,
-    { signal, port, replaceQuick }: { signal?: AbortSignal; port?: number; replaceQuick?: boolean } = {},
+    plan: LaunchPlan,
+    { signal, replaceQuick }: { signal?: AbortSignal; replaceQuick?: boolean } = {},
   ): Promise<void> {
     if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
-    const node = this.currentNode()
-    const target = resolvePublicTarget(node, this.access.domain)
-    const serviceNodeMode = target.kind === 'service'
-    // A node that started presenting another identity may not be connected through until confirmed.
-    if (mode === 'public' && node?.identityChange) throw new Error(IDENTITY_CHANGE_ERROR)
-    if (mode === 'public' && !serviceNodeMode && !this.access.domain)
-      throw new Error('请先添加公网节点并设为当前，再开启“公网连接”。')
+    if ((plan.kind === 'service' || (plan.kind === 'gateway' && plan.nodeId)) && !this.planNode(plan))
+      throw new Error('当前公网节点已不可用。')
+    const publicGateway = plan.kind === 'gateway' || plan.kind === 'quick'
 
     this.busy = true
     this.error = undefined
@@ -475,7 +474,7 @@ export class HostController {
     let stopped = false
     try {
       let tls: LanTlsMaterial | undefined
-      if (mode === 'lan' && this.options.config.lanTls) {
+      if (plan.kind === 'lan' && this.options.config.lanTls) {
         try {
           tls = await readLanTls(this.options.config.lanTls, this.options.config.gatewayPort ?? 0)
           this.lanTlsError = undefined
@@ -495,6 +494,7 @@ export class HostController {
       if (this.disposed || ticket !== this.generation) return
 
       this.upstreamAuth.refresh()
+      let activePlan: LaunchPlan | undefined
       const create = () =>
         new Gateway({
           pairing: this.pairing,
@@ -506,15 +506,16 @@ export class HostController {
           discovery: this.options.discovery,
           lanTls: tls,
           addresses: lanAddresses,
-          public: mode === 'public' ? () => this.access : undefined,
-          ephemeral: () => this.quickTemporary,
+          public: publicGateway
+            ? () =>
+                activePlan && this.activePlan === activePlan && !this.planNode(activePlan)?.identityChange
+                  ? this.access
+                  : undefined
+            : undefined,
+          ephemeral: () => plan.kind === 'quick' && plan.temporary,
           // This same computer's LAN entry, handed only to an authorized public page through the
           // injected boot context; the fallback target never comes from the phone.
-          lanFallback: () => {
-            if (!this.enabled || this.activeMode !== 'public' || !this.gateway) return undefined
-            const address = lanAddresses()[0]
-            return address ? `http://${address}:${this.gateway.port}` : undefined
-          },
+          lanFallback: plan.kind === 'lan' ? undefined : () => this.lanURLs()[0],
           websocketCompression: this.options.config.websocketCompression !== false,
           relayDevice: (mark) =>
             this.relayMark && mark.startsWith(this.relayMark) ? mark.slice(this.relayMark.length) : undefined,
@@ -533,23 +534,20 @@ export class HostController {
           },
         })
 
-      const plan = resolveLaunchPlan(mode, target, this.options.config.gatewayPort, port ?? this.preferences.port)
       const host = '0.0.0.0'
       next = create()
       try {
-        await next.listen(host, plan.wantedPort)
+        await next.listen(host, plan.port)
       } catch (failure) {
         const code = (failure as NodeJS.ErrnoException).code ?? ''
-        if (plan.fixedPublicPort && code === 'EADDRINUSE') {
-          throw new Error(
-            `公网端口 ${plan.wantedPort} 已被占用：可能另一个 DSH 配置正在使用公网模式，请先关闭它的远程连接。`,
-          )
+        if (publicGateway && code === 'EADDRINUSE') {
+          throw new Error(`公网端口 ${plan.port} 已被占用：可能另一个 DSH 配置正在使用公网模式，请先关闭它的远程连接。`)
         }
         // Only a port that cannot be had is worth a second try on another one.
         if (
-          plan.fixedPublicPort ||
+          publicGateway ||
           this.options.config.gatewayPort ||
-          !plan.wantedPort ||
+          !plan.port ||
           !['EADDRINUSE', 'EACCES'].includes(code)
         ) {
           throw failure
@@ -560,7 +558,7 @@ export class HostController {
       }
 
       signal?.throwIfAborted()
-      if (!plan.fixedPublicPort && !this.options.config.gatewayPort && next.port !== this.preferences.port) {
+      if (!publicGateway && !this.options.config.gatewayPort && next.port !== this.preferences.port) {
         this.preferences = { ...this.preferences, port: next.port }
         try {
           savePreferencesFile(this.prefsFile, this.preferences)
@@ -576,20 +574,19 @@ export class HostController {
       this.gateway = next
       if (tls) this.lanTls = tls
       else this.lanTlsError = undefined
-      this.enabled = true
-      this.activeMode = mode
-      this.access.setActive(mode === 'public')
+      activePlan = { ...plan, port: next.port }
+      this.activePlan = activePlan
+      this.access.setRuntimeDomain(publicGateway ? plan.origin : null)
+      this.access.setActive(plan.kind === 'gateway')
       this.qr = signal ? undefined : this.pairing.issue()
       this.serviceQr = undefined
-      if (mode === 'public' && !signal) this.startMonitor()
-      else this.stopMonitor()
+      if (plan.kind === 'gateway') this.startMonitor()
 
       try {
         await this.reconcileServiceNode()
-        if (serviceNodeMode) await this.ensureServiceQr()
       } catch (failure) {
         this.logServiceNode('service-node-error', {
-          origin: this.currentNode()?.url ?? '',
+          origin: plan.kind === 'service' ? plan.origin : '',
           message: failure instanceof Error ? failure.message : '自托管节点启动失败。',
         })
       }
@@ -612,14 +609,12 @@ export class HostController {
     return undefined
   }
 
-  /** Ends the tunnel, forgets a runtime-only domain and drops memory-only authorizations. */
+  /** Ends the tunnel and drops memory-only authorizations. */
   private async closeQuickPublic(): Promise<string | undefined> {
     const tunnel = this.quickTunnel
     const { provider } = this.quick
     this.quickTunnel = undefined
-    this.quickTemporary = false
     this.quick = { phase: 'idle', provider: null }
-    this.access.setRuntimeDomain(null)
     this.pairing.clearEphemeral()
     try {
       await tunnel?.stop()
@@ -658,9 +653,9 @@ export class HostController {
   private async runQuickPublic(abort: AbortController): Promise<void> {
     const { signal } = abort
     const previousGateway = this.gateway
-    const previousPort = previousGateway?.port
-    const previousMode = this.activeMode
+    const previousPlan = this.activePlan
     const previousDomain = this.access.savedDomain
+    const port = this.publicPort
     let opening: QuickPublicOpening | undefined
     const rollback = async (failure: unknown) => {
       const provider = opening?.provider ?? this.quick.provider
@@ -679,9 +674,10 @@ export class HostController {
       }
       if (!this.disposed && signal.reason !== QUICK_STOP && this.gateway !== previousGateway) {
         try {
-          if (previousMode) await this.launch(previousMode, { port: previousPort })
+          if (previousPlan) await this.launch(previousPlan)
           else await this.stopGateway()
         } catch (error) {
+          if (this.activePlan?.kind === 'quick') await this.stopGateway()
           problems.push(error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。')
         }
       }
@@ -703,7 +699,7 @@ export class HostController {
       signal.throwIfAborted()
       this.quick = { phase: 'probing', provider: null }
       opening = await openQuickPublic({
-        port: this.publicPort,
+        port,
         proxy: await this.quickProxy(signal),
         signal,
         onStarting: (provider) => {
@@ -718,32 +714,33 @@ export class HostController {
       })
       this.quickTunnel = opening.tunnel
       signal.throwIfAborted()
-      this.quickTemporary = opening.provider === 'cloudflared'
+      const temporary = opening.provider === 'cloudflared'
+      const origin = normalizePublicUrl(opening.tunnel.url)
+      if (!origin) throw new QuickPublicError('公网隧道没有返回有效地址。')
       this.quick = {
         phase: 'starting',
         provider: opening.provider,
-        url: opening.tunnel.url,
+        url: origin,
         ...(opening.reason ? { reason: opening.reason } : {}),
       }
-      // Tailscale gives a stable address worth keeping; a quick tunnel's address dies with it.
-      if (this.quickTemporary) this.access.setRuntimeDomain(opening.tunnel.url)
-      else await this.access.saveDomain(opening.tunnel.url)
-      await this.launch('public', { signal })
+      await this.launch({ kind: 'quick', origin, temporary, port }, { signal })
       signal.throwIfAborted()
-      this.gateway?.allowAuthority(new URL(opening.tunnel.url).host)
       this.quick = { ...this.quick, phase: 'verifying' }
       const reachable = await waitForPublicEntry({
-        probe: async () => (await this.access.checkDomain(signal)).reachable,
+        probe: async () => (await this.access.checkDomain(signal, origin)).reachable,
         signal,
-        timeoutMs: this.quickTemporary ? 60_000 : 30_000,
+        timeoutMs: temporary ? 60_000 : 30_000,
       })
       signal.throwIfAborted()
       if (!reachable) throw new QuickPublicError('公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。')
+      // Only a verified Tailscale address survives the process and is worth saving.
+      if (!temporary) await this.access.saveDomain(origin)
+      signal.throwIfAborted()
       this.qr = this.pairing.issue()
       this.quick = {
         phase: 'ready',
         provider: opening.provider,
-        url: opening.tunnel.url,
+        url: origin,
         ...(opening.reason ? { reason: opening.reason } : {}),
       }
       this.startMonitor(false)
@@ -793,7 +790,7 @@ export class HostController {
 
   async switchMode(local: boolean): Promise<Record<string, unknown> | { switching: true; mode: Mode }> {
     if (this.busy || this.quickBusy) throw new Error('连接操作正在进行，请稍后再试。')
-    if (this.preferences.mode === this.activeMode && this.enabled) return this.status(local)
+    if (this.preferences.mode === this.activeMode && this.activePlan?.kind !== 'quick') return this.status(local)
     if (local) {
       await this.start()
       return this.status(local)
@@ -821,6 +818,7 @@ export class HostController {
   async refresh(): Promise<void> {
     if (this.currentNode()?.identityChange && !this.enabled) throw new Error(IDENTITY_CHANGE_ERROR)
     if (!this.enabled) throw new Error('请先开启远程连接。')
+    if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
     if (this.serviceNode?.status().connected && this.serviceQr && this.serviceQr.expiresAt > Date.now()) {
       await this.issueServiceQr()
       if (this.serviceQr && this.serviceQr.expiresAt > Date.now()) return
@@ -933,7 +931,6 @@ export class HostController {
       throw failure
     }
     if (previous.proxy !== next.proxy || previous.proxyMode !== next.proxyMode) await this.access.resetOutbound()
-    if (previous.mode !== next.mode) await this.reconcileServiceNode()
     if (rawDomain !== undefined) {
       this.migrateDevices()
       if (input.enablePublic === true && this.enabled && next.mode !== this.activeMode && !this.pairing.outstanding())
@@ -942,15 +939,15 @@ export class HostController {
   }
 
   async checkPublicUrl(): Promise<void> {
-    await this.access.checkDomain()
+    await this.access.checkDomain(undefined, this.publicGatewayPlan?.origin ?? this.access.savedDomain)
   }
 
   requestCertificate(): void {
-    if (this.quickTemporary || this.quick.phase === 'ready')
-      throw new Error('当前公网入口由隧道托管 HTTPS，无需申请证书。')
-    if (!this.access.domain) throw new Error('请先保存固定公网域名。')
-    if (!this.enabled || this.activeMode !== 'public') throw new Error('请先开启“公网连接”，再申请证书。')
-    if (this.gateway?.port !== this.publicPort)
+    if (this.activePlan?.kind === 'quick') throw new Error('当前公网入口由隧道托管 HTTPS，无需申请证书。')
+    if (!this.access.savedDomain) throw new Error('请先保存固定公网域名。')
+    if (this.activePlan?.kind !== 'gateway' || this.activePlan.origin !== this.access.savedDomain)
+      throw new Error('请先开启“公网连接”，再申请证书。')
+    if (this.activePlan.port !== this.publicPort)
       throw new Error('公网监听端口与固定域名转发目标不一致，请先修复端口配置。')
     void this.access.certificates.ensure(true).catch(() => undefined)
   }
@@ -970,12 +967,7 @@ export class HostController {
   publicNodeDeps(): PublicNodeDeps {
     return {
       nodeStore: () => this.nodeStore(),
-      reconcile: async () => {
-        await this.reconcileServiceNode()
-        if (this.enabled && this.activeMode === 'public' && this.preferences.mode === 'public' && this.serviceNode) {
-          await this.ensureServiceQr()
-        }
-      },
+      reconcile: () => this.reconcileServiceNode(),
       clearUnregisterNoticeIfOrigin: (origin) => {
         if (this.serviceUnregisterNotice?.origin === origin) this.serviceUnregisterNotice = undefined
       },
@@ -983,7 +975,7 @@ export class HostController {
         await this.access.saveDomain(url)
       },
       onSwitchToServiceNode: async () => {
-        const domain = this.access.domain
+        const domain = this.access.savedDomain
         if (
           domain &&
           this.nodeStore()
@@ -993,9 +985,9 @@ export class HostController {
           await this.access.saveDomain('')
         }
       },
-      onRemoveGatewayNode: async (origin, wasCurrent) => {
-        if (this.access.domain === origin) await this.access.saveDomain('')
-        if (wasCurrent && this.enabled && this.activeMode === 'public') await this.stop()
+      onRemoveGatewayNode: async (origin) => {
+        if (this.access.savedDomain === origin) await this.access.saveDomain('')
+        if (this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin) await this.stop()
       },
       onRemoveServiceNode: async (origin) => {
         this.serviceUnregisterNotice = undefined
@@ -1003,6 +995,7 @@ export class HostController {
         if (live) {
           this.serviceNode = undefined
           this.serviceQr = undefined
+          this.serviceQrInflight = undefined
           this.clearRelay()
           await live.stop()
         }
@@ -1042,13 +1035,10 @@ export class HostController {
           this.pairing.prune((device) => !!device.host && hosts.includes(device.host.toLowerCase()))
         }
       },
-      onRestartPublicGateway: async () => {
-        await this.stop()
-        await this.start()
-      },
+      onRestartPublicGateway: () => this.launch(this.savedLaunchPlan('public')),
       isPublicActiveAndBusy: () => ({
-        enabledPublic: this.enabled && this.preferences.mode === 'public',
-        busy: this.busy,
+        enabledPublic: this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service',
+        busy: this.busy || this.quickBusy,
       }),
     }
   }
@@ -1068,33 +1058,39 @@ export class HostController {
 
   async status(local: boolean): Promise<Record<string, unknown>> {
     const record = this.currentNode()
-    // A node that started presenting another identity is unusable until the user confirms it: no
-    // link, no QR and no tunnel, even when a previous session left one running.
-    const identityBlocked = record !== undefined && record.identityChange !== null
-    const tunnel = identityBlocked ? undefined : this.serviceNode?.status()
-    const domain = this.access.domain
-    const publicEntry =
-      !identityBlocked && this.enabled && this.activeMode === 'public'
-        ? record?.kind === 'service'
-          ? { kind: 'service' as const, base: record.url, connected: tunnel?.connected, ticket: this.serviceQr }
-          : domain
-            ? {
-                kind: 'gateway' as const,
-                base: domain,
-                reachable: this.access.lastCheck?.reachable === true || this.toleratedMiss,
-              }
-            : undefined
-        : undefined
+    const plan = this.activePlan
+    const activeNode = this.planNode(plan)
+    const identityBlocked = !!(plan ? activeNode?.identityChange : record?.identityChange)
+    const tunnel = !identityBlocked && plan?.kind === 'service' ? this.serviceNode?.status() : undefined
+    const gatewayPlan = this.publicGatewayPlan
+    const domain = gatewayPlan?.origin ?? this.access.savedDomain
+    const publicEntry = identityBlocked
+      ? undefined
+      : plan?.kind === 'service' && activeNode
+        ? { kind: 'service' as const, base: plan.origin, connected: tunnel?.connected, ticket: this.serviceQr }
+        : gatewayPlan
+          ? {
+              kind: gatewayPlan.kind,
+              base: gatewayPlan.origin,
+              reachable:
+                (gatewayPlan.kind === 'gateway' || this.quick.phase === 'ready') &&
+                (this.access.lastCheck?.reachable === true || this.toleratedMiss),
+            }
+          : undefined
     const { entry, expiresAt, links } = pairingEntryStatus(local, this.qr, () => this.lanURLs(), publicEntry)
     const active = new Set(this.gateway?.onlineIds() ?? [])
     const devices = this.pairing.list()
     const publicNodeList = this.publicNodes?.list() ?? []
-    const service = serviceNodeStatus(record, tunnel, this.serviceUnregisterNotice)
+    const service = serviceNodeStatus(
+      activeNode?.kind === 'service' ? activeNode : record,
+      tunnel,
+      this.serviceUnregisterNotice,
+    )
     const phase = identityBlocked
       ? 'error'
       : this.quick.phase === 'probing' || this.quick.phase === 'starting' || this.quick.phase === 'verifying'
         ? 'connecting'
-        : this.enabled && this.activeMode === 'public' && record?.kind === 'service'
+        : plan?.kind === 'service' && activeNode
           ? tunnel?.connected
             ? 'ready'
             : 'connecting'
@@ -1121,7 +1117,7 @@ export class HostController {
         this.preferences.proxyMode === 'system' && (this.preferences.mode === 'public' || this.activeMode === 'public')
           ? await this.systemProxy()
           : undefined,
-      publicUrl: this.access.domain,
+      publicUrl: domain,
       savedPublicUrl: local ? this.access.savedDomain : undefined,
       publicPort: this.publicPort,
       node: {
@@ -1148,7 +1144,7 @@ export class HostController {
       error: lastError,
       lastError,
       version: this.options.nodeVersion,
-      gatewayPort: this.gateway?.port ?? 0,
+      gatewayPort: plan?.port ?? 0,
       local,
       expiresAt,
       links,
@@ -1157,10 +1153,7 @@ export class HostController {
       devices: devices.map(({ host, via: pairedVia, ...device }) => ({
         ...device,
         via:
-          pairedVia ??
-          (host && this.access.domain && host.toLowerCase() === new URL(this.access.domain).host.toLowerCase()
-            ? 'public'
-            : 'lan'),
+          pairedVia ?? (host && domain && host.toLowerCase() === new URL(domain).host.toLowerCase() ? 'public' : 'lan'),
         online: active.has(device.id),
         route: active.has(device.id) ? this.gateway?.route(device.id) : undefined,
       })),
