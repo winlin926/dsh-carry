@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AppServices } from '../../services.js'
-import type { Router } from '../router.js'
+import type { RouteHandler, Router } from '../router.js'
 import { sendHtml } from '../util.js'
 
 /** Shown when the deployment has no `web/` directory (bare API-only setups). */
@@ -13,22 +13,38 @@ const FALLBACK_HTML = `<!doctype html>
 <p>此节点只提供中继 API。请使用 DSH 客户端扫描 Host 显示的配对二维码完成配对。</p>
 </body></html>`
 
-interface CachedPage {
+const STYLE_SLOT = '<!-- pairing.css -->'
+const SCRIPT_SLOT = '<!-- pairing.js -->'
+
+interface CachedFile {
   mtimeMs: number
-  html: string
+  text: string
 }
 
-const pageCache = new Map<string, CachedPage>()
+const webFiles = new Map<string, CachedFile>()
+
+async function readWebFile(file: string): Promise<string> {
+  const info = await stat(file)
+  const cached = webFiles.get(file)
+  if (cached && cached.mtimeMs === info.mtimeMs) return cached.text
+  const text = await readFile(file, 'utf8')
+  webFiles.set(file, { mtimeMs: info.mtimeMs, text })
+  return text
+}
 
 async function readLandingPage(webDir: string): Promise<string> {
-  const file = join(webDir, 'index.html')
   try {
-    const info = await stat(file)
-    const cached = pageCache.get(file)
-    if (cached && cached.mtimeMs === info.mtimeMs) return cached.html
-    const html = await readFile(file, 'utf8')
-    pageCache.set(file, { mtimeMs: info.mtimeMs, html })
+    const html = await readWebFile(join(webDir, 'index.html'))
+    if (!html.includes(STYLE_SLOT) && !html.includes(SCRIPT_SLOT)) return html
+
+    // A single document is enough to begin pairing on a phone with a slow connection.
+    const [css, script] = await Promise.all([
+      readWebFile(join(webDir, 'pairing.css')),
+      readWebFile(join(webDir, 'pairing.js')),
+    ])
     return html
+      .replace(STYLE_SLOT, () => `<style>\n${css}</style>`)
+      .replace(SCRIPT_SLOT, () => `<script>\n${script}</script>`)
   } catch {
     return FALLBACK_HTML
   }
@@ -38,9 +54,8 @@ async function readLandingPage(webDir: string): Promise<string> {
 export function registerLandingRoutes(router: Router, services: AppServices): void {
   const { config } = services
 
-  const render = async (ctx: Parameters<Parameters<Router['add']>[2]>[0]): Promise<void> => {
-    const html = await readLandingPage(config.webDir)
-    sendHtml(ctx.res, 200, html, { head: ctx.head, cacheControl: 'no-store' })
+  const render: RouteHandler = async ({ res, head }) => {
+    sendHtml(res, 200, await readLandingPage(config.webDir), { head, cacheControl: 'no-store' })
   }
 
   router.add('GET', '/', render)

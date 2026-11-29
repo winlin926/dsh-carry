@@ -233,7 +233,7 @@ it('paints every page with the one built-in accent colour', () => {
     deniedPage(),
     deniedPage('设备名与配对页不一致，本次配对已拒绝。'),
   ]) {
-    expect(html).toContain('--rc-accent:#D97757')
+    expect(html).toMatch(/--rc-accent:\s*#D97757\s*;/)
     expect(html).not.toContain('data-rc-accent')
   }
 })

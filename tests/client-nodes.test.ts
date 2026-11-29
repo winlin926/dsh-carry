@@ -20,6 +20,7 @@ import {
   when,
 } from '../src/client/index.js'
 import type { PublicNode } from '../src/client/index.js'
+import { pairingPage } from '../src/pages.js'
 
 const CLIENT_DIR = new URL('../src/client/', import.meta.url)
 function collectClientSource(dir: URL): string {
@@ -296,7 +297,7 @@ describe('public node identity copy', () => {
 })
 
 describe('pairing page', () => {
-  const page = readFileSync(new URL('../src/pages.ts', import.meta.url), 'utf8')
+  const page = pairingPage()
 
   it('derives the target host fingerprint locally from the QR public key', () => {
     expect(page).toContain('crypto.subtle.digest')
