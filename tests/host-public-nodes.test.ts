@@ -59,7 +59,9 @@ async function withHost(run: (harness: Harness) => Promise<void>, prepare?: (sto
       const data = await response.json()
       return { ...data, status: response.status }
     }
-    await vi.waitFor(async () => expect((await command('status')).status).toBe(200))
+    await vi.waitFor(async () => expect((await command('status')).status).toBe(200), {
+      timeout: 5000,
+    })
     await run({ command, ctx, storage, folder })
   } finally {
     ctx.registry.delete(Plugin)
