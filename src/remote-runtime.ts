@@ -99,18 +99,12 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
     })
     refresh()
   }
-  const retry = (automatic = false): boolean => {
-    const state = connection?.state.getSnapshot()
-    if (!connection || state === undefined) return false
-    if (
-      snapshot.phase === 'blocked' ||
-      navigator.onLine === false ||
-      mux ||
-      connection.generation.getSnapshot() != null
-    )
-      return true
-    if (!automatic || (seenMux && state !== 'connected')) connection.reconnect()
-    return true
+  const retry = (): 'offline' | 'reload' | 'reconnect' | undefined => {
+    if (snapshot.phase === 'blocked' || snapshot.phase === 'connected') return
+    if (navigator.onLine === false) return 'offline'
+    if (!connection || connection.state.getSnapshot() === undefined) return 'reload'
+    connection.reconnect()
+    return 'reconnect'
   }
   let wake: ReturnType<typeof setTimeout> | undefined
   let nudged = false
@@ -127,7 +121,7 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
       )
         return
       nudged = true
-      retry(true)
+      connection.reconnect()
     }, 0)
   }
   const resetWake = () => {

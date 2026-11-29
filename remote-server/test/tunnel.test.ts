@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import { test } from 'node:test'
 import WebSocket from 'ws'
@@ -425,6 +426,69 @@ test('WebSocket upgrades are proxied to the Host and frames echo back', async ()
     assert.equal(messages[0].toString('utf8'), 'echoed')
     client.close()
   } finally {
+    await node.stop()
+  }
+})
+
+test('revoking one Host preserves the same device session and socket on another Host', async () => {
+  const node = await startNode()
+  const sockets: WebSocket[] = []
+  try {
+    const a = await completePairing(node)
+    const legacyToken = randomBytes(32).toString('base64url')
+    const hash = (token: string) => createHash('sha256').update(token).digest('hex')
+    node.app.db
+      .prepare(
+        `INSERT INTO device_sessions (credential_hash, device_id, bound_origin, created_at, last_seen_at, expires_at)
+         SELECT ?, device_id, bound_origin, created_at, last_seen_at, expires_at FROM device_sessions WHERE credential_hash = ?`,
+      )
+      .run(hash(legacyToken), hash(a.sessionToken))
+    const legacyCookie = `dsh_session=${legacyToken}`
+    assert.equal((await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: legacyCookie })).status, 200)
+    const b = await completePairing(node, { clientOverrides: a.client })
+
+    const dial = (pair: PairedDevice) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${nodePort(node)}/api/ws`, { headers: { cookie: pair.cookie } })
+      socket.on('error', () => undefined)
+      sockets.push(socket)
+      return socket
+    }
+    const connect = async (pair: PairedDevice) => {
+      const socket = dial(pair)
+      const connected = once(socket, 'open')
+      const { frame } = await pair.hostClient.nextOfType('ws.open')
+      assert.equal(frame.t, 'ws.open')
+      pair.hostClient.send({ t: 'ws.ack', id: frame.id, ok: true })
+      await connected
+      return { socket, id: frame.id }
+    }
+    const [aWs, bWs] = await Promise.all([connect(a), connect(b)])
+    const pendingA = dial(a)
+    const pendingClosed = new Promise<void>((resolve) => pendingA.once('close', () => resolve()))
+    const aOpening = await a.hostClient.nextOfType('ws.open')
+    assert.equal(aOpening.frame.t, 'ws.open')
+    const aClosed = once(aWs.socket, 'close')
+
+    const revoked = await api(node.baseUrl, 'DELETE', `/v1/hosts/${a.hostId}/devices/${a.client.deviceId}`, {
+      cookie: a.cookie,
+    })
+    assert.equal(revoked.status, 200)
+    a.hostClient.send({ t: 'ws.ack', id: aOpening.frame.id, ok: true })
+    assert.equal((await aClosed)[0], 4004)
+    await pendingClosed
+    assert.equal((await api(node.baseUrl, 'GET', '/api/session', { cookie: a.cookie })).status, 401)
+    assert.equal((await api(node.baseUrl, 'GET', '/api/session', { cookie: legacyCookie })).status, 401)
+
+    const bResponse = api(node.baseUrl, 'GET', '/api/session', { cookie: b.cookie })
+    const request = requestFrame(await b.hostClient.nextOfType('http.request'))
+    sendResponse(b.hostClient, request.id, { body: 'host B' })
+    assert.equal((await bResponse).text, 'host B')
+    assert.equal(bWs.socket.readyState, WebSocket.OPEN)
+    const bMessage = once(bWs.socket, 'message')
+    b.hostClient.send({ t: 'ws.frame', id: bWs.id, binary: false }, Buffer.from('still connected'))
+    assert.equal(String((await bMessage)[0]), 'still connected')
+  } finally {
+    for (const socket of sockets) socket.terminate()
     await node.stop()
   }
 })

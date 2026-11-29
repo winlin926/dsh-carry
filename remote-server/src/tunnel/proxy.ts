@@ -57,12 +57,8 @@ export class TunnelProxy implements TunnelFrameHandler {
     })
   }
 
-  /**
-   * Close every live WebSocket this device holds through the tunnel. Called when
-   * its relationship is revoked so the phone cannot keep streaming on a dead grant.
-   */
-  closeDevice(deviceId: string): void {
-    this.ws.closeDevice(deviceId)
+  closeDeviceOnHost(hostId: string, deviceId: string): void {
+    this.ws.closeDeviceOnHost(hostId, deviceId)
   }
 
   /** Proxy one HTTP request for an already-authenticated paired device. */

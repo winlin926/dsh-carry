@@ -33,11 +33,32 @@ export function installFileLinkInterceptor(options: {
     const address = `/rc/workspace-file?p=${encodeURIComponent(path)}`
     if (/\.html?$/i.test(path) || /\.svg$/i.test(path)) {
       // These documents keep the gateway's sandbox CSP. A blob would drop that header.
-      if (link?.line === 'direct' && navigator.serviceWorker?.controller) {
-        const preview = window.open('about:blank', '_blank')
-        if (preview) preview.opener = null
-        try {
+      const preview = window.open('about:blank', '_blank')
+      if (!preview) {
+        showNotice(
+          say(
+            '预览窗口被浏览器拦截。请允许此网站打开弹窗，再点一次文件链接。',
+            'The browser blocked the preview window. Allow pop-ups for this site, then tap the file link again.',
+          ),
+        )
+        return
+      }
+      preview.opener = null
+      preview.document.title = say('文件预览', 'File preview')
+      const status = preview.document.createElement('p')
+      status.setAttribute('role', 'status')
+      status.textContent = say('正在下载预览…', 'Downloading preview…')
+      ;(preview.document.body ?? preview.document.documentElement).append(status)
+      try {
+        if (link?.line === 'direct' && navigator.serviceWorker?.controller) {
           const response = await link.fetch(`${address}&preview=1`)
+          if (response.status === 404) {
+            status.textContent = say(
+              '文件不存在或无法读取，可能已被移动或删除。',
+              'The file is missing or unreadable. It may have moved or been deleted.',
+            )
+            return
+          }
           const locationHeader = response.headers.get('location')
           const target = locationHeader && new URL(locationHeader, location.href)
           if (
@@ -48,17 +69,16 @@ export function installFileLinkInterceptor(options: {
           ) {
             throw new Error('Invalid preview')
           }
-          if (preview) preview.location.replace(target.href)
-          else location.assign(target.href)
-        } catch {
-          preview?.close()
-          showNotice(say('无法打开文件预览。', 'Could not open the file preview.'))
+          preview.location.replace(target.href)
+        } else {
+          preview.location.replace(new URL(address, location.href).href)
         }
-        return
+      } catch {
+        status.textContent = say(
+          '无法打开文件预览，请检查与电脑的连接。',
+          'Could not open the file preview. Check the connection to the computer.',
+        )
       }
-      const preview = window.open(address, '_blank')
-      if (preview) preview.opener = null
-      else location.assign(address)
       return
     }
     await openRemoteFile(address, window.fetch, language)

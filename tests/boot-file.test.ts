@@ -206,6 +206,22 @@ it.each([
   expect(f.urls.revokeObjectURL).toHaveBeenCalledWith(f.url)
 })
 
+it('distinguishes a missing workspace file from a network failure', async () => {
+  const f = fixture(true)
+  await f.run(address, async () => new Response(null, { status: 404 }), 'en')
+  expect(f.statuses()[0]?.textContent).toContain('The file is missing or unreadable')
+  f.buttons()[0]?.onclick?.()
+  await f.run(
+    address,
+    async () => {
+      throw new TypeError('offline')
+    },
+    'en',
+  )
+  expect(f.statuses()[0]?.textContent).toContain('Check the connection to the computer')
+  f.buttons()[0]?.onclick?.()
+})
+
 it('rejects a response over 48 MiB even without Content-Length', async () => {
   const f = fixture(true)
   const canceled = vi.fn(),
