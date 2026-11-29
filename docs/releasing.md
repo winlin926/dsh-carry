@@ -51,7 +51,7 @@ Remove-Item -LiteralPath package-manifest.json
 # rm package-manifest.json
 ```
 
-按影响范围运行[测试指南](verification.md)，更新 [release-notes.md](release-notes.md)。检查 `git diff --check` 和 `git status --short`，只提交发行所需的源文件、测试与文档。
+按影响范围运行[测试指南](verification.md)，更新 [release-notes.md](release-notes.md)。每次发版更新 `docs/release-notes.md` 后，同步将该版本内容追加到根目录 [CHANGELOG.md](../CHANGELOG.md) 顶部。检查 `git diff --check` 和 `git status --short`，只提交发行所需的源文件、测试与文档。
 
 推送源码分支会运行 CI。通过 Windows/Linux 检查后，创建并推送与包版本一致的 `v*` 标签。标签触发 `.github/workflows/publish.yml`，运行两端检查，校验打包结果，向 npm 发布并将同一安装包附到 GitHub Release。
 
