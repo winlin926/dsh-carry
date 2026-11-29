@@ -50,19 +50,13 @@ Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns):
 
 ### Step 3: Allow Funnel in Access Controls (~1 min)
 
-Tailscale disables public Funnel in ACLs by default. Open [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls), add or merge the `nodeAttrs` block below inside the top-level `{ ... }` JSON policy, and click **Save**:
+Funnel requires permission in your tailnet policy. Open [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls), add or merge the `nodeAttrs` block below inside the top-level `{ ... }` JSON policy, and click **Save**. If the plugin reported a permissions error, return to **Remote Control → Network & Public** and click **Retry**.
 
 ```json
 "nodeAttrs": [
   {
     "target": ["autogroup:member"],
-    "app": {
-      "tailscale.com/cap/funnel": [
-        {
-          "allowFunnel": true
-        }
-      ]
-    }
+    "attr": ["funnel"]
   }
 ]
 ```
@@ -72,7 +66,7 @@ Tailscale disables public Funnel in ACLs by default. Open [Tailscale Admin Conso
 ### Step 4: Click "Open public access" in DSH (~30 sec)
 
 1. In DSH on your computer, open **Remote Control → Network & Public**.
-2. Locate the **One-click public access** card at the top and click **Open public access** (if you tried earlier and saw install commands, click **Retry**).
+2. Locate the **One-click public access** card at the top and click **Open public access** (if you saw an error or install commands earlier, click **Retry**).
 3. Wait for the three-step progress indicator: **1. Probing → 2. Starting → 3. Verifying**.
 4. Once **Tailscale public access ready** appears, the plugin has automatically saved `https://<machine>.<your-tailnet>.ts.net` as your fixed public domain—it remains unchanged across DSH or computer restarts.
 5. Switch back to **Connection & Devices**, turn off Wi‑Fi on your phone (use cellular data), scan the QR code, verify that the **host fingerprint** matches on both screens, and click **Allow connection**.
@@ -80,7 +74,7 @@ Tailscale disables public Funnel in ACLs by default. Open [Tailscale Admin Conso
 > **Troubleshooting one-click errors**
 > - **If Tailscale is not running or signed in**: Open the desktop Tailscale app, confirm it is signed in and connected, then click **Retry**.
 > - **If HTTPS certificates are not enabled**: Return to Step 2 and verify both **MagicDNS** and **HTTPS Certificates** are enabled under DNS.
-> - **If Funnel is blocked by your ACL**: Return to Step 3 and verify you clicked **Save** after adding `allowFunnel: true` under Access Controls.
+> - **If Funnel is blocked by your ACL**: Return to Step 3, add `"attr": ["funnel"]` to the device’s `nodeAttrs` entry, click **Save**, and then click **Retry** in the plugin panel.
 > - **Need to pause public access later?** Click **Stop Funnel** on the One-click public access card (the plugin only stops its own port-443 Funnel entry without touching other ports).
 
 ---
@@ -95,7 +89,7 @@ Follow this section if you want **private tailnet-only `serve` access** or prefe
 2. Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns):
    - Confirm **MagicDNS** is enabled
    - Enable **HTTPS Certificates**
-3. **Only required for `tailscale funnel`** (skip for `serve`): Add the `allowFunnel: true` `nodeAttrs` rule under **Access Controls** as shown in Step 3 above.
+3. **Only required for `tailscale funnel`** (skip for `serve`): Set `"attr": ["funnel"]` in `nodeAttrs` under **Access Controls** as shown in Step 3 above.
 
 ### Start Forwarding to Gateway Port `43128`
 
@@ -257,7 +251,7 @@ function main(config) {
 
 ## Troubleshooting
 
-- **"Funnel is disabled by your network administrator"**: Verify **MagicDNS**, **HTTPS Certificates**, and the `tailscale.com/cap/funnel` ACL `nodeAttrs` rule are enabled in your Tailscale admin console.
+- **"Funnel is disabled by your network administrator"**: Verify **MagicDNS**, **HTTPS Certificates**, and the `nodeAttrs` entry with `"attr": ["funnel"]` are configured in your Tailscale admin console. Save the policy, then click **Retry** in the plugin panel.
 - **"Check connectivity" fails with `tailscale serve`**: `dsh-carry` probes `https://<machine>.<your-tailnet>.ts.net` from the desktop itself. If DSH uses an outbound HTTP proxy, add `*.ts.net` to your proxy bypass list or switch to `tailscale funnel`.
 - **WebSockets**: Supported out of the box across `tailscale serve`, `tailscale funnel`, and Mihomo `type: tailscale`.
 

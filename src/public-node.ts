@@ -126,6 +126,7 @@ export type PublicNodeFetch = (url: string, init: RequestInit) => Promise<Respon
 export interface DetectPublicNodeOptions {
   fetch?: PublicNodeFetch
   timeoutMs?: number
+  signal?: AbortSignal
 }
 
 function failure(code: PublicNodeErrorCode, message: string): PublicNodeFailure {
@@ -314,7 +315,7 @@ export async function detectPublicNode(
       response = await fetcher(parsed.origin + PUBLIC_NODE_PATH, {
         method: 'GET',
         redirect: 'manual',
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
         credentials: 'omit',
         cache: 'no-store',
         // No cookie and no referer: a discovery request must not carry a pairing session or reveal where it came from.

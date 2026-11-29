@@ -50,19 +50,13 @@
 
 ### 第 3 步：放行 Funnel 权限（约 1 分钟）
 
-Tailscale 默认在策略中关闭公网 Funnel。打开 [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls)，在 JSON 策略的大括号 `{ ... }` 内加入或合并下面这段 `nodeAttrs` 规则，然后点击 **Save** 保存：
+Funnel 需要 tailnet 策略授权。打开 [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls)，在 JSON 策略的大括号 `{ ... }` 内加入或合并下面这段 `nodeAttrs` 规则，点击 **Save** 保存。如果插件此前已报错，回「远程控制 → 网络与公网」点「重新检测」。
 
 ```json
 "nodeAttrs": [
   {
     "target": ["autogroup:member"],
-    "app": {
-      "tailscale.com/cap/funnel": [
-        {
-          "allowFunnel": true
-        }
-      ]
-    }
+    "attr": ["funnel"]
   }
 ]
 ```
@@ -72,7 +66,7 @@ Tailscale 默认在策略中关闭公网 Funnel。打开 [Tailscale Admin Consol
 ### 第 4 步：回到 DSH 点击「一键开启公网」（约 30 秒）
 
 1. 打开电脑端 DSH 侧栏的 **「远程控制」→「网络与公网」** 页签。
-2. 找到顶部的 **「一键开启公网」** 卡片，点击 **「一键开启公网」**（如果之前点过且显示安装提示，此时点击 **「重新检测」**）。
+2. 找到顶部的 **「一键开启公网」** 卡片，点击 **「一键开启公网」**（如果之前显示报错或安装提示，此时点击 **「重新检测」**）。
 3. 等待面板走完三步进度：**1. 检测环境 → 2. 建立通道 → 3. 验证指纹**。
 4. 看到 **「Tailscale 固定公网已就绪」** 后，插件已经自动把 `https://<机器名>.<你的tailnet>.ts.net` 写入「固定公网域名」；以后重启 DSH 或电脑，公网地址也不会变化。
 5. 切回 **「连接与设备」** 页签，手机关闭 Wi‑Fi（使用蜂窝网络）扫描二维码，核对手机与电脑两端显示的**主机指纹**一致后点击「允许连接」，即可随时随地远程控制。
@@ -80,7 +74,7 @@ Tailscale 默认在策略中关闭公网 Funnel。打开 [Tailscale Admin Consol
 > **如果一键开启报错怎么办？**
 > - 提示 **「Tailscale 未运行或未登录」**：打开桌面 Tailscale 客户端确认已登录并处于连接状态，再点「重新检测」。
 > - 提示 **「Tailscale 未开启 HTTPS 证书」**：回到第 2 步，确认 DNS 页面里 **MagicDNS** 和 **HTTPS Certificates** 均已开启。
-> - 提示 **「Tailscale ACL 未放行 Funnel」**：回到第 3 步，检查 Access Controls 中的 `allowFunnel: true` 是否已点击 **Save** 保存。
+> - 提示 **「Tailscale ACL 未放行 Funnel」**：回到第 3 步，在 **Access Controls** 的 `nodeAttrs` 中为运行 DSH 的设备添加 `"attr": ["funnel"]`，点击 **Save**，再回面板点「重新检测」。
 > - 以后想临时关闭公网入口时，在「一键开启公网」卡片点击 **「关闭 Funnel」** 即可（插件只会关闭自己占用的 443 端口转发，不影响其他端口）。
 
 ---
@@ -95,7 +89,7 @@ Tailscale 默认在策略中关闭公网 Funnel。打开 [Tailscale Admin Consol
 2. 登录 [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns)：
    - 确认开启 **MagicDNS**；
    - 开启 **HTTPS Certificates**。
-3. **仅 `tailscale funnel` 需要此步**（`serve` 模式可跳过）：按上方「第 3 步：放行 Funnel 权限」在 **Access Controls** 中加入 `allowFunnel: true`。
+3. **仅 `tailscale funnel` 需要此步**（`serve` 模式可跳过）：按上方「第 3 步：放行 Funnel 权限」在 **Access Controls** 中设置 `nodeAttrs` 的 `"attr": ["funnel"]`。
 
 ### 启动转发（指向网关端口 `43128`）
 
@@ -261,7 +255,7 @@ function main(config) {
 
 ## 常见排查（电脑侧与代理侧）
 
-- **`tailscale funnel` 提示未启用 / 无权限**：检查后台 DNS 是否同时开启了 **MagicDNS** 与 **HTTPS Certificates**，并检查 Access Controls ACL 的 `nodeAttrs` 是否已配置 `allowFunnel: true`。
+- **`tailscale funnel` 提示未启用 / 无权限**：检查后台 DNS 是否同时开启了 **MagicDNS** 与 **HTTPS Certificates**，并检查 **Access Controls** 的 `nodeAttrs` 是否已为这台设备配置 `"attr": ["funnel"]`。保存后回面板点「重新检测」。
 - **电脑端 `serve` 模式下「检测连通性」失败**：若电脑或 DSH 本身走了系统 HTTP 代理且代理未绕过 `*.ts.net`，请把 `*.ts.net` 加入代理绕过列表（Bypass），或改用 `tailscale funnel`。
 - **WebSocket 连接**：`tailscale serve`、`tailscale funnel` 及 Mihomo `type: tailscale` 均支持 WebSocket 转发。
 

@@ -5,6 +5,7 @@ import { ActionFeedback, CardIcon, NodeIcon, useText } from './Primitives.js'
 interface QuickPublicCardProps {
   state: Status
   disabled: boolean
+  workingAction: string
   feedback: { target: string; text: string } | null
   copy: (value: string, target: string) => Promise<void>
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
@@ -15,6 +16,7 @@ interface QuickPublicCardProps {
 export function QuickPublicCard({
   state,
   disabled,
+  workingAction,
   feedback,
   copy,
   act,
@@ -47,8 +49,13 @@ export function QuickPublicCard({
               </div>
             </div>
           </div>
-          <button type="button" className="dsrc-button" disabled={disabled} onClick={() => void act('quickPublicStop')}>
-            {text('取消', 'Cancel')}
+          <button
+            type="button"
+            className="dsrc-button"
+            disabled={!!workingAction}
+            onClick={() => void act('quickPublicStop', { cancel: true })}
+          >
+            {workingAction === 'quickPublicStop' ? text('正在取消…', 'Canceling…') : text('取消', 'Cancel')}
           </button>
         </div>
       </section>

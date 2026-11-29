@@ -222,6 +222,8 @@ function openPairing(
   const stored = new Map<string, string>()
   const location = {
     hash,
+    pathname: '/pair',
+    search: '',
     replaced: '',
     replace(path: string) {
       this.replaced = path
@@ -265,6 +267,29 @@ function openPairing(
 
 const unpaired = () => Response.json({ code: 'unpaired' }, { status: 403 })
 
+it('keeps the QR ticket across a reload after preflight fails, then removes it on submission', async () => {
+  const page = pairingPage()
+  const offline = openPairing(page, async (path) => {
+    expect(path).toBe('/api/dsh-remote-connect/manage')
+    throw new Error('offline')
+  })
+  await offline.ready
+  expect(offline.location.hash).toBe('#pair=scan-token')
+  const submitted: unknown[] = []
+  const retry = openPairing(
+    page,
+    async (path, input) => {
+      if (path.endsWith('/manage')) return unpaired()
+      submitted.push(JSON.parse(input.body))
+      return Response.json({ code: 'qr_invalid' }, { status: 400 })
+    },
+    offline.location.hash,
+  )
+  await retry.ready
+  expect(submitted).toEqual([{ token: 'scan-token', model: '' }])
+  expect(retry.location.hash).toBe('')
+})
+
 it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confirmation with %s', async (scenario) => {
   const { publicKey } = generateKeyPairSync('ed25519')
   const der = publicKey.export({ type: 'spki', format: 'der' })
@@ -295,10 +320,12 @@ it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confir
   )
   await view.ready
   const { confirm, state, error, progress } = view.elements
+  expect(view.location.hash).toBe(hash)
   expect(requests).toEqual([])
   expect(confirm.disabled).toBe(scenario !== 'valid')
   if (scenario === 'valid') {
     await confirm.onclick!()
+    expect(view.location.hash).toBe('')
     expect(progress.hidden).toBe(false)
     expect(requests).toEqual([
       { token: 'scan-token', model: '', fingerprint },

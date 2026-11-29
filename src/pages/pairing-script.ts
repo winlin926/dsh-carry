@@ -20,7 +20,6 @@ export function pairingScript(
   const params = new URLSearchParams(location.hash.slice(1))
   let token = params.get('pair')
   const pinned = params.get('key') || nodePublicKey
-  history.replaceState(null, '', '/pair')
 
   let language = ${scriptValue(language)},
     status = 'checking',
@@ -118,6 +117,7 @@ export function pairingScript(
         if (document.hidden) return
         show('sending')
         submitting = true
+        if (location.hash) history.replaceState(null, '', location.pathname + location.search)
         const response = await post('/rc/pair/request', fingerprint ? { token, model, fingerprint } : { token, model })
         const data = await response.json().catch(() => null)
         if (!response.ok) return refused(data, true)

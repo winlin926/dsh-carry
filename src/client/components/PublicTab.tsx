@@ -53,7 +53,15 @@ export function PublicTab({
 
   return (
     <div className="dsrc-stack">
-      <QuickPublicCard state={state} disabled={disabled} feedback={feedback} copy={copy} act={act} locale={locale} />
+      <QuickPublicCard
+        state={state}
+        disabled={disabled}
+        workingAction={workingAction}
+        feedback={feedback}
+        copy={copy}
+        act={act}
+        locale={locale}
+      />
       <div className="dsrc-public-toolbar">
         <div className="dsrc-toolbar-field">
           <span className="dsrc-field-label">{text('接入方式', 'Access method')}</span>

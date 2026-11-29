@@ -135,24 +135,37 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
             'Switch queued; reconnect through the new entry.',
           ),
         )
-      // Closing the one-click entry closes the remote connection it was holding open.
       else if (action === 'stop' || action === 'quickPublicStop') {
-        setState((previous) =>
-          previous
-            ? {
-                ...previous,
-                enabled: false,
-                activeMode: undefined,
-                phase: 'off',
-                links: [],
-                requests: [],
-                qr: undefined,
-              }
-            : previous,
-        )
-        setNotice(
-          text('远程连接已关闭，设备授权保留。', 'Remote Control is disabled. Device authorizations are retained.'),
-        )
+        if (action === 'stop') {
+          setState((previous) =>
+            previous
+              ? {
+                  ...previous,
+                  enabled: false,
+                  activeMode: undefined,
+                  phase: 'off',
+                  links: [],
+                  requests: [],
+                  qr: undefined,
+                }
+              : previous,
+          )
+        }
+        if (fields.cancel === true) {
+          if (data.quickPublic?.phase === 'idle') setNotice(text('已取消开启公网。', 'Public access setup canceled.'))
+        } else if (data.quickPublic?.phase !== 'error') {
+          setNotice(
+            state?.quickPublic?.provider === 'cloudflared'
+              ? text(
+                  '临时公网地址已失效，下次开启后需用新二维码重新配对。',
+                  'The temporary public address has expired. Scan the new QR code to pair again next time.',
+                )
+              : text(
+                  '远程连接已关闭，设备授权保留。',
+                  'Remote Control is disabled. Device authorizations are retained.',
+                ),
+          )
+        }
       } else if (['preferences', 'rename'].includes(action)) {
         setNotice(
           action === 'preferences'
