@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { request as httpRequest, type IncomingHttpHeaders } from 'node:http'
+import { request as httpRequest, type IncomingHttpHeaders, type ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { test } from 'node:test'
 import WebSocket from 'ws'
 import {
+  TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_FRAME_PAYLOAD_MAX,
   splitTunnelPayload,
   splitTunnelWsPayload,
@@ -105,6 +107,25 @@ async function pairAndConnect(node: TestNode): Promise<{ paired: PairedDevice; h
   await paired.hostClient.waitOffline()
   const host = await TestHost.connect(node, paired.host)
   return { paired, host }
+}
+
+async function openDeviceSocket(node: TestNode, host: TestHost, cookie: string, path: string) {
+  const ws = new WebSocket(`ws://127.0.0.1:${nodePort(node)}${path}`, { headers: { cookie } })
+  const opened = once(ws, 'open', { signal: AbortSignal.timeout(5_000) })
+  const { frame } = await host.nextOfType('ws.open')
+  assert.equal(frame.t, 'ws.open')
+  assert.equal(frame.path, path)
+  host.send({ t: 'ws.ack', id: frame.id, ok: true })
+  await opened
+  return { ws, id: frame.id }
+}
+
+async function waitForQueuedBytes(writer: { writableLength: number }, bytes: number): Promise<void> {
+  const deadline = Date.now() + 5_000
+  while (writer.writableLength < bytes) {
+    if (Date.now() > deadline) throw new Error(`only ${writer.writableLength} of ${bytes} expected bytes were queued`)
+    await delay(5)
+  }
 }
 
 test('host registration accepts a 43-character Base64URL device id', async () => {
@@ -213,6 +234,72 @@ test('request bodies flow to the Host in multiple tunnel frames', async () => {
     const response = await pending
     assert.equal(response.status, 200)
     assert.equal(response.json.received, payload.length)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('cancels a stalled HTTP download without delaying a small approval on the same Host', async () => {
+  const node = await startNode()
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const serverResponse = Promise.withResolvers<ServerResponse>()
+    node.app.server.prependOnceListener('request', (_req: unknown, res: ServerResponse) => serverResponse.resolve(res))
+    const req = httpRequest(`${node.baseUrl}/api/download`, { headers: { cookie: paired.cookie } })
+    const response = once(req, 'response', { signal: AbortSignal.timeout(5_000) })
+    req.end()
+    const download = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(download.path, '/api/download')
+    host.send({
+      t: 'http.response',
+      id: download.id,
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream' },
+    })
+    host.send({ t: 'http.chunk', id: download.id }, Buffer.from('start'))
+    const [phone] = await response
+    phone.on('error', () => undefined)
+    const aborted = once(phone, 'aborted', { signal: AbortSignal.timeout(5_000) })
+    phone.pause()
+    const res = await serverResponse.promise
+    const socket = res.socket
+    assert.ok(socket)
+    // Keep the slow reader's write queue full regardless of the loopback TCP buffer size.
+    socket.cork()
+    const chunk = Buffer.alloc(TUNNEL_FRAME_PAYLOAD_MAX)
+    const sendChunks = (bytes: number) => {
+      for (let queued = 0; queued < bytes; queued += chunk.length) {
+        host.send({ t: 'http.chunk', id: download.id }, chunk)
+      }
+    }
+    sendChunks(2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
+    await waitForQueuedBytes(res, 2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
+
+    const approved = api(node.baseUrl, 'POST', '/api/approval', {
+      cookie: paired.cookie,
+      origin: node.baseUrl,
+      body: { decision: 'approve' },
+    })
+    const approval = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(approval.path, '/api/approval')
+    assert.equal((await collectBody(host, approval.id)).body.toString(), '{"decision":"approve"}')
+    sendJson(host, approval.id, 200, { approved: true })
+    assert.deepEqual((await approved).json, { approved: true })
+    assert.equal(res.destroyed, false)
+    assert.ok(res.writableLength >= 2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
+
+    sendChunks(3 * TUNNEL_BACKPRESSURE_HIGH_WATER)
+    await host.next((frame) => frame.t === 'http.cancel' && frame.id === download.id)
+    phone.resume()
+    await aborted
+    assert.equal(phone.complete, false)
+    assert.equal(res.destroyed, true)
+    assert.equal(node.app.services.tunnel.isHostOnline(host.hostId), true)
+    const after = api(node.baseUrl, 'GET', '/api/after-download', { cookie: paired.cookie })
+    const next = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(next.path, '/api/after-download')
+    sendResponse(host, next.id, { body: 'still online' })
+    assert.equal((await after).text, 'still online')
   } finally {
     await node.stop()
   }
@@ -426,6 +513,96 @@ test('WebSocket upgrades are proxied to the Host and frames echo back', async ()
     assert.equal(messages[0].toString('utf8'), 'echoed')
     client.close()
   } finally {
+    await node.stop()
+  }
+})
+
+test('closes a slow phone WebSocket without disturbing another socket on the same Host', async () => {
+  const node = await startNode()
+  const clients: WebSocket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const relaySocket = Promise.withResolvers<Duplex>()
+    node.app.server.prependOnceListener('upgrade', (_req: unknown, socket: Duplex) => relaySocket.resolve(socket))
+    const slow = await openDeviceSocket(node, host, paired.cookie, '/api/ws/slow')
+    clients.push(slow.ws)
+    const fast = await openDeviceSocket(node, host, paired.cookie, '/api/ws/fast')
+    clients.push(fast.ws)
+    const socket = await relaySocket.promise
+    slow.ws.pause()
+    socket.cork()
+    const chunk = Buffer.alloc(TUNNEL_FRAME_PAYLOAD_MAX)
+    for (let bytes = 0; bytes < 2 * TUNNEL_BACKPRESSURE_HIGH_WATER; bytes += chunk.length) {
+      host.send({ t: 'ws.frame', id: slow.id, binary: true }, chunk)
+    }
+
+    const { frame } = await host.next((frame) => frame.t === 'ws.close' && frame.id === slow.id)
+    assert.deepEqual(frame, { t: 'ws.close', id: slow.id, code: 1013, reason: 'client send buffer full' })
+    const fastMessage = once(fast.ws, 'message', { signal: AbortSignal.timeout(5_000) })
+    host.send({ t: 'ws.frame', id: fast.id, binary: false }, Buffer.from('still connected'))
+    assert.equal(String((await fastMessage)[0]), 'still connected')
+
+    const slowClosed = once(slow.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    socket.uncork()
+    slow.ws.resume()
+    assert.equal((await slowClosed)[0], 1013)
+    fast.ws.send('still sending')
+    const reply = await host.next((frame) => frame.t === 'ws.frame' && frame.id === fast.id)
+    assert.equal(reply.payload.toString(), 'still sending')
+  } finally {
+    for (const client of clients) client.terminate()
+    await node.stop()
+  }
+})
+
+test('pauses phone WS fragments when the Host send buffer is full and resumes them in order', async () => {
+  const node = await startNode()
+  let phone: WebSocket | undefined
+  try {
+    const paired = await completePairing(node)
+    paired.hostClient.close()
+    await paired.hostClient.waitOffline()
+    const relaySocket = Promise.withResolvers<Duplex>()
+    node.app.server.prependOnceListener('upgrade', (_req: unknown, socket: Duplex) => relaySocket.resolve(socket))
+    const host = await TestHost.connect(node, paired.host)
+    const socket = await relaySocket.promise
+    const stream = await openDeviceSocket(node, host, paired.cookie, '/api/ws/upload')
+    phone = stream.ws
+    socket.cork()
+    const binary = Buffer.alloc(2 * TUNNEL_BACKPRESSURE_HIGH_WATER, 0x61)
+    phone.send(binary)
+    phone.send('after binary')
+    await waitForQueuedBytes(socket, TUNNEL_BACKPRESSURE_HIGH_WATER)
+    assert.ok(socket.writableLength < TUNNEL_BACKPRESSURE_HIGH_WATER + 2 * TUNNEL_FRAME_PAYLOAD_MAX)
+
+    const queued = socket.writableLength
+    const small = api(node.baseUrl, 'GET', '/api/status', { cookie: paired.cookie })
+    await waitForQueuedBytes(socket, queued + 1)
+    socket.uncork()
+    const control = await host.next(
+      (frame) =>
+        frame.t === 'http.request' || (frame.t === 'ws.frame' && frame.id === stream.id && frame.fin !== false),
+    )
+    const status = requestFrame(control)
+    assert.equal(status.path, '/api/status')
+    sendResponse(host, status.id, { body: 'ready' })
+    assert.equal((await small).text, 'ready')
+
+    const fragments: Buffer[] = []
+    for (;;) {
+      const { frame, payload } = await host.next((frame) => frame.t === 'ws.frame' && frame.id === stream.id)
+      assert.equal(frame.t, 'ws.frame')
+      assert.equal(frame.binary, true)
+      fragments.push(payload)
+      if (frame.fin !== false) break
+    }
+    assert.deepEqual(Buffer.concat(fragments), binary)
+    const after = await host.next((frame) => frame.t === 'ws.frame' && frame.id === stream.id)
+    assert.equal(after.frame.t, 'ws.frame')
+    assert.equal(after.frame.binary, false)
+    assert.equal(after.payload.toString(), 'after binary')
+  } finally {
+    phone?.terminate()
     await node.stop()
   }
 })

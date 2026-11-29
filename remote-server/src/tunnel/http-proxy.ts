@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
+  TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_IDLE_TIMEOUT_MS,
   TUNNEL_REQUEST_TIMEOUT_MS,
   asTunnelHeaders,
@@ -25,6 +26,9 @@ import {
   type TunnelCapacity,
   hostOfflineError,
 } from './shared.js'
+
+const RESPONSE_BUFFER_LIMIT = 4 * TUNNEL_BACKPRESSURE_HIGH_WATER
+const RESPONSE_PENDING_WRITE_LIMIT = 4096
 
 const HOP_BY_HOP_HEADERS = new Set([
   'connection',
@@ -54,8 +58,8 @@ interface HttpExchange {
   headersSent: boolean
   streaming: boolean
   timer: NodeJS.Timeout | null
-  /** Serializes response-header/chunk/end writes in wire order. */
-  chain: Promise<void>
+  abort: AbortController
+  pendingWrites: number
 }
 
 function sanitizeResponseHeaders(headers: TunnelHeaders): Record<string, string | string[]> {
@@ -89,7 +93,8 @@ export class HttpTunnelProxy {
       headersSent: false,
       streaming: false,
       timer: null,
-      chain: Promise.resolve(),
+      abort: new AbortController(),
+      pendingWrites: 0,
     }
     this.exchanges.set(id, exchange)
     this.deps.capacity.acquire(deviceId, hostId)
@@ -113,21 +118,25 @@ export class HttpTunnelProxy {
   }
 
   onResponse(hostId: string, frame: TunnelHttpResponseFrame): void {
-    this.enqueueFrame(hostId, frame.id, (exchange) => this.writeResponseHead(exchange, frame))
+    this.onResponseFrame(hostId, frame.id, (exchange) => this.writeResponseHead(exchange, frame))
   }
 
   onChunk(hostId: string, id: string, payload: Uint8Array): void {
-    this.enqueueFrame(hostId, id, (exchange) => this.writeChunk(exchange, payload))
+    this.onResponseFrame(hostId, id, (exchange) => this.writeChunk(exchange, payload))
   }
 
   onEnd(hostId: string, id: string): void {
-    this.enqueueFrame(hostId, id, (exchange) => this.finish(exchange))
+    this.onResponseFrame(hostId, id, (exchange) => {
+      if (!exchange.headersSent) {
+        this.fail(exchange, 502, 'TUNNEL_INVALID_RESPONSE', TUNNEL_ERROR_MESSAGE)
+        return
+      }
+      exchange.res.end()
+    })
   }
 
   onError(hostId: string, frame: TunnelHttpErrorFrame): void {
-    const exchange = this.exchanges.get(frame.id)
-    if (!exchange || exchange.hostId !== hostId) return
-    this.enqueue(exchange, () => {
+    this.onResponseFrame(hostId, frame.id, (exchange) => {
       this.deps.logger.warn({
         event: 'tunnel.http.error',
         hostId,
@@ -138,9 +147,7 @@ export class HttpTunnelProxy {
   }
 
   onCancel(hostId: string, frame: TunnelHttpCancelFrame): void {
-    const exchange = this.exchanges.get(frame.id)
-    if (!exchange || exchange.hostId !== hostId) return
-    this.enqueue(exchange, () => {
+    this.onResponseFrame(hostId, frame.id, (exchange) => {
       this.fail(exchange, 502, 'TUNNEL_CANCELLED', TUNNEL_CANCELLED_MESSAGE)
     })
   }
@@ -171,6 +178,7 @@ export class HttpTunnelProxy {
       this.settle(exchange)
     }
     exchange.req.on('aborted', cancel)
+    exchange.res.on('finish', () => this.settle(exchange))
     exchange.res.on('close', () => {
       if (!exchange.done) cancel()
     })
@@ -187,9 +195,10 @@ export class HttpTunnelProxy {
             exchange.hostId,
             { t: 'http.body', id: exchange.id },
             slice,
+            exchange.abort.signal,
           )
           if (!sent) {
-            this.fail(exchange, 502, 'TUNNEL_CLOSED', TUNNEL_CLOSED_MESSAGE)
+            this.abortExchange(exchange, 502, 'TUNNEL_CLOSED', TUNNEL_CLOSED_MESSAGE)
             return
           }
         }
@@ -199,32 +208,31 @@ export class HttpTunnelProxy {
     } catch {
       if (exchange.done) return
       this.deps.logger.warn({ event: 'tunnel.request.body.failed', id: exchange.id })
-      this.fail(exchange, 502, 'TUNNEL_CLOSED', TUNNEL_CLOSED_MESSAGE)
+      this.abortExchange(exchange, 502, 'TUNNEL_CLOSED', TUNNEL_CLOSED_MESSAGE)
     }
   }
 
-  private enqueueFrame(hostId: string, id: string, task: (exchange: HttpExchange) => void | Promise<void>): void {
+  private onResponseFrame(hostId: string, id: string, write: (exchange: HttpExchange) => void): void {
     const exchange = this.exchanges.get(id)
     if (!exchange || exchange.hostId !== hostId) {
       this.deps.logger.debug({ event: 'tunnel.frame.unknown', hostId, type: 'http', id })
       return
     }
-    this.enqueue(exchange, () => task(exchange))
-  }
-
-  private enqueue(exchange: HttpExchange, task: () => void | Promise<void>): void {
-    exchange.chain = exchange.chain.then(task).catch((error) => {
+    if (exchange.res.destroyed || exchange.res.writableEnded) return
+    try {
+      write(exchange)
+    } catch (error) {
       this.deps.logger.warn({ event: 'tunnel.http.write.failed', hostId: exchange.hostId, id: exchange.id, error })
-      this.fail(exchange, 502, 'TUNNEL_ERROR', TUNNEL_ERROR_MESSAGE)
-    })
+      this.abortExchange(exchange, 502, 'TUNNEL_ERROR', TUNNEL_ERROR_MESSAGE)
+    }
   }
 
   private writeResponseHead(exchange: HttpExchange, frame: TunnelHttpResponseFrame): void {
     if (exchange.done || exchange.headersSent) return
     const status = Number.isInteger(frame.status) && frame.status >= 200 && frame.status <= 599 ? frame.status : 502
     const headers = sanitizeResponseHeaders(asTunnelHeaders(frame.headers))
-    exchange.headersSent = true
     exchange.res.writeHead(status, headers)
+    exchange.headersSent = true
     const contentType = String(headers['content-type'] ?? '').toLowerCase()
     if (contentType.includes('text/event-stream')) {
       exchange.streaming = true
@@ -232,28 +240,23 @@ export class HttpTunnelProxy {
     }
   }
 
-  private async writeChunk(exchange: HttpExchange, payload: Uint8Array): Promise<void> {
-    if (exchange.done || !exchange.headersSent) return
-    if (exchange.res.destroyed || exchange.res.writableEnded) return
-    if (exchange.streaming) this.armIdleTimer(exchange)
-    await new Promise<void>((resolve) => {
-      exchange.res.write(Buffer.from(payload), () => resolve())
-    })
-  }
-
-  private finish(exchange: HttpExchange): void {
-    if (exchange.done) return
-    const headersSent = exchange.headersSent || exchange.res.headersSent
-    this.settle(exchange)
-    if (!headersSent) {
-      this.sendError(exchange, 502, 'TUNNEL_INVALID_RESPONSE', TUNNEL_ERROR_MESSAGE)
+  private writeChunk(exchange: HttpExchange, payload: Uint8Array): void {
+    if (!exchange.headersSent || payload.byteLength === 0) return
+    const { res } = exchange
+    // ServerResponse preserves frame order and exposes its unsent bytes without a second queue.
+    if (
+      res.writableLength + payload.byteLength > RESPONSE_BUFFER_LIMIT ||
+      exchange.pendingWrites >= RESPONSE_PENDING_WRITE_LIMIT
+    ) {
+      this.deps.logger.warn({ event: 'tunnel.http.backpressure', hostId: exchange.hostId, id: exchange.id })
+      this.abortExchange(exchange, 502, 'TUNNEL_ERROR', TUNNEL_ERROR_MESSAGE)
       return
     }
-    try {
-      exchange.res.end()
-    } catch {
-      exchange.res.destroy()
-    }
+    if (exchange.streaming) this.armIdleTimer(exchange)
+    exchange.pendingWrites++
+    res.write(Buffer.from(payload), () => {
+      exchange.pendingWrites--
+    })
   }
 
   private armIdleTimer(exchange: HttpExchange): void {
@@ -265,14 +268,13 @@ export class HttpTunnelProxy {
   private onTimeout(exchange: HttpExchange): void {
     if (exchange.done) return
     this.deps.logger.warn({ event: 'tunnel.http.timeout', hostId: exchange.hostId, streaming: exchange.streaming })
+    this.abortExchange(exchange, 504, 'TUNNEL_TIMEOUT', TUNNEL_TIMEOUT_MESSAGE)
+  }
+
+  private abortExchange(exchange: HttpExchange, status: number, code: string, message: string): void {
+    if (exchange.done) return
     this.deps.hub.sendHostFrame(exchange.hostId, { t: 'http.cancel', id: exchange.id })
-    const headersSent = exchange.headersSent || exchange.res.headersSent
-    this.settle(exchange)
-    if (headersSent) {
-      exchange.res.destroy()
-      return
-    }
-    this.sendError(exchange, 504, 'TUNNEL_TIMEOUT', TUNNEL_TIMEOUT_MESSAGE)
+    this.fail(exchange, status, code, message)
   }
 
   private fail(exchange: HttpExchange, status: number, code: string, message: string): void {
@@ -301,6 +303,7 @@ export class HttpTunnelProxy {
   private settle(exchange: HttpExchange): void {
     if (exchange.done) return
     exchange.done = true
+    exchange.abort.abort()
     if (exchange.timer) {
       clearTimeout(exchange.timer)
       exchange.timer = null

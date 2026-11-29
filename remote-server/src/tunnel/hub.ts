@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import WebSocket, { WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
 import type { AuthService } from '../auth.js'
@@ -57,7 +58,6 @@ const STATUS_TEXT: Record<number, string> = {
   500: 'Internal Server Error',
 }
 
-/** Seconds to wait for ws.bufferedAmount to drop before dropping a frame. */
 const DRAIN_TIMEOUT_MS = 30_000
 const DRAIN_POLL_MS = 10
 
@@ -172,15 +172,30 @@ export class TunnelHub {
 
   /**
    * Like {@link sendHostFrame} but waits for the Host socket to drain when its
-   * send buffer is above the high-water mark. Used for request body backpressure.
+   * send buffer is above the high-water mark. Control frames can bypass this wait.
    */
-  async sendHostFrameAsync(hostId: string, frame: TunnelFrame, payload?: Uint8Array): Promise<boolean> {
+  async sendHostFrameAsync(
+    hostId: string,
+    frame: TunnelFrame,
+    payload: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<boolean> {
     const connection = this.hosts.get(hostId)
-    if (!connection) return false
-    if (connection.ws.bufferedAmount > TUNNEL_BACKPRESSURE_HIGH_WATER) {
-      const drained = await this.waitForDrain(connection)
-      if (!drained) return false
+    if (!connection || signal.aborted) return false
+    const { ws } = connection
+    if (ws.bufferedAmount >= TUNNEL_BACKPRESSURE_HIGH_WATER) {
+      const deadline = Date.now() + DRAIN_TIMEOUT_MS
+      while (ws.bufferedAmount > TUNNEL_BACKPRESSURE_LOW_WATER) {
+        if (signal.aborted || ws.readyState !== WebSocket.OPEN) return false
+        if (Date.now() >= deadline) {
+          this.deps.logger.warn({ event: 'tunnel.backpressure.timeout', hostId })
+          return false
+        }
+        await delay(DRAIN_POLL_MS, undefined, { signal, ref: false }).catch(() => undefined)
+      }
     }
+    // Resumed writers check the buffer and send in the same turn, on the original connection.
+    if (signal.aborted || this.hosts.get(hostId) !== connection) return false
     return this.sendHostFrame(hostId, frame, payload)
   }
 
@@ -396,21 +411,6 @@ export class TunnelHub {
       }
       this.sendHostFrame(connection.hostId, { t: 'ping', at: now })
     }
-  }
-
-  private async waitForDrain(connection: HostConnection): Promise<boolean> {
-    const deadline = Date.now() + DRAIN_TIMEOUT_MS
-    while (connection.ws.readyState === WebSocket.OPEN) {
-      if (connection.ws.bufferedAmount <= TUNNEL_BACKPRESSURE_LOW_WATER) return true
-      if (Date.now() >= deadline) {
-        this.deps.logger.warn({ event: 'tunnel.backpressure.timeout', hostId: connection.hostId })
-        return false
-      }
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, DRAIN_POLL_MS)
-      })
-    }
-    return false
   }
 
   private cleanup(connection: HostConnection): void {
