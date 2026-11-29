@@ -1,5 +1,4 @@
 import type { LanTlsConfig } from '../lan-tls.js'
-import type { PublicNodeRecord } from '../public-node-config.js'
 
 export type Mode = 'public' | 'lan'
 /** Where outbound domain checks and certificate requests get their proxy. */
@@ -24,17 +23,14 @@ export interface Preferences {
   port?: number
 }
 
-export type PublicTarget =
-  | { kind: 'none' }
-  | { kind: 'gateway'; origin: string }
-  | { kind: 'service'; record: PublicNodeRecord }
-
-export interface LaunchPlan {
-  mode: Mode
-  target: PublicTarget
-  fixedPublicPort: boolean
-  wantedPort: number
-}
+export type LaunchPlan = Readonly<
+  { port: number } & (
+    | { kind: 'lan' }
+    | { kind: 'gateway'; origin: string; nodeId?: string }
+    | { kind: 'quick'; origin: string; temporary: boolean }
+    | { kind: 'service'; origin: string; nodeId: string }
+  )
+>
 
 /** A node that presents a new identity stays blocked until the user confirms it in the panel. */
 export const IDENTITY_CHANGE_ERROR = '公网节点的身份已变化，请先在面板确认。'

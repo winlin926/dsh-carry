@@ -181,7 +181,10 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 aria-expanded={showNics}
                 onClick={() => setShowNics(!showNics)}
               >
-                {text(`其他网卡（${otherLinks.length}）`, `Other interfaces (${otherLinks.length})`)}
+                {text(
+                  `手机扫不开？换一个地址（${otherLinks.length}）`,
+                  `Can't connect after scanning? Try another address (${otherLinks.length})`,
+                )}
                 <span aria-hidden="true">{showNics ? '▴' : '▾'}</span>
               </button>
             ) : null}
@@ -193,13 +196,27 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                   <button
                     type="button"
                     className="dsrc-nic-chip"
-                    title={text('复制此网卡的完整配对链接', 'Copy the full pairing link for this interface')}
-                    disabled={!link.url}
+                    aria-label={text(`用 ${address(link.base)} 显示二维码`, `Show QR code for ${address(link.base)}`)}
+                    disabled={disabled}
+                    onClick={() => {
+                      void act('selectLanAddress', { base: link.base })
+                    }}
+                  >
+                    {address(link.base)}
+                  </button>
+                  <button
+                    type="button"
+                    className="dsrc-mini-btn"
+                    aria-label={text(
+                      `复制 ${address(link.base)} 的配对链接`,
+                      `Copy pairing link for ${address(link.base)}`,
+                    )}
+                    disabled={!link.url || expired}
                     onClick={() => {
                       if (link.url) void copy(link.url, link.base)
                     }}
                   >
-                    {address(link.base)}
+                    {text('复制', 'Copy')}
                   </button>
                   <ActionFeedback feedback={feedback} target={link.base} />
                 </span>

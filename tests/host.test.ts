@@ -8,8 +8,14 @@ import { PUBLIC_PORT, PublicAccess, type PublicUrlCheck } from '../src/public-ac
 import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import QRCode from 'qrcode'
+
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>()
+  return { ...actual, networkInterfaces: vi.fn(actual.networkInterfaces) }
+})
 
 const OWNER = { principal: { kind: 'owner' } } as Connection.PeerScope
 
@@ -693,6 +699,49 @@ it('omits pairing QR codes, tokenized links, and expiry timestamps from remote s
     expect(remoteStatus.expiresAt).toBeUndefined()
     expect('qr' in remoteStatus).toBe(false)
     expect('expiresAt' in remoteStatus).toBe(false)
+  }))
+
+it('switches the LAN QR and copy link together, preserves the selection on polling, and resets it on stop', () =>
+  withHost(async (command) => {
+    const wifi = '192.168.3.11'
+    const ethernet = '192.168.4.12'
+    const iface = (address: string) => ({
+      address,
+      family: 'IPv4' as const,
+      internal: false,
+      netmask: '255.255.255.0',
+      mac: '00:00:00:00:00:01',
+      cidr: `${address}/24`,
+    })
+    const adapters = { WiFi: [iface(wifi)], Ethernet: [iface(ethernet)] }
+    const interfaces = vi.mocked(networkInterfaces)
+    interfaces.mockReturnValue(adapters)
+    try {
+      const remote = await remoteClient(command)
+      const initial = remote.state
+      const [first, second] = initial.links
+      expect([first.base, second.base]).toEqual([
+        `http://${wifi}:${initial.gatewayPort}`,
+        `http://${ethernet}:${initial.gatewayPort}`,
+      ])
+      expect(await remote.manage('selectLanAddress', { base: second.base })).toMatchObject({ status: 400 })
+      expect(await command('selectLanAddress', { base: 'http://192.168.4.99' })).toMatchObject({ status: 400 })
+      expect((await command('status')).links).toEqual(initial.links)
+      const switched = await command('selectLanAddress', { base: second.base })
+      expect(switched).toMatchObject({ status: 200, links: [second, first], expiresAt: initial.expiresAt })
+      expect(switched.qr).toBe(await QRCode.toDataURL(second.url, { width: 260, margin: 2, errorCorrectionLevel: 'M' }))
+      expect(switched.qr).not.toBe(initial.qr)
+      expect(await command('status')).toMatchObject({ links: switched.links, qr: switched.qr })
+      expect((await command('refresh')).links[0].base).toBe(second.base)
+      interfaces.mockReturnValue({ WiFi: adapters.WiFi })
+      expect((await command('status')).links).toEqual([expect.objectContaining({ base: first.base })])
+      expect(await command('selectLanAddress', { base: second.base })).toMatchObject({ status: 400 })
+      interfaces.mockReturnValue(adapters)
+      await command('stop')
+      expect((await command('start')).links[0].base).toBe(first.base)
+    } finally {
+      interfaces.mockReset()
+    }
   }))
 
 it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission without legacy launch tokens', async () => {

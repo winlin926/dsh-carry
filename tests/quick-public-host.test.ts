@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -6,6 +7,8 @@ import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as Plugin from '../src/index.js'
 import { MANAGE_PATH } from '../src/gateway.js'
+import { ServiceNode } from '../src/service-node.js'
+import QRCode from 'qrcode'
 import type { QuickPublicOpening, QuickPublicOptions, QuickPublicWaitOptions } from '../src/host/quick-public.js'
 
 const TS_ORIGIN = 'https://machine.tail1234.ts.net'
@@ -128,6 +131,116 @@ async function ownDocument(port: number): Promise<string> {
   expect(response.status).toBe(200)
   return response.text()
 }
+
+it('uses the tunnel port and entry when a relay was selected, then restores that relay if the tunnel exits', async () => {
+  const relayOrigin = 'https://relay.example.com'
+  const relayUrl = `${relayOrigin}/pair#v=1&ticket=test-ticket&key=test-key`
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  await withHost(async ({ command }) => {
+    const startRelay = vi.spyOn(ServiceNode.prototype, 'start').mockResolvedValue()
+    const stopRelay = vi.spyOn(ServiceNode.prototype, 'stop')
+    vi.spyOn(ServiceNode.prototype, 'status').mockReturnValue({
+      origin: relayOrigin,
+      connected: true,
+      pendingPairings: [],
+    })
+    vi.spyOn(ServiceNode.prototype, 'issueTicket').mockResolvedValue({ url: relayUrl, expiresAt: Date.now() + 60_000 })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          protocol: 1,
+          kind: 'service',
+          name: 'Test relay',
+          version: '1.0.0',
+          capabilities: ['pairing'],
+          hostId: 'A'.repeat(43),
+          fingerprint: 'a'.repeat(32),
+        }),
+      ),
+    )
+    const added = await command('addPublicNode', { url: relayOrigin })
+    expect(added.ok).toBe(true)
+    await command('setCurrentPublicNode', { id: added.node.id })
+    await command('preferences', { mode: 'public', proxyMode: 'off' })
+    const relay = await command('start')
+    expect(relay).toMatchObject({ entry: 'public', links: [{ base: relayOrigin, url: relayUrl }] })
+    await ownDocument(relay.gatewayPort)
+
+    let tunnelPort = 0
+    const targets: string[] = []
+    tunnel.prepare = async ({ port }) => {
+      tunnelPort = port
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const target = new URL(input)
+        targets.push(target.href)
+        // The fake public edge forwards to the configured port with the public Host header.
+        return new Promise<Response>((resolve, reject) => {
+          const req = request(
+            {
+              hostname: '127.0.0.1',
+              port: tunnelPort,
+              path: target.pathname,
+              headers: { host: target.host },
+            },
+            async (response) => {
+              try {
+                const body = await Array.fromAsync(response)
+                resolve(new Response(Buffer.concat(body), { status: response.statusCode }))
+              } catch (failure) {
+                reject(failure)
+              }
+            },
+          )
+          req.on('error', reject)
+          req.end()
+        })
+      }),
+    )
+    tunnel.verify = ({ probe }) => probe()
+    await command('quickPublicStart')
+    await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
+    const quick = await command('status')
+    expect(tunnelPort).toBe(quick.publicPort)
+    expect(tunnelPort).not.toBe(relay.gatewayPort)
+    expect(quick).toMatchObject({
+      gatewayPort: tunnelPort,
+      entry: 'public',
+      publicUrl: CF_ORIGIN,
+      publicNodes: { current: added.node.id },
+      serviceNode: { connected: false },
+      links: [
+        { base: CF_ORIGIN, url: expect.stringMatching(/^https:\/\/calm-river-1234\.trycloudflare\.com\/pair#pair=/) },
+      ],
+    })
+    expect(quick.qr).toBe(
+      await QRCode.toDataURL(quick.links[0].url, { width: 260, margin: 2, errorCorrectionLevel: 'M' }),
+    )
+    expect(targets).toEqual([`${CF_ORIGIN}/.well-known/dsh-remote`])
+    expect(startRelay).toHaveBeenCalledTimes(1)
+    expect(stopRelay).toHaveBeenCalledTimes(1)
+
+    tunnel.exit?.()
+    await vi.waitFor(async () =>
+      expect(await command('status')).toMatchObject({
+        activeMode: 'public',
+        quickPublic: { phase: 'error' },
+        gatewayPort: relay.gatewayPort,
+        entry: 'public',
+        links: relay.links,
+        qr: relay.qr,
+        serviceNode: { origin: relayOrigin, connected: true },
+      }),
+    )
+    await ownDocument(relay.gatewayPort)
+    expect(startRelay).toHaveBeenCalledTimes(2)
+    expect(targets).toEqual([`${CF_ORIGIN}/.well-known/dsh-remote`])
+    await expect(ownDocument(tunnelPort)).rejects.toThrow()
+  })
+})
 
 function answering(body: string) {
   vi.stubGlobal(

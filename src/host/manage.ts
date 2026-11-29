@@ -37,6 +37,14 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       return controller.status(local)
     },
   },
+  selectLanAddress: {
+    localOnly: true,
+    localOnlyMessage: '局域网地址只能在本机面板选择。',
+    run: (controller, input, local) => {
+      controller.selectLanAddress(input.base)
+      return controller.status(local)
+    },
+  },
   switch: {
     localOnly: false,
     run: (controller, _input, local) => controller.switchMode(local),

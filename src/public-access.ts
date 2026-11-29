@@ -57,8 +57,9 @@ export class PublicAccess {
   private active = false
   /** The domain saved for the fixed entry; only this one is written and issued certificates for. */
   private storedDomain: string | null
-  /** A temporary tunnel's origin, valid for this process only. */
+  /** The running gateway's origin, held independently of the saved settings. */
   private runtimeDomain: string | null = null
+  private probeRevision = 0
   /** Probes in a row that reported this entry down; a reachable one resets it. */
   private misses = 0
   lastCheck?: PublicUrlCheck
@@ -87,7 +88,7 @@ export class PublicAccess {
     })
   }
 
-  /** What this Host currently admits: a temporary tunnel's origin wins over the saved one. */
+  /** The running gateway's origin, or the saved domain for a check before startup. */
   get domain(): string | null {
     return this.runtimeDomain ?? this.storedDomain
   }
@@ -99,14 +100,15 @@ export class PublicAccess {
   get consecutiveMisses(): number {
     return this.misses
   }
-  /**
-   * Admit a tunnel origin without saving it: a quick tunnel's address changes on every start, and
-   * leaving it in public-url.json would make the next start believe it still exists.
-   */
   setRuntimeDomain(raw: string | null): void {
     const next = raw ? normalizePublicUrl(raw) : null
     if (next === this.runtimeDomain) return
     this.runtimeDomain = next
+    this.resetChecks()
+  }
+
+  private resetChecks(): void {
+    ++this.probeRevision
     this.lastCheck = undefined
     this.misses = 0
   }
@@ -126,10 +128,10 @@ export class PublicAccess {
   async saveDomain(raw: string): Promise<void> {
     const next = normalizePublicUrl(raw)
     if (next === this.storedDomain) return
+    const domain = this.domain
     await writePublicUrl(this.settingsFile, next)
     this.storedDomain = next
-    this.lastCheck = undefined
-    this.misses = 0
+    if (domain !== this.domain) this.resetChecks()
   }
 
   /**
@@ -137,10 +139,10 @@ export class PublicAccess {
    * document is not enough: its `kind`, `protocol`, `hostId` and `fingerprint` must be this computer's,
    * otherwise the domain points at another Host (or at a service that only looks like one).
    */
-  async checkDomain(signal?: AbortSignal): Promise<PublicUrlCheck> {
+  async checkDomain(signal?: AbortSignal, domain = this.domain): Promise<PublicUrlCheck> {
     signal?.throwIfAborted()
-    if (!this.domain) throw new Error('尚未配置公网域名。')
-    const domain = this.domain
+    if (!domain) throw new Error('尚未配置公网域名。')
+    const revision = this.probeRevision
     const detection = await detectPublicNode(domain, {
       timeoutMs: 24_000,
       signal,
@@ -149,7 +151,7 @@ export class PublicAccess {
     signal?.throwIfAborted()
     const check = this.classify(detection)
     // A check that raced a domain switch describes an entry this Host no longer serves.
-    if (domain === this.domain) {
+    if (revision === this.probeRevision && domain === this.domain) {
       this.lastCheck = check
       this.misses = check.reachable ? 0 : this.misses + 1
     }
