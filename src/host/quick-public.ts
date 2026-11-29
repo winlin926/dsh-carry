@@ -8,6 +8,7 @@
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
 export type QuickPublicProvider = 'tailscale' | 'cloudflared'
@@ -54,7 +55,12 @@ export interface QuickPublicCommandResult {
   missing: boolean
 }
 
-export type QuickPublicCommand = (file: string, args: string[], timeoutMs: number) => Promise<QuickPublicCommandResult>
+export type QuickPublicCommand = (
+  file: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+) => Promise<QuickPublicCommandResult>
 export type QuickPublicSpawn = (file: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess
 
 export interface QuickPublicOptions {
@@ -66,6 +72,9 @@ export interface QuickPublicOptions {
   env?: NodeJS.ProcessEnv
   command?: QuickPublicCommand
   spawn?: QuickPublicSpawn
+  signal?: AbortSignal
+  onStarting?: (provider: QuickPublicProvider) => void
+  onExit?: (failure: QuickPublicError) => void
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   /** How long cloudflared may take to report an address. */
@@ -94,6 +103,7 @@ export interface QuickPublicOpening {
 
 export interface QuickPublicWaitOptions {
   probe: () => Promise<boolean>
+  signal?: AbortSignal
   timeoutMs?: number
   intervalMs?: number
   now?: () => number
@@ -104,17 +114,27 @@ export interface QuickPublicWaitOptions {
 const TAILSCALE_DOMAIN = /https:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net)\b/i
 const QUICK_TUNNEL_DOMAIN = /https:\/\/([a-z0-9-]+\.trycloudflare\.com)\b/i
 
-function runCommand(file: string, args: string[], timeoutMs: number): Promise<QuickPublicCommandResult> {
+function runCommand(
+  file: string,
+  args: string[],
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<QuickPublicCommandResult> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
-      const failure = error as NodeJS.ErrnoException | null
-      resolve({
-        ok: !failure,
-        stdout: String(stdout ?? ''),
-        stderr: String(stderr ?? '') || failure?.message || '',
-        missing: failure?.code === 'ENOENT',
-      })
-    })
+    execFile(
+      file,
+      args,
+      { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, signal },
+      (error, stdout, stderr) => {
+        const failure = error as NodeJS.ErrnoException | null
+        resolve({
+          ok: !failure,
+          stdout: String(stdout ?? ''),
+          stderr: String(stderr ?? '') || failure?.message || '',
+          missing: failure?.code === 'ENOENT',
+        })
+      },
+    )
   })
 }
 
@@ -151,7 +171,9 @@ export async function detectQuickPublicTools(options: QuickPublicOptions): Promi
   const found: QuickPublicTools = {}
   for (const provider of ['tailscale', 'cloudflared'] as const) {
     for (const file of binaryCandidates(platform, provider, env)) {
-      const result = await command(file, provider === 'tailscale' ? ['version'] : ['--version'], 5000)
+      options.signal?.throwIfAborted()
+      const result = await command(file, provider === 'tailscale' ? ['version'] : ['--version'], 5000, options.signal)
+      options.signal?.throwIfAborted()
       if (result.missing) continue
       // Installed but refusing `--version` still means the user has it; the real call reports why.
       found[provider] = file
@@ -166,7 +188,8 @@ export async function readTailscaleStatus(
   file: string,
 ): Promise<QuickPublicTailscaleStatus> {
   const command = options.command ?? runCommand
-  const result = await command(file, ['status', '--json'], 8000)
+  const result = await command(file, ['status', '--json'], 8000, options.signal)
+  options.signal?.throwIfAborted()
   if (!result.ok) return { running: false, reason: 'Tailscale 未运行或未登录，请先在电脑上登录 Tailscale。' }
   let parsed: unknown
   try {
@@ -191,7 +214,7 @@ function tailscaleFailure(result: QuickPublicCommandResult): string {
   if (/not logged in|logged out|needslogin|login required/.test(text))
     return 'Tailscale 未登录，请先在电脑上登录 Tailscale。'
   if (/funnel/.test(text) && /acl|access|permission|denied|not allowed|disabled/.test(text))
-    return 'Tailscale ACL 未放行 Funnel：请在 Access Controls 中添加 allowFunnel。'
+    return 'Tailscale ACL 未放行 Funnel。请在 Access Controls 的 nodeAttrs 中为这台设备添加 attr: ["funnel"]，保存后回远程控制面板点「重新检测」。'
   if (/https|certificate|cert/.test(text) && /enable|disabled|not available|unavailable/.test(text))
     return 'Tailscale 未开启 HTTPS 证书：请在 Admin Console → DNS 开启 MagicDNS 与 HTTPS Certificates。'
   const line = result.stderr.trim().split('\n')[0] ?? ''
@@ -202,25 +225,37 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
   const command = options.command ?? runCommand
   const status = await readTailscaleStatus(options, file)
   if (!status.running) throw new QuickPublicError(status.reason ?? 'Tailscale 不可用。')
-  const result = await command(file, ['funnel', '--bg', `http://127.0.0.1:${options.port}`], 30_000)
+  let stopped = false
+  const stop = async () => {
+    if (stopped) return
+    const result = await command(file, ['funnel', '--https=443', 'off'], 10_000)
+    if (!result.ok) {
+      const detail = result.stderr.trim().split('\n')[0]?.slice(0, 160)
+      throw new QuickPublicError(`Tailscale Funnel 未能关闭，请检查 Tailscale 后重试。${detail ? ` ${detail}` : ''}`)
+    }
+    stopped = true
+  }
+  options.signal?.throwIfAborted()
+  let result: QuickPublicCommandResult
+  try {
+    result = await command(file, ['funnel', '--bg', `http://127.0.0.1:${options.port}`], 30_000, options.signal)
+  } finally {
+    // The daemon may have received the request before the CLI was interrupted.
+    if (options.signal?.aborted) await stop()
+  }
+  options.signal?.throwIfAborted()
   if (!result.ok) throw new QuickPublicError(tailscaleFailure(result))
   const url = TAILSCALE_DOMAIN.exec(result.stdout)?.[1] ?? TAILSCALE_DOMAIN.exec(result.stderr)?.[1] ?? status.domain
-  if (!url) throw new QuickPublicError('Tailscale 没有返回 Funnel 域名，请检查 HTTPS 证书与 ACL 配置。')
-  const origin = url.startsWith('https://') ? url : `https://${url}`
-  let stopped = false
-  return {
-    url: origin.toLowerCase(),
-    async stop() {
-      if (stopped) return
-      stopped = true
-      // Only the 443 entry this plugin opened: another service may use Funnel on its own port.
-      await command(file, ['funnel', '--https=443', 'off'], 10_000).catch(() => undefined)
-    },
+  if (!url) {
+    await stop()
+    throw new QuickPublicError('Tailscale 没有返回 Funnel 域名，请检查 HTTPS 证书与 ACL 配置。')
   }
+  const origin = url.startsWith('https://') ? url : `https://${url}`
+  return { url: origin.toLowerCase(), stop }
 }
 
 async function endChild(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) return
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
   await new Promise<void>((resolve) => {
     let done = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -254,6 +289,8 @@ async function endChild(child: ChildProcess): Promise<void> {
 }
 
 async function startCloudflared(options: QuickPublicOptions, file: string): Promise<QuickPublicTunnel> {
+  const { signal } = options
+  signal?.throwIfAborted()
   const port = options.port
   const env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) }
   if (options.proxy)
@@ -266,15 +303,32 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
   const args = ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', `http://127.0.0.1:${port}`]
   const child = spawnProcess(file, args, env)
   const timeoutMs = options.startTimeoutMs ?? 60_000
+  let stopping = false
+  const stop = async () => {
+    if (stopping) return
+    stopping = true
+    await endChild(child)
+  }
   const url = await new Promise<string>((resolve, reject) => {
     let text = ''
     let settled = false
-    const finish = (failure: Error | null, value?: string) => {
+    let announced = false
+    const finish = (failure: unknown, value?: string) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      if (failure) reject(failure)
-      else resolve(value!)
+      signal?.removeEventListener('abort', abort)
+      if (value === undefined) reject(failure)
+      else {
+        announced = true
+        resolve(value)
+      }
+    }
+    const abort = () => finish(signal?.reason)
+    const failed = (failure: QuickPublicError) => {
+      if (stopping) return
+      if (announced) options.onExit?.(failure)
+      else finish(failure)
     }
     const timer = setTimeout(
       () => finish(new QuickPublicError('cloudflared 在 60 秒内没有返回公网地址，请检查电脑的网络或代理。')),
@@ -282,30 +336,24 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
     )
     timer.unref?.()
     const read = (chunk: Buffer | string) => {
+      if (settled) return
       text = (text + String(chunk)).slice(-4000)
       const found = QUICK_TUNNEL_DOMAIN.exec(text)
       if (found?.[1]) finish(null, `https://${found[1].toLowerCase()}`)
     }
     child.stdout?.on('data', read)
     child.stderr?.on('data', read)
-    child.once('error', (failure) => finish(new QuickPublicError(`无法启动 cloudflared：${failure.message}`)))
+    child.once('error', (failure) => failed(new QuickPublicError(`cloudflared 进程出错：${failure.message}`)))
     child.once('exit', (code) => {
-      if (settled) return
-      finish(new QuickPublicError(`cloudflared 已退出（${code ?? '未知'}），请检查网络或代理。`))
+      failed(new QuickPublicError(`cloudflared 已退出（${code ?? '未知'}），请检查网络或代理后重试。`))
     })
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
   }).catch(async (failure: unknown) => {
-    await endChild(child)
-    throw failure instanceof Error ? failure : new QuickPublicError('cloudflared 启动失败。')
+    await stop()
+    throw failure
   })
-  let stopped = false
-  return {
-    url,
-    async stop() {
-      if (stopped) return
-      stopped = true
-      await endChild(child)
-    },
-  }
+  return { url, stop }
 }
 
 /**
@@ -314,15 +362,24 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
  */
 export async function waitForPublicEntry(options: QuickPublicWaitOptions): Promise<boolean> {
   const now = options.now ?? Date.now
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  const { signal } = options
+  const delay = options.sleep ?? ((ms: number) => sleep(ms, undefined, { signal }))
   const intervalMs = options.intervalMs ?? 2000
   const deadline = now() + (options.timeoutMs ?? 60_000)
   // Bounded as well as timed: a frozen clock in a test must not loop forever.
   const attempts = Math.max(1, Math.ceil((options.timeoutMs ?? 60_000) / intervalMs) + 1)
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (await options.probe().catch(() => false)) return true
+    signal?.throwIfAborted()
+    const reachable = await options.probe().catch(() => false)
+    signal?.throwIfAborted()
+    if (reachable) return true
     if (now() >= deadline) return false
-    await sleep(intervalMs)
+    try {
+      await delay(intervalMs)
+    } catch (failure) {
+      signal?.throwIfAborted()
+      throw failure
+    }
   }
   return false
 }
@@ -355,13 +412,16 @@ export async function openQuickPublic(options: QuickPublicOptions): Promise<Quic
   const tools = await detectQuickPublicTools(options)
   const reasons: string[] = []
   if (tools.tailscale) {
+    options.onStarting?.('tailscale')
     try {
       return { provider: 'tailscale', tunnel: await startTailscale(options, tools.tailscale) }
     } catch (failure) {
+      if (options.signal?.aborted) throw failure
       reasons.push(failure instanceof QuickPublicError ? failure.reason : 'Tailscale Funnel 开启失败。')
     }
   } else reasons.push('未检测到 Tailscale。')
   if (tools.cloudflared) {
+    options.onStarting?.('cloudflared')
     try {
       return {
         provider: 'cloudflared',
@@ -369,6 +429,7 @@ export async function openQuickPublic(options: QuickPublicOptions): Promise<Quic
         ...(reasons.length ? { reason: reasons.join(' ') } : {}),
       }
     } catch (failure) {
+      if (options.signal?.aborted) throw failure
       reasons.push(failure instanceof QuickPublicError ? failure.reason : 'cloudflared 启动失败。')
     }
   } else reasons.push('未检测到 cloudflared。')

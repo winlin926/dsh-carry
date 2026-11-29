@@ -129,7 +129,8 @@ describe('one-click provider selection', () => {
     )
     expect(opening.provider).toBe('cloudflared')
     expect(opening.tunnel.url).toBe(`https://${CF_DOMAIN}`)
-    expect(opening.reason).toContain('ACL')
+    expect(opening.reason).toContain('attr: ["funnel"]')
+    expect(opening.reason).toContain('重新检测')
     expect(spawned?.args).toEqual([
       'tunnel',
       '--no-autoupdate',
@@ -160,6 +161,69 @@ describe('one-click provider selection', () => {
     expect(env?.HTTPS_PROXY).toBe('http://127.0.0.1:7897')
     expect(env?.HTTP_PROXY).toBe('http://127.0.0.1:7897')
     await opening.tunnel.stop()
+  })
+
+  it('cancels cloudflared while waiting for its URL and terminates the child', async () => {
+    const { command } = fakeCommand({ tailscale: false })
+    const child = new FakeChild()
+    const spawned = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    const opening = openQuickPublic(
+      quickOptions({
+        command,
+        signal: abort.signal,
+        spawn: () => {
+          spawned.resolve()
+          return child as unknown as ChildProcess
+        },
+      }),
+    )
+    const canceled = expect(opening).rejects.toBe('cancel')
+    await spawned.promise
+    abort.abort('cancel')
+    await canceled
+    expect(child.killed).toBe(true)
+  })
+
+  it('reports a cloudflared exit after announcing its URL', async () => {
+    const { command } = fakeCommand({ tailscale: false })
+    const child = new FakeChild()
+    const exit = Promise.withResolvers<QuickPublicError>()
+    const opening = await openQuickPublic(
+      quickOptions({
+        command,
+        onExit: exit.resolve,
+        spawn: () => {
+          queueMicrotask(() => child.stdout.emit('data', `https://${CF_DOMAIN}\n`))
+          return child as unknown as ChildProcess
+        },
+      }),
+    )
+    expect(opening.tunnel.url).toBe(`https://${CF_DOMAIN}`)
+    child.exitCode = 1
+    child.emit('exit', 1)
+    expect((await exit.promise).reason).toContain('cloudflared 已退出（1）')
+  })
+
+  it('runs Funnel cleanup after canceling the background CLI command', async () => {
+    const base = fakeCommand()
+    const started = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    const command: QuickPublicCommand = async (file, args, timeout, signal) => {
+      if (args.includes('--bg')) {
+        started.resolve()
+        await new Promise<void>((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+        })
+      }
+      return base.command(file, args, timeout, signal)
+    }
+    const opening = openQuickPublic(quickOptions({ command, signal: abort.signal }))
+    const canceled = expect(opening).rejects.toBe('cancel')
+    await started.promise
+    abort.abort('cancel')
+    await canceled
+    expect(base.calls.at(-1)?.args).toEqual(['funnel', '--https=443', 'off'])
   })
 
   it('reports copyable install commands when neither provider exists', async () => {

@@ -6,10 +6,21 @@ import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as Plugin from '../src/index.js'
 import { MANAGE_PATH } from '../src/gateway.js'
-import type { QuickPublicOpening } from '../src/host/quick-public.js'
+import type { QuickPublicOpening, QuickPublicOptions, QuickPublicWaitOptions } from '../src/host/quick-public.js'
 
 const TS_ORIGIN = 'https://machine.tail1234.ts.net'
 const CF_ORIGIN = 'https://calm-river-1234.trycloudflare.com'
+
+vi.mock('../src/public-access.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/public-access.js')>()
+  const { createServer } = await import('node:net')
+  const listener = createServer()
+  await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve))
+  const address = listener.address()
+  await new Promise<void>((resolve, reject) => listener.close((error) => (error ? reject(error) : resolve())))
+  if (!address || typeof address === 'string') throw new Error('Could not reserve a test gateway port')
+  return { ...actual, PUBLIC_PORT: address.port }
+})
 
 /**
  * The provider is the only part a machine without a logged-in Tailscale cannot supply: the tunnel
@@ -17,6 +28,10 @@ const CF_ORIGIN = 'https://calm-river-1234.trycloudflare.com'
  */
 const tunnel = vi.hoisted(() => ({
   opening: undefined as { provider: 'tailscale' | 'cloudflared'; url: string } | undefined,
+  prepare: undefined as ((options: QuickPublicOptions) => Promise<void>) | undefined,
+  verify: undefined as ((options: QuickPublicWaitOptions) => Promise<boolean>) | undefined,
+  exit: undefined as (() => void) | undefined,
+  stopFailure: false,
   stopped: 0,
 }))
 
@@ -24,20 +39,23 @@ vi.mock('../src/host/quick-public.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/host/quick-public.js')>()
   return {
     ...actual,
-    openQuickPublic: async (): Promise<QuickPublicOpening> => {
+    openQuickPublic: async (options: QuickPublicOptions): Promise<QuickPublicOpening> => {
+      await tunnel.prepare?.(options)
       const opening = tunnel.opening
       if (!opening) throw new actual.QuickPublicError('没有可用的隧道。')
+      tunnel.exit = () => options.onExit?.(new actual.QuickPublicError('cloudflared 已退出。'))
       return {
         provider: opening.provider,
         tunnel: {
           url: opening.url,
           stop: async () => {
             tunnel.stopped += 1
+            if (tunnel.stopFailure) throw new actual.QuickPublicError('Tailscale Funnel 未能关闭。')
           },
         },
       }
     },
-    waitForPublicEntry: async () => true,
+    waitForPublicEntry: async (options: QuickPublicWaitOptions) => tunnel.verify?.(options) ?? true,
   }
 })
 
@@ -86,8 +104,6 @@ async function withHost(run: (host: Harness) => Promise<void>) {
     await remove()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
-    tunnel.opening = undefined
-    tunnel.stopped = 0
     if (previous === undefined) delete process.env.DSH_HOME
     else process.env.DSH_HOME = previous
     rmSync(folder, { recursive: true, force: true })
@@ -96,6 +112,10 @@ async function withHost(run: (host: Harness) => Promise<void>) {
 
 afterEach(() => {
   tunnel.opening = undefined
+  tunnel.prepare = undefined
+  tunnel.verify = undefined
+  tunnel.exit = undefined
+  tunnel.stopFailure = false
   tunnel.stopped = 0
 })
 
@@ -197,5 +217,123 @@ it('rides out a quick tunnel blink, then drops it without leaving a stale addres
     expect(off).toMatchObject({ entry: 'lan', quickPublic: { phase: 'idle' }, publicUrl: null })
     expect(tunnel.stopped).toBe(1)
     expect(existsSync(join(storage, 'public-url.json'))).toBe(false)
+  })
+})
+
+it.each(['probing', 'starting'] as const)('accepts cancellation while %s and keeps the LAN gateway', async (phase) => {
+  const waiting = Promise.withResolvers<void>()
+  tunnel.prepare = async ({ signal, onStarting }) => {
+    if (phase === 'starting') onStarting?.('cloudflared')
+    waiting.resolve()
+    await new Promise<void>((_resolve, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+    })
+  }
+  await withHost(async ({ command }) => {
+    const lan = await command('start')
+    await command('quickPublicStart')
+    await waiting.promise
+    expect(await command('status')).toMatchObject({ busy: true, quickPublic: { phase } })
+    expect(await command('quickPublicStop', { cancel: true })).toMatchObject({
+      enabled: true,
+      gatewayPort: lan.gatewayPort,
+      qr: lan.qr,
+      quickPublic: { phase: 'idle' },
+    })
+    await ownDocument(lan.gatewayPort)
+  })
+})
+
+it('aborts the in-flight verification request and restores the original LAN port', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  tunnel.verify = ({ probe }) => probe()
+  const waiting = Promise.withResolvers<AbortSignal>()
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    const signal = init.signal!
+    waiting.resolve(signal)
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  })
+  await withHost(async ({ command }) => {
+    await command('preferences', { proxyMode: 'off' })
+    const lan = await command('start')
+    await command('quickPublicStart')
+    const probe = await waiting.promise
+    expect(await command('status')).toMatchObject({ busy: true, quickPublic: { phase: 'verifying' } })
+    expect(await command('quickPublicStop', { cancel: true })).toMatchObject({
+      enabled: true,
+      activeMode: 'lan',
+      gatewayPort: lan.gatewayPort,
+      publicUrl: null,
+      quickPublic: { phase: 'idle' },
+    })
+    expect(probe.aborted).toBe(true)
+    expect(tunnel.stopped).toBe(1)
+    await ownDocument(lan.gatewayPort)
+  })
+})
+
+it('rolls back a failed Tailscale verification to the original LAN port and saved domain', async () => {
+  tunnel.opening = { provider: 'tailscale', url: TS_ORIGIN }
+  tunnel.verify = async () => false
+  await withHost(async ({ command, storage }) => {
+    const previousDomain = 'https://previous.example.com'
+    await command('preferences', { publicUrl: previousDomain })
+    const lan = await command('start')
+    await command('quickPublicStart')
+    await vi.waitFor(async () =>
+      expect(await command('status')).toMatchObject({
+        enabled: true,
+        activeMode: 'lan',
+        gatewayPort: lan.gatewayPort,
+        savedPublicUrl: previousDomain,
+        quickPublic: { phase: 'error', reason: expect.stringContaining('没有验证通过') },
+      }),
+    )
+    expect(readFileSync(join(storage, 'public-url.json'), 'utf8')).toContain(previousDomain)
+    expect(tunnel.stopped).toBe(1)
+    await ownDocument(lan.gatewayPort)
+  })
+})
+
+it('reports an unexpected cloudflared exit and can start again', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  await withHost(async ({ command }) => {
+    failing()
+    const lan = await command('start')
+    await command('quickPublicStart')
+    await vi.waitFor(async () => expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready' }))
+    tunnel.exit!()
+    await vi.waitFor(async () =>
+      expect(await command('status')).toMatchObject({
+        busy: false,
+        activeMode: 'lan',
+        gatewayPort: lan.gatewayPort,
+        publicUrl: null,
+        quickPublic: { phase: 'error', reason: 'cloudflared 已退出。' },
+      }),
+    )
+    await ownDocument(lan.gatewayPort)
+    expect((await command('quickPublicStart')).status).toBe(200)
+    await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
+  })
+})
+
+it('reports failed Funnel cleanup and retries it before opening a new tunnel', async () => {
+  tunnel.opening = { provider: 'tailscale', url: TS_ORIGIN }
+  await withHost(async ({ command }) => {
+    failing()
+    await command('quickPublicStart')
+    await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
+    tunnel.stopFailure = true
+    expect(await command('quickPublicStop')).toMatchObject({
+      enabled: false,
+      quickPublic: { phase: 'error', provider: 'tailscale', reason: 'Tailscale Funnel 未能关闭。' },
+    })
+    tunnel.stopFailure = false
+    await command('quickPublicStart')
+    await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
+    expect(tunnel.stopped).toBe(2)
   })
 })

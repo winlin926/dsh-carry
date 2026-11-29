@@ -11,12 +11,13 @@ export interface SystemProxy {
 export interface DetectionOptions {
   env?: NodeJS.ProcessEnv
   platform?: string
-  run?: (file: string, args: string[]) => Promise<string>
+  run?: (file: string, args: string[], signal?: AbortSignal) => Promise<string>
+  signal?: AbortSignal
 }
 
-function runCommand(file: string, args: string[]): Promise<string> {
+function runCommand(file: string, args: string[], signal?: AbortSignal): Promise<string> {
   return new Promise((resolve) => {
-    execFile(file, args, { timeout: 3000, windowsHide: true }, (error, stdout) => resolve(error ? '' : stdout))
+    execFile(file, args, { timeout: 3000, windowsHide: true, signal }, (error, stdout) => resolve(error ? '' : stdout))
   })
 }
 
@@ -44,6 +45,8 @@ export function httpProxy(value: string): string | undefined {
 }
 
 export async function detectSystemProxy(options: DetectionOptions = {}): Promise<SystemProxy | null> {
+  const { signal } = options
+  signal?.throwIfAborted()
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform
   const run = options.run ?? runCommand
@@ -52,12 +55,16 @@ export async function detectSystemProxy(options: DetectionOptions = {}): Promise
     if (env[name]) candidates.push({ url: env[name]!, source: `环境变量 ${name}` })
   }
   if (platform === 'win32') {
-    const out = await run('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'])
+    const out = await run(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+      signal,
+    )
     const server = out.match(/ProxyServer\s+REG_SZ\s+(.+)/i)?.[1]
     const picked = /ProxyEnable\s+REG_DWORD\s+0x0*1\b/i.test(out) && server ? pickWindowsProxy(server) : undefined
     if (picked) candidates.push({ url: picked, source: 'Windows 系统代理' })
   } else if (platform === 'darwin') {
-    const out = await run('scutil', ['--proxy'])
+    const out = await run('scutil', ['--proxy'], signal)
     const field = (key: string) => out.match(new RegExp(`\\b${key}\\s*:\\s*(\\S+)`))?.[1]
     for (const kind of ['HTTPS', 'HTTP']) {
       const host = field(`${kind}Proxy`)
@@ -69,6 +76,7 @@ export async function detectSystemProxy(options: DetectionOptions = {}): Promise
       }
     }
   }
+  signal?.throwIfAborted()
   for (const candidate of candidates) {
     const url = httpProxy(candidate.url)
     if (url) return { ...candidate, url }

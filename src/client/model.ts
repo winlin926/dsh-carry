@@ -308,10 +308,6 @@ export async function command(input: Record<string, unknown>): Promise<Status> {
   return data as Status
 }
 export type Way = 'public' | 'lan'
-export const WAYS: Array<{ mode: Way; name: string; text: string }> = [
-  { mode: 'lan', name: '同一 Wi‑Fi', text: '同一网络直连，无需公网配置。' },
-  { mode: 'public', name: '公网连接', text: '异地或移动网络，需固定域名。' },
-]
 export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
   if (route === 'lan') return clientText(locale, '局域网', 'Local network')
   if (route === 'direct') return clientText(locale, 'WebRTC 直连', 'Direct (WebRTC)')

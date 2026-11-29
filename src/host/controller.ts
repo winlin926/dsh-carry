@@ -66,6 +66,8 @@ export function resolveLaunchPlan(
  * fine. A ready temporary entry is only withdrawn after this many misses in a row.
  */
 const TEMPORARY_MISS_TOLERANCE = 3
+const QUICK_CANCEL = Symbol('cancel public startup')
+const QUICK_STOP = Symbol('stop remote connection')
 
 export interface HostControllerOptions {
   storage: string
@@ -116,8 +118,7 @@ export class HostController {
   /** True while the live public entry is a temporary tunnel rather than a saved domain. */
   private quickTemporary = false
   private quickBusy = false
-  /** Set while launch() restarts the gateway underneath a tunnel it must not close. */
-  private keepQuick = false
+  private quickTask?: { abort: AbortController; done: Promise<void> }
 
   constructor(private readonly options: HostControllerOptions) {
     this.prefsFile = join(options.storage, 'preferences.json')
@@ -202,8 +203,6 @@ export class HostController {
     this.upstreamAuth.dispose()
     void this.access.certificates.stop()
     void this.access.resetOutbound()
-    // Unloading the plugin must not leave a cloudflared process behind.
-    void this.closeQuickPublic()
   }
 
   isInternalRequest(req: Parameters<HostUpstreamAuth['isInternalRequest']>[0]): boolean {
@@ -253,9 +252,11 @@ export class HostController {
     return this.lanTls ? [this.lanTls.origin] : lanAddresses().map((ip) => `http://${ip}:${port}`)
   }
 
-  private async systemProxy(fresh = false): Promise<SystemProxy | null> {
+  private async systemProxy(fresh = false, signal?: AbortSignal): Promise<SystemProxy | null> {
     if (fresh || !this.detectedProxy || Date.now() - this.detectedProxy.at > 15_000) {
-      this.detectedProxy = { at: Date.now(), value: await detectSystemProxy().catch(() => null) }
+      const value = await detectSystemProxy({ signal }).catch(() => null)
+      signal?.throwIfAborted()
+      this.detectedProxy = { at: Date.now(), value }
     }
     return this.detectedProxy.value
   }
@@ -408,14 +409,14 @@ export class HostController {
     }
   }
 
-  private startMonitor(): void {
+  private startMonitor(immediate = true): void {
     this.stopMonitor()
     this.monitor = setInterval(() => void this.probeDomain(), 30_000)
     this.monitor.unref()
-    void this.probeDomain()
+    if (immediate) void this.probeDomain()
   }
 
-  async stop(): Promise<void> {
+  private async stopGateway(): Promise<void> {
     ++this.generation
     this.enabled = false
     this.activeMode = undefined
@@ -432,21 +433,32 @@ export class HostController {
     const channels = this.directHost
     this.directHost = undefined
     await channels?.close()
-    // A temporary public entry belongs to the gateway that just closed: its process and its
-    // memory-only authorizations end here unless launch() is restarting underneath it.
-    if (!this.keepQuick) await this.closeQuickPublic()
     await this.reconcileServiceNode()
   }
 
+  async stop(): Promise<void> {
+    const task = this.quickTask
+    if (task) {
+      task.abort.abort(QUICK_STOP)
+      await task.done
+    }
+    await this.stopGateway()
+    await this.closeQuickPublic()
+  }
+
   async start(): Promise<void> {
-    return this.launch(this.preferences.mode)
+    if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
+    return this.launch(this.preferences.mode, { replaceQuick: true })
   }
 
   /**
    * Opens the gateway in `mode`. A temporary public entry calls this with 'public' while the saved
    * preference stays 'lan', so the next start does not look for a tunnel that no longer exists.
    */
-  private async launch(mode: Mode): Promise<void> {
+  private async launch(
+    mode: Mode,
+    { signal, port, replaceQuick }: { signal?: AbortSignal; port?: number; replaceQuick?: boolean } = {},
+  ): Promise<void> {
     if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
     const node = this.currentNode()
     const target = resolvePublicTarget(node, this.access.domain)
@@ -473,10 +485,13 @@ export class HostController {
         }
       }
       if (this.disposed || ticket !== this.generation) return
-      const stopping = this.stop()
+      signal?.throwIfAborted()
+      const stopping = this.stopGateway()
       ticket = this.generation
       stopped = true
       await stopping
+      if (replaceQuick) await this.closeQuickPublic()
+      signal?.throwIfAborted()
       if (this.disposed || ticket !== this.generation) return
 
       this.upstreamAuth.refresh()
@@ -518,7 +533,7 @@ export class HostController {
           },
         })
 
-      const plan = resolveLaunchPlan(mode, target, this.options.config.gatewayPort, this.preferences.port)
+      const plan = resolveLaunchPlan(mode, target, this.options.config.gatewayPort, port ?? this.preferences.port)
       const host = '0.0.0.0'
       next = create()
       try {
@@ -544,6 +559,7 @@ export class HostController {
         await next.listen(host, 0)
       }
 
+      signal?.throwIfAborted()
       if (!plan.fixedPublicPort && !this.options.config.gatewayPort && next.port !== this.preferences.port) {
         this.preferences = { ...this.preferences, port: next.port }
         try {
@@ -563,9 +579,9 @@ export class HostController {
       this.enabled = true
       this.activeMode = mode
       this.access.setActive(mode === 'public')
-      this.qr = this.pairing.issue()
+      this.qr = signal ? undefined : this.pairing.issue()
       this.serviceQr = undefined
-      if (mode === 'public') this.startMonitor()
+      if (mode === 'public' && !signal) this.startMonitor()
       else this.stopMonitor()
 
       try {
@@ -580,8 +596,8 @@ export class HostController {
     } catch (failure) {
       await next?.close()
       if (ticket === this.generation && !this.disposed) {
-        this.error = failure instanceof Error ? failure.message : '启动失败。'
-        if (stopped) await this.stop()
+        if (!signal?.aborted) this.error = failure instanceof Error ? failure.message : '启动失败。'
+        if (stopped) await this.stopGateway()
       }
       throw failure
     } finally {
@@ -590,27 +606,41 @@ export class HostController {
   }
 
   /** Where the tunnel process should send its own outbound traffic. */
-  private async quickProxy(): Promise<string | undefined> {
+  private async quickProxy(signal: AbortSignal): Promise<string | undefined> {
     if (this.preferences.proxyMode === 'manual') return this.preferences.proxy
-    if (this.preferences.proxyMode === 'system') return (await this.systemProxy(true))?.url
+    if (this.preferences.proxyMode === 'system') return (await this.systemProxy(true, signal))?.url
     return undefined
   }
 
   /** Ends the tunnel, forgets a runtime-only domain and drops memory-only authorizations. */
-  private async closeQuickPublic(): Promise<void> {
+  private async closeQuickPublic(): Promise<string | undefined> {
     const tunnel = this.quickTunnel
+    const { provider } = this.quick
     this.quickTunnel = undefined
     this.quickTemporary = false
     this.quick = { phase: 'idle', provider: null }
-    if (tunnel) {
-      try {
-        await tunnel.stop()
-      } catch {
-        /* the process is gone either way */
-      }
-    }
     this.access.setRuntimeDomain(null)
     this.pairing.clearEphemeral()
+    try {
+      await tunnel?.stop()
+    } catch (failure) {
+      const reason = failure instanceof Error ? failure.message : '公网隧道关闭失败，请重试。'
+      this.quickTunnel = tunnel
+      this.quick = { phase: 'error', provider, reason }
+      return reason
+    }
+  }
+
+  private trackQuickTask(abort: AbortController, done: Promise<void>): void {
+    this.quickBusy = true
+    const task = { abort, done }
+    task.done = done.finally(() => {
+      if (this.quickTask === task) {
+        this.quickTask = undefined
+        this.quickBusy = false
+      }
+    })
+    this.quickTask = task
   }
 
   /**
@@ -621,32 +651,73 @@ export class HostController {
     if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
     if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
     if (this.quick.phase === 'ready') return
-    this.quickBusy = true
-    this.quick = { phase: 'probing', provider: null }
-    // Runs in the background: the panel polls status and shows each step as it happens, instead of
-    // one long request that reports nothing until the very end.
-    void this.runQuickPublic()
+    const abort = new AbortController()
+    this.trackQuickTask(abort, this.runQuickPublic(abort))
   }
 
-  private async runQuickPublic(): Promise<void> {
+  private async runQuickPublic(abort: AbortController): Promise<void> {
+    const { signal } = abort
+    const previousGateway = this.gateway
+    const previousPort = previousGateway?.port
+    const previousMode = this.activeMode
     const previousDomain = this.access.savedDomain
-    const previousMode = this.preferences.mode
     let opening: QuickPublicOpening | undefined
-    let launched = false
-    try {
-      opening = await openQuickPublic({
-        // The tunnel must reach whatever port public mode actually listens on.
-        port: this.publicPort,
-        proxy: await this.quickProxy(),
-        log: this.options.logWarn,
-      })
-      // The plugin may have unloaded while the tunnel was starting: never leave its process behind.
-      if (this.disposed) {
-        await opening.tunnel.stop()
-        this.quick = { phase: 'idle', provider: null }
-        return
+    const rollback = async (failure: unknown) => {
+      const provider = opening?.provider ?? this.quick.provider
+      const problems =
+        failure === QUICK_CANCEL || failure === QUICK_STOP
+          ? []
+          : [failure instanceof Error ? failure.message : '一键开启公网失败。']
+      const cleanup = await this.closeQuickPublic()
+      if (cleanup && !problems.includes(cleanup)) problems.push(cleanup)
+      if (opening?.provider === 'tailscale' && this.access.savedDomain !== previousDomain) {
+        try {
+          await this.access.saveDomain(previousDomain ?? '')
+        } catch {
+          problems.push('原公网域名恢复失败，请在面板重新保存。')
+        }
       }
+      if (!this.disposed && signal.reason !== QUICK_STOP && this.gateway !== previousGateway) {
+        try {
+          if (previousMode) await this.launch(previousMode, { port: previousPort })
+          else await this.stopGateway()
+        } catch (error) {
+          problems.push(error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。')
+        }
+      }
+      if (problems.length) {
+        const installHints = failure instanceof QuickPublicError ? failure.installHints : undefined
+        this.quick = {
+          phase: 'error',
+          provider,
+          reason: problems.join(' '),
+          ...(installHints?.length ? { installHints } : {}),
+        }
+      }
+    }
+    try {
+      if (this.quickTunnel) {
+        const cleanup = await this.closeQuickPublic()
+        if (cleanup) return
+      }
+      signal.throwIfAborted()
+      this.quick = { phase: 'probing', provider: null }
+      opening = await openQuickPublic({
+        port: this.publicPort,
+        proxy: await this.quickProxy(signal),
+        signal,
+        onStarting: (provider) => {
+          this.quick = { phase: 'starting', provider }
+        },
+        onExit: (failure) => {
+          if (signal.aborted) return
+          abort.abort(failure)
+          if (this.quick.phase === 'ready' && this.quickTunnel === opening?.tunnel)
+            this.trackQuickTask(abort, rollback(failure))
+        },
+      })
       this.quickTunnel = opening.tunnel
+      signal.throwIfAborted()
       this.quickTemporary = opening.provider === 'cloudflared'
       this.quick = {
         phase: 'starting',
@@ -657,20 +728,16 @@ export class HostController {
       // Tailscale gives a stable address worth keeping; a quick tunnel's address dies with it.
       if (this.quickTemporary) this.access.setRuntimeDomain(opening.tunnel.url)
       else await this.access.saveDomain(opening.tunnel.url)
-      this.keepQuick = true
-      try {
-        await this.launch('public')
-      } finally {
-        this.keepQuick = false
-      }
-      launched = true
+      await this.launch('public', { signal })
+      signal.throwIfAborted()
       this.gateway?.allowAuthority(new URL(opening.tunnel.url).host)
-      this.qr = undefined
       this.quick = { ...this.quick, phase: 'verifying' }
       const reachable = await waitForPublicEntry({
-        probe: async () => (await this.access.checkDomain()).reachable,
+        probe: async () => (await this.access.checkDomain(signal)).reachable,
+        signal,
         timeoutMs: this.quickTemporary ? 60_000 : 30_000,
       })
+      signal.throwIfAborted()
       if (!reachable) throw new QuickPublicError('公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。')
       this.qr = this.pairing.issue()
       this.quick = {
@@ -679,33 +746,21 @@ export class HostController {
         url: opening.tunnel.url,
         ...(opening.reason ? { reason: opening.reason } : {}),
       }
+      this.startMonitor(false)
     } catch (failure) {
-      const reason = failure instanceof Error ? failure.message : '一键开启公网失败。'
-      const installHints = failure instanceof QuickPublicError ? failure.installHints : undefined
-      await this.closeQuickPublic()
-      if (opening?.provider === 'tailscale') {
-        try {
-          await this.access.saveDomain(previousDomain ?? '')
-        } catch {
-          /* the next save retries; the panel already shows the failure */
-        }
-        this.preferences = { ...this.preferences, mode: previousMode }
-      }
-      if (launched && this.enabled) await this.stop()
-      this.quick = {
-        phase: 'error',
-        provider: opening?.provider ?? null,
-        reason,
-        ...(installHints?.length ? { installHints } : {}),
-      }
-    } finally {
-      this.quickBusy = false
+      await rollback(failure)
     }
   }
 
   /** Closing the one-click entry closes the remote connection it was holding open. */
-  async quickPublicStop(): Promise<void> {
-    if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
+  async quickPublicStop(cancelOnly: boolean): Promise<void> {
+    const task = this.quickTask
+    if (task) {
+      task.abort.abort(QUICK_CANCEL)
+      await task.done
+      return
+    }
+    if (cancelOnly || this.quickBusy) return
     this.quickBusy = true
     try {
       await this.stop()

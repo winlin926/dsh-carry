@@ -109,8 +109,8 @@ const ACTIONS: Record<string, ManageActionSpec> = {
   quickPublicStop: {
     localOnly: true,
     localOnlyMessage: '一键开启公网只能在本机面板执行。',
-    run: async (controller, _input, local) => {
-      await controller.quickPublicStop()
+    run: async (controller, input, local) => {
+      await controller.quickPublicStop(input.cancel === true)
       return controller.status(local)
     },
   },

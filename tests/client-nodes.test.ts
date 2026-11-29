@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  WAYS,
   apply,
   checkedAtLabel,
   clientText,
@@ -247,8 +246,7 @@ describe('serviceStateLabel', () => {
 })
 
 describe('connection way copy', () => {
-  it('renames the public way to 公网连接 and drops the old wording from the panel', () => {
-    expect(WAYS.find((way) => way.mode === 'public')?.name).toBe('公网连接')
+  it('keeps the old network wording out of the panel', () => {
     expect(SOURCE).not.toContain('任意网络')
   })
 })

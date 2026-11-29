@@ -137,10 +137,16 @@ export class PublicAccess {
    * document is not enough: its `kind`, `protocol`, `hostId` and `fingerprint` must be this computer's,
    * otherwise the domain points at another Host (or at a service that only looks like one).
    */
-  async checkDomain(): Promise<PublicUrlCheck> {
+  async checkDomain(signal?: AbortSignal): Promise<PublicUrlCheck> {
+    signal?.throwIfAborted()
     if (!this.domain) throw new Error('尚未配置公网域名。')
     const domain = this.domain
-    const detection = await detectPublicNode(domain, { timeoutMs: 24_000, fetch: (url, init) => this.fetch(url, init) })
+    const detection = await detectPublicNode(domain, {
+      timeoutMs: 24_000,
+      signal,
+      fetch: (url, init) => this.fetch(url, init),
+    })
+    signal?.throwIfAborted()
     const check = this.classify(detection)
     // A check that raced a domain switch describes an entry this Host no longer serves.
     if (domain === this.domain) {
