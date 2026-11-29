@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { X509Certificate } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { rename } from 'node:fs/promises'
+import { readFile, rename, stat, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,6 +12,8 @@ import {
   readDeployedCertificate,
   restrictPrivateKeyAcl,
 } from '../src/acme-certificate.js'
+
+vi.mock('node:fs/promises', { spy: true })
 
 const SELF_SIGNED = readFileSync(fileURLToPath(new URL('./fixtures/example.test.crt', import.meta.url)), 'utf8')
 const ISSUED = readFileSync(fileURLToPath(new URL('./fixtures/issued.test.crt', import.meta.url)), 'utf8')
@@ -27,6 +29,7 @@ function workspace() {
 }
 
 afterEach(() => {
+  vi.mocked(readFile).mockClear()
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
@@ -44,6 +47,45 @@ describe('deployed certificate inspection', () => {
     writeFileSync(path, ISSUED)
     expect(await readDeployedCertificate(path)).toEqual({ expiresAt: expiryOf(ISSUED), selfSigned: false })
     expect(await readDeployedCertificate(join(paths.deployDir, 'missing.crt'))).toBeUndefined()
+  })
+
+  it('reuses the parsed PEM until the path timestamp or size changes', async () => {
+    const path = join(workspace().deployDir, 'cached.crt')
+    writeFileSync(path, SELF_SIGNED)
+    await utimes(path, 1_700_000_000, 1_700_000_000)
+
+    expect(await readDeployedCertificate(path)).toEqual({ expiresAt: expiryOf(SELF_SIGNED), selfSigned: true })
+    expect(await readDeployedCertificate(path)).toEqual({ expiresAt: expiryOf(SELF_SIGNED), selfSigned: true })
+    expect(readFile).toHaveBeenCalledTimes(1)
+
+    await utimes(path, 1_700_000_001, 1_700_000_001)
+    expect(await readDeployedCertificate(path)).toEqual({ expiresAt: expiryOf(SELF_SIGNED), selfSigned: true })
+    expect(readFile).toHaveBeenCalledTimes(2)
+
+    const previous = await stat(path)
+    writeFileSync(path, ISSUED)
+    await utimes(path, 1_700_000_001, 1_700_000_001)
+    const current = await stat(path)
+    expect(current.mtimeMs).toBe(previous.mtimeMs)
+    expect(current.size).not.toBe(previous.size)
+    expect(await readDeployedCertificate(path)).toEqual({ expiresAt: expiryOf(ISSUED), selfSigned: false })
+    expect(readFile).toHaveBeenCalledTimes(3)
+  })
+
+  it('invalidates on deletion and retries a failed read at the same file metadata', async () => {
+    const path = join(workspace().deployDir, 'replaced.crt')
+    writeFileSync(path, SELF_SIGNED)
+    await utimes(path, 1_700_000_000, 1_700_000_000)
+    expect(await readDeployedCertificate(path)).toBeDefined()
+
+    rmSync(path)
+    expect(await readDeployedCertificate(path)).toBeUndefined()
+    writeFileSync(path, SELF_SIGNED)
+    await utimes(path, 1_700_000_000, 1_700_000_000)
+    vi.mocked(readFile).mockRejectedValueOnce(new Error('read failed'))
+    expect(await readDeployedCertificate(path)).toBeUndefined()
+    expect(await readDeployedCertificate(path)).toEqual({ expiresAt: expiryOf(SELF_SIGNED), selfSigned: true })
+    expect(readFile).toHaveBeenCalledTimes(3)
   })
 })
 

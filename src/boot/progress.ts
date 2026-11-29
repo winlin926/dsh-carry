@@ -342,11 +342,12 @@ export function installBootProgress(options: {
   const showComplete = (): void => {
     if (completed || !screen) return
     completed = true
+    const { fadeMs } = screen
     paint()
     timers.hold = setTimeout(() => {
       screen?.fade()
-      timers.fade = setTimeout(removeScreen, 160)
-    }, 440)
+      timers.fade = setTimeout(removeScreen, fadeMs)
+    }, 120)
   }
 
   const finishReady = (): void => {

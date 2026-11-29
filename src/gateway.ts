@@ -1,51 +1,31 @@
-import { createServer, request as httpRequest } from 'node:http'
-import type { IncomingMessage, Server, ServerResponse, ClientRequest } from 'node:http'
+import { createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { createServer as createSecureServer, Server as HttpsServer } from 'node:https'
+import type { Duplex } from 'node:stream'
 import { createSecureContext } from 'node:tls'
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
-import { pipeline, type Duplex } from 'node:stream'
 import type { WebSocket, WebSocketServer } from 'ws'
-import { PairingError, type PairingService, type Device } from './pairing.js'
-import { body, cookie, gzipFor, isLoopback, json, sameOrigin } from './http.js'
-import { constants, createGzip } from 'node:zlib'
-import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from './pages.js'
 import { ACME_CHALLENGE_PREFIX } from './acme-certificate.js'
-import type { PublicAccess } from './public-access.js'
-import { BOOT_PATH, injectBoot, type BootContext } from './boot.js'
-import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
+import { BOOT_PATH, type BootContext } from './boot.js'
+import { DIRECT_SIGNAL_PATH } from './direct/protocol.js'
+import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
+import { GatewayProxy } from './gateway/proxy.js'
+import { GatewayRoutes } from './gateway/routes.js'
+import { json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
-import { fingerprintGroupsOf } from './host-identity.js'
-import {
-  PUBLIC_NODE_PATH,
-  PUBLIC_NODE_PROTOCOL_V2,
-  isPublicNodeProtocol,
-  nodeIdentityOf,
-  type PublicNodeDiscovery,
-  type PublicNodeIdentityFields,
-} from './public-node.js'
-import { PREVIEW_WORKER_PATH, previewWorkerScript } from './preview-worker.js'
-import { DIRECT_MARK, DIRECT_SIGNAL_PATH, RELAY_MARK } from './direct/protocol.js'
+import type { PairingService } from './pairing.js'
+import { PREVIEW_WORKER_PATH } from './preview-worker.js'
+import type { PublicAccess } from './public-access.js'
+import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
+import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
+
+export { closeCode } from './gateway/proxy.js'
+export { REMOTE_MARK } from './upstream-http.js'
 
 export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
-/** A durable authorization keeps its browser cookie for 30 days, sliding with use. */
-const COOKIE_MAX_AGE = 2592000
-/** A temporary public entry ends with this process, so its cookie ends with the day. */
-const EPHEMERAL_COOKIE_MAX_AGE = 86400
 /** The paired browser asks this same-host route whether the LAN entry is the same computer. */
 export const FALLBACK_PATH = '/rc/fallback'
-// One header translation is shared with the service-node tunnel; the constant lives with it.
-export { REMOTE_MARK } from './upstream-http.js'
-import { upstreamRequestHeaders } from './upstream-http.js'
 
 type SessionRoute = 'lan' | 'public' | 'direct'
-
-function pageLanguage(req: IncomingMessage): PageLanguage {
-  const preferred = req.headers['accept-language']?.split(',')[0]?.trim()
-  return preferred && !/^zh\b/i.test(preferred) ? 'en' : 'zh'
-}
 
 export interface GatewayOptions {
   pairing: PairingService
@@ -109,17 +89,6 @@ export function safePath(path: string): boolean {
   }
 }
 
-/** `WebSocket.OPEN`, without needing the class at hand. */
-const OPEN = 1
-
-/** `ws` throws on a close code it may not send, and a Host close frame can carry 1005/1006. */
-export function closeCode(code: number): number {
-  return (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) ||
-    (code >= 3000 && code <= 4999)
-    ? code
-    : 1011
-}
-
 /** Authenticates every remote request before the privileged loopback leg. */
 export class Gateway {
   private server?: Server | HttpsServer
@@ -133,13 +102,15 @@ export class Gateway {
   private readonly rates = new Map<string, { count: number; until: number }>()
   private readonly authorities = new Set<string>()
   private readonly previews = new WorkspacePreviews()
+  private readonly auth: GatewayAuth
+  private readonly localRoutes: GatewayRoutes
+  private readonly proxy: GatewayProxy
   port = 0
   constructor(private readonly options: GatewayOptions) {
     this.lanTls = options.lanTls
-  }
-  /** Compression is on unless the user turns it off; both legs read it once per connection. */
-  private get deflate(): boolean {
-    return this.options.websocketCompression !== false
+    this.auth = new GatewayAuth(options)
+    this.localRoutes = new GatewayRoutes(options, this.auth, () => !!this.lanTls)
+    this.proxy = new GatewayProxy(options, this.auth, (deviceId, cancel) => this.track(deviceId, cancel))
   }
   allowAuthority(authority: string): void {
     this.authorities.add(authority.toLowerCase())
@@ -166,7 +137,7 @@ export class Gateway {
     this.wss ??= new this.ws.WebSocketServer({
       noServer: true,
       maxPayload: 32 * 1024 * 1024,
-      perMessageDeflate: this.deflate,
+      perMessageDeflate: this.proxy.deflate,
     })
     const listener = (req: IncomingMessage, res: ServerResponse): void => {
       void this.handle(req, res).catch(() => {
@@ -214,7 +185,7 @@ export class Gateway {
     return sameOrigin(req, this.lanTls?.origin)
   }
   private publicRequest(req: IncomingMessage): boolean {
-    if (this.relayDevice(req)) return true
+    if (this.auth.relayDevice(req)) return true
     if (this.lanTls) return false
     const access = this.options.public?.()
     if (!access?.domain) return false
@@ -223,27 +194,6 @@ export class Gateway {
       (name) =>
         name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-') || name.startsWith('cf-'),
     )
-  }
-  private async acme(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<boolean> {
-    if (!pathname.startsWith(ACME_CHALLENGE_PREFIX)) return false
-    const name = pathname.slice(ACME_CHALLENGE_PREFIX.length),
-      directory = this.options.public?.()?.challengeDir
-    if (req.method !== 'GET' || !directory || !/^[A-Za-z0-9_-]{1,128}$/.test(name)) {
-      json(res, 404, { error: 'not found' })
-      return true
-    }
-    try {
-      const content = await readFile(join(directory, name))
-      res.writeHead(200, {
-        'content-type': 'text/plain; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-      })
-      res.end(content)
-    } catch {
-      json(res, 404, { error: 'not found' })
-    }
-    return true
   }
   private track(deviceId: string, cancel: () => void): () => void {
     let set = this.active.get(deviceId)
@@ -270,32 +220,6 @@ export class Gateway {
     for (const cancel of [...(this.active.get(id) ?? [])]) cancel()
     this.active.delete(id)
   }
-  private markedDevice(
-    req: IncomingMessage,
-    header: string,
-    resolve?: (mark: string) => string | undefined,
-  ): Device | undefined {
-    const mark = req.headers[header]
-    if (typeof mark !== 'string' || !isLoopback(req.socket.remoteAddress)) return undefined
-    const id = resolve?.(mark)
-    return id ? this.options.pairing.authenticateDevice(id) : undefined
-  }
-  private directDevice(req: IncomingMessage): Device | undefined {
-    return this.markedDevice(req, DIRECT_MARK, this.options.direct?.resolve)
-  }
-  private relayDevice(req: IncomingMessage): Device | undefined {
-    return this.markedDevice(req, RELAY_MARK, this.options.relayDevice)
-  }
-  private device(req: IncomingMessage): Device | undefined {
-    return this.directDevice(req) ?? this.relayDevice(req) ?? this.options.pairing.authenticate(cookie(req))
-  }
-  private cookieHeader(credential: string, secure: boolean, maxAgeSeconds = COOKIE_MAX_AGE): string {
-    // Trust forwarded protocol only after fixed-domain Host admission; the reverse proxy or tunnel targets this private port.
-    // Lax, not Strict: a link opened from another app (a QR scanner, a chat, a home-screen shortcut) is a
-    // cross-site navigation, and Strict would leave a paired device looking unpaired. Cross-site requests
-    // other than opening the app page are still refused below.
-    return `dsh_rc=${credential}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure ? '; Secure' : ''}`
-  }
   private rate(req: IncomingMessage): boolean {
     const claim = req.url?.startsWith('/rc/pair/claim') === true
     const key = `${req.socket.remoteAddress ?? 'unknown'}:${claim ? 'claim' : 'request'}`,
@@ -308,107 +232,7 @@ export class Gateway {
     }
     return ++row.count <= (claim ? 1000 : 120)
   }
-  /**
-   * The discovery document is public by design: an unpaired device must be able to learn what this
-   * node is. It still sits behind safePath/validHost and answers only this exact path with GET/HEAD,
-   * so it cannot become a way around pairing for any other route.
-   */
-  private discovery(req: IncomingMessage, res: ServerResponse): void {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      json(res, 405, { error: '发现接口只支持 GET 或 HEAD。' })
-      return
-    }
-    const document = this.options.discovery
-    if (!document) {
-      json(res, 404, { error: 'not found' })
-      return
-    }
-    const payload = JSON.stringify(document)
-    res.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
-      'x-content-type-options': 'nosniff',
-      'content-length': Buffer.byteLength(payload),
-    })
-    // HEAD reports the bytes a GET would return without sending them.
-    res.end(req.method === 'HEAD' ? undefined : payload)
-  }
-  /** This computer's own identity as the discovery document names it: protocol-2 `node`, protocol-1 flat fields. */
-  private hostIdentity(): PublicNodeIdentityFields | undefined {
-    const discovery = this.options.discovery
-    if (!discovery) return undefined
-    if (discovery.protocol === PUBLIC_NODE_PROTOCOL_V2) {
-      const node = discovery.node
-      return node ? { id: node.id, fingerprint: node.fingerprint } : undefined
-    }
-    return discovery.hostId && discovery.fingerprint
-      ? { id: discovery.hostId, fingerprint: discovery.fingerprint }
-      : undefined
-  }
-  /** The public pairing page shows the node before anything is sent; LAN pages stay as they were. */
-  private pairingNode(): PairingNode | undefined {
-    const discovery = this.options.discovery
-    const identity = this.hostIdentity()
-    if (!discovery || !identity || this.lanTls) return undefined
-    return {
-      name: discovery.name,
-      kind: discovery.kind,
-      fingerprint: identity.fingerprint,
-      fingerprintGroups: fingerprintGroupsOf(identity.fingerprint),
-      publicKey: discovery.node?.publicKey ?? null,
-      protocol: discovery.protocol,
-    }
-  }
-  /** The LAN origin of this same computer while the public entry runs; nothing else may be a fallback target. */
-  private lanFallback(): string | undefined {
-    if (this.lanTls) return undefined
-    return this.options.lanFallback?.()
-  }
-  /**
-   * The LAN node's own discovery document must name this same computer: kind, protocol and the node
-   * identity. A LAN address belonging to another computer or another Host never passes. Protocol 1
-   * documents are compared by their flat fields, protocol 2 documents by `node`.
-   */
-  private async checkLanNode(origin: string): Promise<'same' | 'identity' | 'lan-unavailable'> {
-    const expected = this.hostIdentity()
-    if (!expected) return 'identity'
-    try {
-      const response = await globalThis.fetch(origin + PUBLIC_NODE_PATH, {
-        method: 'GET',
-        redirect: 'manual',
-        credentials: 'omit',
-        cache: 'no-store',
-        headers: { accept: 'application/json' },
-        referrerPolicy: 'no-referrer',
-        signal: AbortSignal.timeout(3_000),
-      })
-      if (response.status !== 200 || response.type === 'opaqueredirect') return 'lan-unavailable'
-      const body: unknown = await response.json()
-      if (!body || typeof body !== 'object' || Array.isArray(body)) return 'identity'
-      const node = body as Record<string, unknown>
-      if (!isPublicNodeProtocol(node.protocol) || node.kind !== 'gateway') return 'identity'
-      const actual = nodeIdentityOf(node)
-      return actual?.id === expected.id && actual.fingerprint === expected.fingerprint ? 'same' : 'identity'
-    } catch {
-      return 'lan-unavailable'
-    }
-  }
-  private bootContext(publicRequest: boolean, offerDirect: boolean): BootContext {
-    const identity = this.hostIdentity(),
-      lan = publicRequest ? this.lanFallback() : undefined
-    const direct =
-      offerDirect && this.options.direct && !this.lanTls
-        ? { signal: DIRECT_SIGNAL_PATH, preference: this.options.direct.preference?.() ?? 'lan' }
-        : undefined
-    return {
-      entry: publicRequest ? 'public' : 'lan',
-      ...(identity && lan
-        ? { fallback: { node: identity, hostId: identity.id, fingerprint: identity.fingerprint, url: lan } }
-        : {}),
-      ...(direct ? { direct } : {}),
-    }
-  }
+
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!safePath(req.url ?? '/') || !this.validHost(req)) {
       json(res, 403, { error: '不受信任的访问地址。' })
@@ -416,7 +240,7 @@ export class Gateway {
     }
     const url = new URL(req.url ?? '/', 'http://gateway.invalid')
     if (url.pathname === PUBLIC_NODE_PATH) {
-      this.discovery(req, res)
+      this.localRoutes.discovery(req, res)
       return
     }
     const publicRequest = this.publicRequest(req)
@@ -425,7 +249,7 @@ export class Gateway {
         json(res, 404, { error: 'not found' })
         return
       }
-      if (await this.acme(req, res, url.pathname)) return
+      return this.localRoutes.acme(req, res, url.pathname)
     }
     if (url.pathname === '/rc/health') {
       if (!publicRequest) {
@@ -436,15 +260,7 @@ export class Gateway {
       return
     }
     if (url.pathname === '/pair' && req.method === 'GET') {
-      // The public page starts with what node it reached: the browser and the computer each confirm
-      // this same identity before any device cookie is issued. A LAN page keeps its single QR flow.
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
-        'x-frame-options': 'DENY',
-      })
-      res.end(pairingPage(publicRequest ? this.pairingNode() : undefined, pageLanguage(req)))
+      this.localRoutes.pairingPage(req, res, publicRequest)
       return
     }
     if (url.pathname === '/rc/pair/request' || url.pathname === '/rc/pair/claim') {
@@ -456,55 +272,7 @@ export class Gateway {
         json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
         return
       }
-      try {
-        const input = await body(req)
-        if (url.pathname.endsWith('/request')) {
-          // The public page confirms this host's fingerprint before it asks for a ticket. A page that
-          // cannot show the same fingerprint as this gateway (a proxy, a stale copy) is refused, and
-          // the panel learns why instead of waiting for a pairing that will never be approved.
-          if (publicRequest) {
-            const expected = this.hostIdentity()?.fingerprint
-            if (!expected || String(input.fingerprint ?? '') !== expected) {
-              const reason = '配对页面的主机指纹与这台电脑不一致，请重新打开配对页。'
-              this.options.pairing.reportFailure('', reason)
-              json(res, 403, { error: reason, code: 'fingerprint_mismatch' })
-              return
-            }
-          }
-          json(
-            res,
-            200,
-            this.options.pairing.request(
-              String(input.token ?? ''),
-              req.headers['user-agent'] ?? '',
-              req.headers.host,
-              typeof input.model === 'string' ? input.model : undefined,
-              publicRequest ? 'public' : 'lan',
-              publicRequest,
-              publicRequest && this.options.ephemeral?.() === true,
-            ),
-          )
-        } else {
-          const result = this.options.pairing.claim(String(input.id ?? ''), String(input.key ?? ''))
-          if (result.credential)
-            res.setHeader(
-              'set-cookie',
-              result.ephemeral
-                ? this.cookieHeader(result.credential, true, EPHEMERAL_COOKIE_MAX_AGE)
-                : this.cookieHeader(result.credential, !!this.lanTls || publicRequest),
-            )
-          json(res, 200, { state: result.state })
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : '配对失败。'
-        // Ticket expired or already used: the browser is told, and so is the panel.
-        this.options.pairing.reportFailure('', message)
-        json(res, error instanceof PairingError && error.code === 'pairing_busy' ? 429 : 400, {
-          error: message,
-          ...(error instanceof PairingError ? { code: error.code } : {}),
-        })
-      }
-      return
+      return this.localRoutes.pair(req, res, url, publicRequest)
     }
     // A boot that only fails on the phone would otherwise be undebuggable: accept one small
     // diagnostic report per page load even from unpaired devices, and note who did report.
@@ -517,18 +285,7 @@ export class Gateway {
         json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
       }
-      try {
-        const reporter = this.device(req)
-        this.options.onBootReport?.(
-          await body(req, 8192),
-          reporter ? { id: reporter.id, name: reporter.name } : undefined,
-        )
-      } catch {
-        /* a malformed report is dropped, never a reason to fail the page */
-      }
-      res.writeHead(204)
-      res.end()
-      return
+      return this.localRoutes.bootReport(req, res)
     }
     if (url.pathname.startsWith(PREVIEW_PREFIX)) {
       const preview = this.previews.match(url.pathname)
@@ -553,25 +310,12 @@ export class Gateway {
       await this.previews.serve(preview, req, res)
       return
     }
-    const directDevice = this.directDevice(req)
-    const relayDevice = this.relayDevice(req)
-    const device = directDevice ?? relayDevice ?? this.options.pairing.authenticate(cookie(req))
-    if (!device) {
-      if (req.headers.accept?.includes('text/html') && req.method === 'GET') {
-        // A fallback landing without a LAN authorization is told to scan again on this same computer.
-        const language = pageLanguage(req)
-        const reason =
-          url.searchParams.get('rc') === 'lan'
-            ? language === 'en'
-              ? 'This device has no LAN authorization for this computer.'
-              : '这台设备没有这台电脑的局域网授权，不能从公网连接自动切换。'
-            : undefined
-        res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(deniedPage(reason, language))
-      } else json(res, 403, { error: '设备尚未配对或授权已撤销。', code: 'unpaired' })
-      req.resume()
+    const authorization = this.auth.authenticate(req, true)
+    if (!authorization) {
+      this.localRoutes.deny(req, res, url)
       return
     }
+    const { device, source } = authorization
     // Arriving from elsewhere may only open the app page itself; that reads nothing and changes nothing.
     const opening =
       req.method === 'GET' &&
@@ -594,74 +338,17 @@ export class Gateway {
         json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
       }
-      const lan = this.lanFallback(),
-        identity = this.hostIdentity()
-      if (!lan) {
-        json(res, 200, { sameHost: false, reason: 'no-lan-entry' })
-        return
-      }
-      if (!identity) {
-        json(res, 200, { sameHost: false, reason: 'no-identity' })
-        return
-      }
-      const match = await this.checkLanNode(lan)
-      if (match !== 'same') {
-        json(res, 200, { sameHost: false, reason: match })
-        return
-      }
-      // Protocol 2 identity plus the flat aliases an older boot script may still compare.
-      json(res, 200, {
-        sameHost: true,
-        url: lan,
-        node: identity,
-        hostId: identity.id,
-        fingerprint: identity.fingerprint,
-      })
-      return
+      return this.localRoutes.fallback(res)
     }
-    // Answer a direct line's offer. The device comes from this request's own cookie, so an
-    // unpaired browser cannot create a channel at all.
     if (url.pathname === DIRECT_SIGNAL_PATH) {
-      if (!this.options.direct) {
-        json(res, 404, { error: '直连未启用。' })
-        return
-      }
-      if (req.method === 'GET') {
-        res.writeHead(204, {
-          'cache-control': 'no-store',
-          'x-dsh-line-preference': this.options.direct.preference?.() ?? 'lan',
-        })
-        res.end()
-        return
-      }
-      if (req.method !== 'POST' || directDevice) {
-        json(res, 403, { error: '需要浏览器同源配对会话。' })
-        return
-      }
-      if (!this.rate(req)) {
-        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
-        return
-      }
-      try {
-        const input = await body(req)
-        if (input.op !== 'offer') {
-          json(res, 400, { error: '未知的直连操作。' })
-          return
-        }
-        json(res, 200, await this.options.direct.offer(device.id, String(input.sdp ?? '')))
-      } catch (error) {
-        json(res, 400, { error: error instanceof Error ? error.message : '直连协商失败。' })
-      }
-      return
+      return this.localRoutes.directSignal(req, res, device.id, source === 'direct', () => this.rate(req))
     }
     // Renew the browser expiry along with the durable 30-day idle authorization; a temporary entry
     // renews only its 24-hour cookie, because the authorization itself dies with this process.
-    if (!directDevice && !relayDevice)
+    if (source === 'cookie')
       res.setHeader(
         'set-cookie',
-        device.ephemeral
-          ? this.cookieHeader(cookie(req)!, true, EPHEMERAL_COOKIE_MAX_AGE)
-          : this.cookieHeader(cookie(req)!, !!this.lanTls || publicRequest),
+        deviceCookieHeader(authorization.credential, !!this.lanTls || publicRequest, device.ephemeral),
       )
     const untrack = this.track(device.id, () => {
       req.destroy()
@@ -669,164 +356,28 @@ export class Gateway {
     })
     res.once('close', untrack)
     if (decodeURIComponent(url.pathname) === MANAGE_PATH) {
-      if (req.method !== 'POST') {
-        json(res, 405, { error: 'POST only' })
-        return
-      }
-      try {
-        json(res, 200, await this.options.manage(await body(req), false))
-      } catch (error) {
-        json(res, 400, { error: error instanceof Error ? error.message : '操作失败。' })
-      }
-      return
+      return this.localRoutes.manage(req, res)
     }
     if (url.pathname === '/rc/workspace-file') {
-      await this.previews.serveFile(url, req, res, device.id, !!directDevice)
+      await this.previews.serveFile(url, req, res, device.id, source === 'direct')
       return
     }
-    if (url.pathname === PREVIEW_WORKER_PATH && this.options.direct && !this.lanTls && !directDevice) {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        json(res, 405, { error: 'GET only' })
-        return
-      }
-      res.writeHead(200, {
-        'content-type': 'text/javascript; charset=utf-8',
-        'cache-control': 'no-store',
-        'service-worker-allowed': '/',
-      })
-      res.end(req.method === 'HEAD' ? undefined : previewWorkerScript())
+    if (url.pathname === PREVIEW_WORKER_PATH && this.options.direct && !this.lanTls && source !== 'direct') {
+      this.localRoutes.previewWorker(req, res)
       return
     }
     if (url.pathname === BOOT_PATH) {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        json(res, 405, { error: 'GET only' })
-        return
-      }
-      // This is a blocking script in the page head, so a phone that already holds this exact
-      // build must be able to revalidate it instead of downloading it again on every cold start.
-      const script = this.options.boot(
-        this.bootContext(publicRequest, publicRequest || isLoopback(req.socket.remoteAddress)),
-      )
-      const etag = '"' + createHash('sha256').update(script).digest('base64url').slice(0, 22) + '"'
-      if (req.headers['if-none-match'] === etag) {
-        res.writeHead(304, { 'cache-control': 'private, no-cache', etag })
-        res.end()
-        return
-      }
-      res.writeHead(200, {
-        'content-type': 'text/javascript; charset=utf-8',
-        'cache-control': 'private, no-cache',
-        etag,
-        'x-content-type-options': 'nosniff',
-      })
-      res.end(req.method === 'HEAD' ? undefined : script)
+      this.localRoutes.bootScript(req, res, publicRequest)
       return
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-      // `?ui=custom` and `?ui=native` were two phone interfaces in earlier releases; the phone now
-      // shows the Host's own page, and a saved link or QR code must not 404 on the way there.
-      if (url.searchParams.has('ui')) {
-        res.writeHead(302, { location: '/', 'cache-control': 'no-store' })
-        res.end()
-        return
-      }
-      let html: string
-      try {
-        html = injectBoot(await this.options.index())
-      } catch {
-        res.writeHead(502, {
-          'content-type': 'text/html; charset=utf-8',
-          'cache-control': 'no-store',
-          'referrer-policy': 'no-referrer',
-        })
-        res.end(unavailablePage(pageLanguage(req)))
-        return
-      }
-      res.writeHead(200, {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'referrer-policy': 'no-referrer',
-      })
-      res.end(html)
-      return
+      return this.localRoutes.index(req, res, url)
     }
-    this.proxy(req, res, device.id)
+    this.proxy.http(req, res, device.id)
   }
-  /** The loopback headers for one remote request; shared with the service-node tunnel. */
-  private upstreamHeaders(req: IncomingMessage): Record<string, string | string[]> {
-    return upstreamRequestHeaders(req, {
-      upstreamPort: this.options.upstreamPort,
-      cookie: this.options.upstreamCookie(),
-    })
-  }
-  private proxy(req: IncomingMessage, res: ServerResponse, deviceId: string): void {
-    let upstream: ClientRequest
-    upstream = httpRequest(
-      {
-        hostname: '127.0.0.1',
-        port: this.options.upstreamPort,
-        path: req.url,
-        method: req.method,
-        headers: this.upstreamHeaders(req),
-      },
-      (incoming) => {
-        const headers = { ...incoming.headers }
-        delete headers['set-cookie']
-        delete headers['connection']
-        delete headers['transfer-encoding']
-        if (headers.location) {
-          try {
-            const target = new URL(headers.location, `http://127.0.0.1:${this.options.upstreamPort}`)
-            if (target.host === `127.0.0.1:${this.options.upstreamPort}`)
-              headers.location = target.pathname + target.search
-          } catch {
-            delete headers.location
-          }
-        }
-        const status = incoming.statusCode ?? 502
-        // The Host now answers with ETag and 304, and a 304 must arrive without a body: it tells the
-        // phone to reuse the copy it already has, which was this plugin's gzip variant.
-        // A 304 carries no representation type, so it is always treated as the variant this gateway
-        // would have compressed: the copy the phone kept is that gzip body.
-        const compressible =
-          !headers['content-encoding'] &&
-          req.headers.range === undefined &&
-          (status === 304 || gzipFor(req, String(headers['content-type'] ?? '')))
-        if (compressible && (status === 304 || req.method === 'HEAD')) headers.vary = 'accept-encoding'
-        if (
-          compressible &&
-          status !== 204 &&
-          status !== 304 &&
-          req.method !== 'HEAD' &&
-          headers['content-length'] !== '0'
-        ) {
-          delete headers['content-length']
-          res.writeHead(status, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' })
-          // Flushed as it goes, so a response the Host writes in pieces still arrives in pieces.
-          const gzip = createGzip({ flush: constants.Z_SYNC_FLUSH })
-          pipeline(incoming, gzip, res, () => {})
-          return
-        }
-        res.writeHead(status, headers)
-        pipeline(incoming, res, () => {})
-      },
-    )
-    const untrack = this.track(deviceId, () => upstream.destroy())
-    upstream.once('close', untrack)
-    upstream.on('error', () => {
-      if (!res.headersSent) json(res, 502, { error: 'DSH 宿主连接失败。' })
-      else res.destroy()
-    })
-    // The idle timer only covers the wait for response headers: a Host that streams a long
-    // answer quietly for over two minutes is working, not stuck.
-    upstream.setTimeout(120_000, () => upstream.destroy())
-    upstream.once('response', () => upstream.setTimeout(0))
-    req.once('aborted', () => upstream.destroy())
-    res.once('close', () => upstream.destroy())
-    req.pipe(upstream)
-  }
+
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    const device = this.device(req)
+    const device = this.auth.authenticate(req)?.device
     if (!device || !this.validHost(req) || !this.sameOrigin(req) || !safePath(req.url ?? '/')) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
@@ -839,150 +390,28 @@ export class Gateway {
         return
       }
       this.wss.handleUpgrade(req, socket, head, (ws) =>
-        this.sse(req, ws, target, url.searchParams.get('lastEventId') ?? '', device.id),
+        this.proxy.sse(req, ws, target, url.searchParams.get('lastEventId') ?? '', device.id),
       )
       return
     }
-    // Only registered Host WS routes are reachable; no port or destination supplied by clients.
-    const headers = this.upstreamHeaders(req)
-    delete headers['sec-websocket-protocol']
-    const protocols = req.headers['sec-websocket-protocol']?.split(',').map((p) => p.trim()) ?? []
-    const upstream = new this.ws.WebSocket(
-      `ws://127.0.0.1:${this.options.upstreamPort}${url.pathname}${url.search}`,
-      protocols,
-      { headers, maxPayload: 32 * 1024 * 1024, perMessageDeflate: this.deflate },
-    )
-    const release = this.track(device.id, () => {
-      upstream.terminate()
-      socket.destroy()
-    })
-    socket.once('close', () => {
-      upstream.terminate()
-      release()
-    })
-    upstream.on('error', () => socket.destroy())
-    upstream.once('open', () => {
-      if (socket.destroyed) {
-        upstream.terminate()
-        return
-      }
-      this.wss.handleUpgrade(req, socket, head, (ws) => {
-        if (url.pathname === '/api/remote.mux') {
-          let sessions = this.routes.get(device.id)
-          if (!sessions) {
-            sessions = new Map()
-            this.routes.set(device.id, sessions)
-          }
-          const activeSessions = sessions
-          const route = this.directDevice(req) ? 'direct' : this.publicRequest(req) ? 'public' : 'lan'
-          activeSessions.set(ws, route)
-          ws.once('close', () => {
-            activeSessions.delete(ws)
-            if (!activeSessions.size && this.routes.get(device.id) === activeSessions) this.routes.delete(device.id)
-          })
+    this.proxy.websocket(req, socket, head, url, device.id, { ws: this.ws, wss: this.wss }, (ws) => {
+      if (url.pathname === '/api/remote.mux') {
+        let sessions = this.routes.get(device.id)
+        if (!sessions) {
+          sessions = new Map()
+          this.routes.set(device.id, sessions)
         }
-        let alive = true
-        const heartbeat = setInterval(() => {
-          if (!alive || !this.device(req)) {
-            ws.terminate()
-            upstream.terminate()
-            return
-          }
-          alive = false
-          ws.ping()
-        }, 30000)
-        heartbeat.unref()
-        ws.on('pong', () => {
-          alive = true
-        })
-        const send = (destination: WebSocket, data: Buffer, binary: boolean) => {
-          if (destination.readyState !== OPEN || destination.bufferedAmount > 8 * 1024 * 1024) {
-            ws.terminate()
-            upstream.terminate()
-            return
-          }
-          destination.send(data, { binary })
-        }
-        ws.on('message', (data, binary) => send(upstream, data as Buffer, binary))
-        upstream.on('message', (data, binary) => send(ws, data as Buffer, binary))
-        ws.on('error', () => upstream.terminate())
+        const activeSessions = sessions
+        const route = this.auth.directDevice(req) ? 'direct' : this.publicRequest(req) ? 'public' : 'lan'
+        activeSessions.set(ws, route)
         ws.once('close', () => {
-          clearInterval(heartbeat)
-          upstream.terminate()
-          release()
+          activeSessions.delete(ws)
+          if (!activeSessions.size && this.routes.get(device.id) === activeSessions) this.routes.delete(device.id)
         })
-        // A close frame the Host sent with no code arrives as 1005, which `ws` refuses to send:
-        // the throw happens inside an EventEmitter callback, where nothing can catch it for us.
-        upstream.once('close', (code, reason) => {
-          if (ws.readyState !== OPEN) return
-          try {
-            ws.close(closeCode(code), reason)
-          } catch {
-            ws.terminate()
-          }
-        })
-      })
-    })
-  }
-  private sse(req: IncomingMessage, ws: WebSocket, path: string, lastId: string, deviceId: string): void {
-    const headers = this.upstreamHeaders(req)
-    headers.accept = 'text/event-stream'
-    if (lastId && lastId.length < 4096 && !/[\r\n]/.test(lastId)) headers['last-event-id'] = lastId
-    const decoder = new StringDecoder('utf8')
-    const upstream = httpRequest(
-      { hostname: '127.0.0.1', port: this.options.upstreamPort, path, headers },
-      (response) => {
-        if (response.statusCode !== 200 || !response.headers['content-type']?.includes('text/event-stream')) {
-          ws.send(JSON.stringify({ type: 'error' }))
-          response.destroy()
-          ws.close()
-          return
-        }
-        ws.send(JSON.stringify({ type: 'ready' }))
-        response.on('data', (chunk) => {
-          if (ws.readyState !== OPEN || ws.bufferedAmount > 1024 * 1024) {
-            upstream.destroy()
-            ws.terminate()
-            return
-          }
-          ws.send(JSON.stringify({ type: 'chunk', data: decoder.write(chunk) }))
-        })
-        response.once('end', () => {
-          const tail = decoder.end()
-          if (tail && ws.readyState === OPEN) ws.send(JSON.stringify({ type: 'chunk', data: tail }))
-          ws.close()
-        })
-        response.once('error', () => ws.terminate())
-        ws.once('close', () => response.destroy())
-      },
-    )
-    const release = this.track(deviceId, () => {
-      upstream.destroy()
-      ws.terminate()
-    })
-    let alive = true
-    ws.on('pong', () => {
-      alive = true
-    })
-    const ping = setInterval(() => {
-      if (!alive || !this.device(req)) {
-        upstream.destroy()
-        ws.terminate()
-        return
       }
-      alive = false
-      if (ws.readyState === OPEN) ws.ping()
-    }, 30000)
-    ping.unref()
-    ws.once('close', () => {
-      clearInterval(ping)
-      upstream.destroy()
-      release()
     })
-    ws.on('error', () => upstream.destroy())
-    upstream.on('error', () => ws.close(1011, 'Host unavailable'))
-    upstream.end()
   }
+
   async close(): Promise<void> {
     this.previews.clear()
     for (const id of [...this.active.keys()]) this.revoke(id)

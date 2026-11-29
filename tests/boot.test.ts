@@ -702,7 +702,7 @@ it('names the graph size and no denominator when the loader interface does not m
   expect(lines(f).count).toBe('共 2 个模块')
 })
 
-it('keeps the verdict for 320ms, then shows only the completion for 440ms before fading', () => {
+it('keeps the verdict for 320ms, then shows only the completion for 120ms before a 100ms fade', () => {
   const map = new Map<string, string>()
   const f = bootPage(undefined, {}, { boot: bootGraph('r1', ['one']), store: storage(map) })
   f.mountBoot()
@@ -717,11 +717,13 @@ it('keeps the verdict for 320ms, then shows only the completion for 440ms before
   expect(byClass(lines(f).screen, 'track')!.style.display).toBe('none')
   expect(lines(f).detail).toBe('工作区已就绪')
   expect(lines(f).count).toBe('')
-  f.advance(439)
+  f.advance(119)
   expect(lines(f).screen!.attributes['data-fade']).toBeUndefined()
   f.advance(1)
   expect(lines(f).screen!.attributes['data-fade']).toBe('true')
-  f.advance(160)
+  f.advance(99)
+  expect(screenOf(f)).toBeDefined()
+  f.advance(1)
   expect(screenOf(f)).toBeUndefined()
   expect(map.get('dsh-rc-boot-graph')).toBe('r1')
 })

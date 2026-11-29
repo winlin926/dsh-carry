@@ -1,7 +1,7 @@
 import { randomUUID, X509Certificate } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { constants as fsConstants, existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -45,14 +45,27 @@ export interface CertificateManagerOptions {
   issue?(request: { domain: string; challengeDir: string }): Promise<{ certificate: string; key: string }>
 }
 
-export async function readDeployedCertificate(
-  path: string,
-): Promise<{ expiresAt: number; selfSigned: boolean } | undefined> {
+type DeployedCertificate = { expiresAt: number; selfSigned: boolean }
+const deployedCertificates = new Map<string, { mtimeMs: number; size: number; status: DeployedCertificate }>()
+
+export async function readDeployedCertificate(path: string): Promise<DeployedCertificate | undefined> {
   try {
+    const { mtimeMs, size } = await stat(path)
+    const cached = deployedCertificates.get(path)
+    if (cached?.mtimeMs === mtimeMs && cached.size === size) return { ...cached.status }
+    deployedCertificates.delete(path)
+
     const certificate = new X509Certificate(await readFile(path, 'utf8'))
-    const expiresAt = Date.parse(certificate.validTo) || undefined
-    return expiresAt ? { expiresAt, selfSigned: certificate.issuer === certificate.subject } : undefined
+    const expiresAt = Date.parse(certificate.validTo)
+    if (!expiresAt) return undefined
+
+    const status = { expiresAt, selfSigned: certificate.issuer === certificate.subject }
+    // A renewal can replace the file while the old PEM is being read.
+    const current = await stat(path)
+    if (current.mtimeMs === mtimeMs && current.size === size) deployedCertificates.set(path, { mtimeMs, size, status })
+    return { ...status }
   } catch {
+    deployedCertificates.delete(path)
     return undefined
   }
 }

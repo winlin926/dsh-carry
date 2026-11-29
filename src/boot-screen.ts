@@ -8,6 +8,7 @@ export interface BootFrame {
 }
 
 export function createBootScreen(language: 'zh' | 'en' = 'zh') {
+  const fadeMs = 100
   const en = language === 'en'
   const lang = en ? 'en' : 'zh-CN'
   const make = (tag: string, className: string, parent?: HTMLElement) => {
@@ -21,7 +22,7 @@ export function createBootScreen(language: 'zh' | 'en' = 'zh') {
   }
   const style = document.createElement('style')
   style.id = 'dsh-rc-boot-style'
-  style.textContent = `#dsh-rc-boot-screen{position:fixed;inset:0;z-index:2147483645;display:grid;place-items:center;box-sizing:border-box;padding:64px max(20px,env(safe-area-inset-right)) 64px max(20px,env(safe-area-inset-left));background:Canvas;color:CanvasText;color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;pointer-events:none;transition:opacity 160ms ease-out}
+  style.textContent = `#dsh-rc-boot-screen{position:fixed;inset:0;z-index:2147483645;display:grid;place-items:center;box-sizing:border-box;padding:64px max(20px,env(safe-area-inset-right)) 64px max(20px,env(safe-area-inset-left));background:Canvas;color:CanvasText;color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;pointer-events:none;transition:opacity ${fadeMs}ms ease-out}
 #dsh-rc-boot-screen[data-theme=light]{color-scheme:light}
 #dsh-rc-boot-screen[data-theme=dark]{color-scheme:dark}
 #dsh-rc-boot-screen .theme{position:absolute;top:max(16px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right));display:flex;align-items:center;padding:4px;gap:2px;border:1px solid color-mix(in srgb,CanvasText 12%,Canvas);border-radius:999px;background:color-mix(in srgb,CanvasText 5%,Canvas);box-shadow:0 3px 14px color-mix(in srgb,CanvasText 8%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:auto}
@@ -112,6 +113,7 @@ export function createBootScreen(language: 'zh' | 'en' = 'zh') {
   document.head.append(style)
   mount()
   return {
+    fadeMs,
     mount,
     paint(frame: BootFrame) {
       mount()
