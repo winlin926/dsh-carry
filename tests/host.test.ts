@@ -466,13 +466,34 @@ it('stores bounded boot diagnostics without credentials or client-controlled met
     })
   }))
 
-it('rejects an invalid LAN certificate before replacing a live public entry', async () =>
-  withHost(
+async function freeGatewayPort(): Promise<number> {
+  const reserved = createServer()
+  await new Promise<void>((resolve, reject) => {
+    reserved.once('error', reject)
+    reserved.listen(0, '0.0.0.0', resolve)
+  })
+  const port = (reserved.address() as { port: number }).port
+  await new Promise<void>((resolve, reject) => reserved.close((error) => (error ? reject(error) : resolve())))
+  return port
+}
+
+it('rejects an invalid LAN certificate before replacing a live public entry', async () => {
+  const port = await freeGatewayPort()
+  await withHost(
     async (command) => {
       await command('preferences', { mode: 'public', publicUrl: 'https://dsh.example.com' })
       const before = await command('start')
+      expect(before, before.error).toMatchObject({
+        status: 200,
+        enabled: true,
+        activeMode: 'public',
+        gatewayPort: port,
+      })
       await command('preferences', { mode: 'lan' })
-      expect((await command('switch')).status).toBe(400)
+      expect(await command('switch')).toMatchObject({
+        status: 400,
+        error: '无法读取局域网 HTTPS 证书或私钥文件。',
+      })
       const after = await command('status')
       expect(after).toMatchObject({
         enabled: true,
@@ -482,14 +503,12 @@ it('rejects an invalid LAN certificate before replacing a live public entry', as
       })
       expect(new URL(after.links[0].url).hash).toBe(new URL(before.links[0].url).hash)
     },
-    { gatewayPort: 59396, lanTls: { hostname: 'lan.example.test', certFile: 'missing.pem', keyFile: 'missing.key' } },
-  ))
+    { gatewayPort: port, lanTls: { hostname: 'lan.example.test', certFile: 'missing.pem', keyFile: 'missing.key' } },
+  )
+})
 
 it('publishes a fixed HTTPS entry, secures pairing and reloads certificates only locally', async () => {
-  const reserved = createServer()
-  await new Promise<void>((resolve) => reserved.listen(0, '127.0.0.1', resolve))
-  const port = (reserved.address() as { port: number }).port
-  await new Promise<void>((resolve) => reserved.close(() => resolve()))
+  const port = await freeGatewayPort()
   const fixtures = join(import.meta.dirname, 'fixtures', 'lan-tls')
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-reload-'))
   const certFile = join(folder, 'server.pem'),
