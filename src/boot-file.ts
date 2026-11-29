@@ -17,6 +17,9 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
   const name = new URL(address, window.location.href).searchParams.get('p')?.split(/[\\/]/).pop() || 'file'
   const loading = en ? 'Downloading file…' : '正在下载文件…'
   const tooLarge = en ? 'This file exceeds 48 MiB. Open it on the computer.' : '文件超过 48 MiB，请在电脑上打开。'
+  const missing = en
+    ? 'The file is missing or unreadable. It may have moved or been deleted.'
+    : '文件不存在或无法读取，可能已被移动或删除。'
   const failed = en
     ? 'Could not open the file. Check the connection to the computer.'
     : '无法打开文件，请检查与电脑的连接。'
@@ -98,7 +101,11 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
       void body?.cancel().catch(() => {})
       return
     }
-    if (!response.ok) throw new Error(response.status === 413 ? tooLarge : failed)
+    if (!response.ok) {
+      if (response.status === 413) throw new Error(tooLarge)
+      if (response.status === 404) throw new Error(missing)
+      throw new Error(failed)
+    }
     const size = Number(response.headers.get('content-length'))
     if (size > limit) throw new Error(tooLarge)
     const total = size > 0 && !response.headers.get('content-encoding') ? size : undefined
@@ -174,7 +181,8 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
     if (!closed) {
       stopTransfer()
       progress.remove()
-      status.textContent = error instanceof Error && error.message === tooLarge ? tooLarge : failed
+      const message = error instanceof Error ? error.message : ''
+      status.textContent = message === tooLarge || message === missing ? message : failed
       dismiss.textContent = close
     }
   } finally {

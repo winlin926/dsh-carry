@@ -17,7 +17,7 @@
 
 - **Scan and go in your phone browser**: No native mobile app required—continue chats, approve tools, and preview workspace files immediately.
 - **One-click public access with no domain or VPS**: With Tailscale installed, one click sets up a free, stable HTTPS URL (or falls back automatically to a temporary `cloudflared` tunnel).
-- **Unified QR with seamless LAN/public failover**: When both routes are configured, a background LAN WebRTC channel takes over smoothly without re-scanning.
+- **One QR code for LAN and public access**: When you open the public entry on the same local network, the plugin can establish a direct WebRTC channel. When routes change, it reconnects automatically after a brief interruption.
 - **Host fingerprint verification**: Confirm matching fingerprints on both screens during first public pairing, and rename or revoke any device from your computer.
 
 <p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="320" alt="Screen recording: answering a question card, watching a tool run, and opening an HTML preview on a phone" /></p>
@@ -38,8 +38,10 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 Pair in three steps:
 
-1. Open **Remote Control** in the DSH sidebar on your computer and click **Enable Remote Control**. **For your first pairing, make sure your phone and computer are on the same Wi‑Fi network.**
-2. Scan the QR code on the panel with your phone, confirm the device name on the desktop prompt, and click **Allow connection**.
+1. Open **Remote Control** in the DSH sidebar on your computer and choose how to pair.
+   - **First pairing over LAN**. Connect your phone and computer to the same Wi‑Fi network, then click **Enable Remote Control** under **Connection & Devices**.
+   - **First pairing over the internet**. Under **Network & Public**, use **One-click public access**. For a configured fixed-domain gateway or self-hosted relay, turn on **Enable public entry**. If Remote Control is off, click **Enable Remote Control** under **Connection & Devices**. Once the public entry is ready, scan from cellular data or another Wi‑Fi network.
+2. Scan the QR code under **Connection & Devices**. For public pairing, verify the host fingerprint on your phone first. Then confirm the device name on your computer and click **Allow connection**.
 3. Resume any existing session in your phone browser; you can rename or revoke paired devices at any time under **Authorized devices** on your computer.
 
 The desktop panel is organized into two tabs: **Connection & Devices** (QR pairing hero card, authorized devices, public access summary, and host fingerprint/updates) and **Network & Public** (one-click public access, fixed domain & copyable tunnel commands, self-hosted relay, plus collapsed outbound proxy & LAN HTTPS settings). Phones connect directly via browser with no built-in SSH client or stored SSH credentials.
@@ -65,7 +67,7 @@ Need access outside your local network? See [Connecting from another network](#-
   <tr><td>A tool call is waiting for confirmation</td><td>Inspect the request in the synced host UI and approve or decline it.</td></tr>
   <tr><td>You want to review generated files or pages</td><td>Download workspace files directly or preview HTML outputs in the browser.</td></tr>
   <tr><td>You are away from home or off Wi‑Fi</td><td>Click <strong>One-click public access</strong> on your computer (or bind your own domain) and connect over cellular.</td></tr>
-  <tr><td>Both public and LAN routes are configured</td><td>Establish a background LAN WebRTC channel automatically and fail over without re-scanning.</td></tr>
+  <tr><td>Both public and LAN routes are configured</td><td>The public entry can establish a direct WebRTC channel on the same local network. It reconnects automatically after a brief interruption when routes change, without another scan.</td></tr>
 </table>
 
 <p align="center">
@@ -107,7 +109,7 @@ If you already own a domain, run a VPS, or prefer manual setup, choose any guide
 | **SakuraFrp** | Mainland China FRP option supporting custom domains | [SakuraFrp guide](docs/public-access-sakura.en.md) |
 
 - **Unified QR entry**: With a fixed-domain HTTPS tunnel gateway or a self-hosted relay node configured, one QR code serves both LAN and public entries—defaulting to **LAN first** (switchable to **Public first** under **Network & Public → Route preference**).
-- **Dual-route failover**: Even when you open DSH via your public domain on the same Wi‑Fi, the client brings up a direct LAN WebRTC channel and falls back smoothly if the public route drops, without asking you to scan again. When leaving the LAN, open the public URL shown in the panel.
+- **Dual-route failover**: When you open DSH through the public entry on the same local network, the plugin tries to establish a direct WebRTC channel in the background. If the other route is available, it switches and reconnects automatically after a brief interruption, without another scan. When leaving the LAN, open the public URL shown in the panel.
 - **Host fingerprint verification**: During first-time public pairing, both your phone and computer display the host fingerprint so you can verify you are connecting to your own machine.
 
 Self-hosted relay quick start (`remote-server/`, requires Docker Engine 24+ with Compose v2 and open TCP ports `80`/`443`):

@@ -60,8 +60,8 @@ const STATUS_STYLE = `
   color: var(--dsw-alias-label-primary, CanvasText);
   font: inherit;
   font-size: 12px;
-  line-height: 1;
-  white-space: nowrap;
+  line-height: 1.35;
+  text-align: center;
 }
 #dsh-rc-connection-status button { cursor: pointer; pointer-events: auto; }
 #dsh-rc-connection-status .connection-line::before {
@@ -98,6 +98,23 @@ export function installRecovery(options: {
   const { runtime, originalFetch, routedFetch, lanFallback, link, say } = options
   let announceLan = options.announceLan
 
+  function retryConnection(status: HTMLElement, button?: HTMLButtonElement): void {
+    const action = runtime.retry()
+    if (!action) return
+    const message =
+      action === 'offline'
+        ? say('手机当前离线，联网后再重试。', 'Your phone is offline. Reconnect to the network and retry.')
+        : action === 'reload'
+          ? say('正在重新加载页面…', 'Reloading the page…')
+          : say('已请求重新连接电脑…', 'Reconnect requested…')
+    status.textContent = message
+    if (button) {
+      button.textContent = message
+      button.setAttribute('aria-label', message + say(' 点击重试。', ' Tap to retry.'))
+    }
+    if (action === 'reload') location.reload()
+  }
+
   function disconnected(title: string, identityMismatch = false): void {
     if (document.getElementById('dsh-rc-disconnected')) return
     connectionStatus('')
@@ -128,16 +145,16 @@ export function installRecovery(options: {
       const retry = document.createElement('button')
       retry.type = 'button'
       retry.textContent = say('重试当前入口', 'Retry this entry')
-      retry.onclick = () => {
-        if (!runtime.retry()) location.reload()
-      }
-      dialog.append(retry)
+      const status = document.createElement('p')
+      status.setAttribute('role', 'status')
+      retry.onclick = () => retryConnection(status)
+      dialog.append(retry, status)
     }
     ;(document.body ?? document.documentElement).append(dialog)
     dialog.showModal()
   }
 
-  function connectionStatus(message: string, retry = false): void {
+  function connectionStatus(message: string, retry = false, duration = 2600): void {
     document.getElementById('dsh-rc-connection-status')?.remove()
     if (!message || document.getElementById('dsh-rc-disconnected')) return
     const bar = document.createElement('div')
@@ -155,9 +172,7 @@ export function installRecovery(options: {
       button.textContent = message
       button.title = say('重试连接电脑', 'Retry the connection')
       button.setAttribute('aria-label', say('正在重新连接，点击重试', 'Reconnecting. Retry the connection'))
-      button.onclick = () => {
-        if (!runtime.retry()) location.reload()
-      }
+      button.onclick = () => retryConnection(status, button)
       bar.append(button)
     } else {
       status.className = 'connection-line'
@@ -168,7 +183,7 @@ export function installRecovery(options: {
       message === say('正在重新连接…', 'Reconnecting…')
         ? say('正在重新连接电脑…', 'Reconnecting to the computer…')
         : message
-    if (!retry) setTimeout(() => bar.remove(), 2600)
+    if (!retry) setTimeout(() => bar.remove(), duration)
   }
 
   let fallbackTried = false
@@ -259,6 +274,7 @@ export function installRecovery(options: {
 
   let lastRoute: 'lan' | 'public' | 'direct' | undefined
   let lastMessage = ''
+  let hasConnected = false
   runtime.api.subscribe(() => {
     const { phase, route, reason } = runtime.api.getSnapshot()
     if (phase === 'connected' || phase === 'blocked') {
@@ -270,15 +286,25 @@ export function installRecovery(options: {
       if (phase === 'connected') {
         fallbackTried = false
         document.getElementById('dsh-rc-disconnected')?.remove()
-        const changed = route && lastRoute && route !== lastRoute
-        if (announceLan) {
-          announceLan = false
-          connectionStatus(say('已切换到局域网', 'Switched to the local network'))
-        } else if (changed) {
-          if (route === 'direct') connectionStatus(say('已切换到局域网直连', 'Switched to a direct LAN connection'))
-          else if (route === 'public') connectionStatus(say('已切换到公网', 'Switched to the public entry'))
-          else connectionStatus(say('已切换到局域网', 'Switched to the local network'))
-        } else if (lastMessage) connectionStatus('')
+        const changed = route && lastRoute && route !== lastRoute ? route : undefined
+        let message = ''
+        if (announceLan || changed === 'lan') message = say('已切换到局域网', 'Switched to the local network')
+        else if (changed === 'direct') message = say('已切换到局域网直连', 'Switched to a direct LAN connection')
+        else if (changed === 'public') message = say('已切换到公网', 'Switched to the public entry')
+        if (announceLan || (hasConnected && lastMessage)) {
+          message ||= say('连接已恢复', 'Connection restored')
+          connectionStatus(
+            message +
+              say(
+                '。请核对刚发出的消息或工具审批结果。',
+                '. Check whether your last message or tool approval went through.',
+              ),
+            false,
+            6000,
+          )
+        } else if (message || lastMessage) connectionStatus(message)
+        announceLan = false
+        hasConnected = true
         lastRoute = route
       }
       lastMessage = ''

@@ -53,8 +53,7 @@ export class SessionService {
     this.repos.deleteSession(hashToken(token))
   }
 
-  /** Remove every browser session of a device (device revocation). */
-  revokeDevice(deviceId: string): void {
-    this.repos.deleteSessionsForDevice(deviceId)
+  revokeHostDevice(hostId: string, deviceId: string): void {
+    this.repos.deleteSessionsForHostDevice(hostId, deviceId)
   }
 }

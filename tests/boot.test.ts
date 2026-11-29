@@ -290,7 +290,7 @@ function bootPage(
     origin: 'https://rc.example',
     host: 'rc.example',
     protocol: 'https:',
-    assign: () => {},
+    assign: vi.fn(),
     reload: () => {
       reloads++
     },
@@ -370,6 +370,7 @@ function bootPage(
     sockets: StandInSocket.all,
     document,
     browser,
+    location,
     network,
     root,
     createElement,
@@ -870,6 +871,54 @@ it('invalidates the entry sample on network changes and when the phone returns t
   expect(link.checkLines).toHaveBeenCalledTimes(3)
 })
 
+function clickHtmlFile(f: ReturnType<typeof bootPage>): void {
+  const href = 'file:///workspace/preview.html'
+  const link = { href, getAttribute: () => href }
+  f.fire('click', { target: { closest: () => link }, preventDefault() {}, stopImmediatePropagation() {} })
+}
+
+it.each(['public', 'direct'] as const)('keeps chat when the browser blocks a %s HTML preview', async (route) => {
+  const direct = { line: 'direct', fetch: vi.fn() }
+  const f = bootPage(
+    undefined,
+    {},
+    route === 'direct'
+      ? { context: { direct: { signal: '/rc/direct/signal', preference: 'public' } }, link: direct }
+      : {},
+  )
+  Object.assign(f.browser, { serviceWorker: { controller: {} } })
+  f.window.open = vi.fn(() => null)
+  clickHtmlFile(f)
+  await settle()
+  expect(f.window.open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank')
+  expect(f.location.assign).not.toHaveBeenCalled()
+  expect(f.replacements).toEqual([])
+  expect(direct.fetch).not.toHaveBeenCalled()
+  expect(f.document.getElementById('dsh-rc-notice')?.textContent).toContain('预览窗口被浏览器拦截')
+})
+
+it('displays download progress and a missing-file result in the direct HTML preview tab', async () => {
+  const response = Promise.withResolvers<Response>()
+  const link = { line: 'direct', fetch: vi.fn(() => response.promise) }
+  const f = bootPage(
+    undefined,
+    {},
+    { context: { direct: { signal: '/rc/direct/signal', preference: 'public' } }, link },
+  )
+  Object.assign(f.browser, { serviceWorker: { controller: {} } })
+  const body = f.createElement('body')
+  const preview = { document: { body, createElement: f.createElement }, location: { replace: vi.fn() } }
+  f.window.open = vi.fn(() => preview)
+  clickHtmlFile(f)
+  expect(body.children[0]?.textContent).toBe('正在下载预览…')
+  expect(link.fetch).toHaveBeenCalledExactlyOnceWith('/rc/workspace-file?p=%2Fworkspace%2Fpreview.html&preview=1')
+  response.resolve(new Response(null, { status: 404 }))
+  await settle()
+  expect(body.children[0]?.textContent).toContain('文件不存在')
+  expect(preview.location.replace).not.toHaveBeenCalled()
+  expect(f.location.assign).not.toHaveBeenCalled()
+})
+
 function connectionFor(f: ReturnType<typeof bootPage>) {
   let state: ReturnType<ConnectionFace['state']['getSnapshot']> = 'connecting'
   let generation: object | undefined
@@ -941,8 +990,37 @@ it('keeps the current page and the reconnect indicator until the Host handshake 
   expect(host.runtime.getSnapshot().route).toBeUndefined()
   expect(connectionStatus(f)).toBe(banner)
   host.setGeneration({})
-  expect(connectionStatus(f)).toBeUndefined()
+  expect(announcement(f)).toBe('连接已恢复。请核对刚发出的消息或工具审批结果。')
   expect(host.runtime.getSnapshot()).toMatchObject({ phase: 'connected', route: 'public' })
+})
+
+it('manually retries a lost connection with an old generation and reports offline without reloading', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public' } })
+  const host = connectionFor(f)
+  const previousMux = host.openMux()
+  host.ready()
+  previousMux.fire('close')
+  host.setState('connecting')
+  expect(host.runtime.getSnapshot().phase).toBe('reconnecting')
+  new f.window.WebSocket('/api/remote.mux')
+  const button = connectionStatus(f)!.children.find((child) => child.tagName === 'BUTTON')!
+  f.browser.onLine = false
+  button.onclick!()
+  expect(announcement(f)).toContain('手机当前离线')
+  expect(host.reconnect).not.toHaveBeenCalled()
+  f.browser.onLine = true
+  button.onclick!()
+  expect(announcement(f)).toBe('已请求重新连接电脑…')
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  expect(f.reloads()).toBe(0)
+})
+
+it('reloads on manual retry when the Host connection is not bound', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public' } })
+  f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
+  connectionStatus(f)!.children.find((child) => child.tagName === 'BUTTON')!.onclick!()
+  expect(f.reloads()).toBe(1)
+  expect(announcement(f)).toBe('正在重新加载页面…')
 })
 
 it('wakes a lost Host once in the foreground and leaves open and pending sockets alone', () => {
@@ -1152,8 +1230,8 @@ it('announces the LAN route only after the landing page establishes its Host ses
   host.openMux()
   expect(announcement(f)).toBeUndefined()
   host.ready()
-  expect(announcement(f)).toBe('已切换到局域网')
-  f.advance(2600)
+  expect(announcement(f)).toBe('已切换到局域网。请核对刚发出的消息或工具审批结果。')
+  f.advance(6000)
   expect(connectionStatus(f)).toBeUndefined()
 })
 

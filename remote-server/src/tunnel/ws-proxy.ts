@@ -120,10 +120,13 @@ export class WsTunnelProxy {
     })
   }
 
-  closeDevice(deviceId: string): void {
+  closeDeviceOnHost(hostId: string, deviceId: string): void {
     for (const exchange of this.exchanges.values()) {
-      if (exchange.deviceId !== deviceId || !exchange.client) continue
-      exchange.client.close(4004, 'relationship revoked')
+      if (exchange.hostId !== hostId || exchange.deviceId !== deviceId) continue
+      const reason = 'relationship revoked'
+      this.settle(exchange)
+      this.deps.hub.sendHostFrame(hostId, { t: 'ws.close', id: exchange.id, code: 4004, reason })
+      closeEndpoint(exchange.client, exchange.socket, 4004, reason)
     }
   }
 

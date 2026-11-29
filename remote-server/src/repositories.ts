@@ -413,9 +413,11 @@ export class Repositories {
     this.db.prepare('DELETE FROM device_sessions WHERE credential_hash = ?').run(credentialHash)
   }
 
-  /** Revocation kills every browser session of the device. */
-  deleteSessionsForDevice(deviceId: string): void {
-    this.db.prepare('DELETE FROM device_sessions WHERE device_id = ?').run(deviceId)
+  deleteSessionsForHostDevice(hostId: string, deviceId: string): void {
+    // An unbound legacy session must not pick a different Host after the relationship changes.
+    this.db
+      .prepare('DELETE FROM device_sessions WHERE device_id = ? AND (bound_host_id = ? OR bound_host_id IS NULL)')
+      .run(deviceId, hostId)
   }
 
   // --------------------------------------------------------------- assets

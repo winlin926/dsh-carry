@@ -87,13 +87,15 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
     }
     const host = repos.findHostById(hostId)
     if (!host) throw ApiError.notFound('HOST_NOT_FOUND', 'The Host is not registered on this node.')
-    const relationship = repos.findRelationship(hostId, deviceId)
-    if (!relationship || relationship.revoked_at !== null) {
-      throw ApiError.notFound('RELATIONSHIP_NOT_FOUND', 'There is no active pairing with this Host.')
-    }
-    repos.revokeRelationship(hostId, deviceId, Date.now())
-    sessions.revokeDevice(deviceId)
-    tunnelProxy.closeDevice(deviceId)
+    repos.transaction(() => {
+      const relationship = repos.findRelationship(hostId, deviceId)
+      if (!relationship || relationship.revoked_at !== null) {
+        throw ApiError.notFound('RELATIONSHIP_NOT_FOUND', 'There is no active pairing with this Host.')
+      }
+      repos.revokeRelationship(hostId, deviceId, Date.now())
+      sessions.revokeHostDevice(hostId, deviceId)
+    })
+    tunnelProxy.closeDeviceOnHost(hostId, deviceId)
     if (tunnel.supportsDirect(hostId)) tunnel.sendHostFrame(hostId, { t: 'pair.revoked', clientDeviceId: deviceId })
     logger.info({ event: 'relationship.revoked', hostId, deviceId })
     sendJson(ctx.res, 200, { ok: true, hostId, deviceId }, { head: ctx.head })
