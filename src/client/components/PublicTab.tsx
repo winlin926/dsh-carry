@@ -3,7 +3,7 @@ import { when, type ClientLocale, type PublicNode, type Status } from '../model.
 import { AdvancedNetworkSection } from './AdvancedNetworkSection.js'
 import { PublicNodesSection } from './PublicNodesSection.js'
 import { QuickPublicCard } from './QuickPublicCard.js'
-import { ActionFeedback, CardIcon, GearIcon, NodeIcon, StatusNote, useText } from './Primitives.js'
+import { ActionFeedback, CardIcon, GearIcon, InfoTip, NodeIcon, StatusNote, useText } from './Primitives.js'
 
 /** Fixed public domain behind a self-managed proxy or tunnel, or a self-hosted relay node. */
 export type PublicKind = 'domain' | 'relay'
@@ -150,24 +150,20 @@ export function PublicTab({
           </div>
         </div>
       ))}
-      <p className="dsrc-note">
-        {text(
-          '命令需在电脑终端运行，插件不保存 SSH 密钥或服务器凭据。',
-          'Run these in your computer terminal; this plugin does not store SSH keys or server credentials.',
-        )}
-      </p>
     </div>
   )
 
   const certTitle = text('本机 HTTPS 证书（自管 / SakuraFrp）', 'Local HTTPS certificate (self-managed / SakuraFrp)')
+  const certTip = (
+    <InfoTip
+      text={text(
+        'Cloudflare Tunnel、Tailscale 与 Caddy 反代会自动托管 HTTPS，无需在此申请。',
+        'Cloudflare Tunnel, Tailscale, and Caddy manage HTTPS automatically; no request is needed here.',
+      )}
+    />
+  )
   const certificateBody = (
     <>
-      <p className="dsrc-note">
-        {text(
-          'Cloudflare Tunnel、Tailscale 与 Caddy 反代会自动托管 HTTPS，无需在此申请。',
-          'Cloudflare Tunnel, Tailscale, and Caddy manage HTTPS automatically; no request is needed here.',
-        )}
-      </p>
       <div className="dsrc-setting-row">
         <StatusNote
           label={text('HTTPS 证书', 'HTTPS certificate')}
@@ -219,10 +215,25 @@ export function PublicTab({
     </>
   )
 
+  const forwardHint = quickTempReady
+    ? text(
+        '当前正在使用临时公网；如需改用固定域名，请先停止临时公网。',
+        'Stop the temporary tunnel before configuring a fixed public domain.',
+      )
+    : state.activeMode === 'public'
+      ? text('如需修改域名，请先关闭远程连接。', 'Disable Remote Control before changing the domain.')
+      : text(
+          `将反代或隧道（Cloudflare / Tailscale / Caddy / SSH -R / frp）转发到本机端口 ${port}。`,
+          `Forward your reverse proxy or tunnel (Cloudflare, Tailscale, Caddy, SSH -R, or frp) to local port ${port}.`,
+        )
+
   const gatewayConfig = (
     <>
       <div className="dsrc-field dsrc-domain-field">
-        <label htmlFor="dsrc-public-url">{text('公网 HTTPS 地址', 'Public HTTPS address')}</label>
+        <div className="dsrc-field-head">
+          <label htmlFor="dsrc-public-url">{text('公网 HTTPS 地址', 'Public HTTPS address')}</label>
+          <InfoTip text={forwardHint} />
+        </div>
         <div className="dsrc-input">
           <input
             id="dsrc-public-url"
@@ -257,19 +268,6 @@ export function PublicTab({
             )}
           </p>
         ) : null}
-        <p className="dsrc-note">
-          {quickTempReady
-            ? text(
-                '当前正在使用临时公网；如需改用固定域名，请先停止临时公网。',
-                'Stop the temporary tunnel before configuring a fixed public domain.',
-              )
-            : state.activeMode === 'public'
-              ? text('如需修改域名，请先关闭远程连接。', 'Disable Remote Control before changing the domain.')
-              : text(
-                  `将反代或隧道（Cloudflare / Tailscale / Caddy / SSH -R / frp）转发到本机端口 ${port}。`,
-                  `Forward your reverse proxy or tunnel (Cloudflare, Tailscale, Caddy, SSH -R, or frp) to local port ${port}.`,
-                )}
-        </p>
       </div>
 
       <div className="dsrc-setting-row">
@@ -303,6 +301,7 @@ export function PublicTab({
       {collapsedGateway ? (
         <div className="dsrc-field dsrc-certificate">
           <span className="dsrc-field-label">{certTitle}</span>
+          {certTip}
           {certificateBody}
         </div>
       ) : (
@@ -313,6 +312,7 @@ export function PublicTab({
         >
           <summary className="dsrc-cert-summary">
             <span>{certTitle}</span>
+            {certTip}
             <span className={`dsrc-summary-value${certificateAttention ? ' dsrc-needs-attention' : ''}`}>
               {certificateLabel}
             </span>
@@ -355,21 +355,31 @@ export function PublicTab({
             )}
             {state.mode === 'public' || quickReady ? (
               <>
-                <label className="dsrc-field-label" htmlFor="dsrc-line-preference">
-                  {text('线路偏好', 'Route preference')}
-                </label>
-                <select
-                  id="dsrc-line-preference"
-                  className="dsrc-select"
-                  value={state.line ?? 'lan'}
+                <span className="dsrc-field-label">{text('线路偏好', 'Route preference')}</span>
+                <fieldset
+                  className="dsrc-mode-switch"
+                  aria-label={text('线路偏好', 'Route preference')}
                   disabled={disabled}
-                  onChange={(event) => {
-                    void act('preferences', { line: event.target.value })
-                  }}
                 >
-                  <option value="lan">{text('局域网优先', 'LAN first')}</option>
-                  <option value="public">{text('公网优先', 'Public first')}</option>
-                </select>
+                  <button
+                    type="button"
+                    aria-pressed={(state.line ?? 'lan') === 'lan'}
+                    onClick={() => {
+                      void act('preferences', { line: 'lan' })
+                    }}
+                  >
+                    {text('局域网优先', 'LAN first')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={(state.line ?? 'lan') === 'public'}
+                    onClick={() => {
+                      void act('preferences', { line: 'public' })
+                    }}
+                  >
+                    {text('公网优先', 'Public first')}
+                  </button>
+                </fieldset>
               </>
             ) : null}
           </div>
@@ -384,6 +394,12 @@ export function PublicTab({
                 <GearIcon />
               </CardIcon>
               <h3>{text('固定公网域名', 'Fixed public domain')}</h3>
+              <InfoTip
+                text={text(
+                  '手机首次从公网配对时，页面先显示本机身份与主机指纹；在本机面板确认同一设备名与指纹后，才会下发设备授权。',
+                  'For public pairing, the phone displays host identity and fingerprint first; verify them here before approving.',
+                )}
+              />
             </div>
             {collapsedGateway ? (
               <details className="dsrc-networks">
@@ -405,12 +421,6 @@ export function PublicTab({
               />
               <StatusNote label={text('主机指纹', 'Host fingerprint')} value={state.node.fingerprintGroups} />
             </div>
-            <p className="dsrc-note">
-              {text(
-                '手机首次从公网配对时，页面先显示本机身份与主机指纹；在本机面板确认同一设备名与指纹后，才会下发设备授权。',
-                'For public pairing, the phone displays host identity and fingerprint first; verify them here before approving.',
-              )}
-            </p>
           </section>
           <section className="dsrc-surface dsrc-public-card" data-section="tunnel-commands">
             <div className="dsrc-card-head">
@@ -418,6 +428,12 @@ export function PublicTab({
                 <NodeIcon />
               </CardIcon>
               <h3>{text('常用反代 / 隧道接入命令', 'Common tunnel & proxy commands')}</h3>
+              <InfoTip
+                text={text(
+                  '命令需在电脑终端运行，插件不保存 SSH 密钥或服务器凭据。',
+                  'Run these in your computer terminal; this plugin does not store SSH keys or server credentials.',
+                )}
+              />
               <span className="dsrc-tag">{`${text('端口', 'Port')} ${port}`}</span>
             </div>
             {commandsBody}

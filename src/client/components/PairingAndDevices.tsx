@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { routeName, when, type ClientLocale, type Status } from '../model.js'
-import { avatarTone, BellIcon, CardIcon, DeviceIcon, InlineNotice, useText } from './Primitives.js'
+import { avatarTone, BellIcon, CardIcon, DeviceIcon, InfoTip, InlineNotice, useText } from './Primitives.js'
 
 interface SharedSectionProps {
   state: Status
@@ -165,6 +165,9 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
           <DeviceIcon />
         </CardIcon>
         <h3>{text('已授权设备', 'Authorized devices')}</h3>
+        <InfoTip
+          text={text('连续 30 天未使用的设备授权会过期。', 'Device authorizations expire after 30 days of inactivity.')}
+        />
         {state.devices.length ? <span className="dsrc-tag">{String(state.devices.length)}</span> : null}
         {state.devices.length ? (
           <>
@@ -215,11 +218,6 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
             `${state.repairRequired} device(s) paired through the legacy public entry require re-pairing and are no longer admitted.`,
           )}
         </InlineNotice>
-      ) : null}
-      {state.devices.length ? (
-        <p className="dsrc-note">
-          {text('连续 30 天未使用的设备授权会过期。', 'Device authorizations expire after 30 days of inactivity.')}
-        </p>
       ) : null}
     </section>
   )

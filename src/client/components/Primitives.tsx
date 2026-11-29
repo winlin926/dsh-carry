@@ -156,3 +156,39 @@ export function ActionFeedback({
     </span>
   )
 }
+
+export function InfoTip({ text }: { text: string }): React.ReactElement {
+  const [open, setOpen] = React.useState(false)
+  return (
+    <span className={open ? 'dsrc-tip is-open' : 'dsrc-tip'}>
+      <button
+        type="button"
+        className="dsrc-tip-btn"
+        aria-label={text}
+        aria-expanded={open}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          setOpen((value) => !value)
+        }}
+      >
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.7}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx={12} cy={12} r={9.4} />
+          <path d="M12 11v5.6" />
+          <path d="M12 7.6h.01" />
+        </svg>
+      </button>
+      <span className="dsrc-tip-bubble" aria-hidden="true">
+        {text}
+      </span>
+    </span>
+  )
+}
