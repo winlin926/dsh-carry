@@ -1,0 +1,196 @@
+const scriptValue = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
+
+export function pairingScript(
+  words: Record<'zh' | 'en', Record<string, string>>,
+  language: 'zh' | 'en',
+  fingerprint: string | null,
+  nodePublicKey: string | null,
+): string {
+  return `
+;(async () => {
+  const byId = (id) => document.getElementById(id)
+  const state = byId('state'),
+    enter = byId('enter'),
+    confirm = byId('confirm'),
+    error = byId('error'),
+    languageButton = byId('language')
+  const words = ${scriptValue(words)}
+  const fingerprint = ${scriptValue(fingerprint)}
+  const nodePublicKey = ${scriptValue(nodePublicKey)}
+  const params = new URLSearchParams(location.hash.slice(1))
+  let token = params.get('pair')
+  const pinned = params.get('key') || nodePublicKey
+  history.replaceState(null, '', '/pair')
+
+  let language = ${scriptValue(language)},
+    status = 'checking',
+    verificationError,
+    retry = false
+  let claim,
+    timer,
+    started = false,
+    running = false,
+    finished = false
+  function render() {
+    const copy = words[language]
+    if (state.textContent !== copy[status]) state.textContent = copy[status]
+    enter.hidden = !retry
+    enter.textContent = copy.retry
+    if (verificationError) error.textContent = copy[verificationError]
+  }
+  function setLanguage(value) {
+    language = value
+    document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN'
+    document.title = words[language].title
+    for (const element of document.querySelectorAll('[data-copy]'))
+      element.textContent = words[language][element.dataset.copy]
+    languageButton.lang = language === 'en' ? 'zh-CN' : 'en'
+    languageButton.textContent = language === 'en' ? '中文' : 'English'
+    render()
+  }
+  try {
+    const saved = localStorage.getItem('dsh-rc-language')
+    if (saved === 'zh' || saved === 'en') language = saved
+  } catch {
+    /* Storage may be unavailable. */
+  }
+  setLanguage(language)
+  languageButton.onclick = () => {
+    setLanguage(language === 'en' ? 'zh' : 'en')
+    try {
+      localStorage.setItem('dsh-rc-language', language)
+    } catch {
+      /* The page still changes language. */
+    }
+  }
+
+  function show(next, canRetry = false) {
+    status = next
+    retry = canRetry
+    render()
+  }
+  function finish(next) {
+    finished = true
+    token = null
+    claim = undefined
+    clearTimeout(timer)
+    show(next)
+    if (next === 'approved' && !document.hidden) location.replace('/')
+  }
+  const post = (path, data) =>
+    fetch(path, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout?.(8000),
+    })
+  function refused(data, submitting) {
+    if (data?.code === 'fingerprint_mismatch') return finish('mismatch')
+    if (data?.code === 'qr_invalid') return finish('qrInvalid')
+    if (data?.code === 'claim_invalid') return finish('expired')
+    if (data?.code === 'pairing_busy') return show('busy', true)
+    if (submitting) finish('unknown')
+    else show('network', true)
+  }
+
+  async function check() {
+    if (!started || finished || running || document.hidden) return
+    running = true
+    clearTimeout(timer)
+    let submitting = false,
+      waiting = false
+    try {
+      if (!claim) {
+        show('checking')
+        const health = await post('/api/dsh-remote-connect/manage', { action: 'requests' })
+        if (health.ok) return finish('approved')
+        if (health.status !== 403 || (await health.json().catch(() => null))?.code !== 'unpaired')
+          return show('network', true)
+        if (!token) return finish('qrInvalid')
+        if (document.hidden) return
+        let model = ''
+        try {
+          model = (await navigator.userAgentData?.getHighEntropyValues(['model']))?.model || ''
+        } catch {
+          /* Optional device model. */
+        }
+        if (document.hidden) return
+        show('sending')
+        submitting = true
+        const response = await post('/rc/pair/request', fingerprint ? { token, model, fingerprint } : { token, model })
+        const data = await response.json().catch(() => null)
+        if (!response.ok) return refused(data, true)
+        if (
+          !data ||
+          typeof data.id !== 'string' ||
+          !data.id ||
+          typeof data.key !== 'string' ||
+          !data.key ||
+          !Number.isFinite(data.expiresAt)
+        )
+          return finish('unknown')
+        claim = { id: data.id, key: data.key }
+        token = null
+        submitting = false
+      }
+      show('pending')
+      if (document.hidden) return
+      const response = await post('/rc/pair/claim', { id: claim.id, key: claim.key })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) return refused(data, false)
+      if (data?.state === 'approved') return finish('approved')
+      if (data?.state === 'rejected') return finish('rejected')
+      if (data?.state !== 'pending') return show('network', true)
+      waiting = true
+    } catch {
+      // The first request may have reached the computer even if its response was lost.
+      if (submitting) finish('unknown')
+      else show('network', true)
+    } finally {
+      running = false
+      if (waiting && !document.hidden) timer = setTimeout(check, 1500)
+    }
+  }
+  enter.onclick = check
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearTimeout(timer)
+    else if (status === 'approved') location.replace('/')
+    else if (claim || !retry) void check()
+  })
+
+  const target = byId('target-fingerprint')
+  // Verify the pinned public key before enabling the public confirmation button.
+  if (pinned && target) {
+    try {
+      const binary = atob(pinned.replace(/-/g, '+').replace(/_/g, '/'))
+      const der = Uint8Array.from(binary, (character) => character.charCodeAt(0))
+      const digest = await crypto.subtle.digest('SHA-256', der)
+      const derived = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0'))
+        .join('')
+        .slice(0, 32)
+      if (derived !== fingerprint) {
+        verificationError = 'mismatch'
+        render()
+        return
+      }
+      target.textContent = derived.toUpperCase().match(/.{4}/g).join('-')
+    } catch {
+      verificationError = 'verifyUnavailable'
+      render()
+      return
+    }
+  }
+  function start() {
+    if (confirm) confirm.hidden = true
+    byId('progress').hidden = false
+    started = true
+    return check()
+  }
+  if (confirm && token) {
+    confirm.onclick = start
+    confirm.disabled = false
+  } else await start()
+})()
+`
+}

@@ -23,6 +23,7 @@ import {
 } from './network.js'
 import { isProxyMode, loadPreferences, savePreferencesFile } from './preferences.js'
 import type { PublicNodeDeps } from './public-node-actions.js'
+import { pairingEntryStatus, serviceNodeStatus } from './status.js'
 import {
   QuickPublicError,
   openQuickPublic,
@@ -842,12 +843,13 @@ export class HostController {
       if (!isProxyMode(input.proxyMode)) throw new Error('代理方式不正确。')
       next.proxyMode = input.proxyMode
     }
+    let rawDomain: string | undefined
     if (input.publicUrl !== undefined) {
       if (!local) throw new Error('公网域名只能在本机面板修改。')
-      const nextDomain = normalizePublicUrl(String(input.publicUrl))
+      rawDomain = String(input.publicUrl)
+      const nextDomain = normalizePublicUrl(rawDomain)
       if (this.enabled && this.activeMode === 'public' && nextDomain !== this.access.domain)
         throw new Error('请先关闭远程连接，再修改公网域名。')
-      await this.access.saveDomain(String(input.publicUrl))
       if (input.enablePublic === true) next.mode = nextDomain ? 'public' : 'lan'
       else if (!nextDomain && next.mode === 'public' && this.currentNode()?.kind !== 'service') next.mode = 'lan'
     }
@@ -860,12 +862,13 @@ export class HostController {
       }
       next.proxy = value || undefined
     }
+    if (rawDomain !== undefined) await this.access.saveDomain(rawDomain)
     this.preferences = next
     try {
       savePreferencesFile(this.prefsFile, this.preferences)
     } catch (failure) {
       this.preferences = previous
-      if (input.publicUrl !== undefined) {
+      if (rawDomain !== undefined) {
         try {
           await this.access.saveDomain(previousDomain ?? '')
         } catch {
@@ -876,7 +879,7 @@ export class HostController {
     }
     if (previous.proxy !== next.proxy || previous.proxyMode !== next.proxyMode) await this.access.resetOutbound()
     if (previous.mode !== next.mode) await this.reconcileServiceNode()
-    if (input.publicUrl !== undefined) {
+    if (rawDomain !== undefined) {
       this.migrateDevices()
       if (input.enablePublic === true && this.enabled && next.mode !== this.activeMode && !this.pairing.outstanding())
         await this.start()
@@ -1014,61 +1017,24 @@ export class HostController {
     // link, no QR and no tunnel, even when a previous session left one running.
     const identityBlocked = record !== undefined && record.identityChange !== null
     const tunnel = identityBlocked ? undefined : this.serviceNode?.status()
-    const serviceTicket =
-      !identityBlocked && record?.kind === 'service' && this.serviceQr && this.serviceQr.expiresAt > Date.now()
-        ? this.serviceQr
-        : undefined
-    const publicBase =
+    const domain = this.access.domain
+    const publicEntry =
       !identityBlocked && this.enabled && this.activeMode === 'public'
         ? record?.kind === 'service'
-          ? record.url
-          : this.access.domain
-        : undefined
-    const publicReachable =
-      !!publicBase &&
-      (record?.kind === 'service'
-        ? !!serviceTicket && tunnel?.connected === true
-        : this.access.lastCheck?.reachable === true || this.toleratedMiss)
-    const entry = publicReachable ? 'public' : 'lan'
-    const lanLinks = local
-      ? this.lanURLs().map((base) => ({
-          base,
-          url: this.qr ? `${base}/pair#pair=${this.qr.token}` : undefined,
-        }))
-      : []
-    const publicUrl =
-      local && publicReachable && publicBase
-        ? record?.kind === 'service'
-          ? serviceTicket?.url
-          : this.qr
-            ? `${publicBase}/pair#pair=${this.qr.token}`
+          ? { kind: 'service' as const, base: record.url, connected: tunnel?.connected, ticket: this.serviceQr }
+          : domain
+            ? {
+                kind: 'gateway' as const,
+                base: domain,
+                reachable: this.access.lastCheck?.reachable === true || this.toleratedMiss,
+              }
             : undefined
         : undefined
-    const links = !local ? [] : publicBase && publicUrl ? [{ base: publicBase, url: publicUrl }] : lanLinks
+    const { entry, expiresAt, links } = pairingEntryStatus(local, this.qr, () => this.lanURLs(), publicEntry)
     const active = new Set(this.gateway?.onlineIds() ?? [])
     const devices = this.pairing.list()
     const publicNodeList = this.publicNodes?.list() ?? []
-    const notice =
-      this.serviceUnregisterNotice && this.serviceUnregisterNotice.origin === record?.url
-        ? this.serviceUnregisterNotice
-        : undefined
-    const serviceLastError = tunnel?.lastError ?? notice?.message
-    const service =
-      record?.kind === 'service'
-        ? {
-            origin: record.url,
-            connected: tunnel?.connected ?? false,
-            ...(serviceLastError ? { lastError: serviceLastError } : {}),
-            pendingPairings: tunnel?.pendingPairings ?? [],
-          }
-        : record === undefined && this.serviceUnregisterNotice
-          ? {
-              origin: this.serviceUnregisterNotice.origin,
-              connected: false,
-              lastError: this.serviceUnregisterNotice.message,
-              pendingPairings: [],
-            }
-          : null
+    const service = serviceNodeStatus(record, tunnel, this.serviceUnregisterNotice)
     const phase = identityBlocked
       ? 'error'
       : this.quick.phase === 'probing' || this.quick.phase === 'starting' || this.quick.phase === 'verifying'
@@ -1129,11 +1095,7 @@ export class HostController {
       version: this.options.nodeVersion,
       gatewayPort: this.gateway?.port ?? 0,
       local,
-      expiresAt: !local
-        ? undefined
-        : entry === 'public' && record?.kind === 'service'
-          ? serviceTicket?.expiresAt
-          : this.qr?.expiresAt,
+      expiresAt,
       links,
       qr: local && links[0]?.url ? await this.qrImage(links[0].url) : undefined,
       requests: local ? this.pairing.requests() : [],

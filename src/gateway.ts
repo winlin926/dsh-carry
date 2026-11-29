@@ -2,9 +2,9 @@ import { createServer, request as httpRequest } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse, ClientRequest } from 'node:http'
 import { createServer as createSecureServer, Server as HttpsServer } from 'node:https'
 import { createSecureContext } from 'node:tls'
-import { createHash, randomBytes } from 'node:crypto'
-import { open, readFile, realpath, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { pipeline, type Duplex } from 'node:stream'
 import type { WebSocket, WebSocketServer } from 'ws'
@@ -15,7 +15,7 @@ import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type Pairi
 import { ACME_CHALLENGE_PREFIX } from './acme-certificate.js'
 import type { PublicAccess } from './public-access.js'
 import { BOOT_PATH, injectBoot, type BootContext } from './boot.js'
-import { PREVIEW_MIME, PREVIEW_PREFIX, WorkspacePreviews, previewEntry } from './workspace-preview.js'
+import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import { fingerprintGroupsOf } from './host-identity.js'
 import {
@@ -47,13 +47,6 @@ function pageLanguage(req: IncomingMessage): PageLanguage {
   return preferred && !/^zh\b/i.test(preferred) ? 'en' : 'zh'
 }
 
-/** Accept absolute Windows/Unix paths only; relative segments and UNC hosts stay out. */
-function validLocalPath(value: string): boolean {
-  if (/[\r\n]/.test(value) || value.startsWith('//')) return false
-  if (/^[a-zA-Z]:[\\/]/.test(value)) return !value.split(/[\\/]/).includes('..')
-  if (value.startsWith('/')) return !value.split('/').includes('..')
-  return false
-}
 export interface GatewayOptions {
   pairing: PairingService
   upstreamPort: number
@@ -687,75 +680,8 @@ export class Gateway {
       }
       return
     }
-    // A paired device already holds the computer's full authority; serving a local file it
-    // points at (a workspace link in a message) is convenience, not a new capability.
     if (url.pathname === '/rc/workspace-file') {
-      if (req.method !== 'GET') {
-        json(res, 405, { error: 'GET only' })
-        return
-      }
-      const requested = url.searchParams.get('p') ?? ''
-      const cleaned = requested.replace(/^\/+(?=[a-zA-Z]:[\\/])/, '').replace(/\0/g, '')
-      if (!cleaned || !validLocalPath(cleaned)) {
-        json(res, 400, { error: '文件路径不正确。' })
-        return
-      }
-      if (
-        /\.html?$/i.test(cleaned) ||
-        (directDevice && /\.svg$/i.test(cleaned) && url.searchParams.get('preview') === '1')
-      ) {
-        try {
-          const path = await realpath(cleaned)
-          if (!(await stat(path)).isFile()) {
-            json(res, 404, { error: '请选择普通文件。' })
-            return
-          }
-          const token = randomBytes(32).toString('base64url')
-          this.previews.add(token, device.id, dirname(path))
-          const location = PREVIEW_PREFIX + token + '/' + previewEntry(path)
-          res.writeHead(303, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-          res.end()
-        } catch {
-          json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
-        }
-        return
-      }
-      const mime = PREVIEW_MIME[cleaned.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
-      try {
-        const file = await open(cleaned, 'r')
-        try {
-          const info = await file.stat()
-          if (!info.isFile()) {
-            json(res, 404, { error: '请选择普通文件。' })
-            return
-          }
-          if (info.size > 48 * 1024 * 1024) {
-            json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
-            return
-          }
-          if (res.destroyed) return
-          const stream = file.createReadStream({ autoClose: false })
-          stream.on('error', () => res.destroy())
-          res.once('close', () => stream.destroy())
-          res.writeHead(200, {
-            'content-type': mime,
-            'content-length': info.size,
-            'cache-control': 'no-store',
-            'x-content-type-options': 'nosniff',
-            'referrer-policy': 'no-referrer',
-            ...(mime === 'image/svg+xml' ? { 'content-security-policy': 'sandbox' } : {}),
-          })
-          await new Promise<void>((resolve) => {
-            stream.once('close', resolve)
-            stream.once('end', resolve)
-            stream.pipe(res)
-          })
-        } finally {
-          await file.close()
-        }
-      } catch {
-        json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
-      }
+      await this.previews.serveFile(url, req, res, device.id, !!directDevice)
       return
     }
     if (url.pathname === PREVIEW_WORKER_PATH && this.options.direct && !this.lanTls && !directDevice) {

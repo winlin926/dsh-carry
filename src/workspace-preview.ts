@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+import { open, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { json } from './http.js'
 
 export const PREVIEW_PREFIX = '/rc/workspace-preview/'
 const IDLE_TIME = 2 * 60 * 60 * 1000
@@ -45,6 +47,14 @@ export const PREVIEW_MIME: Record<string, string> = {
   wav: 'audio/wav',
   ogg: 'audio/ogg',
   m4a: 'audio/mp4',
+}
+
+/** Accept absolute Windows/Unix paths only; relative segments and UNC hosts stay out. */
+function validLocalPath(value: string): boolean {
+  if (/[\r\n]/.test(value) || value.startsWith('//')) return false
+  if (/^[a-zA-Z]:[\\/]/.test(value)) return !value.split(/[\\/]/).includes('..')
+  if (value.startsWith('/')) return !value.split('/').includes('..')
+  return false
 }
 
 interface PreviewSite {
@@ -99,6 +109,79 @@ export class WorkspacePreviews {
 
   clear(): void {
     this.sites.clear()
+  }
+
+  /** The gateway authenticates the device before opening a workspace path. */
+  async serveFile(
+    url: URL,
+    req: IncomingMessage,
+    res: ServerResponse,
+    deviceId: string,
+    direct: boolean,
+  ): Promise<void> {
+    if (req.method !== 'GET') {
+      json(res, 405, { error: 'GET only' })
+      return
+    }
+    const requested = url.searchParams.get('p') ?? ''
+    const cleaned = requested.replace(/^\/+(?=[a-zA-Z]:[\\/])/, '').replace(/\0/g, '')
+    if (!cleaned || !validLocalPath(cleaned)) {
+      json(res, 400, { error: '文件路径不正确。' })
+      return
+    }
+    if (/\.html?$/i.test(cleaned) || (direct && /\.svg$/i.test(cleaned) && url.searchParams.get('preview') === '1')) {
+      try {
+        const path = await realpath(cleaned)
+        if (!(await stat(path)).isFile()) {
+          json(res, 404, { error: '请选择普通文件。' })
+          return
+        }
+        const token = randomBytes(32).toString('base64url')
+        this.add(token, deviceId, dirname(path))
+        const location = PREVIEW_PREFIX + token + '/' + previewEntry(path)
+        res.writeHead(303, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+        res.end()
+      } catch {
+        json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
+      }
+      return
+    }
+    const mime = PREVIEW_MIME[cleaned.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
+    try {
+      const file = await open(cleaned, 'r')
+      try {
+        const info = await file.stat()
+        if (!info.isFile()) {
+          json(res, 404, { error: '请选择普通文件。' })
+          return
+        }
+        if (info.size > 48 * 1024 * 1024) {
+          json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
+          return
+        }
+        if (res.destroyed) return
+        const stream = file.createReadStream({ autoClose: false })
+        stream.on('error', () => res.destroy())
+        res.once('close', () => stream.destroy())
+        res.writeHead(200, {
+          'content-type': mime,
+          'content-length': info.size,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          ...(mime === 'image/svg+xml' ? { 'content-security-policy': 'sandbox' } : {}),
+        })
+        await new Promise<void>((resolve) => {
+          stream.once('close', resolve)
+          stream.once('end', resolve)
+          stream.pipe(res)
+        })
+      } finally {
+        await file.close()
+      }
+    } catch {
+      json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
+    }
   }
 
   async serve(preview: PreviewRequest, req: IncomingMessage, res: ServerResponse): Promise<void> {

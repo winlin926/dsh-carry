@@ -6,7 +6,7 @@
  *
  * A frame is one DataChannel message:
  *   byte 0      frame type
- *   bytes 1-2   big-endian id length (0 for connection-level frames)
+ *   bytes 1-2   big-endian id length
  *   bytes 3..   id (ASCII)
  *   rest        payload: UTF-8 JSON for control frames, raw bytes for body frames
  *
@@ -21,31 +21,14 @@ export const DIRECT_MARK = 'x-dsh-direct'
 export const RELAY_MARK = 'x-dsh-relay'
 /** Largest payload carried by one frame. */
 export const DIRECT_MAX_FRAME = 16 * 1024
+export const DIRECT_MAX_SOCKET_MESSAGE = 32 * 1024 * 1024
 /** A request that the phone stops reading may not hold the channel forever. */
 export const DIRECT_REQUEST_TIMEOUT_MS = 120_000
 /** How long an unanswered offer stays usable. */
 export const DIRECT_SIGNAL_TTL_MS = 60_000
 
-export type DirectFrameType =
-  | 'open'
-  | 'body'
-  | 'end'
-  | 'result'
-  | 'chunk'
-  | 'done'
-  | 'fail'
-  | 'cancel'
-  | 'ws.open'
-  | 'ws.ack'
-  | 'ws.text'
-  | 'ws.bin'
-  | 'ws.cont'
-  | 'ws.close'
-  | 'ping'
-  | 'pong'
-  | 'hello'
-
-const TYPES: DirectFrameType[] = [
+// The position plus one is the frame number on the wire.
+const FRAME_TYPES = [
   'open',
   'body',
   'end',
@@ -63,9 +46,8 @@ const TYPES: DirectFrameType[] = [
   'ping',
   'pong',
   'hello',
-]
-const CODES = new Map<DirectFrameType, number>(TYPES.map((type, index) => [type, index + 1]))
-const NAMES = new Map<number, DirectFrameType>(TYPES.map((type, index) => [index + 1, type]))
+] as const
+export type DirectFrameType = (typeof FRAME_TYPES)[number]
 
 export interface DirectFrame {
   t: DirectFrameType
@@ -85,13 +67,15 @@ export class DirectFrameError extends Error {
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
 
-export function encodeDirectFrame(frame: DirectFrame): Uint8Array {
-  const code = CODES.get(frame.t)
-  if (code === undefined) throw new DirectFrameError('UNKNOWN_TYPE', '未知的直连帧类型。')
+export function encodeDirectFrame(frame: DirectFrame): Uint8Array<ArrayBuffer> {
+  const code = FRAME_TYPES.indexOf(frame.t) + 1
+  if (!code) throw new DirectFrameError('UNKNOWN_TYPE', '未知的直连帧类型。')
   if (!ID.test(frame.id)) throw new DirectFrameError('BAD_ID', '直连帧的 id 不合法。')
   if (frame.payload.length > DIRECT_MAX_FRAME) throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
-  const id = Buffer.from(frame.id, 'ascii')
+  const id = encoder.encode(frame.id)
   const out = new Uint8Array(3 + id.length + frame.payload.length)
   out[0] = code
   out[1] = id.length >> 8
@@ -103,12 +87,11 @@ export function encodeDirectFrame(frame: DirectFrame): Uint8Array {
 
 export function decodeDirectFrame(bytes: Uint8Array): DirectFrame {
   if (bytes.length < 3) throw new DirectFrameError('FRAME_INVALID', '直连帧过短。')
-  const t = NAMES.get(bytes[0]!)
+  const t = FRAME_TYPES[bytes[0]! - 1]
   if (!t) throw new DirectFrameError('UNKNOWN_TYPE', '未知的直连帧类型。')
   const length = (bytes[1]! << 8) | bytes[2]!
-  if (length < 0 || length > 64 || bytes.length < 3 + length)
-    throw new DirectFrameError('FRAME_INVALID', '直连帧的 id 长度不合法。')
-  const id = Buffer.from(bytes.subarray(3, 3 + length)).toString('ascii')
+  if (length > 64 || bytes.length < 3 + length) throw new DirectFrameError('FRAME_INVALID', '直连帧的 id 长度不合法。')
+  const id = String.fromCharCode(...bytes.subarray(3, 3 + length))
   if (!ID.test(id)) throw new DirectFrameError('BAD_ID', '直连帧的 id 不合法。')
   const payload = bytes.subarray(3 + length)
   if (payload.length > DIRECT_MAX_FRAME) throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
@@ -116,12 +99,12 @@ export function decodeDirectFrame(bytes: Uint8Array): DirectFrame {
 }
 
 export function controlPayload(value: unknown): Uint8Array {
-  return new Uint8Array(Buffer.from(JSON.stringify(value), 'utf8'))
+  return encoder.encode(JSON.stringify(value))
 }
 
 export function readControl(frame: DirectFrame): Record<string, unknown> {
   try {
-    const value: unknown = JSON.parse(Buffer.from(frame.payload).toString('utf8') || '{}')
+    const value: unknown = JSON.parse(decoder.decode(frame.payload) || '{}')
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
     return value as Record<string, unknown>
   } catch {

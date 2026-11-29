@@ -1,10 +1,14 @@
-/**
- * The phone's half of the direct line.
- *
- * Written as one self-contained function on purpose: the Host serializes it with toString() into
- * the boot script, exactly like the rest of the injected runtime, so it may not import or capture
- * anything outside its own body.
- */
+import {
+  DIRECT_MAX_FRAME,
+  DIRECT_MAX_SOCKET_MESSAGE,
+  DIRECT_PROTOCOL,
+  controlPayload,
+  decodeDirectFrame,
+  encodeDirectFrame,
+  readControl,
+  type DirectFrame,
+  type DirectFrameType,
+} from './direct/protocol.js'
 
 export interface RemoteDirectOptions {
   signalPath: string
@@ -21,68 +25,10 @@ export interface RemoteDirectOptions {
 }
 
 export function remoteDirect(options: RemoteDirectOptions) {
-  const MAX_FRAME = 16 * 1024
   const UPLOAD_HIGH_WATER = 128 * 1024
   const UPLOAD_LOW_WATER = 32 * 1024
-  const TYPES = [
-    'open',
-    'body',
-    'end',
-    'result',
-    'chunk',
-    'done',
-    'fail',
-    'cancel',
-    'ws.open',
-    'ws.ack',
-    'ws.text',
-    'ws.bin',
-    'ws.cont',
-    'ws.close',
-    'ping',
-    'pong',
-    'hello',
-  ]
-  const ID_OK = /^[A-Za-z0-9_-]{1,64}$/
-  const MAX_SOCKET_MESSAGE = 32 * 1024 * 1024
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
-
-  function encodeFrame(t: string, id: string, payload: Uint8Array): Uint8Array {
-    const code = TYPES.indexOf(t) + 1
-    if (!code) throw new Error('未知的直连帧类型。')
-    if (!ID_OK.test(id)) throw new Error('直连帧的 id 不合法。')
-    if (payload.length > MAX_FRAME) throw new Error('直连帧超过大小上限。')
-    const out = new Uint8Array(3 + id.length + payload.length)
-    out[0] = code
-    out[1] = id.length >> 8
-    out[2] = id.length & 0xff
-    for (let index = 0; index < id.length; index++) out[3 + index] = id.charCodeAt(index)
-    out.set(payload, 3 + id.length)
-    return out
-  }
-
-  function decodeFrame(bytes: Uint8Array): { t: string; id: string; payload: Uint8Array } {
-    if (bytes.length < 3) throw new Error('直连帧过短。')
-    const t = TYPES[bytes[0]! - 1]
-    if (!t) throw new Error('未知的直连帧类型。')
-    const length = (bytes[1]! << 8) | bytes[2]!
-    if (bytes.length < 3 + length) throw new Error('直连帧的 id 长度不合法。')
-    let id = ''
-    for (let index = 0; index < length; index++) id += String.fromCharCode(bytes[3 + index]!)
-    if (!ID_OK.test(id)) throw new Error('直连帧的 id 不合法。')
-    return { t, id, payload: bytes.subarray(3 + length) }
-  }
-
-  const control = (value: unknown): Uint8Array => encoder.encode(JSON.stringify(value))
-  const readControl = (payload: Uint8Array): Record<string, any> => {
-    try {
-      const value = JSON.parse(decoder.decode(payload) || '{}')
-      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-    } catch {
-      return {}
-    }
-  }
 
   /** One WebSocket carried over the channel, shaped like the browser's own. */
   class ChannelSocket extends EventTarget {
@@ -288,10 +234,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
     return publicProbe
   }
 
-  function send(t: string, id: string, payload: Uint8Array): void {
+  function send(t: DirectFrameType, id: string, payload: Uint8Array): void {
     if (!channel || channel.readyState !== 'open') throw new Error('直连通道不可用。')
     if (channel.bufferedAmount > 16 * 1024 * 1024) throw new Error('直连发送队列已满。')
-    channel.send(encodeFrame(t, id, payload) as Uint8Array<ArrayBuffer>)
+    channel.send(encodeDirectFrame({ t, id, payload }))
   }
 
   function waitForDrain(dc: RTCDataChannel, signal: AbortSignal): Promise<void> {
@@ -331,7 +277,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
   function openChannel(): void {
     if (opened || closed) return
     opened = true
-    send('hello', 'hello', control({ protocol: 2, sessionId }))
+    send('hello', 'hello', controlPayload({ protocol: DIRECT_PROTOCOL, sessionId }))
     probe()
     ticker = options.setInterval(probe, 5_000)
   }
@@ -376,9 +322,9 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
 
   function onFrame(bytes: Uint8Array): void {
-    let frame: { t: string; id: string; payload: Uint8Array }
+    let frame: DirectFrame
     try {
-      frame = decodeFrame(bytes)
+      frame = decodeDirectFrame(bytes)
     } catch {
       return
     }
@@ -397,7 +343,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const pending = sockets.get(frame.id)
     if (frame.t === 'ws.ack') {
       if (!pending) return
-      const answer = readControl(frame.payload)
+      const answer = readControl(frame)
       if (answer.ok !== true) {
         sockets.delete(frame.id)
         pending.socket.emitError()
@@ -421,7 +367,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       }
       const chunk = frame.payload.slice(1)
       pending.size += chunk.length
-      if (pending.size > MAX_SOCKET_MESSAGE) {
+      if (pending.size > DIRECT_MAX_SOCKET_MESSAGE) {
         pending.socket.close(1009, 'Message too large')
         return
       }
@@ -444,7 +390,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (frame.t === 'ws.close') {
       if (!pending) return
       sockets.delete(frame.id)
-      const head = readControl(frame.payload)
+      const head = readControl(frame)
       pending.socket.emitClose(
         typeof head.code === 'number' ? head.code : 1000,
         typeof head.reason === 'string' ? head.reason : '',
@@ -455,11 +401,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (frame.t === 'result') {
       const call = calls.get(frame.id)
       if (!call) return
-      const head = readControl(frame.payload)
+      const head = readControl(frame)
       const headers = new Headers()
       const source = head.headers && typeof head.headers === 'object' ? head.headers : {}
-      for (const name of Object.keys(source)) {
-        const value = source[name]
+      for (const [name, value] of Object.entries(source)) {
         if (typeof value === 'string') headers.set(name, value)
         else if (Array.isArray(value))
           for (const item of value) if (typeof item === 'string') headers.append(name, item)
@@ -523,7 +468,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return
     }
     if (frame.t === 'fail') {
-      const head = readControl(frame.payload)
+      const head = readControl(frame)
       const error = new Error(typeof head.message === 'string' ? head.message : '直连请求失败。')
       const call = calls.get(frame.id)
       if (call) settle(frame.id, error)
@@ -766,7 +711,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
           }
         void (async () => {
           try {
-            send('open', requestId, control({ method, path: url.pathname + url.search, headers }))
+            send('open', requestId, controlPayload({ method, path: url.pathname + url.search, headers }))
             if (reader) {
               while (!upload.signal.aborted) {
                 // Readers can hand us a large chunk. Consume it in wire-sized frames and never prefetch
@@ -774,8 +719,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
                 while (dc.bufferedAmount >= UPLOAD_HIGH_WATER) await waitForDrain(dc, upload.signal)
                 const { done, value } = await reader.read()
                 if (done) break
-                for (let offset = 0; offset < value.byteLength; offset += MAX_FRAME) {
-                  const part = value.subarray(offset, offset + MAX_FRAME)
+                for (let offset = 0; offset < value.byteLength; offset += DIRECT_MAX_FRAME) {
+                  const part = value.subarray(offset, offset + DIRECT_MAX_FRAME)
                   while (dc.bufferedAmount + 3 + requestId.length + part.byteLength > UPLOAD_HIGH_WATER)
                     await waitForDrain(dc, upload.signal)
                   upload.signal.throwIfAborted()
@@ -807,7 +752,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
         (data) => sendSocketMessage(socketId, data, true),
         (code, reason) => {
           try {
-            send('ws.close', socketId, control({ code, reason }))
+            send('ws.close', socketId, controlPayload({ code, reason }))
           } catch {
             /* gone */
           }
@@ -815,7 +760,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       )
       sockets.set(socketId, { socket, chunks: [], size: 0 })
       try {
-        send('ws.open', socketId, control({ path: url.pathname + url.search, protocols: list }))
+        send('ws.open', socketId, controlPayload({ path: url.pathname + url.search, protocols: list }))
       } catch {
         sockets.delete(socketId)
         options.setTimeout(() => {
@@ -829,7 +774,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   function sendSocketMessage(id: string, data: Uint8Array, binary: boolean): void {
     const type = binary ? 'ws.bin' : 'ws.text'
-    const limit = MAX_FRAME - 1
+    const limit = DIRECT_MAX_FRAME - 1
     let offset = 0
     do {
       const end = Math.min(offset + limit, data.length)

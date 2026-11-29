@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { ApiError } from '../dist/remote-server/src/errors.js'
 import {
@@ -363,8 +363,20 @@ test('reusing a paired device id with another identity key fails closed', async 
   }
 })
 
+async function fetchPairingPage(): Promise<string> {
+  const node = await startNode({ WEB_DIR: fileURLToPath(new URL('../web', import.meta.url)) })
+  try {
+    const page = await api(node.baseUrl, 'GET', '/pair')
+    assert.equal(page.status, 200)
+    return page.text
+  } finally {
+    await node.stop()
+  }
+}
+
 test('the pairing page never renders the eight-digit comparison code', async () => {
-  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  const html = await fetchPairingPage()
+  assert.match(html, /<style>[\s\S]*?\.card\s*\{/u)
   // The transport field is v1 compatibility only; the phone page must not show it.
   assert.doesNotMatch(html, /verificationCode/u)
   assert.doesNotMatch(html, /id="code"/u)
@@ -380,7 +392,7 @@ test('the pairing page never renders the eight-digit comparison code', async () 
 })
 
 test('the relay page retries the config read and follows server pairing status even with a skewed clock', async () => {
-  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  const html = await fetchPairingPage()
   const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
   assert.ok(script)
   const key = randomIdentityKey()

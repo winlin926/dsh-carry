@@ -586,6 +586,21 @@ it('cancels a remotely queued switch when the local owner closes the gateway', a
     expect(await command('status')).toMatchObject({ enabled: false, busy: false, phase: 'off', links: [] })
   }))
 
+it('validates all preferences before saving a new public domain', async () =>
+  withHost(async (command) => {
+    await command('preferences', { publicUrl: 'https://first.example.com' })
+    const result = await command('preferences', {
+      publicUrl: 'https://second.example.com',
+      proxy: 'ftp://proxy.example.com',
+    })
+    expect(result.status).toBe(400)
+    expect((await command('status')).publicUrl).toBe('https://first.example.com')
+    expect(
+      JSON.parse(readFileSync(join(process.env.DSH_HOME!, 'dsh-remote-connect', 'default', 'public-url.json'), 'utf8'))
+        .publicUrl,
+    ).toBe('https://first.example.com')
+  }))
+
 it('rolls back a saved public domain when preference persistence fails', async () =>
   withHost(async (command) => {
     await command('preferences', { mode: 'public', publicUrl: 'https://first.example.com' })

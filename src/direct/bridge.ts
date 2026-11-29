@@ -4,6 +4,7 @@ import { WebSocket } from 'ws'
 import { safePath, closeCode } from '../gateway.js'
 import {
   DIRECT_MAX_FRAME,
+  DIRECT_MAX_SOCKET_MESSAGE,
   DIRECT_REQUEST_TIMEOUT_MS,
   DIRECT_MARK,
   DirectFrameError,
@@ -37,7 +38,6 @@ export interface DirectStats {
   received: number
   sent: number
 }
-const MAX_SOCKET_MESSAGE = 32 * 1024 * 1024
 const MAX_EXCHANGES = 32
 const RESPONSE_HIGH_WATER = 128 * 1024
 const RESPONSE_LOW_WATER = 32 * 1024
@@ -378,7 +378,7 @@ export class DirectBridge {
     const end = payload[0] === 1
     const chunk = Buffer.from(payload.subarray(1))
     message.size += chunk.length
-    if (message.size > MAX_SOCKET_MESSAGE) {
+    if (message.size > DIRECT_MAX_SOCKET_MESSAGE) {
       this.socketMessages.delete(id)
       this.sockets.get(id)?.close(1009, 'message too large')
       return
@@ -447,7 +447,7 @@ export class DirectBridge {
     const host = '127.0.0.1:' + port
     const socket = new WebSocket('ws://' + host + path, protocols.length ? protocols : undefined, {
       headers: { host, origin: 'http://' + host, 'sec-fetch-site': 'same-origin', [DIRECT_MARK]: this.options.mark() },
-      maxPayload: MAX_SOCKET_MESSAGE,
+      maxPayload: DIRECT_MAX_SOCKET_MESSAGE,
       perMessageDeflate: false,
       handshakeTimeout: 10_000,
     })
