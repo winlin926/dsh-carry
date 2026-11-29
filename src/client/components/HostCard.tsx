@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { noop, type ClientLocale, type Status } from '../model.js'
 import { updateCard, type PluginUpdate, type UpdateSnapshot } from '../plugin-update.js'
-import { ActionFeedback, CardIcon, GearIcon, StatusNote, UpdateIcon, useText } from './Primitives.js'
+import { ActionFeedback, CardIcon, GearIcon, InfoTip, StatusNote, UpdateIcon, useText } from './Primitives.js'
 
 function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: string) => string) {
   const card = updateCard(snapshot)
@@ -111,6 +111,12 @@ export function HostCard({
             <GearIcon />
           </CardIcon>
           <h3>{text('本机信息', 'This host')}</h3>
+          <InfoTip
+            text={text(
+              '固定域名、公网节点、开机自启与证书管理只能在电脑端 DSH 修改。',
+              'Fixed domains, public nodes, startup preferences, and certificates can only be changed on the computer.',
+            )}
+          />
         </div>
         {hostRows}
         <div className="dsrc-setting-row">
@@ -125,18 +131,17 @@ export function HostCard({
             />
           ) : null}
         </div>
-        <p className="dsrc-note">
-          {text(
-            '固定域名、公网节点、开机自启与证书管理只能在电脑端 DSH 修改。',
-            'Fixed domains, public nodes, startup preferences, and certificates can only be changed on the computer.',
-          )}
-        </p>
       </section>
     )
   }
 
   const card = localizedCardText(updateState, text)
   const working = updateState.busy
+  const detailInline =
+    updateState.phase === 'available' ||
+    updateState.phase === 'updating' ||
+    updateState.phase === 'installed' ||
+    updateState.phase === 'error'
   const actOnCard = () => {
     if (updateState.confirm) void store?.update()
     else if (updateState.phase === 'available') store?.ask()
@@ -151,6 +156,7 @@ export function HostCard({
             <UpdateIcon />
           </CardIcon>
           <h3>{text('本机与版本', 'This host & version')}</h3>
+          {card.detail && !detailInline ? <InfoTip text={card.detail} /> : null}
           <span
             className="dsrc-tag"
             data-tone={card.tone}
@@ -183,7 +189,7 @@ export function HostCard({
       <p className="dsrc-update-status" data-tone={card.tone} role="status">
         {working && !card.action ? text('正在处理，请不要关闭 DSH…', 'Working, keep DSH open…') : card.status}
       </p>
-      {card.detail ? <p className="dsrc-muted">{card.detail}</p> : null}
+      {card.detail && detailInline ? <p className="dsrc-muted">{card.detail}</p> : null}
     </section>
   )
 }

@@ -563,7 +563,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
       {activeTab === 'connect' || !state?.local ? (
         <div id="dsrc-panel-connect" role="tabpanel" aria-labelledby="dsrc-tab-connect">
-          <div className="dsrc-hero-split">
+          <div className={state?.local ? 'dsrc-panel' : 'dsrc-stack'}>
             <MainConnectionCard
               state={state}
               remote={remote}
@@ -600,22 +600,21 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
               ) : null}
               {state ? <AuthorizedDevicesSection state={state} disabled={disabled} act={act} locale={locale} /> : null}
             </div>
+            {state ? (
+              <>
+                {state.local ? (
+                  <SummaryCard state={state} locale={locale} onOpenPublic={() => setActiveTab('public')} />
+                ) : null}
+                <HostCard
+                  state={state}
+                  store={state?.local ? update : null}
+                  feedback={feedback}
+                  copy={copy}
+                  locale={locale}
+                />
+              </>
+            ) : null}
           </div>
-
-          {state ? (
-            <div className={state.local ? 'dsrc-bento-row' : 'dsrc-stack'}>
-              {state.local ? (
-                <SummaryCard state={state} locale={locale} onOpenPublic={() => setActiveTab('public')} />
-              ) : null}
-              <HostCard
-                state={state}
-                store={state?.local ? update : null}
-                feedback={feedback}
-                copy={copy}
-                locale={locale}
-              />
-            </div>
-          ) : null}
         </div>
       ) : (
         <div id="dsrc-panel-public" role="tabpanel" aria-labelledby="dsrc-tab-public">
