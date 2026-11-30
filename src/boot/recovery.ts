@@ -2,6 +2,8 @@ import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import type { LanFallback, SayFn } from './types.js'
 
+const RECONNECT_BANNER_DELAY_MS = 1800
+
 const DISCONNECTED_STYLE = `
 #dsh-rc-disconnected {
   box-sizing: border-box;
@@ -115,8 +117,15 @@ export function installRecovery(options: {
     if (action === 'reload') location.reload()
   }
 
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined
+  const clearReconnectTimer = (): void => {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = undefined
+  }
+
   function disconnected(title: string, identityMismatch = false): void {
     if (document.getElementById('dsh-rc-disconnected')) return
+    clearReconnectTimer()
     connectionStatus('')
     const dialog = document.createElement('dialog')
     dialog.id = 'dsh-rc-disconnected'
@@ -278,6 +287,7 @@ export function installRecovery(options: {
   runtime.api.subscribe(() => {
     const { phase, route, reason } = runtime.api.getSnapshot()
     if (phase === 'connected' || phase === 'blocked') {
+      clearReconnectTimer()
       clearTimeout(fallbackTimer)
       fallbackTimer = undefined
       const check = fallbackCheck
@@ -310,14 +320,36 @@ export function installRecovery(options: {
       lastMessage = ''
       return
     }
-    if (phase !== 'reconnecting') return
-    const message =
-      reason === 'lan-unavailable'
-        ? say('局域网暂不可用，点击重试当前连接', 'LAN unavailable. Retry this connection')
-        : say('正在重新连接…', 'Reconnecting…')
-    if (message !== lastMessage) {
+    if (phase !== 'reconnecting') {
+      clearReconnectTimer()
+      return
+    }
+    if (reason === 'lan-unavailable') {
+      clearReconnectTimer()
+      const message = say('局域网暂不可用，点击重试当前连接', 'LAN unavailable. Retry this connection')
+      if (message !== lastMessage) {
+        lastMessage = message
+        connectionStatus(message, true)
+      }
+      return
+    }
+    const message = say('正在重新连接…', 'Reconnecting…')
+    if (lastMessage === message) return
+    if (lastMessage) {
+      clearReconnectTimer()
       lastMessage = message
       connectionStatus(message, true)
+      return
+    }
+    if (reconnectTimer === undefined) {
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined
+        const current = runtime.api.getSnapshot()
+        if (current.phase !== 'reconnecting' || current.reason === 'lan-unavailable') return
+        if (lastMessage === message) return
+        lastMessage = message
+        connectionStatus(message, true)
+      }, RECONNECT_BANNER_DELAY_MS)
     }
   })
 

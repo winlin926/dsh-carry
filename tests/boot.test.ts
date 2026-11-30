@@ -978,6 +978,8 @@ it('keeps the current page and the reconnect indicator until the Host handshake 
   connection.fire('close')
   f.rejectRequest()
   await settle()
+  expect(connectionStatus(f)).toBeUndefined()
+  f.advance(1800)
   const banner = connectionStatus(f)!
   expect(announcement(f)).toBe('正在重新连接电脑…')
   const retry = banner.children.find((child) => child.tagName === 'BUTTON')!
@@ -1005,6 +1007,7 @@ it('manually retries a lost connection with an old generation and reports offlin
   host.setState('connecting')
   expect(host.runtime.getSnapshot().phase).toBe('reconnecting')
   new f.window.WebSocket('/api/remote.mux')
+  f.advance(1800)
   const button = connectionStatus(f)!.children.find((child) => child.tagName === 'BUTTON')!
   f.browser.onLine = false
   button.onclick!()
@@ -1020,9 +1023,45 @@ it('manually retries a lost connection with an old generation and reports offlin
 it('reloads on manual retry when the Host connection is not bound', () => {
   const f = bootPage(undefined, {}, { context: { entry: 'public' } })
   f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
+  f.advance(1800)
   connectionStatus(f)!.children.find((child) => child.tagName === 'BUTTON')!.onclick!()
   expect(f.reloads()).toBe(1)
   expect(announcement(f)).toBe('正在重新加载页面…')
+})
+
+it('suppresses reconnect and restored banners when the session recovers silently within 1800ms', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public', version: '0.7.1' } })
+  const host = connectionFor(f)
+  const first = host.openMux()
+  host.ready()
+  host.lost()
+  first.fire('close')
+  f.advance(1799)
+  expect(connectionStatus(f)).toBeUndefined()
+  host.openMux()
+  host.ready()
+  expect(connectionStatus(f)).toBeUndefined()
+  // Even after the original 1800ms deadline passes, no stale banner appears.
+  f.advance(500)
+  expect(connectionStatus(f)).toBeUndefined()
+})
+
+it('shows the reconnect banner after 1800ms and announces restoration once reconnected', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public', version: '0.7.1' } })
+  const host = connectionFor(f)
+  const first = host.openMux()
+  host.ready()
+  host.lost()
+  first.fire('close')
+  f.advance(1799)
+  expect(connectionStatus(f)).toBeUndefined()
+  f.advance(1)
+  expect(announcement(f)).toBe('正在重新连接电脑…')
+  host.openMux()
+  host.ready()
+  expect(announcement(f)).toBe('连接已恢复。请核对刚发出的消息或工具审批结果。')
+  f.advance(6000)
+  expect(connectionStatus(f)).toBeUndefined()
 })
 
 it('wakes a lost Host once in the foreground and leaves open and pending sockets alone', () => {
@@ -1050,6 +1089,7 @@ it('wakes a lost Host once in the foreground and leaves open and pending sockets
   f.browser.onLine = false
   visible()
   expect(host.reconnect).not.toHaveBeenCalled()
+  f.advance(1800)
   expect(connectionStatus(f)?.attributes.lang).toBe('en')
   f.browser.onLine = true
   hidden()
@@ -1248,6 +1288,7 @@ it('switches a paired browser to the same Host LAN entry when the public connect
   f.answerWith(200, JSON.stringify(fallbackAnswer()))
   await settle()
   expect(f.replacements).toEqual([`${LAN_URL}/?rc=lan`])
+  f.advance(1800)
   expect(announcement(f)).toBe('正在重新连接电脑…')
   expect(dialog(f.elements)).toBeUndefined()
 })
@@ -1278,7 +1319,7 @@ it('cancels a scheduled or in-flight fallback when the Host session recovers', a
     const timer = f.timers.at(-1)!
     if (alreadyStarted) f.advance(1500)
     host.openMux()
-    expect(announcement(f)).toBe('正在重新连接电脑…')
+    expect(connectionStatus(f)).toBeUndefined()
     host.ready()
     expect(timer.cancelled).toBe(true)
     if (alreadyStarted) {

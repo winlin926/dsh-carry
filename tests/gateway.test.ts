@@ -445,6 +445,79 @@ describe('gateway admission and transport', () => {
     const [code] = await once(ws, 'close')
     expect(code).toBe(1011)
   })
+  it('tolerates up to 2 missed WS pongs, resets on pong, and terminates on the 3rd miss', async () => {
+    const f = await fixture()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    cleanup.push(() => vi.useRealTimers())
+    const ws = new WebSocket(f.base.replace('http:', 'ws:') + '/api/remote.mux', {
+      headers: { cookie: f.cookie, origin: f.base },
+      autoPong: false,
+    })
+    cleanup.push(() => ws.terminate())
+    let pings = 0
+    ws.on('ping', () => pings++)
+    await once(ws, 'open')
+    // Tick 1 (30s): sends ping #1, stays open.
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(1))
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    // Tick 2 (60s): 1st missed pong -> still open, sends ping #2.
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(2))
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    // Tick 3 (90s): 2nd missed pong -> still open, sends ping #3.
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(3))
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    // A single pong resets the missed counter, so two more misses are tolerated again.
+    ws.pong()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(4))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(5))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(6))
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    // Next tick: 3rd consecutive missed pong -> terminates.
+    const closed = once(ws, 'close')
+    vi.advanceTimersByTime(30_000)
+    await closed
+  })
+  it('tolerates up to 2 missed SSE-over-WS pongs and terminates on the 3rd miss or auth failure', async () => {
+    const f = await fixture()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    cleanup.push(() => vi.useRealTimers())
+    const ws = new WebSocket(f.base.replace('http:', 'ws:') + '/rc/sse?path=%2Fapi%2Fsse', {
+      headers: { cookie: f.cookie, origin: f.base },
+      autoPong: false,
+    })
+    cleanup.push(() => ws.terminate())
+    let pings = 0
+    ws.on('ping', () => pings++)
+    await once(ws, 'open')
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(1))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(2))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(3))
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    const closed = once(ws, 'close')
+    vi.advanceTimersByTime(30_000)
+    await closed
+    // Immediate termination on auth failure even with zero missed pongs.
+    const ws2 = new WebSocket(f.base.replace('http:', 'ws:') + '/rc/sse?path=%2Fapi%2Fsse', {
+      headers: { cookie: f.cookie, origin: f.base },
+      autoPong: false,
+    })
+    cleanup.push(() => ws2.terminate())
+    await once(ws2, 'open')
+    vi.spyOn(f.pairing, 'authenticate').mockReturnValue(undefined)
+    const closed2 = once(ws2, 'close')
+    vi.advanceTimersByTime(30_000)
+    await closed2
+  })
   it('rejects unpaired WS before opening upstream', async () => {
     const f = await fixture(),
       ws = new WebSocket(f.base.replace('http:', 'ws:') + '/api/remote.mux')
