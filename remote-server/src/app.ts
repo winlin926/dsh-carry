@@ -142,7 +142,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
   const server = createServer((req, res) => {
     void handleRequest(req, res, router, services)
   })
-  server.requestTimeout = 30_000
+  // Keep headersTimeout against slow headers; let TunnelHttpProxy bound long uploads and SSE.
+  server.requestTimeout = 0
   server.headersTimeout = 10_000
   server.keepAliveTimeout = 5_000
   server.maxRequestsPerSocket = 1_000

@@ -160,7 +160,9 @@ export class Repositories {
       let sessions = 0
       for (const device of devices) {
         sessions += Number(
-          this.db.prepare('DELETE FROM device_sessions WHERE device_id = ?').run(device.client_device_id).changes,
+          this.db
+            .prepare('DELETE FROM device_sessions WHERE device_id = ? AND (bound_host_id = ? OR bound_host_id IS NULL)')
+            .run(device.client_device_id, hostId).changes,
         )
       }
       const relationships = Number(this.db.prepare('DELETE FROM relationships WHERE host_id = ?').run(hostId).changes)

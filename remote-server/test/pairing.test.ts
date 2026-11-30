@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
@@ -532,4 +533,22 @@ test('the relay page retries the config read and follows server pairing status e
     if (outcome === 'rejected') assert.match(get('status').textContent, /已被拒绝/u)
     assert.equal(timers.size, 0)
   }
+})
+
+test('pairing.js ulid() encodes the timestamp across all 10 Crockford characters', () => {
+  const source = readFileSync(new URL('../web/pairing.js', import.meta.url), 'utf8')
+  const match = source.match(/function ulid\(\) \{[\s\S]*?\n\}/)
+  assert.ok(match, 'ulid() function must exist in pairing.js')
+  const makeUlid = new Function('CROCKFORD', 'Date', 'crypto', `${match[0]}; return ulid()`) as (
+    alphabet: string,
+    dateCtor: { now: () => number },
+    cryptoObj: { getRandomValues: (arr: Uint8Array) => Uint8Array },
+  ) => string
+  const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+  const zeroRand = { getRandomValues: (arr: Uint8Array) => arr.fill(0) }
+  const first = makeUlid(alphabet, { now: () => 1_700_000_000_000 }, zeroRand)
+  const second = makeUlid(alphabet, { now: () => 1_700_000_000_001 }, zeroRand)
+  assert.match(first, /^[0-9A-HJKMNP-TV-Z]{26}$/)
+  assert.notEqual(new Set(first.slice(0, 10)).size, 1, 'timestamp prefix must not repeat one character')
+  assert.ok(second.slice(0, 10) > first.slice(0, 10), 'ULID timestamp prefix must be monotonically increasing')
 })

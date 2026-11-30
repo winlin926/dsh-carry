@@ -1,3 +1,4 @@
+import { localizedCardText } from '../src/client/components/HostCard.js'
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -531,6 +532,76 @@ describe('client locale localization', () => {
 
       vi.stubGlobal('document', { documentElement: { lang: 'en-US' } })
       expect(clientText(undefined, '中文', 'English')).toBe('English')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('NodeRow per-action busy state and English i18n', () => {
+  const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
+  const enText = (_zh: string, enStr: string) => enStr
+
+  it('isolates per-action busy labels on NodeRow in PublicNodesSection', () => {
+    expect(SOURCE).toContain("workingAction={workingNode === node.id ? workingAction : ''}")
+    expect(SOURCE).toContain(
+      "workingAction === 'checkPublicNode' ? text('正在检测…', 'Checking…') : text('检测', 'Check')",
+    )
+    expect(SOURCE).toContain("workingAction === 'setCurrentPublicNode'")
+    expect(SOURCE).toContain(
+      "workingAction === 'removePublicNode' ? text('正在删除…', 'Removing…') : text('删除', 'Remove')",
+    )
+  })
+
+  it('translates plugin update card details and command() transport errors into English', async () => {
+    const base = {
+      installed: '0.9.0',
+      latest: '0.9.1',
+      checkedAt: 1,
+      progress: null,
+      confirm: false,
+      busy: false,
+    } as const
+    const samples = [
+      {
+        ...base,
+        phase: 'available' as const,
+        message: '可更新到 0.9.1',
+        detail: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+      },
+      {
+        ...base,
+        phase: 'unsupported' as const,
+        message: '请通过 DSH 插件管理器手动更新',
+        detail: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
+      },
+      {
+        ...base,
+        phase: 'error' as const,
+        message: '更新结果不确定',
+        detail: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+      },
+      {
+        ...base,
+        phase: 'error' as const,
+        message: '检查更新失败',
+        detail: '读取版本列表时网络出错。 offline',
+      },
+    ]
+    for (const sample of samples) {
+      const card = localizedCardText(sample, enText)
+      expect(card.detail).not.toMatch(/[\u4e00-\u9fff]/)
+    }
+
+    const abortErr = Object.assign(new Error('aborted'), { name: 'TimeoutError' })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abortErr))
+    try {
+      await expect(command({ action: 'status' }, en)).rejects.toThrow('Connection to the computer timed out')
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(new Response('{}', { status: 502, headers: { 'content-type': 'application/json' } })),
+      )
+      await expect(command({ action: 'status' }, en)).rejects.toThrow('Connection failed (HTTP 502)')
     } finally {
       vi.unstubAllGlobals()
     }

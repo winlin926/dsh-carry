@@ -1,3 +1,5 @@
+import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
+import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { statSync, writeFileSync } from 'node:fs'
@@ -957,5 +959,85 @@ describe('service node tunnel', () => {
     // Nothing is saved any more, so a second call is a no-op.
     await unregisterServiceNode(storage, fake.origin)
     expect(fake.unregistrations).toHaveLength(1)
+  })
+})
+
+describe('forwarder edge cases', () => {
+  it('clears timeout on SSE responses and rejects duplicate request IDs in ServiceHttpForwarder', async () => {
+    const sseServer = createServer((req, res) => {
+      if (req.url === '/sse') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        res.write('data: hello\n\n')
+        return
+      }
+      res.writeHead(200)
+      res.end('ok')
+    })
+    await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => {
+      sseServer.closeAllConnections()
+      await new Promise<void>((resolve) => sseServer.close(() => resolve()))
+    })
+    const port = (sseServer.address() as AddressInfo).port
+    const sent: TunnelFrame[] = []
+    const forwarder = new ServiceHttpForwarder({
+      send: (frame) => sent.push(frame),
+      resolveTarget: () => ({ port, headers: { host: `127.0.0.1:${port}` } }),
+      outboundBuffered: () => 0,
+      armDrain: () => {},
+    })
+    cleanups.push(() => forwarder.failAll())
+
+    forwarder.open('sse-1', 'GET', '/sse', {})
+    forwarder.end('sse-1')
+    await waitFor(() => sent.some((f) => f.t === 'http.chunk' && f.id === 'sse-1'), 'sse chunk')
+
+    // Duplicate ID must be rejected without clobbering the live SSE call.
+    forwarder.open('sse-1', 'GET', '/other', {})
+    expect(sent.some((f) => f.t === 'http.error' && f.id === 'sse-1' && f.code === 'DUPLICATE_REQUEST')).toBe(true)
+    forwarder.cancel('sse-1')
+  })
+
+  it('truncates multi-byte UTF-8 close reasons cleanly and aborts WS open when cancelled during loadWs', async () => {
+    const longChinese = '连接断开原因'.repeat(30)
+    const truncated = closeReason(longChinese)!
+    expect(Buffer.byteLength(truncated, 'utf8')).toBeLessThanOrEqual(123)
+    expect(truncated).not.toContain('\uFFFD')
+    expect(longChinese.startsWith(truncated)).toBe(true)
+
+    const emoji = '🚀'.repeat(40)
+    const truncatedEmoji = closeReason(emoji)!
+    expect(Buffer.byteLength(truncatedEmoji, 'utf8')).toBeLessThanOrEqual(123)
+    expect(truncatedEmoji).not.toContain('\uFFFD')
+
+    let resolveWs!: (mod: typeof import('ws')) => void
+    const pendingWs = new Promise<typeof import('ws')>((resolve) => {
+      resolveWs = resolve
+    })
+    const sent: TunnelFrame[] = []
+    let targetCalls = 0
+    const forwarder = new ServiceWsForwarder(
+      {
+        send: (frame) => sent.push(frame),
+        resolveTarget: () => {
+          targetCalls++
+          return { port: 1, headers: {} }
+        },
+        outboundBuffered: () => 0,
+        armDrain: () => {},
+      },
+      () => pendingWs,
+    )
+
+    const opening = forwarder.open('ws-1', '/api/remote.mux', {})
+    // Duplicate ID while still awaiting loadWs is rejected immediately.
+    await forwarder.open('ws-1', '/api/remote.mux', {})
+    expect(sent.some((f) => f.t === 'ws.ack' && f.id === 'ws-1' && !f.ok && f.status === 409)).toBe(true)
+
+    // Tunnel disconnect while loadWs is pending cancels the open before any local socket is created.
+    forwarder.failAll()
+    resolveWs({ WebSocket } as unknown as typeof import('ws'))
+    await opening
+    expect(targetCalls).toBe(0)
   })
 })

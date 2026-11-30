@@ -1,3 +1,4 @@
+import { isNodeOwnedPath } from '../dist/remote-server/src/tunnel/paths.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
@@ -898,4 +899,11 @@ test('the tunnel endpoint rejects an unknown Host credential', async () => {
   } finally {
     await node.stop()
   }
+})
+
+test('isNodeOwnedPath matches /pair and /pair/* without intercepting /pairings', () => {
+  assert.equal(isNodeOwnedPath('/pair'), true)
+  assert.equal(isNodeOwnedPath('/pair/status'), true)
+  assert.equal(isNodeOwnedPath('/pairings'), false)
+  assert.equal(isNodeOwnedPath('/pair-settings'), false)
 })

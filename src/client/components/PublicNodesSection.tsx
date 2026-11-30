@@ -100,7 +100,7 @@ export function PublicNodesSection({
               key={node.id}
               node={node}
               current={node.id === entries.current}
-              busy={workingNode === node.id}
+              workingAction={workingNode === node.id ? workingAction : ''}
               manageDisabled={manageDisabled}
               act={act}
               locale={locale}
@@ -167,14 +167,14 @@ export function PublicNodesSection({
 function NodeRow({
   node,
   current,
-  busy,
+  workingAction,
   manageDisabled,
   act,
   locale,
 }: {
   node: PublicNode
   current: boolean
-  busy: boolean
+  workingAction: string
   manageDisabled: boolean
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
@@ -255,7 +255,9 @@ function NodeRow({
                 }
               }}
             >
-              {busy ? text('正在确认…', 'Confirming…') : text('重新确认', 'Reconfirm')}
+              {workingAction === 'confirmPublicNodeIdentity'
+                ? text('正在确认…', 'Confirming…')
+                : text('重新确认', 'Reconfirm')}
             </button>
           </div>
         ) : null}
@@ -271,7 +273,9 @@ function NodeRow({
               void act('setCurrentPublicNode', { id: node.id })
             }}
           >
-            {busy ? text('正在确认…', 'Confirming…') : text('确认使用', 'Confirm & use')}
+            {workingAction === 'setCurrentPublicNode'
+              ? text('正在确认…', 'Confirming…')
+              : text('确认使用', 'Confirm & use')}
           </button>
           <button
             type="button"
@@ -282,7 +286,7 @@ function NodeRow({
               void act('removePublicNode', { id: node.id })
             }}
           >
-            {busy ? text('正在忽略…', 'Ignoring…') : text('忽略', 'Ignore')}
+            {workingAction === 'removePublicNode' ? text('正在忽略…', 'Ignoring…') : text('忽略', 'Ignore')}
           </button>
         </div>
       ) : (
@@ -296,7 +300,7 @@ function NodeRow({
               void act('checkPublicNode', { id: node.id })
             }}
           >
-            {busy ? text('正在检测…', 'Checking…') : text('检测', 'Check')}
+            {workingAction === 'checkPublicNode' ? text('正在检测…', 'Checking…') : text('检测', 'Check')}
           </button>
           <button
             type="button"
@@ -311,7 +315,7 @@ function NodeRow({
               ? text('当前使用', 'Current')
               : change
                 ? text('需先确认身份', 'Confirm identity first')
-                : busy
+                : workingAction === 'setCurrentPublicNode'
                   ? text('正在切换…', 'Switching…')
                   : text('设为当前', 'Use node')}
           </button>
@@ -333,7 +337,7 @@ function NodeRow({
               }
             }}
           >
-            {busy ? text('正在删除…', 'Removing…') : text('删除', 'Remove')}
+            {workingAction === 'removePublicNode' ? text('正在删除…', 'Removing…') : text('删除', 'Remove')}
           </button>
         </div>
       )}

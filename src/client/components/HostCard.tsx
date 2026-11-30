@@ -3,7 +3,62 @@ import { noop, type ClientLocale, type Status } from '../model.js'
 import { updateCard, type PluginUpdate, type UpdateSnapshot } from '../plugin-update.js'
 import { ActionFeedback, CardIcon, GearIcon, InfoTip, StatusNote, UpdateIcon, useText } from './Primitives.js'
 
-function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: string) => string) {
+const DETAIL_EN: Record<string, string> = {
+  '请通过 DSH 插件管理器手动更新。': 'Update manually through DSH Plugin Manager.',
+  '当前面板没有连到 DSH 插件管理器，可能是宿主版本较旧或面板在受限环境下打开。':
+    'DSH Plugin Manager is unavailable in this panel (older Host or restricted environment).',
+  '当前安装方式（本地链接或 Git 固定提交）不提供自动更新。':
+    'Automatic updates are not available for local link or pinned Git installations.',
+  '当前安装方式不提供自动更新。': 'Automatic updates are not available for this installation method.',
+  '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。':
+    'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
+  '更新完成后可能需要手动重启 DSH，远程连接会在重启期间暂时断开。':
+    'You may need to restart DSH after updating; remote connections will briefly disconnect during restart.',
+  '插件管理器正在安装；请不要关闭 DSH。': 'Plugin Manager is installing the update; keep DSH open.',
+  '现在可以手动重启 DSH；重启后本面板会显示新版本。':
+    'You can restart DSH now; this panel will show the new version after restart.',
+  '上一次更新已经完成，不需要重复安装。': 'The previous update already finished; no need to install again.',
+  'DSH 安装缺少内置运行时（找不到 pnpm），请重装或修复 DSH 后重试。':
+    'DSH is missing its bundled runtime (pnpm not found). Reinstall or repair DSH and try again.',
+  '插件管理器没有返回原因。': 'Plugin Manager did not return a reason.',
+  '无法解析 DSH 插件管理器。': 'Could not resolve DSH Plugin Manager.',
+  '插件管理器拒绝了本次查询。': 'Plugin Manager rejected the request.',
+  '无法连接插件管理器。': 'Could not connect to Plugin Manager.',
+  '插件管理器拒绝了版本查询。': 'Plugin Manager rejected the version lookup.',
+  '无法读取可用版本。': 'Could not read available versions.',
+  '插件管理器没有找到可用的发行版本。': 'Plugin Manager found no available releases.',
+  '插件管理器没有完成安装。': 'Plugin Manager did not complete the installation.',
+}
+
+function localizedDetail(detail: string, text: (zh: string, en: string) => string): string {
+  if (!detail) return ''
+  const exact = DETAIL_EN[detail]
+  if (exact) return text(detail, exact)
+  const missingPkg = detail.match(/^插件管理器里没有 (.+)，可能不是通过插件源安装的。$/)
+  if (missingPkg)
+    return text(
+      detail,
+      `${missingPkg[1]} is not registered in Plugin Manager; it may not have been installed from a registry.`,
+    )
+  if (detail.startsWith('读取版本列表时网络出错。')) {
+    const suffix = detail.slice('读取版本列表时网络出错。'.length).trim()
+    return text(
+      detail,
+      suffix
+        ? `Network error while fetching available versions. ${suffix}`
+        : 'Network error while fetching available versions.',
+    )
+  }
+  const uncertainSuffix = '请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。'
+  if (detail.endsWith(uncertainSuffix)) {
+    const prefix = detail.slice(0, detail.length - uncertainSuffix.length).trim()
+    const enSuffix = 'Open DSH Plugin Manager to check the installed version before retrying.'
+    return text(detail, prefix ? `${prefix} ${enSuffix}` : enSuffix)
+  }
+  return detail
+}
+
+export function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: string) => string) {
   const card = updateCard(snapshot)
   const version = snapshot.installed ?? text('未知', 'Unknown')
   let action = card.action
@@ -21,6 +76,8 @@ function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: stri
   else if (status === '检查更新失败') status = text('检查更新失败', 'Update check failed')
   else if (status === '更新失败') status = text('更新失败', 'Update failed')
   else if (status === '更新结果不确定') status = text('更新结果不确定', 'Update status uncertain')
+  else if (status.startsWith('已取消更新，仍在 '))
+    status = text(status, `Update cancelled; still on ${snapshot.installed ?? 'the current version'}.`)
   else if (snapshot.phase === 'available' && snapshot.confirm && snapshot.latest)
     status = text(`确认更新到 ${snapshot.latest}？`, `Update to ${snapshot.latest}?`)
   else if (snapshot.phase === 'available' && snapshot.latest)
@@ -35,7 +92,8 @@ function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: stri
         )
       : text(`已更新到 ${snapshot.installed}`, `Updated to ${snapshot.installed}`)
 
-  return { ...card, version, status, action }
+  const detail = localizedDetail(card.detail, text)
+  return { ...card, version, status, detail, action }
 }
 
 /** Read by a panel without an update store (the phone); it never reaches the screen. */

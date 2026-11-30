@@ -229,6 +229,14 @@ describe('gateway admission and transport', () => {
       fetch(`${f.base}/rc/workspace-file?p=${encodeURIComponent(path)}`, { headers: { cookie: f.cookie } })
     expect((await getFile(large)).status).toBe(413)
     expect((await getFile(f.folder)).status).toBe(404)
+    // Capability preview URLs also enforce the 48 MiB cap on sibling files.
+    writeFileSync(join(f.folder, 'index.html'), '<p>ok</p>')
+    const previewOpened = await fetch(
+      `${f.base}/rc/workspace-file?p=${encodeURIComponent(join(f.folder, 'index.html'))}`,
+      { headers: { cookie: f.cookie }, redirect: 'manual' },
+    )
+    const previewBase = previewOpened.headers.get('location')!.replace(/\/[^/]+$/, '')
+    expect((await fetch(`${f.base}${previewBase}/large.bin`, { headers: { origin: 'null' } })).status).toBe(413)
     const response = await getFile(small)
     expect(response.headers.get('content-length')).toBe(String(Buffer.byteLength('手机文件预览')))
     expect(await response.text()).toBe('手机文件预览')

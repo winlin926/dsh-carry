@@ -3,6 +3,7 @@ import { safePath } from '../gateway.js'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_IDLE_TIMEOUT_MS,
+  TUNNEL_MAX_REQUESTS_PER_HOST,
   TUNNEL_WS_MESSAGE_MAX,
   assembleTunnelWsFrame,
   splitTunnelWsPayload,
@@ -32,13 +33,23 @@ export function closeReason(reason: unknown): string | undefined {
         ? Buffer.from(reason).toString('utf8').trim()
         : ''
   if (!text) return undefined
-  const encoded = Buffer.from(text)
-  return encoded.length <= CLOSE_REASON_MAX ? text : encoded.subarray(0, CLOSE_REASON_MAX).toString('utf8')
+  if (Buffer.byteLength(text, 'utf8') <= CLOSE_REASON_MAX) return text
+  let out = ''
+  let bytes = 0
+  for (const char of text) {
+    const size = Buffer.byteLength(char, 'utf8')
+    if (bytes + size > CLOSE_REASON_MAX) break
+    out += char
+    bytes += size
+  }
+  return out || undefined
 }
 
 /** Forwards tunneled WebSocket upgrades and binary/text messages to loopback DSH. */
 export class ServiceWsForwarder {
   private readonly calls = new Map<string, WsCall>()
+  private readonly opening = new Set<string>()
+  private generation = 0
 
   constructor(
     private readonly io: ServiceTunnelIo,
@@ -52,7 +63,19 @@ export class ServiceWsForwarder {
     protocol?: string,
     device?: TunnelRelayDevice,
   ): Promise<void> {
+    if (this.calls.has(id) || this.opening.has(id)) {
+      this.io.send({ t: 'ws.ack', id, ok: false, status: 409, message: '连接编号重复。' })
+      return
+    }
+    if (this.calls.size + this.opening.size >= TUNNEL_MAX_REQUESTS_PER_HOST) {
+      this.io.send({ t: 'ws.ack', id, ok: false, status: 429, message: '同时进行的远程连接过多，请稍后再试。' })
+      return
+    }
+    const gen = this.generation
+    this.opening.add(id)
     const ws = await this.loadWs().catch(() => undefined)
+    const stillOpening = this.opening.delete(id)
+    if (!stillOpening || gen !== this.generation) return
     if (!ws) {
       this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 客户端不可用。' })
       return
@@ -155,6 +178,7 @@ export class ServiceWsForwarder {
   }
 
   close(id: string, code?: number, reason?: string): void {
+    this.opening.delete(id)
     const call = this.calls.get(id)
     if (!call) return
     call.remoteClosed = true
@@ -174,6 +198,8 @@ export class ServiceWsForwarder {
   }
 
   failAll(): void {
+    this.generation++
+    this.opening.clear()
     for (const [id, call] of this.calls) {
       this.calls.delete(id)
       clearTimeout(call.timer)

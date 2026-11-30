@@ -146,10 +146,11 @@ function fromB64url(value) {
 }
 
 function ulid() {
-  const time = Date.now()
+  let time = Date.now()
   let out = ''
   for (let i = 9; i >= 0; i -= 1) {
     out = CROCKFORD[time % 32] + out
+    time = Math.floor(time / 32)
   }
   const random = crypto.getRandomValues(new Uint8Array(16))
   for (const byte of random) out += CROCKFORD[byte % 32]

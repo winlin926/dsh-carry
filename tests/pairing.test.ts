@@ -551,3 +551,32 @@ it('records a refused confirmation so the panel can show the reason', () => {
   service.issue()
   expect(service.failure()).toBeUndefined()
 })
+
+it('counts only durable devices toward MAX_DEVICES, ignoring ephemeral and relay devices', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-rc-pairing-cap-'))
+  try {
+    const online = new Set<string>()
+    const tracked = new PairingService({ file: join(dir, 'devices.json'), isOnline: (id) => online.has(id) })
+    // Admit 10 relay devices and 10 ephemeral devices first.
+    for (let i = 0; i < 10; i++) {
+      tracked.admitRelay('https://relay.example', { id: `relay-client-${i}`, name: `Relay ${i}` })
+      const claim = tracked.request(tracked.issue().token, `Temp ${i}`, 'temp.trycloudflare.com', 'public', true)
+      tracked.approve(claim.id)
+      tracked.claim(claim.id, claim.key)
+    }
+    // All 32 durable slots must still be available without evicting any durable device.
+    for (let i = 0; i < 32; i++) {
+      const claim = tracked.request(tracked.issue().token, `Phone ${i}`, '192.168.1.2:43128', 'lan', false)
+      tracked.approve(claim.id)
+      const cred = tracked.claim(claim.id, claim.key).credential!
+      online.add(cred.split('.')[0]!)
+    }
+    const durable = tracked.list().filter((d) => !d.ephemeral && !d.id.startsWith('relay-'))
+    expect(durable).toHaveLength(32)
+    // A 33rd durable device fails when all 32 durable devices are online.
+    const overflow = tracked.request(tracked.issue().token, 'Phone 33', '192.168.1.2:43128', 'lan', false)
+    expect(() => tracked.approve(overflow.id)).toThrow(/32/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
