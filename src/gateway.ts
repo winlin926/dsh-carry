@@ -96,6 +96,7 @@ export class Gateway {
   private readonly sockets = new Set<Duplex>()
   private readonly active = new Map<string, Set<() => void>>()
   private readonly routes = new Map<string, Map<WebSocket, SessionRoute>>()
+  private readonly latencies = new Map<string, number>()
   // `ws` is loaded when the gateway is opened, not when the plugin is: most Host starts never open one.
   private ws!: typeof import('ws')
   private wss!: WebSocketServer
@@ -110,7 +111,12 @@ export class Gateway {
     this.lanTls = options.lanTls
     this.auth = new GatewayAuth(options)
     this.localRoutes = new GatewayRoutes(options, this.auth, () => !!this.lanTls)
-    this.proxy = new GatewayProxy(options, this.auth, (deviceId, cancel) => this.track(deviceId, cancel))
+    this.proxy = new GatewayProxy(
+      options,
+      this.auth,
+      (deviceId, cancel) => this.track(deviceId, cancel),
+      (deviceId, ms) => this.recordLatency(deviceId, ms),
+    )
   }
   allowAuthority(authority: string): void {
     this.authorities.add(authority.toLowerCase())
@@ -204,7 +210,10 @@ export class Gateway {
     set.add(cancel)
     return () => {
       set!.delete(cancel)
-      if (!set!.size) this.active.delete(deviceId)
+      if (!set!.size) {
+        this.active.delete(deviceId)
+        this.latencies.delete(deviceId)
+      }
     }
   }
   onlineIds(): string[] {
@@ -213,8 +222,16 @@ export class Gateway {
   route(id: string): SessionRoute | undefined {
     return [...(this.routes.get(id)?.values() ?? [])].at(-1)
   }
+  latency(id: string): number | undefined {
+    return this.active.has(id) ? this.latencies.get(id) : undefined
+  }
+  private recordLatency(deviceId: string, ms: number): void {
+    if (!this.active.has(deviceId) || !Number.isFinite(ms) || ms <= 0) return
+    this.latencies.set(deviceId, Math.max(1, Math.round(ms)))
+  }
   revoke(id: string): void {
     this.routes.delete(id)
+    this.latencies.delete(id)
     this.previews.revoke(id)
     this.options.direct?.closeDevice?.(id)
     for (const cancel of [...(this.active.get(id) ?? [])]) cancel()
@@ -421,6 +438,7 @@ export class Gateway {
     this.server = undefined
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()))
     this.port = 0
+    this.latencies.clear()
     this.authorities.clear()
   }
 }

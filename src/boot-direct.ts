@@ -16,7 +16,13 @@ export interface RemoteDirectOptions {
   visible?: () => boolean
   preference: () => 'lan' | 'public'
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-  onState?: (state: { ready: boolean; line: 'direct' | 'upstream'; reason?: string }) => void
+  onState?: (state: {
+    ready: boolean
+    line: 'direct' | 'upstream'
+    reason?: string
+    directLatencyMs?: number
+    upstreamLatencyMs?: number
+  }) => void
   log?: (line: string) => void
   setTimeout: (fn: () => void, ms: number) => any
   clearTimeout: (handle: any) => void
@@ -157,8 +163,18 @@ export function remoteDirect(options: RemoteDirectOptions) {
   const calls = new Map<string, Call>()
   const sockets = new Map<string, { socket: ChannelSocket; chunks: Uint8Array[]; size: number; binary?: boolean }>()
 
+  const validLatency = (value: number): number | undefined =>
+    Number.isFinite(value) && value >= 0 ? Math.max(1, Math.round(value)) : undefined
   const report = (reason?: string): void => {
-    options.onState?.({ ready, line, ...(reason ? { reason } : {}) })
+    const directLatencyMs = validLatency(directLatency)
+    const upstreamLatencyMs = validLatency(upstreamLatency)
+    options.onState?.({
+      ready,
+      line,
+      ...(reason ? { reason } : {}),
+      ...(directLatencyMs !== undefined ? { directLatencyMs } : {}),
+      ...(upstreamLatencyMs !== undefined ? { upstreamLatencyMs } : {}),
+    })
   }
   const newId = (): string => 'r' + (++sequence).toString(36)
 
@@ -234,7 +250,9 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (generation !== probeGeneration) return
         upstreamAbort = undefined
         publicProbe = undefined
+        const previousLine = line
         selectLine()
+        if (line === previousLine) report()
       })
     return publicProbe
   }
@@ -321,9 +339,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const initial = !ready
     ready = true
     attempt = 0
+    const previousLine = line
     selectLine()
     hasConnected = true
-    if (initial) report()
+    if (initial || line === previousLine) report()
   }
 
   function onFrame(bytes: Uint8Array): void {

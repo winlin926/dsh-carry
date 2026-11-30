@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { routeName, when, type ClientLocale, type Status } from '../model.js'
+import { latencyTone, shortRouteName, when, type ClientLocale, type Status } from '../model.js'
 import { avatarTone, BellIcon, CardIcon, DeviceIcon, InfoTip, InlineNotice, useText } from './Primitives.js'
 
 interface SharedSectionProps {
@@ -223,7 +223,7 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
   )
 }
 
-function DeviceRow({
+export function DeviceRow({
   device,
   disabled,
   act,
@@ -235,7 +235,9 @@ function DeviceRow({
   locale?: ClientLocale
 }): React.ReactElement {
   const text = useText(locale)
-  const route = routeName(device.route, locale)
+  const route = shortRouteName(device.route, locale)
+  const hasLatency =
+    device.online && typeof device.latencyMs === 'number' && Number.isFinite(device.latencyMs) && device.latencyMs > 0
   const [name, setName] = React.useState<string | null>(null)
   const renameInput = React.useRef<HTMLInputElement>(null)
   const finished = React.useRef(false)
@@ -262,16 +264,21 @@ function DeviceRow({
           {name === null ? (
             <>
               <strong>{device.name}</strong>
-              {route ? (
-                <span className="dsrc-tag" data-way={device.route}>
-                  {route}
+              {device.online ? (
+                <span
+                  className="dsrc-latency-pill"
+                  data-tone={hasLatency ? latencyTone(device.latencyMs) : 'good'}
+                  {...(device.route ? { 'data-way': device.route } : {})}
+                >
+                  <span className="dsrc-latency-dot" aria-hidden="true" />
+                  <span>{route ?? text('在线', 'Online')}</span>
+                  {hasLatency ? <span className="dsrc-latency-ms">{`${Math.round(device.latencyMs!)} ms`}</span> : null}
                 </span>
               ) : null}
               {device.requiresRepair ? (
                 <span className="dsrc-tag dsrc-pending">{text('需重新配对', 'Re-pair required')}</span>
               ) : null}
               {device.ephemeral ? <span className="dsrc-tag">{text('临时', 'Temporary')}</span> : null}
-              {device.online ? <span className="dsrc-tag dsrc-tag-teal">{text('在线', 'Online')}</span> : null}
             </>
           ) : (
             <input

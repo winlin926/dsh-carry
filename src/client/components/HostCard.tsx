@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { noop, type ClientLocale, type Status } from '../model.js'
+import { latencyTone, noop, type ClientLocale, type RemoteSnapshot, type Status } from '../model.js'
 import { updateCard, type PluginUpdate, type UpdateSnapshot } from '../plugin-update.js'
 import { ActionFeedback, CardIcon, GearIcon, InfoTip, StatusNote, UpdateIcon, useText } from './Primitives.js'
 
@@ -105,12 +105,14 @@ const NO_UPDATE = {} as UpdateSnapshot
  */
 export function HostCard({
   state,
+  remote,
   store,
   feedback,
   copy,
   locale,
 }: {
   state: Status
+  remote?: RemoteSnapshot | null
   store: PluginUpdate | null
   feedback: { target: string; text: string } | null
   copy: (value: string, target: string) => Promise<void>
@@ -158,6 +160,23 @@ export function HostCard({
   )
 
   if (!state.local) {
+    const directMs =
+      typeof remote?.directLatencyMs === 'number' &&
+      Number.isFinite(remote.directLatencyMs) &&
+      remote.directLatencyMs > 0
+        ? Math.round(remote.directLatencyMs)
+        : undefined
+    const upstreamMs =
+      typeof remote?.upstreamLatencyMs === 'number' &&
+      Number.isFinite(remote.upstreamLatencyMs) &&
+      remote.upstreamLatencyMs > 0
+        ? Math.round(remote.upstreamLatencyMs)
+        : undefined
+    const routeLatencies: Array<{ key: string; label: string; ms: number }> = []
+    if (directMs !== undefined)
+      routeLatencies.push({ key: 'direct', label: text('局域网直连', 'Direct LAN'), ms: directMs })
+    if (upstreamMs !== undefined) routeLatencies.push({ key: 'public', label: text('公网', 'Public'), ms: upstreamMs })
+
     return (
       <section
         className="dsrc-surface dsrc-bento-card"
@@ -177,6 +196,20 @@ export function HostCard({
           />
         </div>
         {hostRows}
+        {routeLatencies.length ? (
+          <div className="dsrc-host-row" data-section="mobile-latency">
+            <span className="dsrc-kv-label">{text('线路延迟', 'Route latency')}</span>
+            <span className="dsrc-latency-row">
+              {routeLatencies.map((item) => (
+                <span key={item.key} className="dsrc-latency-pill" data-tone={latencyTone(item.ms)} data-way={item.key}>
+                  <span className="dsrc-latency-dot" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  <span className="dsrc-latency-ms">{`${item.ms} ms`}</span>
+                </span>
+              ))}
+            </span>
+          </div>
+        ) : null}
         <div className="dsrc-setting-row">
           <StatusNote
             label={text('连接方式', 'Connection mode')}

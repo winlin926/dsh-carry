@@ -14,6 +14,8 @@ export interface RemoteSnapshot {
   phase: 'starting' | 'reconnecting' | 'connected' | 'blocked'
   reason?: 'network' | 'host-unavailable' | 'unpaired' | 'lan-unavailable' | 'identity-mismatch'
   durationMs?: number
+  directLatencyMs?: number
+  upstreamLatencyMs?: number
 }
 
 export interface RemoteRuntime {
@@ -30,6 +32,8 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   let mux: { open: boolean; route: RemoteSnapshot['route'] } | undefined
   let seenMux = false
   let reason: RemoteSnapshot['reason']
+  let directLatencyMs: number | undefined
+  let upstreamLatencyMs: number | undefined
   let started = performance.now()
   let snapshot: RemoteSnapshot = { version, entry, phase: 'starting' }
   const listeners = new Set<() => void>()
@@ -43,11 +47,31 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
       reason = undefined
     } else if (reason || phase === 'connected' || (seenMux && !mux) || state === 'disconnected') phase = 'reconnecting'
     const route = phase === 'connected' ? mux?.route : undefined
-    if (snapshot.phase === phase && snapshot.route === route && snapshot.reason === reason) return
+    if (
+      snapshot.phase === phase &&
+      snapshot.route === route &&
+      snapshot.reason === reason &&
+      snapshot.directLatencyMs === directLatencyMs &&
+      snapshot.upstreamLatencyMs === upstreamLatencyMs
+    )
+      return
     if (phase === 'reconnecting' && snapshot.phase === 'connected') started = performance.now()
     const durationMs =
-      phase === 'connected' || phase === 'blocked' ? Math.max(0, Math.round(performance.now() - started)) : undefined
-    snapshot = { version, entry, route, phase, reason, durationMs }
+      phase === 'connected' || phase === 'blocked'
+        ? snapshot.phase === phase
+          ? snapshot.durationMs
+          : Math.max(0, Math.round(performance.now() - started))
+        : undefined
+    snapshot = {
+      version,
+      entry,
+      route,
+      phase,
+      reason,
+      durationMs,
+      ...(directLatencyMs !== undefined ? { directLatencyMs } : {}),
+      ...(upstreamLatencyMs !== undefined ? { upstreamLatencyMs } : {}),
+    }
     for (const listener of listeners) listener()
   }
   const api: RemoteRuntime = {
@@ -79,6 +103,16 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   const report = (failure: RemoteSnapshot['reason']) => {
     if (reason === 'unpaired') return
     reason = failure
+    refresh()
+  }
+  const normalizeMs = (value?: number): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.max(1, Math.round(value)) : undefined
+  const reportLatency = (next: { directLatencyMs?: number; upstreamLatencyMs?: number }) => {
+    const nextDirect = normalizeMs(next.directLatencyMs)
+    const nextUpstream = normalizeMs(next.upstreamLatencyMs)
+    if (nextDirect === directLatencyMs && nextUpstream === upstreamLatencyMs) return
+    directLatencyMs = nextDirect
+    upstreamLatencyMs = nextUpstream
     refresh()
   }
   const observeMux = (socket: Pick<WebSocket, 'addEventListener'>, route: RemoteSnapshot['route']) => {
@@ -137,5 +171,5 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) wakeForeground()
   })
-  return { api, observeMux, report, retry }
+  return { api, observeMux, report, reportLatency, retry }
 }
