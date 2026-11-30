@@ -204,24 +204,24 @@ describe('direct bridge', () => {
 
   it('pauses files at high water, keeps control frames live and resumes just the remaining request at low water', async () => {
     const { wire, folder } = await fixture()
-    const data = Buffer.alloc(512 * 1024 + 37)
+    const data = Buffer.alloc(768 * 1024 + 37)
     for (let i = 0; i < data.length; i++) data[i] = (i * 7 + (i >>> 12)) & 255
     const path = join(folder, 'payload.bin')
     writeFileSync(path, data)
     const url = '/rc/workspace-file?p=' + encodeURIComponent(path)
     wire.hold()
     open(wire, 'file', 'GET', url)
-    await wire.until(() => wire.transport.bufferedAmount >= 128 * 1024)
+    await wire.until(() => wire.transport.bufferedAmount >= 512 * 1024)
     const held = wire.out.filter((frame) => frame.t === 'chunk').length
-    expect(wire.transport.bufferedAmount).toBeLessThan(145 * 1024)
+    expect(wire.transport.bufferedAmount).toBeLessThan(535 * 1024)
     open(wire, 'other', 'GET', url)
     await wire.until((frames) => frames.some((frame) => frame.id === 'other' && frame.t === 'result'))
     wire.send({ t: 'cancel', id: 'other', payload: new Uint8Array() })
     wire.send({ t: 'ping', id: 'alive', payload: controlPayload({}) })
     expect(wire.out.at(-1)).toMatchObject({ id: 'alive', t: 'pong' })
-    wire.drain(32 * 1024 + 1, true)
+    wire.drain(128 * 1024 + 1, true)
     expect(wire.out.filter((frame) => frame.t === 'chunk')).toHaveLength(held)
-    wire.drain(32 * 1024)
+    wire.drain(128 * 1024)
     await wire.until((frames) => frames.some((frame) => frame.id === 'file' && frame.t === 'done'))
     expect(wire.out.filter((frame) => frame.id === 'other').map((frame) => frame.t)).toEqual(['result'])
     expect(
@@ -264,10 +264,10 @@ describe('direct bridge', () => {
   it('times out a stalled file by ID and still accepts requests on the channel', async () => {
     const { wire, folder } = await fixture('mark-1', 250)
     const path = join(folder, 'stalled.bin')
-    writeFileSync(path, Buffer.alloc(256 * 1024))
+    writeFileSync(path, Buffer.alloc(768 * 1024))
     wire.hold()
     open(wire, 'stalled', 'GET', '/rc/workspace-file?p=' + encodeURIComponent(path))
-    await wire.until(() => wire.transport.bufferedAmount >= 128 * 1024)
+    await wire.until(() => wire.transport.bufferedAmount >= 512 * 1024)
     const failure = (
       await wire.until((frames) => frames.some((frame) => frame.id === 'stalled' && frame.t === 'fail'))
     ).find((frame) => frame.t === 'fail')!

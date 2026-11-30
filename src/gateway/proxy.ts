@@ -11,6 +11,8 @@ import type { GatewayAuth } from './auth.js'
 
 /** `WebSocket.OPEN`, without needing the class at hand. */
 const OPEN = 1
+const HEARTBEAT_INTERVAL_MS = 30_000
+const MAX_MISSED_PONGS = 3
 
 /** `ws` throws on a close code it may not send, and a Host close frame can carry 1005/1006. */
 export function closeCode(code: number): number {
@@ -139,19 +141,19 @@ export class GatewayProxy {
       }
       transport.wss.handleUpgrade(req, socket, head, (ws) => {
         onOpen(ws)
-        let alive = true
+        let missedPongs = 0
         const heartbeat = setInterval(() => {
-          if (!alive || !this.auth.authenticate(req)) {
+          if (!this.auth.authenticate(req) || missedPongs >= MAX_MISSED_PONGS) {
             ws.terminate()
             upstream.terminate()
             return
           }
-          alive = false
+          missedPongs++
           ws.ping()
-        }, 30000)
+        }, HEARTBEAT_INTERVAL_MS)
         heartbeat.unref()
         ws.on('pong', () => {
-          alive = true
+          missedPongs = 0
         })
         const send = (destination: WebSocket, data: Buffer, binary: boolean) => {
           if (destination.readyState !== OPEN || destination.bufferedAmount > 8 * 1024 * 1024) {
@@ -218,19 +220,21 @@ export class GatewayProxy {
       upstream.destroy()
       ws.terminate()
     })
-    let alive = true
+    let missedPongs = 0
     ws.on('pong', () => {
-      alive = true
+      missedPongs = 0
     })
     const ping = setInterval(() => {
-      if (!alive || !this.auth.authenticate(req)) {
+      if (!this.auth.authenticate(req) || missedPongs >= MAX_MISSED_PONGS) {
         upstream.destroy()
         ws.terminate()
         return
       }
-      alive = false
-      if (ws.readyState === OPEN) ws.ping()
-    }, 30000)
+      if (ws.readyState === OPEN) {
+        missedPongs++
+        ws.ping()
+      }
+    }, HEARTBEAT_INTERVAL_MS)
     ping.unref()
     ws.once('close', () => {
       clearInterval(ping)
