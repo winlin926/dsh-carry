@@ -465,27 +465,29 @@ describe('gateway admission and transport', () => {
     let pings = 0
     ws.on('ping', () => pings++)
     await once(ws, 'open')
-    // Tick 1 (30s): sends ping #1, stays open.
-    vi.advanceTimersByTime(30_000)
+    // Initial RTT probe ping is sent on open without counting as a missed heartbeat.
     await vi.waitFor(() => expect(pings).toBe(1))
-    expect(ws.readyState).toBe(WebSocket.OPEN)
-    // Tick 2 (60s): 1st missed pong -> still open, sends ping #2.
+    // Tick 1 (30s): sends heartbeat ping #1, stays open.
     vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(2))
     expect(ws.readyState).toBe(WebSocket.OPEN)
-    // Tick 3 (90s): 2nd missed pong -> still open, sends ping #3.
+    // Tick 2 (60s): 1st missed pong -> still open, sends ping #2.
     vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(3))
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+    // Tick 3 (90s): 2nd missed pong -> still open, sends ping #3.
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(4))
     expect(ws.readyState).toBe(WebSocket.OPEN)
     // A single pong resets the missed counter, so two more misses are tolerated again.
     ws.pong()
     await new Promise((resolve) => setTimeout(resolve, 20))
     vi.advanceTimersByTime(30_000)
-    await vi.waitFor(() => expect(pings).toBe(4))
-    vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(5))
     vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(6))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(7))
     expect(ws.readyState).toBe(WebSocket.OPEN)
     // Next tick: 3rd consecutive missed pong -> terminates.
     const closed = once(ws, 'close')
@@ -504,12 +506,13 @@ describe('gateway admission and transport', () => {
     let pings = 0
     ws.on('ping', () => pings++)
     await once(ws, 'open')
-    vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(1))
     vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(2))
     vi.advanceTimersByTime(30_000)
     await vi.waitFor(() => expect(pings).toBe(3))
+    vi.advanceTimersByTime(30_000)
+    await vi.waitFor(() => expect(pings).toBe(4))
     expect(ws.readyState).toBe(WebSocket.OPEN)
     const closed = once(ws, 'close')
     vi.advanceTimersByTime(30_000)
@@ -525,6 +528,21 @@ describe('gateway admission and transport', () => {
     const closed2 = once(ws2, 'close')
     vi.advanceTimersByTime(30_000)
     await closed2
+  })
+  it('records device RTT from WS ping/pong and clears it when all connections close', async () => {
+    const f = await fixture()
+    const deviceId = f.pairing.list()[0]!.id
+    expect(f.gateway.latency(deviceId)).toBeUndefined()
+    const ws = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/remote.mux`, {
+      headers: { cookie: f.cookie, origin: f.base },
+    })
+    cleanup.push(() => ws.terminate())
+    await once(ws, 'open')
+    await vi.waitFor(() => expect(f.gateway.latency(deviceId)).toBeGreaterThanOrEqual(1))
+    const closed = once(ws, 'close')
+    ws.close()
+    await closed
+    await vi.waitFor(() => expect(f.gateway.latency(deviceId)).toBeUndefined())
   })
   it('rejects unpaired WS before opening upstream', async () => {
     const f = await fixture(),

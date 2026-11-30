@@ -1150,13 +1150,19 @@ export class HostController {
       links,
       qr: local && links[0]?.url ? await this.qrImage(links[0].url) : undefined,
       requests: local ? this.pairing.requests() : [],
-      devices: devices.map(({ host, via: pairedVia, ...device }) => ({
-        ...device,
-        via:
-          pairedVia ?? (host && domain && host.toLowerCase() === new URL(domain).host.toLowerCase() ? 'public' : 'lan'),
-        online: active.has(device.id),
-        route: active.has(device.id) ? this.gateway?.route(device.id) : undefined,
-      })),
+      devices: devices.map(({ host, via: pairedVia, ...device }) => {
+        const online = active.has(device.id)
+        const latencyMs = online ? this.gateway?.latency(device.id) : undefined
+        return {
+          ...device,
+          via:
+            pairedVia ??
+            (host && domain && host.toLowerCase() === new URL(domain).host.toLowerCase() ? 'public' : 'lan'),
+          online,
+          route: online ? this.gateway?.route(device.id) : undefined,
+          ...(latencyMs !== undefined ? { latencyMs } : {}),
+        }
+      }),
       lanHint: this.options.config.lanTls
         ? '手机需在同一局域网，并将 HTTPS 域名解析到电脑的局域网地址。证书需由手机信任；插件不修改 DNS、防火墙或证书信任。'
         : '手机需与电脑处于同一局域网。若连接被防火墙阻断，请手动允许网关端口；插件不会修改防火墙。',

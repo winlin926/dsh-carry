@@ -556,4 +556,51 @@ export const connect = `
   color: var(--rc-danger);
   font-weight: 600;
 }
+
+.dsrc-latency-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 550;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dsrc-latency-pill[data-tone="good"] {
+  color: var(--rc-teal);
+  background: var(--rc-teal-soft);
+}
+
+.dsrc-latency-pill[data-tone="fair"] {
+  color: var(--rc-warm);
+  background: var(--rc-warm-soft);
+}
+
+.dsrc-latency-pill[data-tone="poor"] {
+  color: var(--rc-danger);
+  background: color-mix(in srgb,var(--rc-danger) 10%,var(--rc-paper));
+}
+
+.dsrc-latency-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.dsrc-latency-ms {
+  font-variant-numeric: tabular-nums;
+}
+
+.dsrc-latency-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
 `

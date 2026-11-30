@@ -206,6 +206,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
                 ) : null}
                 <HostCard
                   state={state}
+                  remote={remote}
                   store={state?.local ? update : null}
                   feedback={feedback}
                   copy={copy}

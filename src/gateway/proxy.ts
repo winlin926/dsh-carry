@@ -27,6 +27,7 @@ export class GatewayProxy {
     private readonly options: Pick<GatewayOptions, 'upstreamPort' | 'upstreamCookie' | 'websocketCompression'>,
     private readonly auth: GatewayAuth,
     private readonly track: (deviceId: string, cancel: () => void) => () => void,
+    private readonly onLatency?: (deviceId: string, ms: number) => void,
   ) {}
 
   /** Compression is on unless the user turns it off; both legs read it once per connection. */
@@ -142,6 +143,19 @@ export class GatewayProxy {
       transport.wss.handleUpgrade(req, socket, head, (ws) => {
         onOpen(ws)
         let missedPongs = 0
+        let pingSentAt: number | undefined
+        ws.on('pong', () => {
+          missedPongs = 0
+          if (pingSentAt !== undefined) {
+            const rtt = Math.max(1, Math.round(Date.now() - pingSentAt))
+            pingSentAt = undefined
+            this.onLatency?.(deviceId, rtt)
+          }
+        })
+        if (ws.readyState === OPEN) {
+          pingSentAt = Date.now()
+          ws.ping()
+        }
         const heartbeat = setInterval(() => {
           if (!this.auth.authenticate(req) || missedPongs >= MAX_MISSED_PONGS) {
             ws.terminate()
@@ -149,12 +163,10 @@ export class GatewayProxy {
             return
           }
           missedPongs++
+          pingSentAt = Date.now()
           ws.ping()
         }, HEARTBEAT_INTERVAL_MS)
         heartbeat.unref()
-        ws.on('pong', () => {
-          missedPongs = 0
-        })
         const send = (destination: WebSocket, data: Buffer, binary: boolean) => {
           if (destination.readyState !== OPEN || destination.bufferedAmount > 8 * 1024 * 1024) {
             ws.terminate()
@@ -221,9 +233,19 @@ export class GatewayProxy {
       ws.terminate()
     })
     let missedPongs = 0
+    let pingSentAt: number | undefined
     ws.on('pong', () => {
       missedPongs = 0
+      if (pingSentAt !== undefined) {
+        const rtt = Math.max(1, Math.round(Date.now() - pingSentAt))
+        pingSentAt = undefined
+        this.onLatency?.(deviceId, rtt)
+      }
     })
+    if (ws.readyState === OPEN) {
+      pingSentAt = Date.now()
+      ws.ping()
+    }
     const ping = setInterval(() => {
       if (!this.auth.authenticate(req) || missedPongs >= MAX_MISSED_PONGS) {
         upstream.destroy()
@@ -232,6 +254,7 @@ export class GatewayProxy {
       }
       if (ws.readyState === OPEN) {
         missedPongs++
+        pingSentAt = Date.now()
         ws.ping()
       }
     }, HEARTBEAT_INTERVAL_MS)

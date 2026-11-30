@@ -34,6 +34,10 @@ export function createDirectControl(options: {
         visible: () => !document.hidden,
         preference: () => direct.preference,
         onState: (state) => {
+          runtime.reportLatency({
+            directLatencyMs: state.directLatencyMs,
+            upstreamLatencyMs: state.upstreamLatencyMs,
+          })
           if (state.line === currentRoute) return
           currentRoute = state.line
           setTimeout(moveSockets, 0)

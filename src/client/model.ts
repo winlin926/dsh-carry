@@ -113,6 +113,7 @@ export interface Status {
     online: boolean
     via?: Way
     route?: RemoteSnapshot['route']
+    latencyMs?: number
     requiresRepair?: boolean
     /** Paired through a temporary public entry: kept in memory, gone when the computer restarts. */
     ephemeral?: boolean
@@ -323,6 +324,17 @@ export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale)
   if (route === 'lan') return clientText(locale, '局域网', 'Local network')
   if (route === 'direct') return clientText(locale, 'WebRTC 直连', 'Direct (WebRTC)')
   if (route === 'public') return clientText(locale, '公网转发', 'Public relay')
+}
+export function shortRouteName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
+  if (route === 'lan') return clientText(locale, '局域网', 'LAN')
+  if (route === 'direct') return clientText(locale, '局域网直连', 'Direct LAN')
+  if (route === 'public') return clientText(locale, '公网', 'Public')
+}
+export type LatencyTone = 'good' | 'fair' | 'poor'
+export function latencyTone(ms?: number): LatencyTone {
+  if (ms === undefined || ms < 100) return 'good'
+  if (ms <= 300) return 'fair'
+  return 'poor'
 }
 export const when = (time: number, locale?: Pick<ClientLocale, 'resolveText'>): string =>
   new Date(time).toLocaleString(clientText(locale, 'zh-CN', 'en-US') === 'en-US' ? 'en-US' : 'zh-CN', {
