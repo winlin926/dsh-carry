@@ -141,6 +141,17 @@ export class TunnelHub {
     return [...this.hosts.keys()]
   }
 
+  /** Close any active or pending tunnel connections for a Host and fail its in-flight proxy calls. */
+  disconnectHost(hostId: string, reason = 'host unregistered'): void {
+    let closedActive = false
+    for (const connection of [...this.connections]) {
+      if (connection.hostId !== hostId) continue
+      if (this.hosts.get(hostId) === connection) closedActive = true
+      this.abort(connection, 4001, reason)
+    }
+    if (!closedActive) this.notifyClose(hostId)
+  }
+
   /** Queue one frame for a Host. Returns false when the Host is not connected. */
   sendHostFrame(hostId: string, frame: TunnelFrame, payload?: Uint8Array): boolean {
     const connection = this.hosts.get(hostId)

@@ -13,6 +13,7 @@
       "tests/**/*.ts",
       "remote-server/src/**/*.ts",
       "remote-server/test/**/*.ts",
+      "remote-server/web/pairing.js",
       "scripts/**/*.mjs",
       "*.ts",
       "*.json",

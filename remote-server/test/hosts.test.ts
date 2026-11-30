@@ -414,3 +414,57 @@ test('the same identity may register again after unregistering', async () => {
     await node.stop()
   }
 })
+
+test('unregistering a host disconnects its active tunnel and keeps the device session for other hosts', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const ws = new WebSocket(`${node.baseUrl.replace('http:', 'ws:')}/v1/tunnel`, {
+      headers: { authorization: `Bearer ${a.host.credential}` },
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        ws.once('open', resolve)
+        ws.once('error', reject)
+      })
+      const hello: TunnelHelloFrame = {
+        t: 'hello',
+        hostId: a.hostId,
+        version: '1.0.0',
+        capabilities: ['http', 'ws', 'direct'],
+      }
+      ws.send(encodeTunnelFrame(hello))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      const tunnelClosed = new Promise<number>((resolve) => ws.once('close', (code) => resolve(code)))
+      const removed = await api(node.baseUrl, 'DELETE', `/v1/hosts/${a.hostId}`, {
+        token: a.host.credential,
+      })
+      assert.equal(removed.status, 204)
+      const closeCode = await tunnelClosed
+      assert.equal(closeCode, 4001)
+      assert.equal(ws.readyState, WebSocket.CLOSED)
+
+      // Host A's session is revoked, while the same phone's session for Host B stays valid.
+      const checkA = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+      assert.equal(checkA.status, 401)
+      const checkB = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: b.cookie })
+      assert.equal(checkB.status, 200)
+      assert.deepEqual(
+        checkB.json.hosts.map((row: { hostId: string }) => row.hostId),
+        [b.hostId],
+      )
+    } finally {
+      ws.terminate()
+    }
+  } finally {
+    await node.stop()
+  }
+})

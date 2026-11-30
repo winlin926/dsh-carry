@@ -110,6 +110,7 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
     if (!target) throw ApiError.notFound('HOST_NOT_FOUND', 'The Host is not registered on this node.')
     if (caller.host_id !== hostId) throw ApiError.forbidden('FORBIDDEN', 'A Host may only unregister itself.')
     const deleted = repos.deleteHost(hostId)
+    tunnel.disconnectHost(hostId, 'host unregistered')
     logger.info({ event: 'host.unregistered', hostId, ...deleted })
     ctx.res.writeHead(204, baseHeaders())
     ctx.res.end()

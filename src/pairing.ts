@@ -304,11 +304,12 @@ export class PairingService {
       // Temporary authorizations share one cap of their own: they may never evict a durable device.
       const temporary = [...this.devices.values()].filter((device) => device.ephemeral === true)
       if (temporary.length >= MAX_DEVICES) replaced = temporary.sort((a, b) => a.lastSeenAt - b.lastSeenAt)[0]
-    } else if (this.devices.size >= MAX_DEVICES) {
-      replaced = [...this.devices.values()]
-        .filter((d) => d.ephemeral !== true && !d.id.startsWith('relay-') && !this.options.isOnline?.(d.id))
-        .sort((a, b) => a.lastSeenAt - b.lastSeenAt)[0]
-      if (!replaced) throw new Error(`已有 ${MAX_DEVICES} 台设备在线，请先撤销不再使用的设备。`)
+    } else if (!deviceId.startsWith('relay-')) {
+      const durable = [...this.devices.values()].filter((d) => d.ephemeral !== true && !d.id.startsWith('relay-'))
+      if (durable.length >= MAX_DEVICES) {
+        replaced = durable.filter((d) => !this.options.isOnline?.(d.id)).sort((a, b) => a.lastSeenAt - b.lastSeenAt)[0]
+        if (!replaced) throw new Error(`已有 ${MAX_DEVICES} 台设备在线，请先撤销不再使用的设备。`)
+      }
     }
     const secret = random(),
       now = this.now()

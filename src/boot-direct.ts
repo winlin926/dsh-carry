@@ -102,7 +102,12 @@ export function remoteDirect(options: RemoteDirectOptions) {
         this.sendBinary(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
         return
       }
-      void (data as Blob).arrayBuffer().then((buffer) => this.sendBinary(new Uint8Array(buffer)))
+      void (data as Blob)
+        .arrayBuffer()
+        .then((buffer) => {
+          if (this.readyState === 1) this.sendBinary(new Uint8Array(buffer))
+        })
+        .catch(() => {})
     }
     close(code?: number, reason?: string): void {
       if (this.readyState >= 2) return

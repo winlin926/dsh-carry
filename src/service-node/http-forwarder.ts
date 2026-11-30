@@ -12,6 +12,7 @@ import type { ServiceTunnelIo } from './forward-shared.js'
 
 /** Connection response headers that describe the Host<->node hop, never the response itself. */
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection'])
+const MAX_REQUEST_QUEUE = 16 * 1024 * 1024
 
 interface HttpCall {
   request: ClientRequest
@@ -27,6 +28,10 @@ export class ServiceHttpForwarder {
   constructor(private readonly io: ServiceTunnelIo) {}
 
   open(id: string, method: string, path: string, headers: TunnelHeaders, device?: TunnelRelayDevice): void {
+    if (this.calls.has(id)) {
+      this.io.send({ t: 'http.error', id, code: 'DUPLICATE_REQUEST', message: '请求编号重复。' })
+      return
+    }
     if (this.calls.size >= TUNNEL_MAX_REQUESTS_PER_HOST) {
       this.io.send({ t: 'http.error', id, code: 'TOO_MANY_REQUESTS', message: '同时进行的远程请求过多，请稍后再试。' })
       return
@@ -66,6 +71,7 @@ export class ServiceHttpForwarder {
         return
       }
       call.response = response
+      if (response.headers['content-type']?.toLowerCase().includes('text/event-stream')) request.setTimeout(0)
       const outgoing: TunnelHeaders = {}
       for (const [name, value] of Object.entries(response.headers)) {
         if (value === undefined || HOP_BY_HOP.has(name)) continue
@@ -104,6 +110,14 @@ export class ServiceHttpForwarder {
   write(id: string, payload: Uint8Array): void {
     const call = this.calls.get(id)
     if (!call || call.finished || payload.length === 0) return
+    if (call.request.writableLength + payload.length > MAX_REQUEST_QUEUE) {
+      call.finished = true
+      this.calls.delete(id)
+      call.response?.destroy()
+      call.request.destroy()
+      this.io.send({ t: 'http.error', id, code: 'REQUEST_TOO_LARGE', message: '上传缓冲区已满，请求已取消。' })
+      return
+    }
     call.request.write(payload)
   }
 

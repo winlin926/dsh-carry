@@ -278,7 +278,10 @@ export async function copyText(text: string): Promise<boolean> {
     area.remove()
   }
 }
-export async function command(input: Record<string, unknown>): Promise<Status> {
+export async function command(
+  input: Record<string, unknown>,
+  locale?: Pick<ClientLocale, 'resolveText'>,
+): Promise<Status> {
   const transport =
     (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
   let response: Response
@@ -294,14 +297,22 @@ export async function command(input: Record<string, unknown>): Promise<Status> {
     const name = (failure as { name?: string } | null)?.name
     throw new Error(
       name === 'AbortError' || name === 'TimeoutError'
-        ? '和电脑的连接超时，请检查网络后重试。'
+        ? clientText(
+            locale,
+            '和电脑的连接超时，请检查网络后重试。',
+            'Connection to the computer timed out. Check your network and try again.',
+          )
         : failure instanceof Error
           ? failure.message
-          : '连接失败。',
+          : clientText(locale, '连接失败。', 'Connection failed.'),
     )
   }
   const data = await response.json()
-  if (!response.ok) throw new Error(data.error ?? `连接失败（HTTP ${response.status}）`)
+  if (!response.ok)
+    throw new Error(
+      data.error ??
+        clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
+    )
   // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
   // panel, so act() shows the same Chinese reason a thrown manage action would.
   if (data.ok === false && typeof data.message === 'string') throw new Error(data.message)

@@ -10,6 +10,7 @@ const IDLE_TIME = 2 * 60 * 60 * 1000
 // Silence retires an unused preview; total age retires one that is still being used.
 const LIFETIME = 12 * 60 * 60 * 1000
 const MAX_SITES = 32
+const MAX_FILE_BYTES = 48 * 1024 * 1024
 
 export const PREVIEW_MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8',
@@ -155,7 +156,7 @@ export class WorkspacePreviews {
           json(res, 404, { error: '请选择普通文件。' })
           return
         }
-        if (info.size > 48 * 1024 * 1024) {
+        if (info.size > MAX_FILE_BYTES) {
           json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
           return
         }
@@ -203,10 +204,17 @@ export class WorkspacePreviews {
       const path = await realpath(candidate)
       const info = await stat(path)
       if (!inside(preview.root, path) || !info.isFile()) {
-        res.writeHead(404)
-        res.end()
+        if (!res.destroyed) {
+          res.writeHead(404)
+          res.end()
+        }
         return
       }
+      if (info.size > MAX_FILE_BYTES) {
+        if (!res.destroyed) json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
+        return
+      }
+      if (res.destroyed) return
       const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
       const headers: Record<string, string | number> = {
         'content-type': mime,

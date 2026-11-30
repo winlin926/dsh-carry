@@ -99,7 +99,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
 
       renewing.current = true
       const ticket = ++revision.current
-      void command({ action: 'refresh' })
+      void command({ action: 'refresh' }, locale)
         .then(
           (data) => {
             if (mounted.current && ticket === revision.current) updateStatus(data)
@@ -110,7 +110,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           renewing.current = false
         })
     },
-    [updateStatus],
+    [locale, updateStatus],
   )
 
   const refresh = React.useCallback(async () => {
@@ -118,7 +118,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     pending.current = true
     const ticket = revision.current
     try {
-      const data = await command({ action: 'status' })
+      const data = await command({ action: 'status' }, locale)
       // An unchanged poll still retries an expired QR code if a previous renewal failed.
       if (mounted.current && ticket === revision.current && !updateStatus(data, '')) renewExpired(data)
     } catch (failure) {
@@ -131,7 +131,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     } finally {
       pending.current = false
     }
-  }, [renewExpired, updateStatus])
+  }, [locale, renewExpired, updateStatus])
 
   React.useEffect(() => {
     mounted.current = true
@@ -169,7 +169,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     setCopyFallback(null)
     setError('')
     try {
-      const data = await command({ action, ...fields })
+      const data = await command({ action, ...fields }, locale)
       if (data.links) updateStatus(data)
       if (action === 'certificate')
         setNotice(
