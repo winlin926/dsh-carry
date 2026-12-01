@@ -118,7 +118,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
     close(code?: number, reason?: string): void {
       if (this.readyState >= 2) return
       this.readyState = 2
-      this.sendClose(code ?? 1000, reason ?? '')
+      try {
+        this.sendClose(code ?? 1000, reason ?? '')
+      } catch {
+        this.emitClose(1006, reason ?? '', false)
+      }
     }
   }
 
@@ -580,6 +584,20 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (!Connection) return
     const local = new Connection({ iceServers: [] })
     peer = local
+    const handleConnectionState = () => {
+      if (peer !== local) return
+      const state = local.connectionState
+      const ice = local.iceConnectionState
+      if (state === 'failed' || state === 'closed' || ice === 'failed' || ice === 'closed') {
+        reset('直连连接已断开。')
+        return
+      }
+      if (state === 'disconnected' || ice === 'disconnected') {
+        probe()
+      }
+    }
+    local.onconnectionstatechange = handleConnectionState
+    local.oniceconnectionstatechange = handleConnectionState
     const dataChannel = local.createDataChannel('rc-direct', { ordered: true })
     dataChannel.binaryType = 'arraybuffer'
     dataChannel.bufferedAmountLowThreshold = UPLOAD_LOW_WATER
@@ -680,8 +698,12 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return ready && (line === 'direct' || upstreamFailures > 0)
     },
     checkLines() {
-      if (peer) probe()
-      else void start()
+      if (peer && channel?.readyState === 'open') {
+        probe()
+        return
+      }
+      void probeUpstream()
+      if (!peer) void start()
     },
     reconnectSockets() {
       for (const { socket } of sockets.values()) socket.close()
@@ -778,7 +800,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
           try {
             send('ws.close', socketId, controlPayload({ code, reason }))
           } catch {
-            /* gone */
+            sockets.delete(socketId)
+            socket.emitClose(1006, reason || 'Connection closed', false)
           }
         },
       )

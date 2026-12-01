@@ -222,10 +222,19 @@ export function createDirectControl(options: {
     private lastId = ''
     private retry = 3000
     private backoff = 0
+    private readonly onResume = (): void => {
+      if (this.readyState === 2 || document.hidden || this.timer === undefined) return
+      clearTimeout(this.timer)
+      this.timer = undefined
+      this.backoff = 0
+      this.connect()
+    }
     constructor(url: string | URL, init?: EventSourceInit) {
       super()
       this.url = new URL(String(url), location.href).href
       this.withCredentials = init?.withCredentials ?? false
+      document.addEventListener('visibilitychange', this.onResume)
+      window.addEventListener('online', this.onResume)
       this.connect()
     }
     private emit(type: string, event: Event): void {
@@ -250,7 +259,12 @@ export function createDirectControl(options: {
       const socket = new NativeSocket(url)
       this.socket = socket
       socket.onmessage = (event) => {
-        const frame = JSON.parse(event.data)
+        let frame: { type?: string; data?: string }
+        try {
+          frame = JSON.parse(event.data)
+        } catch {
+          return
+        }
         if (frame.type === 'ready') {
           this.readyState = 1
           this.backoff = 0
@@ -298,13 +312,19 @@ export function createDirectControl(options: {
           this.buffer = ''
           this.backoff = Math.min(30000, this.backoff ? this.backoff * 2 : this.retry)
           if (link) void link.probe()
-          this.timer = setTimeout(() => this.connect(), this.backoff)
+          this.timer = setTimeout(() => {
+            this.timer = undefined
+            this.connect()
+          }, this.backoff)
         }
       }
     }
     close(): void {
       this.readyState = 2
       clearTimeout(this.timer)
+      this.timer = undefined
+      document.removeEventListener('visibilitychange', this.onResume)
+      window.removeEventListener('online', this.onResume)
       this.socket?.close()
     }
   }

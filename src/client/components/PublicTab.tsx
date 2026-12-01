@@ -38,7 +38,8 @@ export function PublicTab({
   locale,
 }: PublicTabProps): React.ReactElement {
   const text = useText(locale)
-  const [kind, setKind] = React.useState<PublicKind>('domain')
+  const isServiceNode = currentNode?.kind === 'service'
+  const [kind, setKind] = React.useState<PublicKind>(() => (isServiceNode ? 'relay' : 'domain'))
 
   // A node whose identity changed has to be reconfirmed before anything connects through it again.
   const identityChanged = !!currentNode?.identityChange
@@ -49,7 +50,6 @@ export function PublicTab({
   const publicUrl = state.publicUrl ?? ''
   const qp = state.quickPublic
   const quickReady = qp?.phase === 'ready'
-  const isServiceNode = currentNode?.kind === 'service'
 
   return (
     <div className="dsrc-stack">

@@ -67,12 +67,16 @@ function PairingPrompt({
           decision === 'approve'
             ? { action: 'approve', id: request.id, name: request.name, fingerprint: waiting.node.fingerprint }
             : { action: 'reject', id: request.id },
+          locale,
         )
       } else if (servicePairing) {
-        await command({
-          action: decision === 'approve' ? 'approveServicePairing' : 'rejectServicePairing',
-          id: servicePairing.requestId,
-        })
+        await command(
+          {
+            action: decision === 'approve' ? 'approveServicePairing' : 'rejectServicePairing',
+            id: servicePairing.requestId,
+          },
+          locale,
+        )
       }
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : text('操作失败。', 'The request could not be processed.'))
@@ -100,7 +104,7 @@ function PairingPrompt({
               ? request.via === 'public'
                 ? `${text('公网入口', 'Public entry')} · ${text('主机指纹', 'Host fingerprint')} ${waiting.node.fingerprintGroups} · ${request.nodeConfirmed ? text('手机已确认本机', 'Confirmed on the phone') : text('手机尚未确认本机', 'Waiting for phone confirmation')}`
                 : text('局域网配对请求', 'Local network pairing request')
-              : `${text('自托管公网节点', 'Self-hosted public node')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0)}`}
+              : `${text('自托管公网节点', 'Self-hosted public node')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0, locale)}`}
           </p>
           <p className="dsrc-note">
             {text(
@@ -202,14 +206,14 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
     if (checking.current || document.hidden) return
     checking.current = true
     try {
-      const next = (await command({ action: 'requests' })) as unknown as Waiting
+      const next = (await command({ action: 'requests' }, locale)) as unknown as Waiting
       setWaiting(next)
     } catch {
       /* the Host is restarting: ask again on the next tick */
     } finally {
       checking.current = false
     }
-  }, [])
+  }, [locale])
   React.useEffect(() => watchLocalPairings(check), [check])
 
   const label = text('远程控制', 'Remote Control')
@@ -234,7 +238,10 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
         onClose={() => setOpen(false)}
         onCancel={() => setOpen(false)}
         onKeyDown={(event) => {
-          if (event.key === 'Escape') setOpen(false)
+          if (event.key === 'Escape') {
+            if (event.defaultPrevented || event.nativeEvent.isComposing) return
+            setOpen(false)
+          }
         }}
         onClick={(event) => {
           if (event.target === event.currentTarget) {

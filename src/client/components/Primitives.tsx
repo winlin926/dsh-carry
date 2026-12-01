@@ -159,8 +159,28 @@ export function ActionFeedback({
 
 export function InfoTip({ text }: { text: string }): React.ReactElement {
   const [open, setOpen] = React.useState(false)
+  const tipRef = React.useRef<HTMLSpanElement>(null)
+  React.useEffect(() => {
+    if (!open) return
+    const onOutsideClick = (event: MouseEvent) => {
+      if (tipRef.current && event.target instanceof Node && tipRef.current.contains(event.target)) return
+      setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(false)
+    }
+    document.addEventListener('click', onOutsideClick)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('click', onOutsideClick)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
   return (
-    <span className={open ? 'dsrc-tip is-open' : 'dsrc-tip'}>
+    <span ref={tipRef} className={open ? 'dsrc-tip is-open' : 'dsrc-tip'}>
       <button
         type="button"
         className="dsrc-tip-btn"
