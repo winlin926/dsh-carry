@@ -99,6 +99,18 @@ export function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, e
 /** Read by a panel without an update store (the phone); it never reaches the screen. */
 const NO_UPDATE = {} as UpdateSnapshot
 
+/** True only when the phone opened this panel from the active self-hosted relay origin (never LAN or gateway). */
+export function canSwitchRelayHost(state: Status, pageOrigin = globalThis.location?.origin): boolean {
+  if (state.local) return false
+  const relayOrigin = state.serviceNode?.origin
+  if (!relayOrigin || !pageOrigin) return false
+  try {
+    return new URL(relayOrigin).origin === new URL(pageOrigin).origin
+  } catch {
+    return false
+  }
+}
+
 /**
  * This computer: host name, fingerprint and plugin version, with the update controls merged in.
  * Only the computer panel wires the update store; a phone session gets the read-only facts.
@@ -183,17 +195,24 @@ export function HostCard({
         data-section="settings-readonly"
         aria-label={text('本机设置', 'Host settings')}
       >
-        <div className="dsrc-card-head">
-          <CardIcon tone="slate">
-            <GearIcon />
-          </CardIcon>
-          <h3>{text('本机信息', 'This host')}</h3>
-          <InfoTip
-            text={text(
-              '固定域名、公网节点、开机自启与证书管理只能在电脑端 DSH 修改。',
-              'Fixed domains, public nodes, startup preferences, and certificates can only be changed on the computer.',
-            )}
-          />
+        <div className="dsrc-bento-head">
+          <div className="dsrc-card-head">
+            <CardIcon tone="slate">
+              <GearIcon />
+            </CardIcon>
+            <h3>{text('本机信息', 'This host')}</h3>
+            <InfoTip
+              text={text(
+                '固定域名、公网节点、开机自启与证书管理只能在电脑端 DSH 修改。',
+                'Fixed domains, public nodes, startup preferences, and certificates can only be changed on the computer.',
+              )}
+            />
+          </div>
+          {canSwitchRelayHost(state) ? (
+            <a href="/hosts" className="dsrc-switch-host-link" data-action="switch-host">
+              {text('切换电脑 →', 'Switch host →')}
+            </a>
+          ) : null}
         </div>
         {hostRows}
         {routeLatencies.length ? (

@@ -603,4 +603,21 @@ export const connect = `
   align-items: center;
   gap: 6px;
 }
+
+.dsrc-switch-host-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 2px;
+  color: var(--rc-accent);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+  flex: none;
+}
+
+.dsrc-switch-host-link:hover {
+  opacity: .75;
+}
 `

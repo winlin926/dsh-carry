@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { HostCard } from '../src/client/components/HostCard.js'
+import { HostCard, canSwitchRelayHost } from '../src/client/components/HostCard.js'
 import { DeviceRow } from '../src/client/components/PairingAndDevices.js'
 import { latencyTone, type ClientLocale, type RemoteSnapshot, type Status } from '../src/client/model.js'
 import { createRemoteRuntime } from '../src/remote-runtime.js'
@@ -20,6 +20,8 @@ interface ElementProps {
   'data-tone'?: string
   'data-way'?: string
   'data-section'?: string
+  'data-action'?: string
+  href?: string
 }
 
 function elements(node: React.ReactNode): React.ReactElement<ElementProps>[] {
@@ -230,5 +232,61 @@ describe('mobile remote summary latency', () => {
     expect(textOf(enPills[0]!)).toBe('Direct LAN14 ms')
     expect(enPills[1]!.props['data-tone']).toBe('poor')
     expect(textOf(enPills[1]!)).toBe('Public360 ms')
+  })
+})
+
+describe('mobile HostCard switch-host link', () => {
+  it('shows the /hosts switch entry only when accessed from the active self-hosted relay origin', () => {
+    const relayState: Status = {
+      ...mobileStatus(),
+      node: { ...mobileStatus().node, kind: 'service' },
+      serviceNode: { origin: 'https://relay.example.com', connected: true, pendingPairings: [] },
+    }
+    expect(canSwitchRelayHost(relayState, 'https://relay.example.com')).toBe(true)
+    expect(canSwitchRelayHost(relayState, 'http://192.168.1.5:43128')).toBe(false)
+    expect(canSwitchRelayHost(relayState, 'https://my-pc.ts.net')).toBe(false)
+    expect(canSwitchRelayHost(relayState, 'https://temp.trycloudflare.com')).toBe(false)
+    expect(canSwitchRelayHost({ ...relayState, local: true }, 'https://relay.example.com')).toBe(false)
+    expect(canSwitchRelayHost(mobileStatus(), 'https://gateway.example.com')).toBe(false)
+
+    vi.stubGlobal('location', { origin: 'https://relay.example.com' })
+    try {
+      const zhTree = HostCard({
+        state: relayState,
+        remote: { phase: 'connected', route: 'public' },
+        store: null,
+        feedback: null,
+        copy: vi.fn(),
+        locale: zhLocale,
+      })
+      const linkZh = elements(zhTree).find((el) => el.props['data-action'] === 'switch-host')
+      expect(linkZh?.props.href).toBe('/hosts')
+      expect(textOf(linkZh!)).toBe('切换电脑 →')
+
+      const enTree = HostCard({
+        state: relayState,
+        remote: { phase: 'connected', route: 'public' },
+        store: null,
+        feedback: null,
+        copy: vi.fn(),
+        locale: enLocale,
+      })
+      const linkEn = elements(enTree).find((el) => el.props['data-action'] === 'switch-host')
+      expect(textOf(linkEn!)).toBe('Switch host →')
+
+      // Gateway / LAN origin must not render the /hosts link.
+      vi.stubGlobal('location', { origin: 'http://192.168.1.5:43128' })
+      const lanTree = HostCard({
+        state: relayState,
+        remote: { phase: 'connected', route: 'lan' },
+        store: null,
+        feedback: null,
+        copy: vi.fn(),
+        locale: zhLocale,
+      })
+      expect(elements(lanTree).some((el) => el.props['data-action'] === 'switch-host')).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

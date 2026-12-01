@@ -71,19 +71,25 @@ async function handleRequest(
     if (!isNodeOwnedPath(url.pathname)) {
       const session = services.auth.sessionFromRequest(req)
       if (session) {
-        if (
-          (method === 'GET' || method === 'HEAD') &&
-          url.pathname === '/' &&
-          !session.session.bound_host_id &&
-          services.repos.listRelationshipsForDevice(session.device.device_id).length >= 2
-        ) {
-          res.writeHead(302, {
-            ...baseHeaders(),
-            location: '/hosts',
-            'cache-control': 'no-store',
-          })
-          res.end()
-          return
+        if ((method === 'GET' || method === 'HEAD') && url.pathname === '/') {
+          const relationships = services.repos.listRelationshipsForDevice(session.device.device_id)
+          if (relationships.length >= 2) {
+            const bound = session.session.bound_host_id
+            const unbound = !bound
+            const boundOffline =
+              Boolean(bound) &&
+              !services.tunnel.isHostOnline(bound!) &&
+              (req.headers.accept?.includes('text/html') ?? false)
+            if (unbound || boundOffline) {
+              res.writeHead(302, {
+                ...baseHeaders(),
+                location: '/hosts',
+                'cache-control': 'no-store',
+              })
+              res.end()
+              return
+            }
+          }
         }
         await services.tunnelProxy.handleRequest(req, res, url, session)
         return
