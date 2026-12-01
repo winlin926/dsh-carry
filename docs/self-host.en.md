@@ -76,6 +76,12 @@ curl -fsS https://relay.example.com/.well-known/dsh-remote
 
 Multiple computers can share the same `remote-server` instance; each Host's devices, pairings, cached assets, and tunnel traffic remain strictly isolated.
 
+### Multi-host switcher (`/hosts`)
+
+Once the same phone is paired with multiple computers on the same relay, visit `https://relay.example.com/hosts` directly or tap **Settings → Remote Control → Switch host** on your phone to switch to another online computer in one tap. If your currently bound computer is offline and you have other paired computers on the relay, opening `/` automatically redirects to `/hosts`.
+
+<p align="center"><img src="../assets/relay-hosts.png" width="360" alt="Self-hosted relay /hosts multi-host switcher on mobile" /></p>
+
 ## 5. Backup & Restore
 
 The Docker `data` volume holds `node-identity.json` and `remote-server.sqlite`. Stop `remote-server` cleanly before backing up SQLite so WAL files stay consistent:
