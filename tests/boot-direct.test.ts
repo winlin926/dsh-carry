@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { remoteDirect } from '../src/boot-direct.js'
+import { createDirectControl } from '../src/boot/direct-transport.js'
 
 /** One fake DataChannel: what the page sends, and a way to hand frames back. */
 function fakePeer() {
@@ -26,9 +27,17 @@ function fakePeer() {
       this.readyState = 'closed'
     },
   }
+  const peers: Peer[] = []
   class Peer {
     iceGatheringState = 'complete'
+    connectionState = 'connected'
+    iceConnectionState = 'connected'
+    onconnectionstatechange: (() => void) | null = null
+    oniceconnectionstatechange: (() => void) | null = null
     localDescription: { sdp: string } | null = null
+    constructor() {
+      peers.push(this)
+    }
     createDataChannel() {
       return channel
     }
@@ -44,7 +53,7 @@ function fakePeer() {
     close() {}
   }
   ;(globalThis as Record<string, unknown>).RTCPeerConnection = Peer as never
-  return { channel, sent }
+  return { channel, sent, peers }
 }
 
 const TYPES = [
@@ -452,6 +461,170 @@ describe('phone direct client', () => {
       expect(link.line).toBe('upstream')
     } finally {
       link.stop()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('foreground resume & transport edge cases', () => {
+  it('immediately resets to upstream on connectionstatechange failed and closes ChannelSocket when send throws', async () => {
+    const { channel, sent, peers } = fakePeer()
+    let probeCalls = 0
+    const link = remoteDirect({
+      signalPath: '/rc/direct',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      fetch: async (_input, init) => {
+        if (init?.method === 'POST') return Response.json({ sessionId: 's-fast', sdp: 'v=0' })
+        probeCalls++
+        return healthy()
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await link.start()
+      // checkLines() must still probe upstream even before the DataChannel opens.
+      const beforeCheck = probeCalls
+      link.checkLines()
+      await settle()
+      expect(probeCalls).toBeGreaterThan(beforeCheck)
+
+      channel.readyState = 'open'
+      channel.onopen?.()
+      await settle()
+      const ping = sent.find((frame) => readType(frame.payload) === 'ping')!
+      channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer })
+      await settle()
+      expect(link.line).toBe('direct')
+
+      // Open a ChannelSocket, then break channel.send() so ws.close throws -> socket must still emit close immediately.
+      const sock = link.socket('wss://example.test/api/remote.mux')
+      const openFrame = sent.find((frame) => readType(frame.payload) === 'ws.open')!
+      channel.onmessage?.({ data: encode('ws.ack', readId(openFrame.payload), control({ ok: true })).buffer })
+      expect(sock.readyState).toBe(1)
+
+      let closedCode = 0
+      sock.addEventListener('close', (ev) => {
+        closedCode = (ev as CloseEvent).code
+      })
+      const origSend = channel.send
+      channel.send = () => {
+        throw new Error('channel closed')
+      }
+      sock.close(1000, 'bye')
+      expect(sock.readyState).toBe(3)
+      expect(closedCode).toBe(1006)
+      channel.send = origSend
+
+      // Trigger connectionstatechange -> failed: must switch back to upstream immediately without waiting for ping timeout.
+      const peer = peers[peers.length - 1]!
+      peer.connectionState = 'failed'
+      peer.onconnectionstatechange?.()
+      expect(link.line).toBe('upstream')
+      expect(link.ready).toBe(false)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('RemoteEventSource resumes immediately on foreground visibilitychange and ignores malformed JSON frames', async () => {
+    vi.useFakeTimers()
+    const docTarget = new EventTarget()
+    const winTarget = new EventTarget()
+    let hidden = false
+    const sockets: Array<{
+      url: string
+      onmessage: ((ev: { data: string }) => void) | null
+      onerror: (() => void) | null
+      onclose: (() => void) | null
+      close: () => void
+    }> = []
+
+    class FakeWs {
+      onmessage: ((ev: { data: string }) => void) | null = null
+      onerror: (() => void) | null = null
+      onclose: (() => void) | null = null
+      constructor(readonly url: URL | string) {
+        sockets.push({
+          url: String(url),
+          get onmessage() {
+            return self.onmessage
+          },
+          set onmessage(fn) {
+            self.onmessage = fn
+          },
+          get onerror() {
+            return self.onerror
+          },
+          set onerror(fn) {
+            self.onerror = fn
+          },
+          get onclose() {
+            return self.onclose
+          },
+          set onclose(fn) {
+            self.onclose = fn
+          },
+          close: () => this.close(),
+        })
+        const self = this
+      }
+      addEventListener() {}
+      close() {}
+    }
+
+    const prevDoc = globalThis.document
+    const prevWin = globalThis.window
+    const prevLoc = globalThis.location
+    try {
+      ;(globalThis as any).document = {
+        get hidden() {
+          return hidden
+        },
+        addEventListener: docTarget.addEventListener.bind(docTarget),
+        removeEventListener: docTarget.removeEventListener.bind(docTarget),
+      }
+      ;(globalThis as any).window = {
+        WebSocket: FakeWs,
+        isSecureContext: false,
+        addEventListener: winTarget.addEventListener.bind(winTarget),
+        removeEventListener: winTarget.removeEventListener.bind(winTarget),
+      }
+      ;(globalThis as any).location = new URL('https://example.test/')
+
+      const globals: Record<string, any> = { EventSource: class {} }
+      createDirectControl({
+        globals,
+        context: null,
+        originalFetch: async () => new Response('ok'),
+        runtime: { reportLatency: () => {}, observeMux: () => {} } as any,
+        onMuxLost: () => {},
+      })
+
+      const es = new globals.EventSource('/api/events')
+      expect(sockets).toHaveLength(1)
+
+      // Malformed JSON frame must be ignored without throwing.
+      expect(() => sockets[0]!.onmessage?.({ data: '{broken-json' })).not.toThrow()
+
+      // Simulate disconnect while in background -> enters backoff timer (3000ms).
+      hidden = true
+      sockets[0]!.onclose?.()
+      expect(sockets).toHaveLength(1)
+
+      // Returning to foreground clears backoff timer and reconnects immediately (without advancing 3000ms).
+      hidden = false
+      docTarget.dispatchEvent(new Event('visibilitychange'))
+      expect(sockets).toHaveLength(2)
+
+      es.close()
+    } finally {
+      ;(globalThis as any).document = prevDoc
+      ;(globalThis as any).window = prevWin
+      ;(globalThis as any).location = prevLoc
       vi.useRealTimers()
     }
   })

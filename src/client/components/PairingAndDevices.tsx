@@ -293,6 +293,7 @@ export function DeviceRow({
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return
                 if (event.key === 'Enter' || event.key === 'Escape') {
                   event.preventDefault()
+                  if (event.key === 'Escape') event.stopPropagation()
                   finish(event.key === 'Enter')
                 }
               }}

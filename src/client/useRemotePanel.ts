@@ -4,6 +4,11 @@ import { checkedAtLabel, command, copyText, remoteRuntime, type ClientLocale, ty
 import { PluginUpdate, type PluginManagerFace } from './plugin-update.js'
 
 const PACKAGE_NAME = '@winlin926/dsh-carry'
+const CONNECTION_ACTIONS = new Set(['start', 'stop', 'switch', 'quickPublicStart', 'quickPublicStop'])
+
+export function isConnectionAction(action: string): boolean {
+  return CONNECTION_ACTIONS.has(action)
+}
 
 /**
  * One update card per page: the check cache has to survive closing and reopening the panel, which
@@ -299,7 +304,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     )
   }
 
-  const working = !!workingAction
+  const connectionWorking = isConnectionAction(workingAction)
   const expired = !!state?.expiresAt && Date.now() >= state.expiresAt
   const currentNode = state?.publicNodes?.list.find((entry) => entry.id === state?.publicNodes?.current) ?? null
   const publicUrl = state?.publicUrl ?? ''
@@ -397,7 +402,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       ? 'loading'
       : state.error
         ? 'error'
-        : state.busy || working
+        : state.busy || connectionWorking
           ? 'busy'
           : state.enabled
             ? 'ready'
@@ -418,7 +423,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
         : text('正在读取', 'Checking status')
       : state.error
         ? text('连接失败', 'Connection failed')
-        : state.busy || working
+        : state.busy || connectionWorking
           ? text('正在处理', 'Working')
           : state.enabled
             ? online

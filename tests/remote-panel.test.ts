@@ -1,6 +1,31 @@
-import { expect, it } from 'vitest'
-import type { Status } from '../src/client/model.js'
-import { statusSnapshotKey } from '../src/client/useRemotePanel.js'
+import * as React from 'react'
+import { expect, it, vi } from 'vitest'
+import { PublicTab } from '../src/client/components/PublicTab.js'
+import type { PublicNode, Status } from '../src/client/model.js'
+import { isConnectionAction, statusSnapshotKey } from '../src/client/useRemotePanel.js'
+
+vi.mock('react', async (importOriginal) => ({
+  ...(await importOriginal<typeof React>()),
+  useState: (initial: unknown) => [typeof initial === 'function' ? (initial as () => unknown)() : initial, () => {}],
+  useEffect: () => {},
+  useCallback: (callback: unknown) => callback,
+  useSyncExternalStore: () => undefined,
+}))
+
+function findButtons(node: React.ReactNode): Array<{ text: string; pressed?: boolean }> {
+  const out: Array<{ text: string; pressed?: boolean }> = []
+  for (const child of React.Children.toArray(node)) {
+    if (!React.isValidElement<{ children?: React.ReactNode; 'aria-pressed'?: boolean }>(child)) continue
+    if (child.type === 'button') {
+      const text = React.Children.toArray(child.props.children)
+        .filter((c) => typeof c === 'string')
+        .join('')
+      out.push({ text, pressed: child.props['aria-pressed'] })
+    }
+    if (child.props.children) out.push(...findButtons(child.props.children))
+  }
+  return out
+}
 
 const now = 1_800_000_000_000
 const status: Status = {
@@ -39,4 +64,52 @@ it('updates an unchanged status when the pairing ticket or certificate crosses a
   }
   expect(statusSnapshotKey(withCertificate, now + 1_000)).not.toBe(statusSnapshotKey(withCertificate, now + 999))
   expect(statusSnapshotKey(withCertificate, now + 2_000)).not.toBe(statusSnapshotKey(withCertificate, now + 1_999))
+})
+
+it('only treats connection lifecycle actions as busy for the top status badge', () => {
+  for (const action of ['start', 'stop', 'switch', 'quickPublicStart', 'quickPublicStop']) {
+    expect(isConnectionAction(action)).toBe(true)
+  }
+  for (const action of ['', 'rename', 'preferences', 'checkPublicNode', 'refresh', 'revoke']) {
+    expect(isConnectionAction(action)).toBe(false)
+  }
+})
+
+it('defaults PublicTab to relay view when currentNode is a service node and domain otherwise', () => {
+  const serviceNode: PublicNode = {
+    id: 'svc-1',
+    url: 'https://relay.example.com',
+    kind: 'service',
+    name: 'My Relay',
+    version: '0.9.0',
+    protocol: 2,
+    capabilities: ['pairing'],
+    hostId: null,
+    fingerprint: '0123456789abcdef0123456789abcdef',
+    node: { id: 'node-id', fingerprint: '0123456789abcdef0123456789abcdef', publicKey: 'pk' },
+    identityChange: null,
+    addedAt: now,
+    lastCheckAt: now,
+    lastCheckOk: true,
+    lastCheckError: null,
+    pending: false,
+  }
+  const baseProps = {
+    state: { ...status, mode: 'public' as const, publicNodes: { current: serviceNode.id, list: [serviceNode] } },
+    domainInput: { current: null },
+    disabled: false,
+    workingAction: '',
+    workingNode: '',
+    feedback: null,
+    copy: async () => {},
+    setPublicEnabled: async () => {},
+    act: async () => true,
+  }
+  const relayButtons = findButtons(PublicTab({ ...baseProps, currentNode: serviceNode }))
+  expect(relayButtons.find((b) => b.text.includes('自托管中继'))?.pressed).toBe(true)
+  expect(relayButtons.find((b) => b.text.includes('固定公网域名'))?.pressed).toBe(false)
+
+  const domainButtons = findButtons(PublicTab({ ...baseProps, currentNode: null }))
+  expect(domainButtons.find((b) => b.text.includes('固定公网域名'))?.pressed).toBe(true)
+  expect(domainButtons.find((b) => b.text.includes('自托管中继'))?.pressed).toBe(false)
 })
