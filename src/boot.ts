@@ -53,9 +53,10 @@ export function injectBoot(html: string): string {
   const viewport = /<meta\b[^>]*\bname=["']viewport["'][^>]*>/i.exec(html)
   const body = viewport ? html.slice(0, viewport.index) + html.slice(viewport.index + viewport[0].length) : html
   const pwa = pwaHeadTags(body)
-  return body.replace(
+  const withBoot = body.replace(
     /<head(?:\s[^>]*)?>/i,
     (match) =>
-      `${match}${viewport?.[0] ?? '<meta name="viewport" content="width=device-width, initial-scale=1">'}${BOOT_TAG}${pwa}`,
+      `${match}${viewport?.[0] ?? '<meta name="viewport" content="width=device-width, initial-scale=1">'}${BOOT_TAG}${pwa && !/<\/head>/i.test(body) ? pwa : ''}`,
   )
+  return pwa && /<\/head>/i.test(withBoot) ? withBoot.replace(/<\/head>/i, (match) => `${pwa}${match}`) : withBoot
 }
