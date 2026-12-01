@@ -19,6 +19,7 @@ import {
   api,
   completePairing,
   delay,
+  randomDeviceId,
   randomIdentityKey,
   registerHost,
   hostIdentityFromKey,
@@ -906,4 +907,65 @@ test('isNodeOwnedPath matches /pair and /pair/* without intercepting /pairings',
   assert.equal(isNodeOwnedPath('/pair/status'), true)
   assert.equal(isNodeOwnedPath('/pairings'), false)
   assert.equal(isNodeOwnedPath('/pair-settings'), false)
+  assert.equal(isNodeOwnedPath('/hosts'), true)
+})
+
+test('selecting another host closes active WS on the old host, and unbound multi-host GET / redirects to /hosts', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const hostA = await TestHost.connect(node, a.host)
+    try {
+      // Single-host unbound session still proxies GET / directly without redirect.
+      node.app.db.prepare('UPDATE device_sessions SET bound_host_id = NULL WHERE device_id = ?').run(phoneDeviceId)
+      const singleReq = api(node.baseUrl, 'GET', '/', { cookie: a.cookie })
+      const reqFrame = requestFrame(await hostA.nextOfType('http.request'))
+      sendResponse(hostA, reqFrame.id, {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+        body: '<h1>single</h1>',
+      })
+      const singleRes = await singleReq
+      assert.equal(singleRes.status, 200)
+      assert.equal(singleRes.text, '<h1>single</h1>')
+
+      // Pair a second host so the phone has 2 active hosts.
+      const b = await completePairing(node, {
+        clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+      })
+
+      // Re-bind session to A, open a WS to Host A, then select Host B -> old WS must close.
+      const bindA = await api(node.baseUrl, 'POST', `/v1/hosts/${a.hostId}/select`, { cookie: a.cookie, body: {} })
+      assert.equal(bindA.status, 200)
+
+      const clientWs = new WebSocket(`${node.baseUrl.replace('http:', 'ws:')}/api/remote.mux`, {
+        headers: { cookie: a.cookie, origin: node.baseUrl },
+      })
+      const openFrame = await hostA.nextOfType('ws.open')
+      hostA.send({ t: 'ws.ack', id: openFrame.frame.id, ok: true })
+      await once(clientWs, 'open')
+
+      const closed = once(clientWs, 'close')
+      const selectB = await api(node.baseUrl, 'POST', `/v1/hosts/${b.hostId}/select`, { cookie: a.cookie, body: {} })
+      assert.equal(selectB.status, 200)
+      await closed
+
+      // Clear bound_host_id with 2 active hosts -> GET / redirects 302 to /hosts.
+      node.app.db.prepare('UPDATE device_sessions SET bound_host_id = NULL WHERE device_id = ?').run(phoneDeviceId)
+      const redirectRes = await fetch(`${node.baseUrl}/`, {
+        headers: { cookie: a.cookie },
+        redirect: 'manual',
+      })
+      assert.equal(redirectRes.status, 302)
+      assert.equal(redirectRes.headers.get('location'), '/hosts')
+    } finally {
+      hostA.close()
+    }
+  } finally {
+    await node.stop()
+  }
 })

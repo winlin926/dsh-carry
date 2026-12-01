@@ -37,6 +37,7 @@ export const NODE_API = {
   asset: route('/assets/:hid/:rev/*'),
   hosts: route('/v1/hosts'),
   host: route('/v1/hosts/:hostId'),
+  hostSelect: route('/v1/hosts/:hostId/select'),
   hostDevice: route('/v1/hosts/:hostId/devices/:deviceId'),
   pairings: route('/v1/pairings'),
   pairing: route('/v1/pairings/:requestId'),

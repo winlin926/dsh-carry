@@ -14,6 +14,7 @@
       "remote-server/src/**/*.ts",
       "remote-server/test/**/*.ts",
       "remote-server/web/pairing.js",
+      "remote-server/web/hosts.js",
       "scripts/**/*.mjs",
       "*.ts",
       "*.json",

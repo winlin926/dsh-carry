@@ -468,3 +468,132 @@ test('unregistering a host disconnects its active tunnel and keeps the device se
     await node.stop()
   }
 })
+
+test('GET /hosts serves the self-contained multi-host switcher page and is never proxied to a Host', async () => {
+  const node = await startNode()
+  try {
+    const paired = await completePairing(node)
+    const anon = await api(node.baseUrl, 'GET', '/hosts')
+    assert.equal(anon.status, 200)
+    assert.match(anon.headers.get('content-type') ?? '', /^text\/html/u)
+    assert.equal(anon.headers.get('cache-control'), 'no-store')
+    assert.ok(anon.text.includes('<style>'), 'hosts.css must be inlined')
+    assert.ok(anon.text.includes('<script>'), 'hosts.js must be inlined')
+    assert.equal(anon.text.includes('<!-- hosts.css -->'), false)
+    assert.equal(anon.text.includes('<!-- hosts.js -->'), false)
+
+    // Even with a paired device session cookie, /hosts is served by the relay node itself.
+    const authed = await api(node.baseUrl, 'GET', '/hosts', { cookie: paired.cookie })
+    assert.equal(authed.status, 200)
+    assert.ok(authed.text.includes('我的电脑'))
+  } finally {
+    await node.stop()
+  }
+})
+
+test('GET /v1/hosts reports live online/current flags, currentHostId and node metadata', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+
+    // Disconnect Host B so only Host A is online.
+    node.app.services.tunnel.disconnectHost(b.hostId, 'test offline')
+    const wsA = new WebSocket(`${node.baseUrl.replace('http:', 'ws:')}/v1/tunnel`, {
+      headers: { authorization: `Bearer ${a.host.credential}` },
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        wsA.once('open', resolve)
+        wsA.once('error', reject)
+      })
+      const hello: TunnelHelloFrame = {
+        t: 'hello',
+        hostId: a.hostId,
+        version: '1.0.0',
+        capabilities: ['http', 'ws', 'direct'],
+      }
+      wsA.send(encodeTunnelFrame(hello))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+
+      const res = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+      assert.equal(res.status, 200)
+      assert.equal(res.json.deviceId, phoneDeviceId)
+      assert.equal(res.json.currentHostId, a.hostId)
+      assert.equal(res.json.node.fingerprint, node.app.nodeIdentity.fingerprint)
+      assert.equal(res.json.node.version, node.app.config.nodeVersion)
+
+      const byId = new Map<string, any>(res.json.hosts.map((h: any) => [h.hostId, h]))
+      assert.equal(byId.get(a.hostId).online, true)
+      assert.equal(byId.get(a.hostId).current, true)
+      assert.equal(byId.get(b.hostId).online, false)
+      assert.equal(byId.get(b.hostId).current, false)
+    } finally {
+      wsA.terminate()
+    }
+  } finally {
+    await node.stop()
+  }
+})
+
+test('POST /v1/hosts/:hostId/select validates pairing, updates bound_host_id, and rejects foreign/unpaired hosts', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const stranger = await registerHost(node, hostRegistration({ name: 'Stranger' }))
+
+    // Unpaired host -> 403
+    const denied = await api(node.baseUrl, 'POST', `/v1/hosts/${stranger.host.hostId}/select`, {
+      cookie: a.cookie,
+      body: {},
+    })
+    assert.equal(denied.status, 403)
+    assert.equal(denied.json.error.code, 'RELATIONSHIP_NOT_FOUND')
+
+    // Unknown host -> 404
+    const missing = await api(node.baseUrl, 'POST', `/v1/hosts/${'C'.repeat(43)}/select`, {
+      cookie: a.cookie,
+      body: {},
+    })
+    assert.equal(missing.status, 404)
+    assert.equal(missing.json.error.code, 'HOST_NOT_FOUND')
+
+    // Cross-origin -> 403
+    const crossOrigin = await api(node.baseUrl, 'POST', `/v1/hosts/${b.hostId}/select`, {
+      cookie: a.cookie,
+      origin: 'https://evil.example',
+      body: {},
+    })
+    assert.equal(crossOrigin.status, 403)
+
+    // Valid switch from A -> B
+    const switched = await api(node.baseUrl, 'POST', `/v1/hosts/${b.hostId}/select`, {
+      cookie: a.cookie,
+      body: {},
+    })
+    assert.equal(switched.status, 200)
+    assert.deepEqual(switched.json, { ok: true, hostId: b.hostId, redirect: '/' })
+
+    const after = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+    assert.equal(after.json.currentHostId, b.hostId)
+    const rowB = after.json.hosts.find((h: any) => h.hostId === b.hostId)
+    const rowA = after.json.hosts.find((h: any) => h.hostId === a.hostId)
+    assert.equal(rowB.current, true)
+    assert.equal(rowA.current, false)
+  } finally {
+    await node.stop()
+  }
+})
