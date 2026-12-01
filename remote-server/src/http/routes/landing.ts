@@ -15,6 +15,8 @@ const FALLBACK_HTML = `<!doctype html>
 
 const STYLE_SLOT = '<!-- pairing.css -->'
 const SCRIPT_SLOT = '<!-- pairing.js -->'
+const HOSTS_STYLE_SLOT = '<!-- hosts.css -->'
+const HOSTS_SCRIPT_SLOT = '<!-- hosts.js -->'
 
 interface CachedFile {
   mtimeMs: number
@@ -32,19 +34,25 @@ async function readWebFile(file: string): Promise<string> {
   return text
 }
 
-async function readLandingPage(webDir: string): Promise<string> {
+async function readInlinePage(
+  webDir: string,
+  htmlFile: string,
+  styleFile: string,
+  scriptFile: string,
+  styleSlot: string,
+  scriptSlot: string,
+): Promise<string> {
   try {
-    const html = await readWebFile(join(webDir, 'index.html'))
-    if (!html.includes(STYLE_SLOT) && !html.includes(SCRIPT_SLOT)) return html
+    const html = await readWebFile(join(webDir, htmlFile))
+    if (!html.includes(styleSlot) && !html.includes(scriptSlot)) return html
 
-    // A single document is enough to begin pairing on a phone with a slow connection.
     const [css, script] = await Promise.all([
-      readWebFile(join(webDir, 'pairing.css')),
-      readWebFile(join(webDir, 'pairing.js')),
+      readWebFile(join(webDir, styleFile)),
+      readWebFile(join(webDir, scriptFile)),
     ])
     return html
-      .replace(STYLE_SLOT, () => `<style>\n${css}</style>`)
-      .replace(SCRIPT_SLOT, () => `<script>\n${script}</script>`)
+      .replace(styleSlot, () => `<style>\n${css}</style>`)
+      .replace(scriptSlot, () => `<script>\n${script}</script>`)
   } catch {
     return FALLBACK_HTML
   }
@@ -55,11 +63,26 @@ export function registerLandingRoutes(router: Router, services: AppServices): vo
   const { config } = services
 
   const render: RouteHandler = async ({ res, head }) => {
-    sendHtml(res, 200, await readLandingPage(config.webDir), { head, cacheControl: 'no-store' })
+    sendHtml(
+      res,
+      200,
+      await readInlinePage(config.webDir, 'index.html', 'pairing.css', 'pairing.js', STYLE_SLOT, SCRIPT_SLOT),
+      { head, cacheControl: 'no-store' },
+    )
+  }
+
+  const renderHosts: RouteHandler = async ({ res, head }) => {
+    sendHtml(
+      res,
+      200,
+      await readInlinePage(config.webDir, 'hosts.html', 'hosts.css', 'hosts.js', HOSTS_STYLE_SLOT, HOSTS_SCRIPT_SLOT),
+      { head, cacheControl: 'no-store' },
+    )
   }
 
   router.add('GET', '/', render)
   router.add('GET', '/pair', render)
+  router.add('GET', '/hosts', renderHosts)
 
   router.add('GET', '/favicon.ico', (ctx) => {
     ctx.res.writeHead(204, { 'cache-control': 'public, max-age=86400' })

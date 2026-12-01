@@ -12,7 +12,7 @@ import { registerHostRoutes } from './http/routes/hosts.js'
 import { registerLandingRoutes } from './http/routes/landing.js'
 import { registerPairingRoutes } from './http/routes/pairings.js'
 import { Router } from './http/router.js'
-import { sendError } from './http/util.js'
+import { baseHeaders, sendError } from './http/util.js'
 import { createLogger, type Logger } from './logger.js'
 import { loadOrCreateNodeIdentity, type NodeIdentity } from './node-identity.js'
 import { PairingService } from './pairing.js'
@@ -71,6 +71,20 @@ async function handleRequest(
     if (!isNodeOwnedPath(url.pathname)) {
       const session = services.auth.sessionFromRequest(req)
       if (session) {
+        if (
+          (method === 'GET' || method === 'HEAD') &&
+          url.pathname === '/' &&
+          !session.session.bound_host_id &&
+          services.repos.listRelationshipsForDevice(session.device.device_id).length >= 2
+        ) {
+          res.writeHead(302, {
+            ...baseHeaders(),
+            location: '/hosts',
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
         await services.tunnelProxy.handleRequest(req, res, url, session)
         return
       }

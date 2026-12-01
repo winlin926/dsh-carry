@@ -411,6 +411,12 @@ export class Repositories {
     this.db.prepare('UPDATE device_sessions SET last_seen_at = ? WHERE credential_hash = ?').run(now, credentialHash)
   }
 
+  updateSessionHost(credentialHash: string, hostId: string): void {
+    this.db
+      .prepare('UPDATE device_sessions SET bound_host_id = ? WHERE credential_hash = ?')
+      .run(hostId, credentialHash)
+  }
+
   deleteSession(credentialHash: string): void {
     this.db.prepare('DELETE FROM device_sessions WHERE credential_hash = ?').run(credentialHash)
   }

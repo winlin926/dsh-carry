@@ -13,7 +13,7 @@ import { baseHeaders, readJsonBody, sendJson } from '../util.js'
  * access beyond the newly created Host's own credential.
  */
 export function registerHostRoutes(router: Router, services: AppServices): void {
-  const { config, repos, sessions, auth, limiter, tunnelProxy, tunnel, logger } = services
+  const { config, nodeIdentity, repos, sessions, auth, limiter, tunnelProxy, tunnel, logger } = services
 
   router.add('POST', NODE_API.hosts.pattern, async (ctx) => {
     const decision = limiter.take('host-registration', ctx.ip, config.limits.hostRegistration)
@@ -61,6 +61,9 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
   router.add('GET', NODE_API.hosts.pattern, (ctx) => {
     const context = auth.requireSession(ctx.req)
     const rows = repos.listRelationshipsForDevice(context.device.device_id)
+    const bound = context.session.bound_host_id
+    const currentHostId =
+      bound && rows.some((row) => row.host_id === bound) ? bound : rows.length === 1 ? (rows[0]?.host_id ?? null) : null
     const hosts = rows.flatMap((relationship) => {
       const host = repos.findHostById(relationship.host_id)
       if (!host) return []
@@ -72,10 +75,44 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
           fingerprint: host.fingerprint,
           pairedAt: relationship.created_at,
           status: 'active' as const,
+          online: tunnel.isHostOnline(host.host_id),
+          current: host.host_id === currentHostId,
         },
       ]
     })
-    sendJson(ctx.res, 200, { hosts }, { head: ctx.head })
+    sendJson(
+      ctx.res,
+      200,
+      {
+        hosts,
+        deviceId: context.device.device_id,
+        currentHostId,
+        node: {
+          name: config.nodeName,
+          fingerprint: nodeIdentity.fingerprint,
+          version: config.nodeVersion,
+        },
+      },
+      { head: ctx.head },
+    )
+  })
+
+  router.add('POST', NODE_API.hostSelect.pattern, (ctx) => {
+    const context = auth.requireSession(ctx.req)
+    const hostId = ctx.params.hostId ?? ''
+    const host = repos.findHostById(hostId)
+    if (!host) throw ApiError.notFound('HOST_NOT_FOUND', 'The Host is not registered on this node.')
+    const relationship = repos.findRelationship(hostId, context.device.device_id)
+    if (!relationship || relationship.revoked_at !== null) {
+      throw ApiError.forbidden('RELATIONSHIP_NOT_FOUND', 'There is no active pairing with this Host.')
+    }
+    const previousHostId = context.session.bound_host_id
+    sessions.selectHost(context.session.credential_hash, hostId)
+    if (previousHostId && previousHostId !== hostId) {
+      tunnelProxy.closeDeviceOnHost(previousHostId, context.device.device_id)
+    }
+    logger.info({ event: 'session.host.selected', hostId, previousHostId, deviceId: context.device.device_id })
+    sendJson(ctx.res, 200, { ok: true, hostId, redirect: '/' }, { head: ctx.head })
   })
 
   router.add('DELETE', NODE_API.hostDevice.pattern, async (ctx) => {

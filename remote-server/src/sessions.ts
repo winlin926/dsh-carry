@@ -56,4 +56,8 @@ export class SessionService {
   revokeHostDevice(hostId: string, deviceId: string): void {
     this.repos.deleteSessionsForHostDevice(hostId, deviceId)
   }
+
+  selectHost(credentialHash: string, hostId: string): void {
+    this.repos.updateSessionHost(credentialHash, hostId)
+  }
 }
