@@ -36,17 +36,17 @@ afterEach(() => {
 })
 
 it('closes InfoTip on outside click and Escape (stopping propagation so outer dialog stays open)', () => {
-  const clickListeners = new Set<(ev: any) => void>()
-  const keyListeners = new Set<(ev: any) => void>()
+  const clickListeners = new Map<(ev: any) => void, boolean>()
+  const keyListeners = new Map<(ev: any) => void, boolean>()
   ;(globalThis as Record<string, unknown>).Node = class FakeNode {}
   ;(globalThis as Record<string, unknown>).document = {
-    addEventListener: (type: string, fn: (ev: any) => void) => {
-      if (type === 'click') clickListeners.add(fn)
-      if (type === 'keydown') keyListeners.add(fn)
+    addEventListener: (type: string, fn: (ev: any) => void, capture = false) => {
+      if (type === 'click') clickListeners.set(fn, Boolean(capture))
+      if (type === 'keydown') keyListeners.set(fn, Boolean(capture))
     },
-    removeEventListener: (type: string, fn: (ev: any) => void) => {
-      if (type === 'click') clickListeners.delete(fn)
-      if (type === 'keydown') keyListeners.delete(fn)
+    removeEventListener: (type: string, fn: (ev: any) => void, capture = false) => {
+      if (type === 'click' && clickListeners.get(fn) === Boolean(capture)) clickListeners.delete(fn)
+      if (type === 'keydown' && keyListeners.get(fn) === Boolean(capture)) keyListeners.delete(fn)
     },
   }
 
@@ -63,17 +63,19 @@ it('closes InfoTip on outside click and Escape (stopping propagation so outer di
   })
   expect(hooks.open).toBe(true)
 
-  // Re-render while open so useEffect registers document listeners.
+  // Re-render while open so useEffect registers capture-phase document listeners.
   InfoTip({ text: 'Helpful hint' })
   expect(clickListeners.size).toBe(1)
+  expect([...clickListeners.values()]).toEqual([true])
   expect(keyListeners.size).toBe(1)
+  expect([...keyListeners.values()]).toEqual([true])
 
   // Clicking inside keeps it open.
-  for (const fn of clickListeners) fn({ target: insideNode })
+  for (const fn of clickListeners.keys()) fn({ target: insideNode })
   expect(hooks.open).toBe(true)
 
   // Clicking outside closes it.
-  for (const fn of clickListeners) fn({ target: outsideNode })
+  for (const fn of clickListeners.keys()) fn({ target: outsideNode })
   expect(hooks.open).toBe(false)
 
   // Re-open and press Escape -> closes tip AND stops propagation / prevents default.
@@ -81,7 +83,7 @@ it('closes InfoTip on outside click and Escape (stopping propagation so outer di
   InfoTip({ text: 'Helpful hint' })
   let prevented = false
   let stopped = false
-  for (const fn of keyListeners) {
+  for (const fn of keyListeners.keys()) {
     fn({
       key: 'Escape',
       preventDefault: () => {
@@ -96,8 +98,46 @@ it('closes InfoTip on outside click and Escape (stopping propagation so outer di
   expect(prevented).toBe(true)
   expect(stopped).toBe(true)
 
-  // Re-rendering while closed cleans up listeners.
+  // Re-rendering while closed cleans up listeners with matching capture flag.
   InfoTip({ text: 'Helpful hint' })
   expect(clickListeners.size).toBe(0)
   expect(keyListeners.size).toBe(0)
+})
+
+it('closes an open InfoTip A when clicking another InfoTip B trigger whose onClick stops propagation', () => {
+  const captureClicks = new Set<(ev: any) => void>()
+  ;(globalThis as Record<string, unknown>).Node = class FakeNode {}
+  ;(globalThis as Record<string, unknown>).document = {
+    addEventListener: (type: string, fn: (ev: any) => void, capture = false) => {
+      if (type === 'click' && capture) captureClicks.add(fn)
+    },
+    removeEventListener: (type: string, fn: (ev: any) => void, capture = false) => {
+      if (type === 'click' && capture) captureClicks.delete(fn)
+    },
+  }
+
+  const tipANode = new (globalThis as any).Node()
+  const tipBButtonNode = new (globalThis as any).Node()
+  hooks.tipEl = { contains: (target: unknown) => target === tipANode }
+
+  // Open InfoTip A and mount its capture-phase click listener.
+  hooks.open = true
+  InfoTip({ text: 'Tip A' })
+  expect(captureClicks.size).toBe(1)
+
+  // Simulate clicking InfoTip B's trigger: capture phase runs before B's bubble onClick stopPropagation().
+  let bBubbleStopped = false
+  for (const fn of captureClicks) fn({ target: tipBButtonNode })
+  const tipBTree = InfoTip({ text: 'Tip B' })
+  const tipBButton = (tipBTree.props as { children: React.ReactElement[] }).children[0]!
+  // InfoTip A is already closed before B's stopPropagation runs.
+  expect(hooks.open).toBe(false)
+  ;(tipBButton.props as { onClick: (ev: any) => void }).onClick({
+    preventDefault: () => {},
+    stopPropagation: () => {
+      bBubbleStopped = true
+    },
+  })
+  expect(bBubbleStopped).toBe(true)
+  expect(hooks.open).toBe(true)
 })

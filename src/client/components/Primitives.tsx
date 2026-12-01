@@ -172,10 +172,10 @@ export function InfoTip({ text }: { text: string }): React.ReactElement {
       event.stopPropagation()
       setOpen(false)
     }
-    document.addEventListener('click', onOutsideClick)
+    document.addEventListener('click', onOutsideClick, true)
     document.addEventListener('keydown', onKeyDown, true)
     return () => {
-      document.removeEventListener('click', onOutsideClick)
+      document.removeEventListener('click', onOutsideClick, true)
       document.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])
