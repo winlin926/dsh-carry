@@ -294,3 +294,32 @@ test('invalid configuration fails fast instead of silently degrading', async () 
     (error: any) => error?.name === 'ConfigError' && /NODE_VERSION/u.test(error.message),
   )
 })
+
+test('serves PWA manifest, icon, service worker, and CSP manifest-src on relay node', async () => {
+  const node = await startNode()
+  try {
+    const manifest = await api(node.baseUrl, 'GET', '/rc/manifest.webmanifest')
+    assert.equal(manifest.status, 200)
+    assert.match(manifest.headers.get('content-type') ?? '', /application\/manifest\+json/)
+    assert.equal(manifest.json.display, 'standalone')
+    assert.equal(manifest.json.start_url, '/')
+
+    const icon = await fetch(`${node.baseUrl}/rc/icon-512.png`)
+    assert.equal(icon.status, 200)
+    assert.equal(icon.headers.get('content-type'), 'image/png')
+    assert.ok((await icon.arrayBuffer()).byteLength > 1000)
+
+    const sw = await fetch(`${node.baseUrl}/rc/pwa-sw.js`)
+    assert.equal(sw.status, 200)
+    assert.equal(sw.headers.get('service-worker-allowed'), '/')
+
+    const hostsPage = await fetch(`${node.baseUrl}/hosts`)
+    assert.equal(hostsPage.status, 200)
+    assert.match(hostsPage.headers.get('content-security-policy') ?? '', /manifest-src 'self'/)
+    const html = await hostsPage.text()
+    assert.match(html, /rel="manifest"/)
+    assert.match(html, /apple-mobile-web-app-capable/)
+  } finally {
+    await node.stop()
+  }
+})

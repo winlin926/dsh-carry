@@ -1394,3 +1394,19 @@ it('does not try a fallback when this page holds no same-host LAN entry', async 
   expect(f.requests).toHaveLength(0)
   expect(f.replacements).toEqual([])
 })
+
+it('injects PWA manifest and mobile web app tags after the boot script without duplicating existing tags', () => {
+  const html = injectBoot(page)
+  expect(html).toContain('<link rel="manifest" href="/rc/manifest.webmanifest" crossorigin="use-credentials">')
+  expect(html).toContain('<link rel="apple-touch-icon" href="/rc/icon-512.png">')
+  expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes">')
+  expect(html).toContain('<meta name="mobile-web-app-capable" content="yes">')
+  expect(html).toContain('<meta name="apple-mobile-web-app-status-bar-style" content="default">')
+  expect(html.indexOf(`<script src="${BOOT_PATH}"></script>`)).toBeLessThan(html.indexOf('rel="manifest"'))
+
+  const custom =
+    '<head><meta name="viewport" content="width=device-width"><link rel="manifest" href="/custom.webmanifest"></head>'
+  const injected = injectBoot(custom)
+  expect(injected.match(/rel="manifest"/g)).toHaveLength(1)
+  expect(injected).toContain('/custom.webmanifest')
+})

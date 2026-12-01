@@ -14,6 +14,7 @@ import { json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import type { PairingService } from './pairing.js'
 import { PREVIEW_WORKER_PATH } from './preview-worker.js'
+import { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
 import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
@@ -278,6 +279,14 @@ export class Gateway {
       json(res, 200, { ok: true, service: 'dsh-remote-connect', instanceId: this.options.public?.()?.instanceId })
       return
     }
+    if (url.pathname === PWA_MANIFEST_PATH) {
+      this.localRoutes.pwaManifest(req, res)
+      return
+    }
+    if (url.pathname === PWA_ICON_PATH || url.pathname === APPLE_TOUCH_ICON_PATH) {
+      this.localRoutes.pwaIcon(req, res)
+      return
+    }
     if (url.pathname === '/pair' && req.method === 'GET') {
       this.localRoutes.pairingPage(req, res, publicRequest)
       return
@@ -379,6 +388,10 @@ export class Gateway {
     }
     if (url.pathname === '/rc/workspace-file') {
       await this.previews.serveFile(url, req, res, device.id, source === 'direct')
+      return
+    }
+    if (url.pathname === PWA_WORKER_PATH && source !== 'direct') {
+      this.localRoutes.pwaWorker(req, res)
       return
     }
     if (url.pathname === PREVIEW_WORKER_PATH && this.options.direct && !this.lanTls && source !== 'direct') {

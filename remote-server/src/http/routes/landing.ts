@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AppServices } from '../../services.js'
 import type { RouteHandler, Router } from '../router.js'
-import { sendHtml } from '../util.js'
+import { baseHeaders, sendBuffer, sendHtml } from '../util.js'
 
 /** Shown when the deployment has no `web/` directory (bare API-only setups). */
 const FALLBACK_HTML = `<!doctype html>
@@ -87,5 +87,55 @@ export function registerLandingRoutes(router: Router, services: AppServices): vo
   router.add('GET', '/favicon.ico', (ctx) => {
     ctx.res.writeHead(204, { 'cache-control': 'public, max-age=86400' })
     ctx.res.end()
+  })
+
+  const manifestPayload = Buffer.from(
+    JSON.stringify({
+      name: 'DeepSeek Harness',
+      short_name: 'DSH',
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      background_color: '#ffffff',
+      theme_color: '#ffffff',
+      icons: [{ src: '/rc/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
+    }),
+  )
+  router.add('GET', '/rc/manifest.webmanifest', (ctx) => {
+    sendBuffer(ctx.res, 200, manifestPayload, {
+      contentType: 'application/manifest+json; charset=utf-8',
+      cacheControl: 'no-cache',
+      head: ctx.head,
+    })
+  })
+
+  const serveIcon: RouteHandler = async (ctx) => {
+    try {
+      const icon = await readFile(join(config.webDir, 'icon-512.png'))
+      sendBuffer(ctx.res, 200, icon, {
+        contentType: 'image/png',
+        cacheControl: 'public, max-age=86400',
+        head: ctx.head,
+      })
+    } catch {
+      ctx.res.writeHead(404, baseHeaders())
+      ctx.res.end()
+    }
+  }
+  router.add('GET', '/rc/icon-512.png', serveIcon)
+  router.add('GET', '/apple-touch-icon.png', serveIcon)
+
+  const swPayload = Buffer.from(
+    "self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));\n" +
+      "self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));\n" +
+      "self.addEventListener('fetch', () => {});\n",
+  )
+  router.add('GET', '/rc/pwa-sw.js', (ctx) => {
+    sendBuffer(ctx.res, 200, swPayload, {
+      contentType: 'text/javascript; charset=utf-8',
+      cacheControl: 'no-store',
+      headers: { 'service-worker-allowed': '/' },
+      head: ctx.head,
+    })
   })
 }

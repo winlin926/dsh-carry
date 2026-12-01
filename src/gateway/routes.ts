@@ -18,6 +18,7 @@ import {
   type PublicNodeIdentityFields,
 } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
+import { pwaManifestJson, pwaWorkerScript, readPwaLogo } from '../pwa.js'
 import { deviceCookieHeader, type GatewayAuth } from './auth.js'
 
 function pageLanguage(req: IncomingMessage): PageLanguage {
@@ -319,6 +320,54 @@ export class GatewayRoutes {
     } catch (error) {
       json(res, 400, { error: error instanceof Error ? error.message : '操作失败。' })
     }
+  }
+
+  pwaManifest(req: IncomingMessage, res: ServerResponse): void {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      json(res, 405, { error: 'GET only' })
+      return
+    }
+    const payload = pwaManifestJson()
+    res.writeHead(200, {
+      'content-type': 'application/manifest+json; charset=utf-8',
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+      'content-length': Buffer.byteLength(payload),
+    })
+    res.end(req.method === 'HEAD' ? undefined : payload)
+  }
+
+  pwaIcon(req: IncomingMessage, res: ServerResponse): void {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      json(res, 405, { error: 'GET only' })
+      return
+    }
+    const logo = readPwaLogo()
+    if (!logo) {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    res.writeHead(200, {
+      'content-type': 'image/png',
+      'cache-control': 'public, max-age=86400',
+      'x-content-type-options': 'nosniff',
+      'content-length': logo.byteLength,
+    })
+    res.end(req.method === 'HEAD' ? undefined : logo)
+  }
+
+  pwaWorker(req: IncomingMessage, res: ServerResponse): void {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      json(res, 405, { error: 'GET only' })
+      return
+    }
+    res.writeHead(200, {
+      'content-type': 'text/javascript; charset=utf-8',
+      'cache-control': 'no-store',
+      'service-worker-allowed': '/',
+      'x-content-type-options': 'nosniff',
+    })
+    res.end(req.method === 'HEAD' ? undefined : pwaWorkerScript())
   }
 
   previewWorker(req: IncomingMessage, res: ServerResponse): void {
