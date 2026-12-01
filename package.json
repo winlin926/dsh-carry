@@ -1,6 +1,6 @@
 {
   "name": "@winlin926/dsh-carry",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "icon": "assets/logo.png",
   "description": "DeepSeek Harness 手机远程控制插件：扫码续聊、审批工具、预览 HTML 与文件。 | Remote control plugin for DeepSeek Harness (DSH): resume sessions, approve tools, and preview workspace files from any phone browser.",
   "type": "module",
