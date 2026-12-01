@@ -27,6 +27,14 @@
 
 > 运行环境要求：Node.js `>= 24.9.0`，DSH `>= 0.2.2-rc.1`（`< 0.3.0`）。
 
+> **🤖 想要快速安装和上手？** 把下面这段话直接发给你的本地 AI（如 DSH、Claude Code、Cursor），它会自动检测你电脑里已经装好的环境，一步步帮你配好：
+>
+> ```text
+> 请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md ，先只读检测我电脑现有的环境和已装工具，告诉我最省事的联网方案，等我确认后再帮我把 dsh-carry 安装并配置好。
+> ```
+>
+> 也可以直接查看完整的 [AI 快速上手指南](docs/ai-setup.md)。
+
 在需要被远程访问的电脑上安装插件：
 
 - **DSH 桌面版**：打开「插件 → 添加插件」，搜索 `@winlin926/dsh-carry` 安装。
@@ -137,7 +145,7 @@ docker compose up -d --build
 
 </details>
 
-进一步阅读：[自托管部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [测试指南](docs/verification.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
+进一步阅读：[AI 快速上手指南](docs/ai-setup.md) · [自托管部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [测试指南](docs/verification.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
 
 ## 📄 致谢与许可
 

@@ -1,0 +1,84 @@
+# dsh-carry AI 自动体检与配置指南
+
+> 本手册面向本地 AI 助手（DSH、Claude Code、Cursor、Codex 等）。请严格按顺序执行：**先只读体检 → 大白话汇报并确认路线 → 按选型查阅对应教程执行 → 验收**。
+
+## 第一步：只读环境体检（严禁修改系统或安装软件）
+
+先根据用户操作系统运行以下**只读**命令，收集现有环境与端口情况：
+
+### Windows（PowerShell）
+
+```powershell
+$PSVersionTable.PSVersion.ToString()
+node -v
+dsh --version
+Get-ChildItem "$env:USERPROFILE\.dsh\profiles" -Name -ErrorAction SilentlyContinue
+dsh plugin --profile default list 2>$null
+foreach ($cmd in 'tailscale','cloudflared','caddy','docker') {
+  if (Get-Command $cmd -ErrorAction SilentlyContinue) { "$cmd`: installed" } else { "$cmd`: missing" }
+}
+tailscale version 2>$null; tailscale status 2>$null
+cloudflared --version 2>$null; caddy version 2>$null; docker --version 2>$null
+Get-NetTCPConnection -LocalPort 43128 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,State,OwningProcess
+```
+
+### macOS / Linux（Bash / Zsh）
+
+```sh
+uname -a && echo "SHELL=$SHELL"
+node -v
+dsh --version
+ls -1 ~/.dsh/profiles 2>/dev/null
+dsh plugin --profile default list 2>/dev/null
+for cmd in tailscale cloudflared caddy docker; do
+  command -v "$cmd" >/dev/null 2>&1 && echo "$cmd: installed" || echo "$cmd: missing"
+done
+tailscale version 2>/dev/null; tailscale status 2>/dev/null
+cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2>/dev/null
+(lsof -nP -iTCP:43128 -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | grep ':43128' || true)
+```
+
+> 核对基线：`node` 需 `>= 24.9.0`，DSH 需 `>= 0.2.2-rc.1`（`< 0.3.0`）。若存在其他 profile（如 `web`），请对对应 profile 运行 `dsh plugin --profile <profile> list` 确认是否已装 `@winlin926/dsh-carry`。
+
+## 第二步：大白话汇报现状并推荐最短路径
+
+体检完成后，先用 **3–5 句大白话**向用户汇报：
+1. 电脑里已经有什么（Node/DSH 版本、是否已装插件、已有 Tailscale/cloudflared/Caddy/Docker 状态、`43128` 端口是否空闲）。
+2. 还缺什么（例如 Node 过旧、插件未装或公网工具未登录）。
+3. 结合结果推荐最省事的一条路，**等用户确认后再动手**：
+   - 已安装并登录 Tailscale → 直接推荐「一键开启公网」（点一下拿固定 `*.ts.net` 地址）。
+   - 仅装了 `cloudflared` → 可直接用「一键开启公网」起临时隧道，或建议加装 Tailscale 获取固定地址。
+   - 公网工具均未安装 → 询问用户：**先仅在同一 Wi‑Fi 下使用**，还是**需要出门跨网使用**（若是，再按用户是否有域名/VPS 选型）。
+
+## 第三步：按选型路由到仓库现有文档
+
+用户确认路线后，不要凭记忆编造步骤，直接读取对应文档操作：
+
+| 使用场景 | 推荐路线 | 参考文档 |
+| --- | --- | --- |
+| 仅同 Wi‑Fi 局域网 | 直接安装插件并开启远程连接扫码 | 无需额外文档（见下文安装命令） |
+| 免域名免服务器一键公网 | Tailscale Funnel（推荐）或 `cloudflared` 临时隧道 | [Tailscale 教程](public-access-tailscale.md) |
+| 已有 Cloudflare 域名 | Cloudflare Tunnel（`cloudflared` 固定域名） | [Cloudflare Tunnel 教程](public-access-cloudflare.md) |
+| 已有云服务器（VPS） | Caddy 自动 HTTPS 反代，或部署 `remote-server` 自托管中继 | [Caddy VPS 教程](public-access-caddy.md) / [自托管指南](self-host.md) |
+| 国内网络且无 VPS | SakuraFrp 内网穿透 | [SakuraFrp 教程](public-access-sakura.md) |
+
+**关键约束（务必遵守）：**
+- 插件安装命令：`dsh plugin --profile <profile> add @winlin926/dsh-carry@latest`（`<profile>` 常见为 `default` 或 `web`）。
+- 安装或升级插件后，**必须重启或重载 DSH** 才会加载面板。
+- 公网网关默认固定端口为 **`43128`**，不要随意修改，否则隧道命令、一键公网与文档默认配置会不匹配。
+
+## 第四步：安全护栏（必须遵守）
+
+- **禁止擅自改动系统**：未经用户明确同意，严禁安装系统软件、修改防火墙全局规则或写入未确认的配置文件。
+- **敏感与交互操作必须停下来交给用户**：遇到以下操作时，给出清晰指引并**停下来等用户亲自操作或提供信息**：
+  - 登录 Tailscale / Cloudflare / SakuraFrp 账号或扫码授权；
+  - 在 Tailscale 控制台修改 ACL（添加 `attr: ["funnel"]`）；
+  - 填写自有域名、VPS IP、SSH 凭据或中继密钥/Token。
+- **严禁编造或泄露凭据**：绝不捏造域名、Token 或指纹，绝不将密钥、Cookie 或本地配置提交到 Git。
+
+## 第五步：装完验收清单
+
+完成后引导用户核对以下 3 项：
+1. 重启 DSH 后，侧栏出现「**远程控制**」，且能开启连接生成二维码。
+2. 若仅用局域网：手机连同一 Wi‑Fi 扫码，电脑端核对设备名后点击「允许连接」即可进入会话。
+3. 若配置了公网入口：「网络与公网」中公网状态显示正常，手机切换蜂窝网络扫码可打开**主机指纹核对页**，双端指纹一致。

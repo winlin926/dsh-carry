@@ -27,6 +27,14 @@
 
 > Requirements: Node.js `>= 24.9.0` and DSH `>= 0.2.2-rc.1` (`< 0.3.0`).
 
+> **🤖 Want AI to check your setup and install it for you?** Send this prompt to your local AI assistant (DSH, Claude Code, Cursor, etc.)—it will inspect your environment read-only first, recommend the simplest route, and configure everything after you confirm:
+>
+> ```text
+> Please read https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.en.md first. Run a read-only check on my machine's environment and installed tools, tell me the simplest connection option, and wait for my confirmation before installing and configuring dsh-carry.
+> ```
+>
+> Or read the full [AI Setup Guide](docs/ai-setup.en.md).
+
 Install the plugin on the computer you want to reach:
 
 - **DSH Desktop**: Open **Plugins → Add plugin** and search for `@winlin926/dsh-carry`.
@@ -137,7 +145,7 @@ docker compose up -d --build
 
 </details>
 
-More guides: [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Verification guide (Chinese)](docs/verification.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
+More guides: [AI Setup Guide](docs/ai-setup.en.md) · [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Verification guide (Chinese)](docs/verification.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
 
 ## 📄 Credits and license
 
