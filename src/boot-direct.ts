@@ -154,6 +154,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
   let healthyUntil = 0
   let line: 'direct' | 'upstream' = 'upstream'
   let preference = options.preference()
+  let preferenceSwitchPending = false
   interface Call {
     resolve: (response: Response) => void
     reject: (error: unknown) => void
@@ -189,16 +190,26 @@ export function remoteDirect(options: RemoteDirectOptions) {
       if (
         !ready ||
         (directSlow >= 3 && upstreamLatency * 2 < directLatency) ||
-        (preference === 'public' && upstreamHealthySince && now - upstreamHealthySince >= 30_000)
+        (preference === 'public' &&
+          upstreamHealthySince > 0 &&
+          (preferenceSwitchPending || now - upstreamHealthySince >= 30_000))
       )
         line = 'upstream'
     } else if (
       ready &&
       (upstreamFailures >= 2 ||
         (upstreamSlow >= 3 && directLatency * 2 < upstreamLatency) ||
-        (preference === 'lan' && (!hasConnected || (directHealthySince > 0 && now - directHealthySince >= 30_000))))
+        (preference === 'lan' &&
+          (!hasConnected ||
+            (directHealthySince > 0 && (preferenceSwitchPending || now - directHealthySince >= 30_000)))))
     ) {
       line = 'direct'
+    }
+    if (
+      preferenceSwitchPending &&
+      ((preference === 'public' && line === 'upstream') || (preference === 'lan' && line === 'direct'))
+    ) {
+      preferenceSwitchPending = false
     }
     if (line !== previous || reason) report(reason)
   }
@@ -234,7 +245,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (generation !== probeGeneration) return
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
         const preferred = response.headers.get('x-dsh-line-preference')
-        if (preferred === 'lan' || preferred === 'public') preference = preferred
+        if ((preferred === 'lan' || preferred === 'public') && preferred !== preference) {
+          preference = preferred
+          preferenceSwitchPending = true
+        }
         const now = Date.now()
         upstreamLatency = now - started
         upstreamFailures = 0

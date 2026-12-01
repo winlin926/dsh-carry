@@ -629,3 +629,169 @@ describe('foreground resume & transport edge cases', () => {
     }
   })
 })
+
+describe('manual line preference switching', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).RTCPeerConnection
+  })
+
+  it('switches immediately from direct to upstream on manual public preference when upstream is healthy, and preserves 30s debounce for later auto-recovery', async () => {
+    vi.useFakeTimers()
+    const peer = fakePeer()
+    let serverPref: 'lan' | 'public' = 'lan'
+    let upstreamAvailable = true
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      fetch: async (_input, init) =>
+        init?.method === 'POST'
+          ? Response.json({ sessionId: 's', sdp: 'v=0' })
+          : upstreamAvailable
+            ? new Response(null, { status: 204, headers: { 'x-dsh-line-preference': serverPref } })
+            : new Response(null, { status: 503 }),
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    const answer = () => {
+      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
+      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+    }
+    try {
+      await link.start()
+      peer.channel.readyState = 'open'
+      peer.channel.onopen?.()
+      answer()
+      await link.probe()
+      expect(link.line).toBe('direct')
+
+      // Manual switch lan -> public while upstream is healthy: takes effect immediately without 30s wait.
+      serverPref = 'public'
+      await link.probe()
+      expect(link.line).toBe('upstream')
+
+      // Subsequent automatic network failover (not a manual switch) still requires 30s debounce to return.
+      upstreamAvailable = false
+      await link.probe()
+      await link.probe()
+      expect(link.line).toBe('direct')
+      upstreamAvailable = true
+      await link.probe()
+      expect(link.line).toBe('direct')
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(5_000)
+        answer()
+      }
+      expect(link.line).toBe('direct')
+      await vi.advanceTimersByTimeAsync(5_000)
+      answer()
+      expect(link.line).toBe('upstream')
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stays on direct if upstream is unhealthy during manual public switch, then switches immediately once upstream is healthy', async () => {
+    vi.useFakeTimers()
+    const peer = fakePeer()
+    let serverPref: 'lan' | 'public' = 'lan'
+    let slowUpstream = false
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      fetch: async (_input, init) => {
+        if (init?.method === 'POST') return Response.json({ sessionId: 's', sdp: 'v=0' })
+        if (slowUpstream) vi.setSystemTime(Date.now() + 1_600)
+        return new Response(null, { status: 204, headers: { 'x-dsh-line-preference': serverPref } })
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0 as never,
+      clearInterval: () => {},
+    })
+    const answer = () => {
+      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
+      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+    }
+    try {
+      await link.start()
+      peer.channel.readyState = 'open'
+      peer.channel.onopen?.()
+      answer()
+      await link.probe()
+      expect(link.line).toBe('direct')
+
+      // Preference changes to public, but upstream is currently slow (upstreamHealthySince === 0) -> stay on direct.
+      serverPref = 'public'
+      slowUpstream = true
+      await link.probe()
+      expect(link.line).toBe('direct')
+
+      // Next probe confirms upstream is healthy -> switches immediately without waiting 30s.
+      slowUpstream = false
+      await link.probe()
+      expect(link.line).toBe('upstream')
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('switches immediately from upstream to direct on manual lan preference when direct is ready, and stays on upstream while direct is not ready', async () => {
+    vi.useFakeTimers()
+    const peer = fakePeer()
+    let serverPref: 'lan' | 'public' = 'public'
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'public',
+      fetch: async (_input, init) =>
+        init?.method === 'POST'
+          ? Response.json({ sessionId: 's', sdp: 'v=0' })
+          : new Response(null, { status: 204, headers: { 'x-dsh-line-preference': serverPref } }),
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0 as never,
+      clearInterval: () => {},
+    })
+    const answer = () => {
+      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
+      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+    }
+    try {
+      await link.start()
+      await link.probe()
+      expect(link.ready).toBe(false)
+      expect(link.line).toBe('upstream')
+
+      // Manual switch public -> lan while direct is not ready yet: stay on upstream as fallback.
+      serverPref = 'lan'
+      await link.probe()
+      expect(link.line).toBe('upstream')
+
+      // Once direct channel opens and answers pong, switch immediately to direct.
+      peer.channel.readyState = 'open'
+      peer.channel.onopen?.()
+      answer()
+      await link.probe()
+      expect(link.ready).toBe(true)
+      expect(link.line).toBe('direct')
+
+      // Switch back to public, then back to lan while direct is already ready & healthy: immediate switch.
+      serverPref = 'public'
+      await link.probe()
+      expect(link.line).toBe('upstream')
+
+      serverPref = 'lan'
+      await link.probe()
+      expect(link.line).toBe('direct')
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+})

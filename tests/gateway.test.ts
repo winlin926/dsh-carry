@@ -8,6 +8,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { Gateway, MANAGE_PATH, closeCode, safePath } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
+import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
 const cleanup: Array<() => Promise<unknown> | void> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
@@ -650,4 +651,139 @@ it('rejects traversal and malformed paths', () => {
   for (const path of ['//evil', '/a/../b', '/a/%2e%2e/b', '/a/%252e%252e/b', '/a%5cb', '/%00', '/%xx'])
     expect(safePath(path)).toBe(false)
   expect(safePath('/api/session/uploadFileBinary?name=a%20b')).toBe(true)
+})
+
+describe('gateway latency measurement and route-switch cache clearing', () => {
+  async function markedFixture() {
+    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-latency-'))
+    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const upstream = createServer((req, res) => {
+      if (req.url?.startsWith('/api/sse')) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('id: 1\ndata: hi\n\n')
+        return
+      }
+      res.writeHead(200)
+      res.end('ok')
+    })
+    const wss = new WebSocketServer({ server: upstream })
+    wss.on('connection', (ws) => {
+      ws.on('message', (data, binary) => ws.send(data, { binary }))
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      for (const client of wss.clients) client.terminate()
+      wss.close()
+      upstream.closeAllConnections()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    })
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const claim = pairing.request(pairing.issue().token, 'Phone')
+    pairing.approve(claim.id)
+    const credential = pairing.claim(claim.id, claim.key).credential!
+    const deviceId = pairing.list()[0]!.id
+    const directMark = 'direct-mark-1'
+    const relayMark = 'relay-mark-1'
+    const gateway = new Gateway({
+      pairing,
+      upstreamPort: (upstream.address() as { port: number }).port,
+      upstreamCookie: () => 'host-private=secret',
+      manage: async () => ({}),
+      index: async () => '<!doctype html>',
+      boot: () => bootScript(),
+      relayDevice: (mark) => (mark === relayMark ? deviceId : undefined),
+      direct: {
+        offer: async () => ({ sessionId: 's', sdp: 'v=0' }),
+        resolve: (mark) => (mark === directMark ? deviceId : undefined),
+      },
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+    const origin = `http://127.0.0.1:${gateway.port}`
+    const wsBase = `ws://127.0.0.1:${gateway.port}`
+    return { gateway, deviceId, credential, directMark, relayMark, origin, wsBase }
+  }
+
+  it('skips loopback WS/SSE latency for relay and direct bridges while preserving direct-to-gateway RTT', async () => {
+    const f = await markedFixture()
+
+    // Topology C (self-hosted relay loopback WS + SSE): no fake 1 ms latency recorded.
+    const relayWs = new WebSocket(`${f.wsBase}/api/remote.mux`, {
+      headers: { origin: f.origin, [RELAY_MARK]: f.relayMark },
+    })
+    cleanup.push(() => relayWs.terminate())
+    await once(relayWs, 'open')
+    const relaySse = new WebSocket(`${f.wsBase}/rc/sse?path=%2Fapi%2Fsse`, {
+      headers: { origin: f.origin, [RELAY_MARK]: f.relayMark },
+    })
+    cleanup.push(() => relaySse.terminate())
+    await once(relaySse, 'open')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(f.gateway.route(f.deviceId)).toBe('public')
+    expect(f.gateway.latency(f.deviceId)).toBeUndefined()
+    relaySse.terminate()
+    relayWs.terminate()
+    await once(relayWs, 'close')
+
+    // Topology B (WebRTC direct loopback WS): no fake 1 ms latency recorded until DataChannel reports real RTT.
+    const directWs = new WebSocket(`${f.wsBase}/api/remote.mux`, {
+      headers: { origin: f.origin, [DIRECT_MARK]: f.directMark },
+    })
+    cleanup.push(() => directWs.terminate())
+    await once(directWs, 'open')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(f.gateway.route(f.deviceId)).toBe('direct')
+    expect(f.gateway.latency(f.deviceId)).toBeUndefined()
+    f.gateway.recordLatency(f.deviceId, 23, 'direct')
+    expect(f.gateway.latency(f.deviceId)).toBe(23)
+    directWs.terminate()
+    await once(directWs, 'close')
+
+    // Topology A (direct-to-gateway cookie WS): preserves real ws.ping/pong RTT.
+    const lanWs = new WebSocket(`${f.wsBase}/api/remote.mux`, {
+      headers: { origin: f.origin, cookie: `dsh_rc=${f.credential}` },
+    })
+    cleanup.push(() => lanWs.terminate())
+    await once(lanWs, 'open')
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(f.gateway.route(f.deviceId)).toBe('lan')
+    expect(f.gateway.latency(f.deviceId)).toBeGreaterThanOrEqual(1)
+  })
+
+  it('clears cached latency when the same device switches routes and rejects cross-route writes', async () => {
+    const f = await markedFixture()
+
+    const lanWs = new WebSocket(`${f.wsBase}/api/remote.mux`, {
+      headers: { origin: f.origin, cookie: `dsh_rc=${f.credential}` },
+    })
+    cleanup.push(() => lanWs.terminate())
+    await once(lanWs, 'open')
+    f.gateway.recordLatency(f.deviceId, 95)
+    expect(f.gateway.route(f.deviceId)).toBe('lan')
+    expect(f.gateway.latency(f.deviceId)).toBe(95)
+
+    // Standby direct channel RTT must not overwrite the active LAN route latency.
+    f.gateway.recordLatency(f.deviceId, 4, 'direct')
+    expect(f.gateway.latency(f.deviceId)).toBe(95)
+
+    // Switching route to direct clears the previous route's latency cache immediately.
+    const directWs = new WebSocket(`${f.wsBase}/api/remote.mux`, {
+      headers: { origin: f.origin, [DIRECT_MARK]: f.directMark },
+    })
+    cleanup.push(() => directWs.terminate())
+    await once(directWs, 'open')
+    expect(f.gateway.route(f.deviceId)).toBe('direct')
+    expect(f.gateway.latency(f.deviceId)).toBeUndefined()
+
+    // Direct RTT is accepted while active route is direct.
+    f.gateway.recordLatency(f.deviceId, 16, 'direct')
+    expect(f.gateway.latency(f.deviceId)).toBe(16)
+
+    // Closing the direct WS falls back to the remaining LAN WS and clears the direct latency.
+    directWs.terminate()
+    await once(directWs, 'close')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(f.gateway.route(f.deviceId)).toBe('lan')
+    expect(f.gateway.latency(f.deviceId)).toBeUndefined()
+  })
 })

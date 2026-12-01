@@ -26,6 +26,8 @@ export interface DirectHostOptions {
   log?: (message: string) => void
   /** Keepalive period; a channel that misses two answers is closed. */
   keepAliveMs?: number
+  /** Reports real end-to-end WebRTC DataChannel RTT for a device. */
+  onLatency?: (deviceId: string, ms: number) => void
 }
 
 interface Session {
@@ -40,6 +42,7 @@ interface Session {
   timer?: ReturnType<typeof setInterval>
   disconnectedTimer?: ReturnType<typeof setTimeout>
   offerTimer?: ReturnType<typeof setTimeout>
+  pingSentAt?: number
   missed: number
   connected: boolean
 }
@@ -207,6 +210,21 @@ export class DirectHost {
       }
       if (frame.t === 'pong' && frame.id === 'ka') {
         session.missed = 0
+        if (session.pingSentAt !== undefined) {
+          let matched = true
+          if (frame.payload.length) {
+            try {
+              matched = readControl(frame).at === session.pingSentAt
+            } catch {
+              matched = false
+            }
+          }
+          if (matched) {
+            const rtt = Math.max(1, Math.round(Date.now() - session.pingSentAt))
+            session.pingSentAt = undefined
+            this.options.onLatency?.(session.deviceId, rtt)
+          }
+        }
         return
       }
       handle.handle(bytes)
@@ -219,18 +237,22 @@ export class DirectHost {
 
   private startKeepAlive(session: Session): void {
     const period = this.options.keepAliveMs ?? 10_000
-    session.timer = setInterval(() => {
+    const sendPing = () => {
       if (session.missed >= 2) {
         this.drop(session.sessionId, 'idle')
         return
       }
       session.missed += 1
+      const sentAt = Date.now()
+      session.pingSentAt = sentAt
       try {
-        session.channel?.send(encodeDirectFrame({ t: 'ping', id: 'ka', payload: controlPayload({ at: Date.now() }) }))
+        session.channel?.send(encodeDirectFrame({ t: 'ping', id: 'ka', payload: controlPayload({ at: sentAt }) }))
       } catch {
         this.drop(session.sessionId, 'ping-failed')
       }
-    }, period)
+    }
+    sendPing()
+    session.timer = setInterval(sendPing, period)
     session.timer.unref?.()
   }
 

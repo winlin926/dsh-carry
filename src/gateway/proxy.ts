@@ -142,18 +142,19 @@ export class GatewayProxy {
       }
       transport.wss.handleUpgrade(req, socket, head, (ws) => {
         onOpen(ws)
+        const isLoopbackBridge = Boolean(this.auth.directDevice(req) || this.auth.relayDevice(req))
         let missedPongs = 0
         let pingSentAt: number | undefined
         ws.on('pong', () => {
           missedPongs = 0
-          if (pingSentAt !== undefined) {
+          if (!isLoopbackBridge && pingSentAt !== undefined) {
             const rtt = Math.max(1, Math.round(Date.now() - pingSentAt))
             pingSentAt = undefined
             this.onLatency?.(deviceId, rtt)
           }
         })
         if (ws.readyState === OPEN) {
-          pingSentAt = Date.now()
+          if (!isLoopbackBridge) pingSentAt = Date.now()
           ws.ping()
         }
         const heartbeat = setInterval(() => {
@@ -169,7 +170,7 @@ export class GatewayProxy {
             return
           }
           missedPongs++
-          pingSentAt = Date.now()
+          if (!isLoopbackBridge) pingSentAt = Date.now()
           ws.ping()
         }, HEARTBEAT_INTERVAL_MS)
         heartbeat.unref()
@@ -238,18 +239,19 @@ export class GatewayProxy {
       upstream.destroy()
       ws.terminate()
     })
+    const isLoopbackBridge = Boolean(this.auth.directDevice(req) || this.auth.relayDevice(req))
     let missedPongs = 0
     let pingSentAt: number | undefined
     ws.on('pong', () => {
       missedPongs = 0
-      if (pingSentAt !== undefined) {
+      if (!isLoopbackBridge && pingSentAt !== undefined) {
         const rtt = Math.max(1, Math.round(Date.now() - pingSentAt))
         pingSentAt = undefined
         this.onLatency?.(deviceId, rtt)
       }
     })
     if (ws.readyState === OPEN) {
-      pingSentAt = Date.now()
+      if (!isLoopbackBridge) pingSentAt = Date.now()
       ws.ping()
     }
     const ping = setInterval(() => {
@@ -266,7 +268,7 @@ export class GatewayProxy {
       }
       if (ws.readyState === OPEN) {
         missedPongs++
-        pingSentAt = Date.now()
+        if (!isLoopbackBridge) pingSentAt = Date.now()
         ws.ping()
       }
     }, HEARTBEAT_INTERVAL_MS)
