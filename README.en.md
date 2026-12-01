@@ -27,6 +27,20 @@
 
 > Requirements: Node.js `>= 24.9.0` and DSH `>= 0.2.2-rc.1` (`< 0.3.0`).
 
+### Option 1: Let your local AI set it up (recommended)
+
+Send this prompt to your local AI assistant (DSH, Claude Code, Cursor, etc.)—it will inspect your environment first and set everything up once you confirm:
+
+```text
+Read https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.en.md
+Run a read-only check on my machine and tell me the simplest connection option.
+Wait for my confirmation before installing and configuring dsh-carry.
+```
+
+See the full [AI Setup Guide](docs/ai-setup.en.md).
+
+### Option 2: Manual install
+
 Install the plugin on the computer you want to reach:
 
 - **DSH Desktop**: Open **Plugins → Add plugin** and search for `@winlin926/dsh-carry`.
@@ -44,8 +58,6 @@ Pair in three steps:
    - **Self-hosted relay**. Add the relay under **Network & Public → Self-hosted relay**, verify the node fingerprint, and select it as the current node. Then enable the public entry and Remote Control.
 2. Scan the QR code under **Connection & Devices**. A code marked **Public entry** works for first-time pairing over cellular data or another Wi‑Fi network. Match the host fingerprint on both devices and confirm on your phone. Then check the device name on your computer and click **Allow connection**.
 3. Resume any existing session in your phone browser; you can rename or revoke paired devices at any time under **Authorized devices** on your computer.
-
-The desktop panel is organized into two tabs: **Connection & Devices** (QR pairing hero card, authorized devices, public access summary, and host fingerprint/updates) and **Network & Public** (one-click public access, fixed domain & copyable tunnel commands, self-hosted relay, plus collapsed outbound proxy & LAN HTTPS settings). Phones connect directly via browser with no built-in SSH client or stored SSH credentials.
 
 Need access outside your local network? See [Connecting from another network](#-connecting-from-another-network).
 
@@ -114,13 +126,18 @@ If you already own a domain, run a VPS, or prefer manual setup, choose any guide
 - **Dual-route failover**: When you open DSH through the public entry on the same local network, the plugin tries to establish a direct WebRTC channel in the background. If the other route is available, it switches and reconnects automatically after a brief interruption, without another scan. When leaving the LAN, open the public URL shown in the panel.
 - **Host fingerprint verification**: During first-time public pairing, both your phone and computer display the host fingerprint so you can verify you are connecting to your own machine.
 
-Self-hosted relay quick start (`remote-server/`, requires Docker Engine 24+ with Compose v2 and open TCP ports `80`/`443`; supports `/hosts` multi-host switching when multiple computers share one node):
+<details>
+<summary><strong>Self-hosted relay quick start (Docker Compose)</strong></summary>
+
+`remote-server/` requires Docker Engine 24+ with Compose v2 and open TCP ports `80`/`443` (supports `/hosts` multi-host switching when multiple computers share one node):
 
 ```sh
 git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
 cp .env.example .env   # set SITE_ADDRESS, PUBLIC_ORIGIN (https://...), and ACME_EMAIL
 docker compose up -d --build
 ```
+
+</details>
 
 > **🔒 Security boundary: approve only devices you trust.**
 >
@@ -137,7 +154,7 @@ docker compose up -d --build
 
 </details>
 
-More guides: [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Verification guide (Chinese)](docs/verification.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
+More guides: [AI Setup Guide](docs/ai-setup.en.md) · [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Verification guide (Chinese)](docs/verification.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
 
 ## 📄 Credits and license
 
