@@ -3,6 +3,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { HostCard, canSwitchRelayHost } from '../src/client/components/HostCard.js'
 import { DeviceRow } from '../src/client/components/PairingAndDevices.js'
 import { latencyTone, type ClientLocale, type RemoteSnapshot, type Status } from '../src/client/model.js'
+import { DirectHost } from '../src/direct/peer.js'
+import {
+  DIRECT_PROTOCOL,
+  controlPayload,
+  decodeDirectFrame,
+  encodeDirectFrame,
+  readControl,
+} from '../src/direct/protocol.js'
 import { createRemoteRuntime } from '../src/remote-runtime.js'
 
 vi.mock('react', async (importOriginal) => ({
@@ -287,6 +295,71 @@ describe('mobile HostCard switch-host link', () => {
       expect(elements(lanTree).some((el) => el.props['data-action'] === 'switch-host')).toBe(false)
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('DirectHost WebRTC DataChannel RTT reporting', () => {
+  it('measures real DataChannel ping/pong RTT and ignores mismatched pong timestamps', () => {
+    vi.useFakeTimers()
+    const reported: Array<{ deviceId: string; ms: number }> = []
+    const host = new DirectHost({
+      port: () => 0,
+      keepAliveMs: 10_000,
+      onLatency: (deviceId, ms) => reported.push({ deviceId, ms }),
+    })
+    const sent: Uint8Array[] = []
+    let onMessage: ((data: Uint8Array) => void) | undefined
+    const fakeChannel = {
+      label: 'rc-direct',
+      bufferedAmount: 0,
+      bufferedAmountLowThreshold: 0,
+      bufferedAmountLow: { subscribe: () => ({ unSubscribe: () => {} }) },
+      send: (data: Uint8Array) => sent.push(data),
+      close: () => {},
+      onMessage: {
+        subscribe: (fn: (data: Uint8Array) => void) => {
+          onMessage = fn
+          return { unSubscribe: () => {} }
+        },
+      },
+    }
+    const session = {
+      sessionId: 'sess-1',
+      deviceId: 'dev-direct-1',
+      mark: 'mark-1',
+      createdAt: Date.now(),
+      peer: { close: () => {} },
+      missed: 0,
+      connected: false,
+    }
+    try {
+      ;(host as unknown as { sessions: Map<string, unknown> }).sessions.set('sess-1', session)
+      ;(host as unknown as { bindChannel: (s: unknown, c: unknown) => void }).bindChannel(session, fakeChannel)
+
+      // Complete hello handshake -> host immediately sends a keepalive ping.
+      onMessage?.(
+        encodeDirectFrame({
+          t: 'hello',
+          id: 'hello',
+          payload: controlPayload({ protocol: DIRECT_PROTOCOL, sessionId: 'sess-1' }),
+        }),
+      )
+      const pingFrame = sent.map(decodeDirectFrame).find((f) => f.t === 'ping' && f.id === 'ka')!
+      expect(pingFrame).toBeDefined()
+      const pingAt = readControl(pingFrame).at as number
+
+      // Mismatched/stale pong timestamp must not report a bogus latency.
+      vi.advanceTimersByTime(17)
+      onMessage?.(encodeDirectFrame({ t: 'pong', id: 'ka', payload: controlPayload({ at: pingAt - 999 }) }))
+      expect(reported).toHaveLength(0)
+
+      // Matching pong reports real elapsed RTT (17 ms).
+      onMessage?.(encodeDirectFrame({ t: 'pong', id: 'ka', payload: controlPayload({ at: pingAt }) }))
+      expect(reported).toEqual([{ deviceId: 'dev-direct-1', ms: 17 }])
+    } finally {
+      void host.close()
+      vi.useRealTimers()
     }
   })
 })

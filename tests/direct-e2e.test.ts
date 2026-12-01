@@ -32,7 +32,7 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
   })
   const webSockets = new WebSocketServer({ noServer: true })
   upstream.on('upgrade', (req, socket, head) => {
-    if (req.url !== '/api/socket') {
+    if (req.url !== '/api/socket' && req.url !== '/api/remote.mux') {
       socket.destroy()
       return
     }
@@ -50,7 +50,15 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
   const claim = pairing.request(pairing.issue().token, 'Pixel')
   pairing.approve(claim.id)
   const credential = pairing.claim(claim.id, claim.key).credential!
-  const host = new DirectHost({ port: () => gateway.port, ...(keepAliveMs === undefined ? {} : { keepAliveMs }) })
+  const reportedLatencies: Array<{ deviceId: string; ms: number }> = []
+  const host = new DirectHost({
+    port: () => gateway.port,
+    onLatency: (deviceId, ms) => {
+      reportedLatencies.push({ deviceId, ms })
+      gateway.recordLatency(deviceId, ms, 'direct')
+    },
+    ...(keepAliveMs === undefined ? {} : { keepAliveMs }),
+  })
   cleanup.push(() => host.close())
   let gateway: Gateway
   gateway = new Gateway({
@@ -126,7 +134,7 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
     preference: () => 'lan',
   })
   cleanup.push(() => link.stop())
-  return { link, host, gateway, seen, credential }
+  return { link, host, gateway, seen, credential, reportedLatencies }
 }
 
 const until = async (predicate: () => boolean, timeoutMs = 20_000): Promise<void> => {
@@ -337,5 +345,19 @@ describe('direct line end to end', () => {
     s.gateway.revoke(s.host.state()[0]!.deviceId)
     await until(() => s.host.state().length === 0, 5_000)
     expect(s.host.state()).toHaveLength(0)
+  }, 40_000)
+
+  it('reports real WebRTC DataChannel ping/pong RTT to Gateway without loopback WS pollution', async () => {
+    const s = await scene(80)
+    await s.link.start()
+    await until(() => s.link.ready)
+    const deviceId = s.host.state()[0]!.deviceId
+    const socket = s.link.socket('ws://127.0.0.1:' + s.gateway.port + '/api/remote.mux')
+    await until(() => socket.readyState === 1)
+    await until(() => s.reportedLatencies.length > 0 && s.gateway.latency(deviceId) !== undefined, 5_000)
+    expect(s.gateway.route(deviceId)).toBe('direct')
+    expect(s.reportedLatencies.every((entry) => entry.deviceId === deviceId && entry.ms >= 1)).toBe(true)
+    expect(s.gateway.latency(deviceId)).toBeGreaterThanOrEqual(1)
+    socket.close()
   }, 40_000)
 })

@@ -225,8 +225,10 @@ export class Gateway {
   latency(id: string): number | undefined {
     return this.active.has(id) ? this.latencies.get(id) : undefined
   }
-  private recordLatency(deviceId: string, ms: number): void {
+  recordLatency(deviceId: string, ms: number, expectedRoute?: SessionRoute): void {
     if (!this.active.has(deviceId) || !Number.isFinite(ms) || ms <= 0) return
+    const currentRoute = this.route(deviceId)
+    if (expectedRoute && currentRoute && currentRoute !== expectedRoute) return
     this.latencies.set(deviceId, Math.max(1, Math.round(ms)))
   }
   revoke(id: string): void {
@@ -419,11 +421,15 @@ export class Gateway {
           this.routes.set(device.id, sessions)
         }
         const activeSessions = sessions
+        const previousRoute = this.route(device.id)
         const route = this.auth.directDevice(req) ? 'direct' : this.publicRequest(req) ? 'public' : 'lan'
         activeSessions.set(ws, route)
+        if (previousRoute && previousRoute !== route) this.latencies.delete(device.id)
         ws.once('close', () => {
+          const routeBeforeClose = this.route(device.id)
           activeSessions.delete(ws)
           if (!activeSessions.size && this.routes.get(device.id) === activeSessions) this.routes.delete(device.id)
+          if (routeBeforeClose !== this.route(device.id)) this.latencies.delete(device.id)
         })
       }
     })

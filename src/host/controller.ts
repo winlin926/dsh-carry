@@ -266,6 +266,7 @@ export class HostController {
   private direct(): DirectHost {
     this.directHost ??= new DirectHost({
       port: () => this.activePlan?.port ?? 0,
+      onLatency: (deviceId, ms) => this.gateway?.recordLatency(deviceId, ms, 'direct'),
       log: (message) => {
         try {
           this.options.logWarn?.(`[direct] ${message}`)
