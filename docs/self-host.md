@@ -107,6 +107,12 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
 **多 Host 共用同一节点**：同一节点可以注册多台 Host，节点指纹不变；各 Host 的设备、配对关系、
 静态资产与隧道互相隔离，任何 Host 的凭据都不能读写其它 Host 的资源或隧道。
 
+### 多机切换中心（`/hosts`）
+
+同一台手机配对接入同一中继的多台电脑后，可直接访问 `https://relay.example.com/hosts`，或在手机端打开「设置 → 远程控制 → 切换电脑」一键切换到其他在线电脑。若当前绑定的电脑已离线且名下还有其他已配对电脑，打开中继首页 `/` 时也会自动引导至 `/hosts`。
+
+<p align="center"><img src="../assets/relay-hosts.png" width="360" alt="自托管中继 /hosts 多机切换中心手机端界面" /></p>
+
 ## 5. 备份与恢复
 
 `data` 卷保存 `node-identity.json`（节点身份公钥）和 `remote-server.sqlite`（注册、授权、会话与资源）。丢失公钥文件会改变节点指纹，已信任该节点的客户端需重新确认；丢失数据库会丢失注册与配对记录。

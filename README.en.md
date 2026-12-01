@@ -79,14 +79,15 @@ Need access outside your local network? See [Connecting from another network](#-
 <p align="center"><em>Workspace tools · HTML preview · Ongoing conversation</em></p>
 
 <details>
-<summary><strong>Show more phone screenshots (3 images)</strong></summary>
+<summary><strong>Show more phone screenshots (4 images)</strong></summary>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="31%" alt="Boot screen preview with a theme selector while DSH checks plugins" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="31%" alt="A new DSH session in the phone browser" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="31%" alt="DSH general settings on the phone" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="23%" alt="Boot screen preview with a theme selector while DSH checks plugins" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="23%" alt="A new DSH session in the phone browser" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="23%" alt="DSH general settings on the phone" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/relay-hosts.png" width="23%" alt="Self-hosted relay /hosts multi-host switcher showing online and offline computers" />
 </p>
-<p align="center">Boot screen preview · New session · Settings</p>
+<p align="center">Boot screen preview · New session · Settings · Multi-host switcher (/hosts)</p>
 
 </details>
 
@@ -113,7 +114,7 @@ If you already own a domain, run a VPS, or prefer manual setup, choose any guide
 - **Dual-route failover**: When you open DSH through the public entry on the same local network, the plugin tries to establish a direct WebRTC channel in the background. If the other route is available, it switches and reconnects automatically after a brief interruption, without another scan. When leaving the LAN, open the public URL shown in the panel.
 - **Host fingerprint verification**: During first-time public pairing, both your phone and computer display the host fingerprint so you can verify you are connecting to your own machine.
 
-Self-hosted relay quick start (`remote-server/`, requires Docker Engine 24+ with Compose v2 and open TCP ports `80`/`443`):
+Self-hosted relay quick start (`remote-server/`, requires Docker Engine 24+ with Compose v2 and open TCP ports `80`/`443`; supports `/hosts` multi-host switching when multiple computers share one node):
 
 ```sh
 git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server

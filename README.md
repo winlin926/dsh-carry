@@ -79,14 +79,15 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 <p align="center"><em>工作区工具 · HTML 预览 · 继续对话</em></p>
 
 <details>
-<summary><strong>查看更多手机端截图（3 张）</strong></summary>
+<summary><strong>查看更多手机端截图（4 张）</strong></summary>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="31%" alt="启动页预览，顶部可选主题，中央显示插件检查进度" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="31%" alt="手机浏览器中的 DSH 新会话" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="31%" alt="手机上的 DSH 通用设置" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="23%" alt="启动页预览，顶部可选主题，中央显示插件检查进度" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="23%" alt="手机浏览器中的 DSH 新会话" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="23%" alt="手机上的 DSH 通用设置" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/relay-hosts.png" width="23%" alt="自托管中继 /hosts 多机切换中心，展示在线与离线主机并支持一键切换" />
 </p>
-<p align="center">启动页预览 · 新会话 · 通用设置</p>
+<p align="center">启动页预览 · 新会话 · 通用设置 · 多机切换（/hosts）</p>
 
 </details>
 
@@ -113,7 +114,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 - **双线路自动容灾**：同一局域网下从公网入口打开时，插件会尝试在后台建立 WebRTC 直连。备用线路可用时会自动切换并重连，连接短暂中断后恢复，无需重新扫码。离开局域网后可打开面板显示的公网地址接入。
 - **主机指纹校验**：通过公网首次配对时，手机与电脑会各自显示并核对主机指纹，确认连接到的是你自己的电脑。
 
-自托管中继快速部署（`remote-server/`，需 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`）：
+自托管中继快速部署（`remote-server/`，需 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`；多台电脑接入同一节点时支持通过 `/hosts` 一键切换）：
 
 ```sh
 git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
