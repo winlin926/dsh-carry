@@ -223,12 +223,6 @@ async function loadHosts() {
     hosts = res.data.hosts
     deviceId = typeof res.data.deviceId === 'string' ? res.data.deviceId : ''
     currentHostId = typeof res.data.currentHostId === 'string' ? res.data.currentHostId : null
-    if (res.data.node) {
-      const parts = ['dsh-carry 中继节点']
-      if (res.data.node.version) parts.push(`v${res.data.node.version}`)
-      $('nodeMeta').textContent = parts.join(' · ')
-      $('nodeFp').textContent = formatFingerprint(res.data.node.fingerprint)
-    }
     render()
   } catch {
     renderError('无法连接到中继节点，请检查网络后重试。')
@@ -294,21 +288,6 @@ function bindEvents() {
     pendingRevokeId = null
     $('revokeModal').classList.remove('open')
     if (targetId) void revokeHost(targetId)
-  })
-
-  const tipWrap = $('infoTipWrap')
-  const tipBtn = $('btnInfoTip')
-  tipBtn.addEventListener('click', (event) => {
-    event.stopPropagation()
-    const next = tipWrap.getAttribute('data-open') !== 'true'
-    tipWrap.setAttribute('data-open', String(next))
-    tipBtn.setAttribute('aria-expanded', String(next))
-  })
-  document.addEventListener('click', () => {
-    if (tipWrap.getAttribute('data-open') === 'true') {
-      tipWrap.setAttribute('data-open', 'false')
-      tipBtn.setAttribute('aria-expanded', 'false')
-    }
   })
 }
 

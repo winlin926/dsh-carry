@@ -969,3 +969,43 @@ test('selecting another host closes active WS on the old host, and unbound multi
     await node.stop()
   }
 })
+
+test('offline bound host redirects browser HTML GET / to /hosts on multi-host, but returns 503 for API or single-host', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    // Disconnect Host A while only 1 host is paired -> HTML GET / stays 503 HOST_OFFLINE.
+    node.app.services.tunnel.disconnectHost(a.hostId, 'offline')
+    const singleOffline = await fetch(`${node.baseUrl}/`, {
+      headers: { cookie: a.cookie, accept: 'text/html,application/xhtml+xml' },
+      redirect: 'manual',
+    })
+    assert.equal(singleOffline.status, 503)
+
+    // Pair a second host so the phone has 2 paired hosts; session a.cookie is still bound to offline Host A.
+    await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+
+    // Browser HTML navigation to GET / redirects to /hosts so the user can pick an online host.
+    const multiHtml = await fetch(`${node.baseUrl}/`, {
+      headers: { cookie: a.cookie, accept: 'text/html,application/xhtml+xml' },
+      redirect: 'manual',
+    })
+    assert.equal(multiHtml.status, 302)
+    assert.equal(multiHtml.headers.get('location'), '/hosts')
+
+    // API/JSON request to GET / still receives 503 HOST_OFFLINE.
+    const multiApi = await fetch(`${node.baseUrl}/`, {
+      headers: { cookie: a.cookie, accept: 'application/json' },
+      redirect: 'manual',
+    })
+    assert.equal(multiApi.status, 503)
+  } finally {
+    await node.stop()
+  }
+})

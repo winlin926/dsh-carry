@@ -481,6 +481,8 @@ test('GET /hosts serves the self-contained multi-host switcher page and is never
     assert.ok(anon.text.includes('<script>'), 'hosts.js must be inlined')
     assert.equal(anon.text.includes('<!-- hosts.css -->'), false)
     assert.equal(anon.text.includes('<!-- hosts.js -->'), false)
+    assert.equal(anon.text.includes('hub-footer'), false)
+    assert.equal(anon.text.includes('infoTipWrap'), false)
 
     // Even with a paired device session cookie, /hosts is served by the relay node itself.
     const authed = await api(node.baseUrl, 'GET', '/hosts', { cookie: paired.cookie })
