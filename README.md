@@ -27,13 +27,17 @@
 
 > 运行环境要求：Node.js `>= 24.9.0`，DSH `>= 0.2.2-rc.1`（`< 0.3.0`）。
 
-> **🤖 想要快速安装和上手？** 把下面这段话直接发给你的本地 AI（如 DSH、Claude Code、Cursor），它会自动检测你电脑里已经装好的环境，一步步帮你配好：
->
-> ```text
-> 请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md ，先只读检测我电脑现有的环境和已装工具，告诉我最省事的联网方案，等我确认后再帮我把 dsh-carry 安装并配置好。
-> ```
->
-> 也可以直接查看完整的 [AI 快速上手指南](docs/ai-setup.md)。
+### 方式一：让本地 AI 帮你配（推荐）
+
+把下面这段话发给你的本地 AI（如 DSH、Claude Code、Cursor），它会自动检测现有环境，确认后一步步帮你装好：
+
+```text
+请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md ，先只读检测我电脑现有的环境和已装工具，告诉我最省事的联网方案，等我确认后再帮我把 dsh-carry 安装并配置好。
+```
+
+完整步骤见 [AI 快速上手指南](docs/ai-setup.md)。
+
+### 方式二：手动安装
 
 在需要被远程访问的电脑上安装插件：
 
@@ -52,8 +56,6 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
    - **自托管中继**。在「网络与公网 → 自托管中继」添加中继，核对节点指纹并设为当前节点，再启用公网入口和远程连接。
 2. 用手机扫描「连接与设备」上的二维码。二维码标为「公网入口」时，手机可以从蜂窝网络或其他 Wi‑Fi 首次配对。先核对手机与电脑上的主机指纹，在手机上点「确认是本机」，再在电脑上核对设备名并点「允许连接」。
 3. 配对完成后即可在手机浏览器中继续已有会话；之后可随时在电脑「已授权设备」列表中重命名或撤销任意设备。
-
-电脑端面板分为两个页签：「**连接与设备**」（首屏扫码主卡、已授权设备、公网与线路摘要、本机指纹与版本更新）与「**网络与公网**」（一键开启公网、固定公网域名与可复制接入命令、自托管中继、底部折叠的电脑代理与局域网 HTTPS）；插件定位保持浏览器直连，不内置 SSH 客户端或保存 SSH 凭据。
 
 需要在外出或跨网络环境下连接，请参考下方的[公网连接说明](#-离开同一-wi-fi-后怎么连)。
 
@@ -122,13 +124,18 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 - **双线路自动容灾**：同一局域网下从公网入口打开时，插件会尝试在后台建立 WebRTC 直连。备用线路可用时会自动切换并重连，连接短暂中断后恢复，无需重新扫码。离开局域网后可打开面板显示的公网地址接入。
 - **主机指纹校验**：通过公网首次配对时，手机与电脑会各自显示并核对主机指纹，确认连接到的是你自己的电脑。
 
-自托管中继快速部署（`remote-server/`，需 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`；多台电脑接入同一节点时支持通过 `/hosts` 一键切换）：
+<details>
+<summary><strong>自托管中继快速部署（Docker Compose）</strong></summary>
+
+`remote-server/` 需 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`；多台电脑接入同一节点时支持通过 `/hosts` 一键切换：
 
 ```sh
 git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
 cp .env.example .env   # 填写 SITE_ADDRESS、PUBLIC_ORIGIN (https://...) 与 ACME_EMAIL
 docker compose up -d --build
 ```
+
+</details>
 
 > **🔒 安全与信任边界：只批准你信任的设备。**
 >
