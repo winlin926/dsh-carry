@@ -7,10 +7,13 @@
 # WebSocket upgrades (/v1/tunnel for the Host, device traffic under /) are
 # proxied transparently by reverse_proxy; the X-Forwarded-* headers below are
 # only trusted by the server when TRUST_PROXY=1 (compose.yaml sets it).
-{$SITE_ADDRESS:localhost} {
-	encode zstd gzip
+{
+	email {$ACME_EMAIL}
+}
 
+{$SITE_ADDRESS:localhost} {
 	reverse_proxy remote-server:8787 {
+		flush_interval -1
 		header_up X-Forwarded-Proto {scheme}
 		header_up X-Forwarded-Host {host}
 		header_up X-Forwarded-For {remote_host}

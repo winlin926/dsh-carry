@@ -359,7 +359,7 @@ export class PairingService {
   private relayId(scope: string, clientId: string): string {
     return 'relay-' + hash(JSON.stringify([scope, clientId]))
   }
-  admitRelay(scope: string, input: { id: string; name: string }): string | undefined {
+  admitRelay(scope: string, input: { id: string; name: string }, origin?: string): string | undefined {
     if (
       typeof input?.id !== 'string' ||
       !/^[a-zA-Z0-9_-]{16,64}$/.test(input.id) ||
@@ -370,7 +370,20 @@ export class PairingService {
     this.expire()
     const id = this.relayId(scope, input.id)
     if (this.revokedRelays.has(id)) return undefined
-    if (!this.devices.has(id)) this.registerDevice(input.name.trim().slice(0, 80), undefined, 'public', id)
+    const host = origin ? hostKey(origin) : undefined
+    const existing = this.devices.get(id)
+    if (!existing) {
+      this.registerDevice(input.name.trim().slice(0, 80), host, 'public', id)
+    } else if (host && !existing.host) {
+      existing.host = host
+      if (!existing.ephemeral) {
+        try {
+          this.save()
+        } catch {
+          existing.host = undefined
+        }
+      }
+    }
     return id
   }
   revokeRelay(scope: string, clientId: string): void {
@@ -409,9 +422,8 @@ export class PairingService {
       if (device.ephemeral) return device
       try {
         this.save()
-      } catch (error) {
+      } catch {
         device.lastSeenAt = previous
-        throw error
       }
     }
     return device

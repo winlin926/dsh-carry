@@ -4,7 +4,7 @@
  */
 const NODE_OWNED_EXACT = new Set(['/healthz', '/favicon.ico', '/v1', '/assets', '/.well-known', '/pair', '/hosts'])
 
-const NODE_OWNED_PREFIXES = ['/v1/', '/assets/', '/.well-known/', '/pair/']
+const NODE_OWNED_PREFIXES = ['/v1/', '/assets/', '/.well-known/', '/pair/', '/hosts/']
 
 /** True when the relay node handles this pathname without the Host tunnel. */
 export function isNodeOwnedPath(pathname: string): boolean {
