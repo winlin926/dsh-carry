@@ -157,15 +157,24 @@ export class Repositories {
       const devices = this.db
         .prepare('SELECT client_device_id FROM relationships WHERE host_id = ?')
         .all(hostId) as unknown as Array<{ client_device_id: string }>
+      const relationships = Number(this.db.prepare('DELETE FROM relationships WHERE host_id = ?').run(hostId).changes)
       let sessions = 0
       for (const device of devices) {
-        sessions += Number(
+        const hasOtherActive = Boolean(
           this.db
-            .prepare('DELETE FROM device_sessions WHERE device_id = ? AND (bound_host_id = ? OR bound_host_id IS NULL)')
-            .run(device.client_device_id, hostId).changes,
+            .prepare('SELECT 1 FROM relationships WHERE client_device_id = ? AND revoked_at IS NULL LIMIT 1')
+            .get(device.client_device_id),
         )
+        if (hasOtherActive) {
+          this.db
+            .prepare('UPDATE device_sessions SET bound_host_id = NULL WHERE device_id = ? AND bound_host_id = ?')
+            .run(device.client_device_id, hostId)
+        } else {
+          sessions += Number(
+            this.db.prepare('DELETE FROM device_sessions WHERE device_id = ?').run(device.client_device_id).changes,
+          )
+        }
       }
-      const relationships = Number(this.db.prepare('DELETE FROM relationships WHERE host_id = ?').run(hostId).changes)
       let removedDevices = 0
       for (const device of devices) {
         removedDevices += Number(
@@ -422,10 +431,19 @@ export class Repositories {
   }
 
   deleteSessionsForHostDevice(hostId: string, deviceId: string): void {
-    // An unbound legacy session must not pick a different Host after the relationship changes.
-    this.db
-      .prepare('DELETE FROM device_sessions WHERE device_id = ? AND (bound_host_id = ? OR bound_host_id IS NULL)')
-      .run(deviceId, hostId)
+    const hasOtherActive = Boolean(
+      this.db
+        .prepare('SELECT 1 FROM relationships WHERE client_device_id = ? AND revoked_at IS NULL LIMIT 1')
+        .get(deviceId),
+    )
+    if (hasOtherActive) {
+      // Preserve the browser's single session cookie when other paired Hosts remain; unbind only the removed Host.
+      this.db
+        .prepare('UPDATE device_sessions SET bound_host_id = NULL WHERE device_id = ? AND bound_host_id = ?')
+        .run(deviceId, hostId)
+      return
+    }
+    this.db.prepare('DELETE FROM device_sessions WHERE device_id = ?').run(deviceId)
   }
 
   // --------------------------------------------------------------- assets

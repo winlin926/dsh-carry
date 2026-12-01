@@ -159,6 +159,13 @@ export class HttpTunnelProxy {
     }
   }
 
+  closeDeviceOnHost(hostId: string, deviceId: string): void {
+    for (const exchange of [...this.exchanges.values()]) {
+      if (exchange.hostId !== hostId || exchange.deviceId !== deviceId) continue
+      this.abortExchange(exchange, 502, 'TUNNEL_CLOSED', TUNNEL_CLOSED_MESSAGE)
+    }
+  }
+
   shutdown(): void {
     for (const exchange of [...this.exchanges.values()]) {
       const res = exchange.res

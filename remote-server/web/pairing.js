@@ -304,7 +304,7 @@ function watchClaim(claim, target) {
             if (error.code === 'AUTH_REQUIRED') return { hosts: [] }
             throw error
           })
-          if (hosts?.length !== 1 || hosts[0]?.hostId !== target.id) {
+          if (!hosts?.some((h) => h.hostId === target.id)) {
             stop('sessionMissing')
             return
           }

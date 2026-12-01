@@ -36,7 +36,12 @@ function showToast(msg) {
 }
 
 function initTheme() {
-  const saved = localStorage.getItem(THEME_STORAGE)
+  let saved = null
+  try {
+    saved = localStorage.getItem(THEME_STORAGE)
+  } catch {
+    /* ignore storage failure */
+  }
   if (saved === 'light' || saved === 'dark') {
     document.documentElement.setAttribute('data-theme', saved)
   }
@@ -159,6 +164,7 @@ async function selectHost(hostId) {
   if (!target?.online) return
   busy = true
   render()
+  let unpaired = false
   try {
     const res = await apiJson(`/v1/hosts/${encodeURIComponent(hostId)}/select`, {
       method: 'POST',
@@ -166,6 +172,7 @@ async function selectHost(hostId) {
       body: '{}',
     })
     if (res.status === 401) {
+      unpaired = true
       renderUnpaired()
       return
     }
@@ -179,7 +186,7 @@ async function selectHost(hostId) {
     showToast('网络异常，切换失败')
   } finally {
     busy = false
-    render()
+    if (!unpaired) render()
   }
 }
 
@@ -188,11 +195,14 @@ async function revokeHost(hostId) {
   const target = hosts.find((h) => h.hostId === hostId)
   busy = true
   render()
+  let shouldReload = false
+  let unpaired = false
   try {
     const res = await apiJson(`/v1/hosts/${encodeURIComponent(hostId)}/devices/${encodeURIComponent(deviceId)}`, {
       method: 'DELETE',
     })
     if (res.status === 401) {
+      unpaired = true
       renderUnpaired()
       return
     }
@@ -201,12 +211,14 @@ async function revokeHost(hostId) {
       return
     }
     showToast(target ? `已解除「${target.name}」` : '已解除配对')
-    await loadHosts()
+    shouldReload = true
   } catch {
     showToast('网络异常，解除配对失败')
   } finally {
     busy = false
+    if (!unpaired && !shouldReload) render()
   }
+  if (shouldReload) await loadHosts()
 }
 
 async function loadHosts() {

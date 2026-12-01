@@ -1,5 +1,5 @@
 import type { RawData, WebSocket as TunnelSocket } from 'ws'
-import { safePath } from '../gateway.js'
+import { closeCode, safePath } from '../gateway.js'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_IDLE_TIMEOUT_MS,
@@ -185,9 +185,13 @@ export class ServiceWsForwarder {
     this.calls.delete(id)
     clearTimeout(call.timer)
     try {
-      call.socket.close(code ?? 1000, reason)
+      call.socket.close(closeCode(code ?? 1000), closeReason(reason))
     } catch {
-      /* already closed */
+      try {
+        call.socket.terminate()
+      } catch {
+        /* already closed */
+      }
     }
   }
 

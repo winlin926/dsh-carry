@@ -157,7 +157,13 @@ export class GatewayProxy {
           ws.ping()
         }
         const heartbeat = setInterval(() => {
-          if (!this.auth.authenticate(req) || missedPongs >= MAX_MISSED_PONGS) {
+          let authorized = false
+          try {
+            authorized = Boolean(this.auth.authenticate(req))
+          } catch {
+            authorized = false
+          }
+          if (!authorized || missedPongs >= MAX_MISSED_PONGS) {
             ws.terminate()
             upstream.terminate()
             return
@@ -247,7 +253,13 @@ export class GatewayProxy {
       ws.ping()
     }
     const ping = setInterval(() => {
-      if (!this.auth.authenticate(req) || missedPongs >= MAX_MISSED_PONGS) {
+      let authorized = false
+      try {
+        authorized = Boolean(this.auth.authenticate(req))
+      } catch {
+        authorized = false
+      }
+      if (!authorized || missedPongs >= MAX_MISSED_PONGS) {
         upstream.destroy()
         ws.terminate()
         return

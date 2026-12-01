@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash, generateKeyPairSync, webcrypto } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
@@ -579,4 +579,35 @@ it('counts only durable devices toward MAX_DEVICES, ignoring ephemeral and relay
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it('tolerates transient disk-write failures in touch() and records relay origin host in admitRelay()', () => {
+  let now = 1_000_000
+  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-touch-'))
+  folders.push(folder)
+  const file = join(folder, 'devices.json')
+  const service = new PairingService({ file, now: () => now })
+
+  // admitRelay records the relay origin host so origin-based pruning cleans up relay-* devices.
+  const relayId = service.admitRelay(
+    'node-scope-1',
+    { id: 'client_device_0123456789', name: 'My Phone' },
+    'https://relay.example.com',
+  )
+  expect(relayId).toMatch(/^relay-/)
+  const listed = service.list()
+  expect(listed.find((d) => d.id === relayId)?.host).toBe('relay.example.com')
+
+  // Replace the devices file with a directory so save() fails inside touch() after 60s.
+  now += 120_000
+  rmSync(file, { force: true })
+  mkdirSync(file)
+  const authed = service.authenticateDevice(relayId!)
+  expect(authed?.id).toBe(relayId)
+  expect(authed?.lastSeenAt).toBe(1_000_000)
+
+  // Restore writable path and verify pruning by origin removes the relay-* device.
+  rmSync(file, { recursive: true, force: true })
+  service.prune((d) => d.host === 'relay.example.com')
+  expect(service.list()).toHaveLength(0)
 })

@@ -346,7 +346,7 @@ export class HostController {
       relayTarget: (device) => {
         if (this.relayMark !== mark || this.activePlan !== plan || this.planNode(plan)?.identityChange !== null)
           return undefined
-        const id = this.pairing.admitRelay(scope, device)
+        const id = this.pairing.admitRelay(scope, device, wanted)
         if (!id) return undefined
         this.relayDevices.add(id)
         return { port: plan.port, mark: mark + id }
@@ -819,7 +819,7 @@ export class HostController {
     if (this.currentNode()?.identityChange && !this.enabled) throw new Error(IDENTITY_CHANGE_ERROR)
     if (!this.enabled) throw new Error('请先开启远程连接。')
     if (this.quickBusy) throw new Error('一键开启公网正在进行，请稍候。')
-    if (this.serviceNode?.status().connected && this.serviceQr && this.serviceQr.expiresAt > Date.now()) {
+    if (this.serviceNode?.status().connected) {
       await this.issueServiceQr()
       if (this.serviceQr && this.serviceQr.expiresAt > Date.now()) return
     }
@@ -991,6 +991,7 @@ export class HostController {
       },
       onRemoveServiceNode: async (origin) => {
         this.serviceUnregisterNotice = undefined
+        const wasActive = this.activePlan?.kind === 'service' && this.activePlan.origin === origin
         const live = this.serviceNode?.status().origin === origin ? this.serviceNode : undefined
         if (live) {
           this.serviceNode = undefined
@@ -999,6 +1000,7 @@ export class HostController {
           this.clearRelay()
           await live.stop()
         }
+        if (wasActive) await this.stop()
         try {
           if (live) await live.unregister()
           else await unregisterServiceNode(this.options.storage, origin, { hostId: this.options.hostIdentity.hostId })

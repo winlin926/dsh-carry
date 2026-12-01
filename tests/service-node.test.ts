@@ -1,5 +1,6 @@
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
+import { HostController } from '../src/host/controller.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { statSync, writeFileSync } from 'node:fs'
@@ -1039,5 +1040,126 @@ describe('forwarder edge cases', () => {
     resolveWs({ WebSocket } as unknown as typeof import('ws'))
     await opening
     expect(targetCalls).toBe(0)
+  })
+})
+
+describe('ws-forwarder invalid close code and host controller service-node fixes', () => {
+  it('sanitizes 1005/1006 close codes and terminates loopback socket on close error', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    const serverClosed: number[] = []
+    wss.on('connection', (sock) => {
+      sock.on('close', (code) => serverClosed.push(code))
+    })
+    await new Promise<void>((resolve) => wss.once('listening', resolve))
+    cleanups.push(async () => {
+      for (const c of wss.clients) c.terminate()
+      await new Promise<void>((resolve) => wss.close(() => resolve()))
+    })
+    const port = (wss.address() as AddressInfo).port
+    const sent: TunnelFrame[] = []
+    const forwarder = new ServiceWsForwarder(
+      {
+        send: (frame) => sent.push(frame),
+        resolveTarget: () => ({ port, headers: {} }),
+        outboundBuffered: () => 0,
+        armDrain: () => {},
+      },
+      async () => ({ WebSocket }) as unknown as typeof import('ws'),
+    )
+    cleanups.push(() => forwarder.failAll())
+
+    await forwarder.open('ws-1005', '/api/remote.mux', {})
+    await waitFor(() => sent.some((f) => f.t === 'ws.ack' && f.id === 'ws-1005' && f.ok), 'ws-1005 ack')
+    // 1005 is illegal to send in ws.close(); closeCode() must sanitize it to 1000 so the socket closes cleanly.
+    forwarder.close('ws-1005', 1005)
+    await waitFor(() => serverClosed.length === 1, 'server observed ws-1005 close')
+    expect(serverClosed[0]).toBe(1011)
+
+    await forwarder.open('ws-1006', '/api/remote.mux', {})
+    await waitFor(() => sent.some((f) => f.t === 'ws.ack' && f.id === 'ws-1006' && f.ok), 'ws-1006 ack')
+    forwarder.close('ws-1006', 1006)
+    await waitFor(() => serverClosed.length === 2, 'server observed ws-1006 close')
+    expect(serverClosed[1]).toBe(1011)
+  })
+
+  it('re-issues expired service QR on refresh() and stops gateway + prunes relay devices on remove', async () => {
+    const storage = await folder()
+    const keyPair = generateKeyPairSync('ed25519')
+    const publicKey = keyPair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+    const hostIdentity = { ...identityOfPublicKey(publicKey), publicKey }
+    const controller = new HostController({
+      storage,
+      legacyStorage: storage,
+      upstreamPort: 1,
+      connection: {
+        createSharedFetchHandler: () => ({ fetch: async () => new Response('ok') }),
+        createPeer: () => ({ dispose: () => {} }),
+        authentication: { register: () => () => {} },
+      } as never,
+      config: {},
+      hostIdentity,
+      nodeVersion: '0.9.0',
+      discovery: { name: 'Test Host', version: '0.9.0' },
+      logWarn: () => {},
+    })
+    cleanups.push(() => controller.disposeResources())
+
+    const origin = 'https://relay.example.com'
+    let issuedCount = 0
+    let stoppedNode = 0
+    let unregistered = 0
+    let forgotten = 0
+    let gatewayClosed = 0
+    const fakeServiceNode = {
+      status: () => ({ origin, connected: true, pendingPairings: [] }),
+      issueTicket: async () => {
+        issuedCount++
+        return { url: `${origin}/pair#ticket=${issuedCount}`, expiresAt: Date.now() + 300_000 }
+      },
+      stop: async () => {
+        stoppedNode++
+      },
+      unregister: async () => {
+        unregistered++
+      },
+      forget: async () => {
+        forgotten++
+      },
+    }
+
+    // Set up connected service node with an EXPIRED serviceQr and active gateway.
+    const internal = controller as unknown as Record<string, any>
+    internal.gateway = {
+      close: async () => {
+        gatewayClosed++
+      },
+      onlineIds: () => [],
+      revoke: () => {},
+    }
+    internal.activePlan = { kind: 'service', origin, port: 43128 }
+    internal.serviceNode = fakeServiceNode
+    internal.serviceQr = { url: `${origin}/pair#expired`, expiresAt: Date.now() - 10_000 }
+
+    await controller.refresh()
+    expect(issuedCount).toBe(1)
+    expect(internal.serviceQr.url).toBe(`${origin}/pair#ticket=1`)
+    expect(internal.serviceQr.expiresAt).toBeGreaterThan(Date.now())
+
+    // Admit a relay device with the service node origin and verify onRemoveServiceNode stops gateway & prunes it.
+    const relayId = internal.pairing.admitRelay('scope-1', { id: 'relay_client_1234567890', name: 'Phone' }, origin)
+    expect(relayId).toMatch(/^relay-/)
+    expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId)).toBe(true)
+
+    const deps = controller.publicNodeDeps()
+    await deps.onRemoveServiceNode(origin)
+    deps.onPruneDevicesForOrigin(origin)
+
+    expect(stoppedNode).toBe(1)
+    expect(gatewayClosed).toBe(1)
+    expect(unregistered).toBe(1)
+    expect(forgotten).toBe(1)
+    expect(internal.gateway).toBeUndefined()
+    expect(internal.activePlan).toBeUndefined()
+    expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId)).toBe(false)
   })
 })

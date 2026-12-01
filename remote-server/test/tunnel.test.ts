@@ -655,8 +655,18 @@ test('revoking one Host preserves the same device session and socket on another 
     a.hostClient.send({ t: 'ws.ack', id: aOpening.frame.id, ok: true })
     assert.equal((await aClosed)[0], 4004)
     await pendingClosed
-    assert.equal((await api(node.baseUrl, 'GET', '/api/session', { cookie: a.cookie })).status, 401)
-    assert.equal((await api(node.baseUrl, 'GET', '/api/session', { cookie: legacyCookie })).status, 401)
+    // Both sessions survive because Host B is still paired, but neither can access revoked Host A anymore.
+    const aHostsAfter = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+    assert.equal(aHostsAfter.status, 200)
+    assert.deepEqual(
+      aHostsAfter.json.hosts.map((h: { hostId: string }) => h.hostId),
+      [b.hostId],
+    )
+    assert.equal(
+      (await api(node.baseUrl, 'POST', `/v1/hosts/${a.hostId}/select`, { cookie: a.cookie, body: {} })).status,
+      403,
+    )
+    assert.equal((await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: legacyCookie })).status, 200)
 
     const bResponse = api(node.baseUrl, 'GET', '/api/session', { cookie: b.cookie })
     const request = requestFrame(await b.hostClient.nextOfType('http.request'))
@@ -908,6 +918,8 @@ test('isNodeOwnedPath matches /pair and /pair/* without intercepting /pairings',
   assert.equal(isNodeOwnedPath('/pairings'), false)
   assert.equal(isNodeOwnedPath('/pair-settings'), false)
   assert.equal(isNodeOwnedPath('/hosts'), true)
+  assert.equal(isNodeOwnedPath('/hosts/'), true)
+  assert.equal(isNodeOwnedPath('/hosts/sub'), true)
 })
 
 test('selecting another host closes active WS on the old host, and unbound multi-host GET / redirects to /hosts', async () => {
@@ -1005,6 +1017,64 @@ test('offline bound host redirects browser HTML GET / to /hosts on multi-host, b
       redirect: 'manual',
     })
     assert.equal(multiApi.status, 503)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('switching host aborts in-flight HTTP/SSE stream on the old host', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const hostA = await TestHost.connect(node, a.host)
+    try {
+      const selectA = await api(node.baseUrl, 'POST', `/v1/hosts/${a.hostId}/select`, { cookie: a.cookie, body: {} })
+      assert.equal(selectA.status, 200)
+
+      // Start an open SSE stream to Host A.
+      const sseResponsePromise = fetch(`${node.baseUrl}/api/events`, {
+        headers: { cookie: a.cookie, accept: 'text/event-stream' },
+      })
+      const reqFrame = requestFrame(await hostA.nextOfType('http.request'))
+      hostA.send({
+        t: 'http.response',
+        id: reqFrame.id,
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+      hostA.send({ t: 'http.chunk', id: reqFrame.id }, Buffer.from('data: ping\n\n'))
+
+      const sseRes = await sseResponsePromise
+      assert.equal(sseRes.status, 200)
+      const reader = sseRes.body!.getReader()
+      const first = await reader.read()
+      assert.equal(first.done, false)
+
+      // Switch to Host B -> Host A must receive http.cancel and the SSE stream must close/abort.
+      const cancelPromise = hostA.nextOfType('http.cancel')
+      const selectB = await api(node.baseUrl, 'POST', `/v1/hosts/${b.hostId}/select`, { cookie: a.cookie, body: {} })
+      assert.equal(selectB.status, 200)
+      const cancelFrame = await cancelPromise
+      assert.equal(cancelFrame.frame.id, reqFrame.id)
+
+      let streamClosed = false
+      try {
+        const next = await reader.read()
+        streamClosed = next.done
+      } catch {
+        streamClosed = true
+      }
+      assert.equal(streamClosed, true, 'in-flight SSE stream must terminate when switching away from old host')
+    } finally {
+      hostA.close()
+    }
   } finally {
     await node.stop()
   }

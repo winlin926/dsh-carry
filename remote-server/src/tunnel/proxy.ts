@@ -58,6 +58,7 @@ export class TunnelProxy implements TunnelFrameHandler {
   }
 
   closeDeviceOnHost(hostId: string, deviceId: string): void {
+    this.http.closeDeviceOnHost(hostId, deviceId)
     this.ws.closeDeviceOnHost(hostId, deviceId)
   }
 

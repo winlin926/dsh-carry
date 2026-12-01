@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 import WebSocket from 'ws'
 import { encodeTunnelFrame, type TunnelHelloFrame } from '../dist/src/remote/tunnel-protocol.js'
 import {
@@ -452,15 +456,27 @@ test('unregistering a host disconnects its active tunnel and keeps the device se
       assert.equal(closeCode, 4001)
       assert.equal(ws.readyState, WebSocket.CLOSED)
 
-      // Host A's session is revoked, while the same phone's session for Host B stays valid.
+      // Because the phone still has an active relationship with Host B, its session survives (unbound from Host A).
       const checkA = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
-      assert.equal(checkA.status, 401)
+      assert.equal(checkA.status, 200)
+      assert.deepEqual(
+        checkA.json.hosts.map((row: { hostId: string }) => row.hostId),
+        [b.hostId],
+      )
       const checkB = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: b.cookie })
       assert.equal(checkB.status, 200)
       assert.deepEqual(
         checkB.json.hosts.map((row: { hostId: string }) => row.hostId),
         [b.hostId],
       )
+
+      // Once the last remaining Host B is also unregistered, both sessions are deleted.
+      const removedB = await api(node.baseUrl, 'DELETE', `/v1/hosts/${b.hostId}`, {
+        token: b.host.credential,
+      })
+      assert.equal(removedB.status, 204)
+      assert.equal((await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })).status, 401)
+      assert.equal((await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: b.cookie })).status, 401)
     } finally {
       ws.terminate()
     }
@@ -598,4 +614,190 @@ test('POST /v1/hosts/:hostId/select validates pairing, updates bound_host_id, an
   } finally {
     await node.stop()
   }
+})
+
+test('revoking the currently bound host preserves a single browser cookie when other hosts remain', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    // Simulate a single browser holding ONLY ONE cookie (b.cookie, bound to Host B).
+    const cookieTokenA = a.cookie.split('=')[1] ?? ''
+    node.app.services.sessions.revokeToken(cookieTokenA)
+
+    const revokedB = await api(node.baseUrl, 'DELETE', `/v1/hosts/${b.hostId}/devices/${phoneDeviceId}`, {
+      cookie: b.cookie,
+    })
+    assert.equal(revokedB.status, 200)
+
+    // The exact same single cookie must still work for GET /v1/hosts and retain Host A.
+    const remaining = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: b.cookie })
+    assert.equal(remaining.status, 200)
+    assert.deepEqual(
+      remaining.json.hosts.map((h: { hostId: string }) => h.hostId),
+      [a.hostId],
+    )
+    assert.equal(remaining.json.currentHostId, a.hostId)
+
+    // Revoking the final remaining host deletes the session so the cookie becomes 401.
+    const revokedA = await api(node.baseUrl, 'DELETE', `/v1/hosts/${a.hostId}/devices/${phoneDeviceId}`, {
+      cookie: b.cookie,
+    })
+    assert.equal(revokedA.status, 200)
+    const afterAll = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: b.cookie })
+    assert.equal(afterAll.status, 401)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('hosts.js tolerates blocked localStorage, unlocks revoke buttons, and keeps 401 unpaired state', async () => {
+  const hostsJsPath = resolve(dirname(fileURLToPath(import.meta.url)), '../web/hosts.js')
+  const source = readFileSync(hostsJsPath, 'utf8')
+
+  const makeEl = () => {
+    const listeners = new Map<string, Array<(ev: any) => void>>()
+    const classes = new Set<string>()
+    return {
+      textContent: '',
+      innerHTML: '',
+      hidden: false,
+      className: '',
+      classList: {
+        add: (c: string) => classes.add(c),
+        remove: (c: string) => classes.delete(c),
+        contains: (c: string) => classes.has(c),
+      },
+      addEventListener: (type: string, fn: (ev: any) => void) => {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      },
+      dispatch: (type: string, ev: any = {}) => {
+        for (const fn of listeners.get(type) ?? []) fn(ev)
+      },
+    }
+  }
+
+  const ids = [
+    'nodeOrigin',
+    'onlineSummary',
+    'onlineSummaryText',
+    'btnTheme',
+    'hostCount',
+    'btnAddHost',
+    'btnManage',
+    'hostList',
+    'addModal',
+    'btnCloseAdd',
+    'revokeModal',
+    'revokeModalText',
+    'btnCancelRevoke',
+    'btnConfirmRevoke',
+    'toast',
+  ]
+  const elements = new Map(ids.map((id) => [id, makeEl()]))
+
+  let currentHosts = [
+    { hostId: 'host-a', name: 'Home PC', fingerprint: '1111222233334444', online: true, current: true },
+    { hostId: 'host-b', name: 'Office Mac', fingerprint: '5555666677778888', online: true, current: false },
+  ]
+  let failNextRevoke = true
+  let selectStatus = 401
+
+  const fetchMock = async (path: string, init: any = {}) => {
+    if (path === '/v1/hosts') {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ deviceId: 'dev-1', currentHostId: currentHosts[0]?.hostId ?? null, hosts: currentHosts }),
+      }
+    }
+    if (init.method === 'DELETE' && path.startsWith('/v1/hosts/')) {
+      if (failNextRevoke) {
+        failNextRevoke = false
+        return { status: 500, ok: false, json: async () => ({ error: { message: 'boom' } }) }
+      }
+      currentHosts = currentHosts.filter((h) => !path.includes(h.hostId))
+      return { status: 200, ok: true, json: async () => ({ ok: true }) }
+    }
+    if (init.method === 'POST' && path.endsWith('/select')) {
+      return { status: selectStatus, ok: selectStatus === 200, json: async () => ({}) }
+    }
+    return { status: 404, ok: false, json: async () => ({}) }
+  }
+
+  const sandbox: any = {
+    document: {
+      getElementById: (id: string) => elements.get(id) ?? makeEl(),
+      documentElement: {
+        attrs: new Map<string, string>(),
+        getAttribute(k: string) {
+          return this.attrs.get(k) ?? null
+        },
+        setAttribute(k: string, v: string) {
+          this.attrs.set(k, v)
+        },
+      },
+    },
+    window: { matchMedia: () => ({ matches: false }) },
+    localStorage: {
+      getItem: () => {
+        throw new Error('SecurityError')
+      },
+      setItem: () => {
+        throw new Error('SecurityError')
+      },
+    },
+    location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
+    fetch: fetchMock,
+    setTimeout,
+    clearTimeout,
+  }
+
+  // Must not throw even when localStorage.getItem throws.
+  vm.runInNewContext(source, sandbox)
+  await new Promise((r) => setTimeout(r, 20))
+
+  // Enter manage mode and trigger a failing revoke -> buttons must NOT stay disabled.
+  elements.get('btnManage')!.dispatch('click')
+  elements.get('hostList')!.dispatch('click', {
+    target: {
+      closest: (sel: string) => (sel === '[data-revoke]' ? { getAttribute: () => 'host-b' } : null),
+    },
+  })
+  elements.get('btnConfirmRevoke')!.dispatch('click')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(elements.get('hostList')!.innerHTML.includes('disabled'), false, 'failed revoke must unlock buttons')
+
+  // Trigger a successful revoke (2 -> 1 host) -> remaining revoke button must NOT be disabled.
+  elements.get('hostList')!.dispatch('click', {
+    target: {
+      closest: (sel: string) => (sel === '[data-revoke]' ? { getAttribute: () => 'host-b' } : null),
+    },
+  })
+  elements.get('btnConfirmRevoke')!.dispatch('click')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(elements.get('hostList')!.innerHTML.includes('Home PC'), true)
+  assert.equal(elements.get('hostList')!.innerHTML.includes('disabled'), false, 'successful revoke must unlock buttons')
+
+  // Exit manage mode and click an online host when select returns 401 -> unpaired guide must NOT be overwritten.
+  elements.get('btnManage')!.dispatch('click')
+  selectStatus = 401
+  elements.get('hostList')!.dispatch('click', {
+    target: {
+      closest: (sel: string) => (sel === '[data-enter]' ? { getAttribute: () => 'host-a' } : null),
+    },
+  })
+  await new Promise((r) => setTimeout(r, 20))
+  assert.ok(
+    elements.get('hostList')!.innerHTML.includes('当前浏览器尚未配对电脑'),
+    '401 selectHost must preserve unpaired guidance',
+  )
 })
