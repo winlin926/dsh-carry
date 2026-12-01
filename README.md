@@ -32,7 +32,9 @@
 把下面这段话发给你的本地 AI（如 DSH、Claude Code、Cursor），它会自动检测现有环境，确认后一步步帮你装好：
 
 ```text
-请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md ，先只读检测我电脑现有的环境和已装工具，告诉我最省事的联网方案，等我确认后再帮我把 dsh-carry 安装并配置好。
+请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md
+先只读检测电脑现有的环境和已装工具，告诉我最省事的联网方案，
+等我确认后再安装并配置 dsh-carry。
 ```
 
 完整步骤见 [AI 快速上手指南](docs/ai-setup.md)。

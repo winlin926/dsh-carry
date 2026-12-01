@@ -32,7 +32,9 @@
 Send this prompt to your local AI assistant (DSH, Claude Code, Cursor, etc.)—it will inspect your environment first and set everything up once you confirm:
 
 ```text
-Please read https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.en.md first. Run a read-only check on my machine's environment and installed tools, tell me the simplest connection option, and wait for my confirmation before installing and configuring dsh-carry.
+Read https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.en.md
+Run a read-only check on my machine and tell me the simplest connection option.
+Wait for my confirmation before installing and configuring dsh-carry.
 ```
 
 See the full [AI Setup Guide](docs/ai-setup.en.md).
