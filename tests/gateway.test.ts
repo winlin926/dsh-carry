@@ -786,4 +786,38 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect(f.gateway.route(f.deviceId)).toBe('lan')
     expect(f.gateway.latency(f.deviceId)).toBeUndefined()
   })
+
+  it('serves PWA manifest and icon without pairing and serves minimal pwa-sw for paired devices', async () => {
+    const f = await fixture()
+    const manifest = await fetch(`${f.base}/rc/manifest.webmanifest`)
+    expect(manifest.status).toBe(200)
+    expect(manifest.headers.get('content-type')).toContain('application/manifest+json')
+    const json = (await manifest.json()) as {
+      display?: string
+      start_url?: string
+      icons?: Array<{ src?: string; sizes?: string }>
+    }
+    expect(json.display).toBe('standalone')
+    expect(json.start_url).toBe('/')
+    expect(json.icons?.[0]?.src).toBe('/rc/icon-512.png')
+
+    const icon = await fetch(`${f.base}/rc/icon-512.png`)
+    expect(icon.status).toBe(200)
+    expect(icon.headers.get('content-type')).toBe('image/png')
+    expect((await icon.arrayBuffer()).byteLength).toBeGreaterThan(1000)
+
+    const appleIcon = await fetch(`${f.base}/apple-touch-icon.png`)
+    expect(appleIcon.status).toBe(200)
+    expect(appleIcon.headers.get('content-type')).toBe('image/png')
+
+    const deniedSw = await fetch(`${f.base}/rc/pwa-sw.js`)
+    expect(deniedSw.status).toBe(403)
+
+    const sw = await fetch(`${f.base}/rc/pwa-sw.js`, {
+      headers: { cookie: `dsh_rc=${f.credential}` },
+    })
+    expect(sw.status).toBe(200)
+    expect(sw.headers.get('service-worker-allowed')).toBe('/')
+    expect(await sw.text()).toContain("addEventListener('fetch'")
+  })
 })

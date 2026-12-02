@@ -1,5 +1,6 @@
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
+import { PWA_WORKER_PATH } from '../pwa.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import type { BootContext } from './types.js'
 
@@ -159,6 +160,8 @@ export function createDirectControl(options: {
       })
       void navigator.serviceWorker.register(PREVIEW_WORKER_PATH, { scope: '/' }).catch(() => {})
     }
+  } else if (window.isSecureContext && navigator.serviceWorker) {
+    void navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' }).catch(() => {})
   }
 
   const watchMux = (socket: Pick<WebSocket, 'addEventListener'>, route: 'lan' | 'public' | 'direct' | undefined) => {

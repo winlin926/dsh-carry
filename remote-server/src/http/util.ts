@@ -94,7 +94,7 @@ export function sendHtml(res: ServerResponse, status: number, html: string, opti
     'cache-control': options.cacheControl ?? 'no-store',
     'content-length': String(Buffer.byteLength(html)),
     'content-security-policy':
-      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:",
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'",
     ...options.headers,
   })
   res.end(options.head ? undefined : html)

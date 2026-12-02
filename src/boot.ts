@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { BootContext } from './boot/types.js'
+import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa.js'
 
 export type { BootContext, BootDirect, LanFallback } from './boot/types.js'
 
@@ -26,14 +27,36 @@ export function bootScript(context?: BootContext): string {
 export const BOOT_PATH = '/rc/boot.js'
 const BOOT_TAG = `<script src="${BOOT_PATH}"></script>`
 
+function pwaHeadTags(html: string): string {
+  const tags: string[] = []
+  if (!/<link\b[^>]*\brel=["']manifest["']/i.test(html)) {
+    tags.push(`<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials">`)
+  }
+  if (!/<link\b[^>]*\brel=["']apple-touch-icon["']/i.test(html)) {
+    tags.push(`<link rel="apple-touch-icon" href="${PWA_ICON_PATH}">`)
+  }
+  if (!/<meta\b[^>]*\bname=["']apple-mobile-web-app-capable["']/i.test(html)) {
+    tags.push('<meta name="apple-mobile-web-app-capable" content="yes">')
+  }
+  if (!/<meta\b[^>]*\bname=["']mobile-web-app-capable["']/i.test(html)) {
+    tags.push('<meta name="mobile-web-app-capable" content="yes">')
+  }
+  if (!/<meta\b[^>]*\bname=["']apple-mobile-web-app-status-bar-style["']/i.test(html)) {
+    tags.push('<meta name="apple-mobile-web-app-status-bar-style" content="default">')
+  }
+  return tags.join('')
+}
+
 export function injectBoot(html: string): string {
   // Host injections precede the original viewport; the transport must precede them too.
   if (!/<head(?:\s[^>]*)?>/i.test(html)) return html
   const viewport = /<meta\b[^>]*\bname=["']viewport["'][^>]*>/i.exec(html)
   const body = viewport ? html.slice(0, viewport.index) + html.slice(viewport.index + viewport[0].length) : html
-  return body.replace(
+  const pwa = pwaHeadTags(body)
+  const withBoot = body.replace(
     /<head(?:\s[^>]*)?>/i,
     (match) =>
-      `${match}${viewport?.[0] ?? '<meta name="viewport" content="width=device-width, initial-scale=1">'}${BOOT_TAG}`,
+      `${match}${viewport?.[0] ?? '<meta name="viewport" content="width=device-width, initial-scale=1">'}${BOOT_TAG}${pwa && !/<\/head>/i.test(body) ? pwa : ''}`,
   )
+  return pwa && /<\/head>/i.test(withBoot) ? withBoot.replace(/<\/head>/i, (match) => `${pwa}${match}`) : withBoot
 }
