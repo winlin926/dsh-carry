@@ -19,9 +19,9 @@
 推送 `v*` 标签后，[publish.yml](../.github/workflows/publish.yml) 会自动读取 [release-notes.md](release-notes.md) 第 1 行的 `# ...` 作为 GitHub Release 标题、第 3 行起作为 Release 正文。所有版本的发行说明须严格遵守以下统一格式：
 
 1. **标题**：第 1 行固定写 `# vX.Y.Z`（只保留版本号，不附加 `— 副标题`）。
-2. **版本概览**：紧跟标题留一空行后，用 1~2 句概括该版本的适用场景、核心改动与宿主版本要求。
+2. **版本概览（可选）**：如有下文未覆盖的信息，可在标题后留一空行写 1~2 句；没有概览时直接进入章节，避免重复概括下方条目。
 3. **固定二级章节顺序**（按当前版本实际是否有内容保留对应章节，**禁止另起其他二级标题名**，统一使用标准 Markdown `- ` 无序列表）：
-   - `## 新增` —— 每条统一以「新增了……」开头。
+   - `## 新增` —— 直接说明用户能做什么或获得什么；避免只写抽象的「支持」或「能力」。
    - `## 优化与变更` —— 体验或内部结构优化统一以「优化了……」开头；兼容性或行为变更写明具体变化与影响范围。
    - `## 修复` —— 每条统一以「修复了……的问题」表述清楚触发条件与修正结果。
    - `## 升级与兼容性` —— 固定给出统一安装命令格式，并明确说明是否需要重启 DSH、是否需要重新扫码配对，以及是否需要同步升级 `remote-server`：
@@ -51,8 +51,8 @@ Remove-Item -LiteralPath package-manifest.json
 # rm package-manifest.json
 ```
 
-按影响范围运行[测试指南](verification.md)，更新 [release-notes.md](release-notes.md)。每次发版更新 `docs/release-notes.md` 后，同步将该版本内容追加到根目录 [CHANGELOG.md](../CHANGELOG.md) 顶部。检查 `git diff --check` 和 `git status --short`，只提交发行所需的源文件、测试与文档。
+按影响范围运行[测试指南](verification.md)，更新 [release-notes.md](release-notes.md)。每次发版更新 `docs/release-notes.md` 后，同步将该版本内容追加到根目录 [CHANGELOG.md](../CHANGELOG.md) 顶部；创建版本 tag 后，再按 tag 指向提交的日期填写 CHANGELOG 日期。检查 `git diff --check` 和 `git status --short`，只提交发行所需的源文件、测试与文档。
 
-推送源码分支会运行 CI。通过 Windows/Linux 检查后，创建并推送与包版本一致的 `v*` 标签。标签触发 `.github/workflows/publish.yml`，运行两端检查，校验打包结果，向 npm 发布并将同一安装包附到 GitHub Release。
+推送源码分支会运行 CI。通过 Windows/Linux 检查后，创建并推送与包版本一致的 `v*` 标签。标签触发 `.github/workflows/publish.yml`，运行检查并将安装包附到 GitHub Release；**不会自动发布 npm**。需要发布 npm 时，应在 GitHub Actions 手动运行 `workflow_dispatch`，选择与包版本一致的 tag，并将 `publish_npm` 设为 `true`。
 
 已发布的版本号与标签不可复用；更正已发布版本时，发布新的修订版本并保留原有发行记录。

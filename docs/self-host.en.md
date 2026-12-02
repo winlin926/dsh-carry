@@ -80,6 +80,8 @@ Multiple computers can share the same `remote-server` instance; each Host's devi
 
 Once the same phone is paired with multiple computers on the same relay, visit `https://relay.example.com/hosts` directly or tap **Settings → Remote Control → Switch host** on your phone to switch to another online computer in one tap. If your currently bound computer is offline and you have other paired computers on the relay, opening `/` automatically redirects to `/hosts`.
 
+In a phone browser that supports this feature, open the relay page and choose **Add to Home Screen** from the browser menu. Shortcuts added from the pairing page or `/hosts` launch the relay root `/`; the page shown there depends on the device's pairing and host-binding state. To add from the relay pairing page or `/hosts`, upgrade and rebuild `remote-server` to `0.11.0` or later (see §6); existing node data, fingerprints, and pairings are preserved.
+
 <p align="center"><img src="../assets/relay-hosts.png" width="360" alt="Self-hosted relay /hosts multi-host switcher on mobile" /></p>
 
 ## 5. Backup & Restore

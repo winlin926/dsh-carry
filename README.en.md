@@ -57,7 +57,7 @@ Pair in three steps:
    - **Public gateway**. Use **One-click public access** under **Network & Public**. If you have a fixed domain, save it first and turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
    - **Self-hosted relay**. Add the relay under **Network & Public → Self-hosted relay**, verify the node fingerprint, and select it as the current node. Then enable the public entry and Remote Control.
 2. Scan the QR code under **Connection & Devices**. A code marked **Public entry** works for first-time pairing over cellular data or another Wi‑Fi network. Match the host fingerprint on both devices and confirm on your phone. Then check the device name on your computer and click **Allow connection**.
-3. Resume any existing session in your phone browser; you can rename or revoke paired devices at any time under **Authorized devices** on your computer.
+3. Resume any existing session in your phone browser; you can rename or revoke paired devices at any time under **Authorized devices** on your computer. In a phone browser that supports this feature, open the DSH remote page and choose **Add to Home Screen** from the browser menu. Next time, tap the DSH icon on your home screen to open it.
 
 Need access outside your local network? See [Connecting from another network](#-connecting-from-another-network).
 

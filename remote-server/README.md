@@ -85,6 +85,9 @@ Host ───HTTPS/WSS──▶                                              �
 | PUT | `/v1/assets?path=...&rev=...` | Host Bearer | 推送/覆盖资源（body 为原始字节，≤`ASSET_MAX_BYTES`），返回 `201 {ok,path,revision,etag,size}` |
 | GET/HEAD | `/assets/:hid/:rev/*` | 无 | 按 `hid`+`rev` 隔离的静态资源；普通资源 `immutable`+`ETag`+304，HTML `no-store`、清单类 `no-cache` |
 | GET | `/`、`/pair` | 无 | 配对落地页（`web/index.html`），`no-store` |
+| GET | `/hosts` | 无 | 多机切换页（`web/hosts.html`），`no-store` |
+| GET | `/rc/manifest.webmanifest`、`/rc/icon-512.png`、`/apple-touch-icon.png` | 无 | 主屏幕添加所需的 Web App manifest 与图标 |
+| GET | `/rc/pwa-sw.js` | 无 | 轻量 service worker 脚本；不缓存内容 |
 
 ### 配对页（`/pair`）
 

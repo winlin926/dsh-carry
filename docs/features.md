@@ -6,6 +6,7 @@
 |---|---|---|
 | 认证网关 | `connection.authentication`（0.2.3+）/ `connection.authorizeIndex`（0.2.2） | 远程请求先过设备授权，再用插件内部凭据（0.2.3+ 注册内部 peer 会话；0.2.2 持有宿主 cookie 每 12 小时续期，401 时重取）转发给宿主 |
 | 首页 | 宿主 `GET /` | 原样取回并注入 `/rc/boot.js`；不缓存页面、不改写宿主资源，手机界面永远等于宿主当前版本 |
+| 主屏幕添加 | PWA manifest 与应用图标 | 网关和自托管中继提供手机浏览器将 DSH 页面添加到主屏幕所需的清单与图标；启动后网关打开宿主页面，中继则按配对状态显示配对页、多机切换页或宿主页面 |
 | 资源与接口 | 透明代理 | `/assets/*`、插件模块、API、WebSocket 全部转发；剔除 `set-cookie`、归一 `accept-encoding`、重写回环 `location` |
 | 条件请求 | 宿主已发出的 `etag` | 原样透传；`304` 只补 `vary`，不加 `content-encoding`、不重复压缩，`range` 请求也不重压 |
 | WebSocket 传输 | `ws`（`perMessageDeflate` + 隧道分片） | 手机与宿主两端默认启用压缩以加快长会话首屏（`websocketCompression: false` 可关掉）；公网中继隧道超长消息自动分片传输与重组 |

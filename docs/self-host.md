@@ -111,6 +111,8 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
 
 同一台手机配对接入同一中继的多台电脑后，可直接访问 `https://relay.example.com/hosts`，或在手机端打开「设置 → 远程控制 → 切换电脑」一键切换到其他在线电脑。若当前绑定的电脑已离线且名下还有其他已配对电脑，打开中继首页 `/` 时也会自动引导至 `/hosts`。
 
+在支持此功能的手机浏览器中打开中继页面，从菜单选「添加到主屏幕」。从中继配对页或 `/hosts` 添加时，图标启动地址是中继首页 `/`；打开后会按设备的配对和绑定状态显示配对页、宿主页面或 `/hosts`。要从中继配对页或 `/hosts` 添加，`remote-server` 需升级到 `0.11.0` 并重建容器（见第 6 节）；现有节点数据、指纹和配对记录保留，无需重新配对。
+
 <p align="center"><img src="../assets/relay-hosts.png" width="360" alt="自托管中继 /hosts 多机切换中心手机端界面" /></p>
 
 ## 5. 备份与恢复
