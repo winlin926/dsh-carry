@@ -9,7 +9,7 @@ import { Gateway, MANAGE_PATH, closeCode, safePath } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
-const cleanup: Array<() => Promise<unknown> | void> = []
+const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })

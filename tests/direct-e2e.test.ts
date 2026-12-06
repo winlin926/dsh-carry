@@ -7,14 +7,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RTCPeerConnection } from 'werift'
-import { WebSocket, WebSocketServer } from 'ws'
+import { type WebSocket, WebSocketServer } from 'ws'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DirectHost } from '../src/direct/peer.js'
 import { remoteDirect } from '../src/boot-direct.js'
 
-const cleanup: Array<() => Promise<unknown> | void> = []
+const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })

@@ -17,7 +17,7 @@ import { bootScript } from '../src/boot.js'
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/lan-tls/${name}.pem`, import.meta.url))
 const ca = [readFileSync(fixture('server')), readFileSync(fixture('renewed'))]
-const cleanup: Array<() => Promise<unknown> | void> = []
+const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })

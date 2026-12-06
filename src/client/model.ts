@@ -129,6 +129,7 @@ export interface Status {
   version?: string
 }
 export interface ClientContext {
+  // biome-ignore lint/suspicious/noConfusingVoidType: Mirrors the DSH effect callback contract.
   effect(run: () => void | (() => void), label?: string): void
   /** Resolve a service by name regardless of the property inject gate. */
   get?(name: string): unknown

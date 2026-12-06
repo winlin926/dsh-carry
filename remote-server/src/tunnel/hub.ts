@@ -27,7 +27,7 @@ import {
 
 /** A consumer of Host → node frames; the HTTP/WS reverse proxy registers one. */
 export interface TunnelFrameHandler {
-  onFrame(hostId: string, frame: TunnelFrame, payload: Uint8Array): boolean | void
+  onFrame(hostId: string, frame: TunnelFrame, payload: Uint8Array): boolean | undefined
   onClose?(hostId: string): void
 }
 

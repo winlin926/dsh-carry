@@ -24,7 +24,7 @@ import {
   type TunnelFrame,
 } from '../src/remote/tunnel-protocol.js'
 
-const cleanups: Array<() => Promise<unknown> | void> = []
+const cleanups: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn()
 })
@@ -268,7 +268,7 @@ interface UpstreamHandled {
 }
 interface UpstreamOptions {
   /** Inspect one completed request (body already read); return true when it wrote the response. */
-  handle?: (req: IncomingMessage, res: ServerResponse, body: Buffer) => boolean | void
+  handle?: (req: IncomingMessage, res: ServerResponse, body: Buffer) => boolean | undefined
   onWs?: (ws: WebSocket, req: IncomingMessage) => void
 }
 
