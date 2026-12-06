@@ -70,5 +70,5 @@ jobs:
         run: |
           TARBALL=$(node -p 'require("./package-manifest.json")[0].filename')
           TITLE=$(sed -n '1s/^# //p' docs/release-notes.md)
-          NOTES=$(tail -n +3 docs/release-notes.md)
+          NOTES=$(awk 'NR > 2 && /^# / { exit } NR > 2 { print }' docs/release-notes.md)
           gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag --title "${TITLE:-$GITHUB_REF_NAME}" --notes "$NOTES"
