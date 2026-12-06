@@ -282,7 +282,7 @@ export class PairingService {
   approve(id: string): void {
     this.expire()
     const claim = this.pending.get(id)
-    if (!claim || claim.state !== 'pending') throw new Error('配对请求已失效。')
+    if (claim?.state !== 'pending') throw new Error('配对请求已失效。')
     // The public entry requires both ends: the browser confirmed this host's fingerprint, and the
     // computer's panel confirms the same device and the same fingerprint before a cookie is issued.
     if (claim.via === 'public' && !claim.nodeConfirmed)

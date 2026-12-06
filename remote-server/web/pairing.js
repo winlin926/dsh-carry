@@ -1,3 +1,4 @@
+// biome-ignore lint/suspicious/noRedundantUseStrict: This source is inlined into a classic browser script.
 'use strict'
 
 const $ = (id) => document.getElementById(id)

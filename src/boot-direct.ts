@@ -276,7 +276,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
 
   function send(t: DirectFrameType, id: string, payload: Uint8Array): void {
-    if (!channel || channel.readyState !== 'open') throw new Error('直连通道不可用。')
+    if (channel?.readyState !== 'open') throw new Error('直连通道不可用。')
     if (channel.bufferedAmount > 16 * 1024 * 1024) throw new Error('直连发送队列已满。')
     channel.send(encodeDirectFrame({ t, id, payload }))
   }

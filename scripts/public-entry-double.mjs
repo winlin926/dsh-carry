@@ -52,7 +52,7 @@ server.on('upgrade', (req, socket, head) => {
     }
     lines.push('Connection: Upgrade', 'Upgrade: ' + String(req.headers.upgrade ?? 'websocket'), '', '')
     upstream.write(lines.join('\r\n'))
-    if (head && head.length) upstream.write(head)
+    if (head?.length) upstream.write(head)
     socket.pipe(upstream)
     upstream.pipe(socket)
   })

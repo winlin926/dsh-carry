@@ -81,7 +81,7 @@ export class AssetService {
   get(hostId: string, revision: string, path: string, ifNoneMatch: string | null): AssetResponse | null {
     const row = this.repos.findAsset(hostId, revision, path)
     if (!row) return null
-    const notModified = ifNoneMatch !== null && ifNoneMatch.split(',').some((tag) => tag.trim() === row.etag)
+    const notModified = ifNoneMatch?.split(',').some((tag) => tag.trim() === row.etag) ?? false
     return {
       etag: row.etag,
       contentType: row.content_type,

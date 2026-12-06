@@ -4,6 +4,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Release tag to validate and publish from when running on main
+        required: false
+        default: ''
+        type: string
       publish_npm:
         description: Publish this version to npm
         required: true
@@ -19,12 +24,14 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10.28.0
       - run: npm install --global npm@^11
@@ -33,8 +40,14 @@ jobs:
       - run: pnpm typecheck && npm --prefix remote-server run typecheck
       - run: pnpm test && npm --prefix remote-server test && pnpm build
       - name: Validate tag and package
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          node --input-type=module -e "import p from './package.json' with {type:'json'}; if(process.env.GITHUB_REF_TYPE!=='tag' || process.env.GITHUB_REF_NAME!=='v'+p.version) throw Error('Release requires the matching version tag')"
+          if [ "$(git describe --tags --exact-match HEAD)" != "$RELEASE_TAG" ]; then
+            echo "Checked-out source is not release tag $RELEASE_TAG"
+            exit 1
+          fi
+          node --input-type=module -e "import p from './package.json' with {type:'json'}; if(process.env.RELEASE_TAG!=='v'+p.version) throw Error('Release requires the matching version tag')"
           npm pack --ignore-scripts --json > package-manifest.json
           node scripts/check-package.mjs package-manifest.json
           TARBALL=$(node -p 'require("./package-manifest.json")[0].filename')

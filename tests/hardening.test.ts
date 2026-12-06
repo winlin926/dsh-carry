@@ -11,7 +11,7 @@ import { IDLE_MS, MAX_DEVICES, PairingService } from '../src/pairing.js'
 import { deniedPage, pairingPage } from '../src/pages.js'
 
 const OWNER = { principal: { kind: 'owner' } } as Connection.PeerScope
-const cleanup: Array<() => Promise<unknown> | void> = []
+const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
   vi.restoreAllMocks()

@@ -10,7 +10,7 @@ import { bootScript } from '../src/boot.js'
 import { DirectBridge } from '../src/direct/bridge.js'
 import { controlPayload, decodeDirectFrame, encodeDirectFrame, type DirectFrame } from '../src/direct/protocol.js'
 
-const cleanup: Array<() => Promise<unknown> | void> = []
+const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
