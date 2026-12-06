@@ -120,7 +120,13 @@ export function hostCookie(connection: Context['connection'], port: number): str
  * Supports both DSH 0.2.2 (`authenticatedUrl`/`authorizeIndex`) and DSH 0.2.3+
  * (`connection.authentication.register` + `connection.createPeer`).
  */
-export function createHostUpstreamAuth(connection: Context['connection'], port: number): HostUpstreamAuth {
+export type HostUpstreamAuthentication = NonNullable<ModernHostConnection['authentication']>
+
+export function createHostUpstreamAuth(
+  connection: Context['connection'],
+  port: number,
+  authentication?: HostUpstreamAuthentication,
+): HostUpstreamAuth {
   const legacy = connection as unknown as LegacyHostConnection
   if (typeof legacy.authenticatedUrl === 'function' && typeof legacy.authorizeIndex === 'function') {
     let current = hostCookie(connection, port)
@@ -135,13 +141,13 @@ export function createHostUpstreamAuth(connection: Context['connection'], port: 
     }
   }
   const modern = connection as unknown as ModernHostConnection
-  if (typeof modern.createPeer === 'function' && typeof modern.authentication?.register === 'function') {
+  if (typeof modern.createPeer === 'function' && typeof authentication?.register === 'function') {
     const secret = randomBytes(32).toString('base64url')
     const expected = Buffer.from(secret, 'ascii')
     const headerCookie = `${INTERNAL_COOKIE_NAME}=${secret}`
     const peer = modern.createPeer({ principal: { kind: 'owner' } })
     let disposed = false
-    const withdraw = modern.authentication.register({
+    const withdraw = authentication.register({
       authenticate(request) {
         if (disposed || peer.signal?.aborted) return undefined
         const token = readCookiePair(request.headers, INTERNAL_COOKIE_NAME)

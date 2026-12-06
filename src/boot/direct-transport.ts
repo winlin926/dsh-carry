@@ -1,6 +1,6 @@
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
-import { PWA_WORKER_PATH } from '../pwa.js'
+import { PWA_WORKER_PATH } from '../pwa-paths.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import type { BootContext } from './types.js'
 

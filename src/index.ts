@@ -11,13 +11,25 @@ import { MANAGE_PATH, REMOTE_MARK } from './gateway.js'
 import { loadHostIdentity } from './host-identity.js'
 import { HostController } from './host/controller.js'
 import { createManageHandler } from './host/manage.js'
-import { hostCookie, lanAddresses } from './host/network.js'
+import { hostCookie, lanAddresses, type HostUpstreamAuthentication } from './host/network.js'
 import type { HostPluginConfig } from './host/types.js'
 import { body, isLoopback, json, sameOrigin } from './http.js'
 import { FRPC_CERTIFICATE_DIR } from './public-access.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery } from './public-node.js'
 
 export { hostCookie, lanAddresses }
+
+/**
+ * Cordis 4 (DSH 0.2.3+) refuses reads of sibling services this fiber did not inject;
+ * `ctx.get` is the escape hatch, while older DSH exposes these as plain properties.
+ */
+function readService<T>(ctx: Context, target: object, name: string, serviceName = name): T | undefined {
+  try {
+    return (target as Record<string, unknown>)[name] as T | undefined
+  } catch {
+    return ctx.get(serviceName) as T | undefined
+  }
+}
 
 /** Advertised by discovery; read from the installed package so it always matches the running build. */
 const NODE_VERSION = (() => {
@@ -105,6 +117,12 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   ctx.inject(['webServer'], async (ready) => {
     const upstreamPort = ready.webServer.port
     if (!upstreamPort) throw new Error('DSH WebServer 尚未就绪。')
+    const authentication = readService<HostUpstreamAuthentication>(
+      ready,
+      ready.connection,
+      'authentication',
+      'connection.authentication',
+    )
 
     let activeController!: HostController
     const manage = createManageHandler(() => activeController)
@@ -120,6 +138,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       nodeVersion: NODE_VERSION,
       connection: ready.connection,
       upstreamPort,
+      authentication,
       logWarn: (message) => ready.logger?.warn?.(message),
       onManage: manage,
     })
@@ -133,9 +152,12 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       res: ServerResponse,
       peer?: { readonly signal?: AbortSignal; readonly principal?: { readonly kind?: string } },
     ) => {
-      const legacyReject = (
-        ready.connection as unknown as { requestRejection?: (request: IncomingMessage) => number | undefined }
-      ).requestRejection
+      const legacyReject = readService<(request: IncomingMessage) => number | undefined>(
+        ready,
+        ready.connection,
+        'requestRejection',
+        'connection.requestRejection',
+      )
       const rejection =
         typeof legacyReject === 'function'
           ? legacyReject.call(ready.connection, req)

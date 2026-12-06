@@ -1,6 +1,6 @@
 {
   "name": "@winlin926/dsh-carry",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "icon": "assets/logo.png",
   "description": "DeepSeek Harness 手机远程控制插件：扫码续聊、审批工具、预览 HTML 与文件。 | Remote control plugin for DeepSeek Harness (DSH): resume sessions, approve tools, and preview workspace files from any phone browser.",
   "type": "module",
@@ -97,9 +97,9 @@
     "ws": "^8.18.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": ">=4.0.0 <5",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.1",
-    "@deepseek-ai/schemastery": ">=3.19.0 <4",
+    "@deepseek-ai/cordis": ">=4.0.0 <5 || >=4.2.0-0 <4.2.1-0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.1 || >=0.2.3-0 <0.2.4-0",
+    "@deepseek-ai/schemastery": ">=3.19.0 <4 || >=3.20.0-0 <3.20.1-0",
     "react": ">=18.2.0 <20"
   },
   "peerDependenciesMeta": {
@@ -109,11 +109,11 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.3",
-    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.3",
-    "@deepseek-ai/schemastery": "3.19.0",
+    "@deepseek-ai/cordis": "4.2.0-alpha.3",
+    "@deepseek-ai/dsh": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-client-connection": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-host-webserver": "0.2.3-alpha.4",
+    "@deepseek-ai/schemastery": "3.20.0-alpha.3",
     "@types/node": "^22.20.0",
     "@types/qrcode": "^1.5.5",
     "@types/react": "~19.3",

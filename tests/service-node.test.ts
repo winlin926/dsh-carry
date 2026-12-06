@@ -1094,8 +1094,8 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
       connection: {
         createSharedFetchHandler: () => ({ fetch: async () => new Response('ok') }),
         createPeer: () => ({ dispose: () => {} }),
-        authentication: { register: () => () => {} },
       } as never,
+      authentication: { register: () => () => {} },
       config: {},
       hostIdentity,
       nodeVersion: '0.9.0',

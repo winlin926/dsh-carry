@@ -19,6 +19,7 @@ import {
   createQrCache,
   fetchUpstreamIndex,
   type HostUpstreamAuth,
+  type HostUpstreamAuthentication,
   lanAddresses,
 } from './network.js'
 import { isProxyMode, loadPreferences, savePreferencesFile } from './preferences.js'
@@ -51,6 +52,7 @@ export interface HostControllerOptions {
   nodeVersion: string
   connection: Context['connection']
   upstreamPort: number
+  authentication?: HostUpstreamAuthentication
   logWarn?: (message: string) => void
   onManage: (input: Record<string, unknown>, local: boolean) => Promise<unknown>
 }
@@ -114,7 +116,7 @@ export class HostController {
     })
     this.pairing.prune((device) => !!device.host && /(?:\.trycloudflare\.com|\.lhr\.life)$/i.test(device.host))
 
-    this.upstreamAuth = createHostUpstreamAuth(options.connection, options.upstreamPort)
+    this.upstreamAuth = createHostUpstreamAuth(options.connection, options.upstreamPort, options.authentication)
     // The legacy Host session cookie is absolute (30 days by default). Refresh it well before that,
     // so a gateway left running for weeks never starts answering 401 to every remote request.
     this.credentialTimer = setInterval(() => {
