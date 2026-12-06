@@ -1,3 +1,15 @@
+# v0.11.1
+
+## 优化与变更
+
+- 新增对 DSH `0.2.3-alpha.4` 预览版的兼容支持，同时继续稳定支持 DSH `0.2.2` 与 `0.2.3` 系列版本。
+
+## 升级与兼容性
+
+```powershell
+dsh plugin --profile <profile> add @winlin926/dsh-carry@0.11.1
+```
+
 # v0.11.0
 
 ## 新增

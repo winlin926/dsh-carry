@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { BootContext } from './boot/types.js'
-import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa.js'
+import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
 
 export type { BootContext, BootDirect, LanFallback } from './boot/types.js'
 
