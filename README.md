@@ -1,7 +1,9 @@
-<img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/logo.png" width="112" height="112" alt="dsh-carry" />
-<h1>dsh-carry</h1>
-<p><strong>电脑上的 DSH 会话，拿起手机接着用。</strong></p>
-<p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/logo.png" width="96" height="96" alt="dsh-carry" />
+</p>
+<h1 align="center">dsh-carry</h1>
+<p align="center"><strong>电脑上的 DSH 会话，拿起手机接着用。</strong></p>
+<p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
   <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/v/@winlin926/dsh-carry?label=npm" height="20" alt="npm" /></a>
@@ -9,27 +11,34 @@
   <a href="https://github.com/winlin926/dsh-carry/blob/main/package.json"><img src="https://img.shields.io/node/v/@winlin926/dsh-carry?label=node" height="20" alt="node" /></a>
   <a href="https://github.com/winlin926/dsh-carry/blob/main/LICENSE"><img src="https://img.shields.io/github/license/winlin926/dsh-carry?label=license" height="20" alt="license" /></a>
 </p>
-<p>
+<p align="center">
   简体中文 · <a href="https://github.com/winlin926/dsh-carry/blob/main/README.en.md">English</a>
 </p>
 
-`dsh-carry` 是 DeepSeek Harness（DSH）的远程控制插件，让你用手机浏览器接入电脑上正在运行的 DSH 实例。扫码配对后即可继续会话、审批工具请求、查看工作区文件或预览 HTML 页面——可用的会话、模型与工具完全由电脑端宿主决定，手机只是另一块屏幕。
+`dsh-carry` 是 DeepSeek Harness（DSH）的远程控制插件。手机浏览器扫码即可接管电脑上正在运行的 DSH——继续对话、审批工具调用、查看工作区文件或预览 HTML 页面。所有模型、会话与文件都留在你的电脑本地，手机只是你的另一块屏幕。
 
-- **手机浏览器扫码即用**：无需安装独立 App，配对后直接续聊、审批工具与预览文件。
-- **免域名、免服务器一键开启公网**：装好 Tailscale 后点一下即得免费固定 HTTPS 地址（无 Tailscale 时自动降级为 `cloudflared` 临时隧道）。
-- **局域网 / 公网单码接入**：通过公网入口进入且手机与电脑同处局域网时，可建立 WebRTC 直连。切换线路时会自动重连，连接短暂中断后恢复。
-- **双端主机指纹校验**：首次公网配对核对主机指纹，已授权设备可随时在电脑端重命名或撤销。
+- **扫码即用，免装 App**：手机浏览器扫一下即可连接，支持添加到主屏幕像原生 App 一样全屏打开。
+- **一键开启外网 + 线路测速**：免域名、免服务器一键开通（优先 Tailscale 固定地址，自动兜底 Cloudflare 临时通道）；同时配了多条自定义域名（FRP / ZeroNews / cpolar / Caddy / DDNS）时支持并发测速、一键切到最快线路。
+- **手机专属控制中心 & 提醒**：手机端可随时切换局域网/公网优先、开启防息屏、查看实时延迟，并接收待审批与长任务完成提醒。
+- **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
-<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="320" alt="手机上回复提问卡片、查看工具执行结果并打开工作区 HTML 预览的实机录屏" /></p>
-<p align="center"><em>26 秒实机录屏：回答提问卡片 · 查看工具输出 · 打开工作区 HTML 预览</em></p>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+</p>
+<p align="center"><em>电脑端「连接与设备」：扫码配对 · 在线设备状态 · 一键外网入口 · 安全指纹</em></p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
+</p>
+<p align="center"><em>电脑端「外网访问」：一键延迟测速 · Tailscale / Cloudflare / 多自定义域名管理与行内自定义端口 · 自建服务器</em></p>
 
 ## 📦 安装与首次连接
 
-> 运行环境要求：Node.js `>= 24.9.0`，DSH `>= 0.2.2-rc.1`（`< 0.3.0`）。
+> 运行环境要求：Node.js `>= 24.9.0`，DSH `>= 0.2.2-rc.1`（`< 0.3.0`，已兼容 `0.2.2` 与 `0.2.3` 系列）。
 
 ### 方式一：让本地 AI 帮你配（推荐）
 
-把下面这段话发给你的本地 AI（如 DSH、Claude Code、Cursor），它会自动检测现有环境，确认后一步步帮你装好：
+把下面这段话发给你的本地 AI（DSH、Claude Code、Cursor 等），它会先只读检测电脑环境，等你确认后再一步步装好：
 
 ```text
 请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md
@@ -37,51 +46,42 @@
 等我确认后再安装并配置 dsh-carry。
 ```
 
-完整步骤见 [AI 快速上手指南](docs/ai-setup.md)。
+完整说明见 [AI 快速上手指南](docs/ai-setup.md)。
 
 ### 方式二：手动安装
 
-在需要被远程访问的电脑上安装插件：
-
 - **DSH 桌面版**：打开「插件 → 添加插件」，搜索 `@winlin926/dsh-carry` 安装。
-- **DSH CLI / `dsh web`**：运行以下命令安装，安装后重启或重载宿主（将 `default` 替换为你的配置名，常见值为 `default` 或 `web`，可在 DSH 配置中查看）：
+- **DSH CLI / `dsh web`**：运行以下命令后重启宿主（将 `default` 替换为你的配置名，如 `default` 或 `web`）：
 
 ```sh
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-首次连接只需三步：
+首次配对只需三步：
 
-1. 在电脑端 DSH 侧栏打开「远程控制」，根据需要选择首次配对方式。
-   - **局域网**。让手机和电脑接入同一局域网（电脑可用网线，手机可用同一路由器的 Wi‑Fi），在「连接与设备」点「开启远程连接」。如果手机扫不开，可点「手机扫不开？换一个地址」，切换主二维码。
-   - **公网网关**。在「网络与公网」使用「一键开启公网」。已有固定域名时，先保存域名，再打开「启用公网入口」。若远程连接尚未开启，回「连接与设备」开启。
-   - **自托管中继**。在「网络与公网 → 自托管中继」添加中继，核对节点指纹并设为当前节点，再启用公网入口和远程连接。
-2. 用手机扫描「连接与设备」上的二维码。二维码标为「公网入口」时，手机可以从蜂窝网络或其他 Wi‑Fi 首次配对。先核对手机与电脑上的主机指纹，在手机上点「确认是本机」，再在电脑上核对设备名并点「允许连接」。
-3. 配对完成后即可在手机浏览器中继续已有会话；之后可随时在电脑「已授权设备」列表中重命名或撤销任意设备。在支持此功能的手机浏览器中打开 DSH 远程页面，从菜单选「添加到主屏幕」。下次直接点主屏幕上的 DSH 图标就能打开。
+1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码下方地址切换）。
+2. 如需外出跨网使用，点右侧 **一键开启外网**，或切到「外网访问」配置 Tailscale / Cloudflare / 自定义域名 / 自建服务器。
+3. 手机扫码并在电脑端点击 **允许连接**（首次通过外网配对时，先核对两端一致的安全指纹）。配对后可在手机浏览器菜单选择「添加到主屏幕」，下次像 App 一样一键打开。
 
-需要在外出或跨网络环境下连接，请参考下方的[公网连接说明](#-离开同一-wi-fi-后怎么连)。
+## 📱 手机端体验
+
+| 常见场景 | 手机上可以直接做什么 |
+| --- | --- |
+| 离开工位，长任务还在跑 | 实时查看流式回复、随时补充指令，开启「任务运行防息屏」保持屏幕常亮 |
+| 工具执行等待审批或 AI 提问 | 在手机直接查看详情并批准/回复；开启消息提醒后，电脑处理完自动撤回手机通知 |
+| 需要看生成的代码或网页 | 直接下载工作区文件，或在手机浏览器内实时预览 HTML 网页 |
+| 在家 Wi‑Fi 与外出 4G/5G 切换 | 同局域网自动走高速直连，离开局域网自动切公网，单码复用无需重扫 |
+| 管理多台电脑 | 搭配自建中继服务器，通过 `/hosts` 一键在多台电脑之间切换 |
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png" width="260" alt="手机端专属远程控制中心：线路偏好、消息通知、防息屏与当前手机管理" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26 秒实机录屏：回答提问卡片、查看工具输出并打开工作区 HTML 预览" />
+</p>
+<p align="center"><em>左：手机端专属控制中心 · 右：26 秒实机录屏（回复提问 · 工具输出 · HTML 预览）</em></p>
 
 <details>
-<summary><strong>查看电脑端面板截图（2 张）</strong></summary>
-
-<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="720" alt="电脑端远程控制面板「连接与设备」页签：二维码主卡、已授权设备、公网与线路摘要及本机指纹与版本更新" /></p>
-<p align="center"><em>页签一「连接与设备」：二维码主卡 · 已授权设备 · 公网与线路摘要 · 本机指纹与版本</em></p>
-
-<p align="center"><img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="720" alt="电脑端远程控制面板「网络与公网」页签：一键开启公网、固定公网域名与接入命令及自托管中继" /></p>
-<p align="center"><em>页签二「网络与公网」：一键开启公网 · 固定域名与接入命令 · 自托管中继 · 高级网络设置</em></p>
-
-</details>
-
-## 📱 手机上能做什么
-
-<table align="center">
-  <tr><th>使用场景</th><th>在手机上的能力</th></tr>
-  <tr><td>离开工位，长任务仍在运行</td><td>打开电脑上的会话，实时查看回复并继续发送后续指令。</td></tr>
-  <tr><td>工具请求正在等待授权</td><td>直接在宿主同步界面中审查详情并决定是否批准执行。</td></tr>
-  <tr><td>需要核对生成产物或网页</td><td>点击工作区文件链接直接下载，或在浏览器中预览 HTML 页面。</td></tr>
-  <tr><td>出门在外或跨网络访问</td><td>在电脑端点击「一键开启公网」（或绑定自有域名），手机蜂窝网络直接扫码续聊。</td></tr>
-  <tr><td>同时配置了公网与局域网</td><td>通过公网访问且同处局域网时可建立 WebRTC 直连。切换线路时会自动重连，连接短暂中断后恢复，无需重新扫码。</td></tr>
-</table>
+<summary><strong>查看更多手机实机截图（7 张）</strong></summary>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-tools.jpg" width="31%" alt="手机上的工作区工具与审批入口" />
@@ -90,46 +90,30 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 </p>
 <p align="center"><em>工作区工具 · HTML 预览 · 继续对话</em></p>
 
-<details>
-<summary><strong>查看更多手机端截图（4 张）</strong></summary>
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="23%" alt="启动页预览，顶部可选主题，中央显示插件检查进度" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="23%" alt="启动页预览" />
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="23%" alt="手机浏览器中的 DSH 新会话" />
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="23%" alt="手机上的 DSH 通用设置" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/relay-hosts.png" width="23%" alt="自托管中继 /hosts 多机切换中心，展示在线与离线主机并支持一键切换" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/relay-hosts.png" width="23%" alt="自托管中继 /hosts 多机切换中心" />
 </p>
-<p align="center">启动页预览 · 新会话 · 通用设置 · 多机切换（/hosts）</p>
+<p align="center"><em>启动页 · 新会话 · 通用设置 · 多机切换（/hosts）</em></p>
 
 </details>
 
-## 🌐 离开同一 Wi-Fi 后怎么连？
+## 🌐 离开同一 Wi‑Fi 后怎么连？
 
-按你的网络与资源条件任选一种即可（电脑无需开放路由器入站端口）：
+无需折腾路由器端口映射，在「外网访问」里按自己的条件任选一种即可；配置多种后可随时点 **检测延迟** 并一键切换到最快的通道：
 
-**新手推荐 · 不想买域名或服务器？** 打开「网络与公网 → **一键开启公网**」，插件会自动检测本机环境并完成通道建立与指纹校验：
-
-- **已安装并登录 Tailscale**（推荐，个人非商用免费）：自动通过 `tailscale funnel` 获取固定 `*.ts.net` HTTPS 地址并保存，重启不变。还没用过 Tailscale？看 [零基础 3 分钟开通指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启公网)。
-- **已安装 `cloudflared`**（无 Tailscale 时自动降级）：拉起临时公网隧道（`*.trycloudflare.com`），无需域名和账号；授权仅存内存、Cookie 最长 24 小时，关闭远程连接或重启 DSH 后自动失效。
-- **两者均未安装**：Windows / macOS 面板提供对应系统的 `winget` / `brew` 安装命令一键复制（Linux 可运行 `curl -fsSL https://tailscale.com/install.sh | sh` 安装 Tailscale；插件不会在后台自动下载二进制）。
-
-如果你已有域名、云服务器或偏好手动配置，可按需选择以下方案：
-
-| 方案 | 特点 | 教程 |
+| 方式 | 适合人群 | 说明与教程 |
 | --- | --- | --- |
-| **Tailscale（推荐 · 支持一键开启）** | 免域名、免 VPS；`funnel` 支持插件一键开启且手机免装 App，`serve` 仅本人设备可连 | [Tailscale 教程](docs/public-access-tailscale.md) |
-| **Cloudflare Tunnel** | 有 Cloudflare 域名即可，免 VPS、边缘自动 HTTPS | [Cloudflare Tunnel 教程](docs/public-access-cloudflare.md) |
-| **Caddy VPS** | 有云服务器即可，Caddy 自动 HTTPS 反代（可搭配 `SSH -R` 反向隧道连回本机）或 Compose 部署 [`remote-server`](docs/self-host.md) | [Caddy VPS 教程](docs/public-access-caddy.md) |
-| **SakuraFrp** | 国内无 VPS 方案，支持自定义域名与自动申请证书 | [SakuraFrp 教程](docs/public-access-sakura.md) |
-
-- **单码融合入口**：配置好固定域名隧道网关或自托管节点后，公网与局域网共用同一个二维码，默认「局域网优先」，也可在「网络与公网 → 线路偏好」中改选「公网优先」。
-- **双线路自动容灾**：同一局域网下从公网入口打开时，插件会尝试在后台建立 WebRTC 直连。备用线路可用时会自动切换并重连，连接短暂中断后恢复，无需重新扫码。离开局域网后可打开面板显示的公网地址接入。
-- **主机指纹校验**：通过公网首次配对时，手机与电脑会各自显示并核对主机指纹，确认连接到的是你自己的电脑。
+| **一键开启外网（推荐）** | 不想买域名和服务器的新手 | 已装 Tailscale 自动开通免费固定 HTTPS 地址（重启不变）；未装时自动降级为 `cloudflared` 免账号临时通道。[Tailscale 3 分钟指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启公网) |
+| **自定义域名（支持多条）** | 已有 FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | 转发至本机 `127.0.0.1:43128`（点击端口可按配置自定义，避免桌面版与 `dsh web` 冲突）；支持保存多条域名、并发测速与自动 ACME 证书续期。[Cloudflare](docs/public-access-cloudflare.md) · [Caddy](docs/public-access-caddy.md) · [SakuraFrp](docs/public-access-sakura.md) |
+| **自建服务器（`remote-server`）** | 有云服务器，或需要手机切换多台电脑 | Docker 一键部署私有中继节点，提供 `/hosts` 多机切换中心。[自托管部署指南](docs/self-host.md) |
 
 <details>
-<summary><strong>自托管中继快速部署（Docker Compose）</strong></summary>
+<summary><strong>自建中继服务器快速部署（Docker Compose）</strong></summary>
 
-`remote-server/` 需 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`；多台电脑接入同一节点时支持通过 `/hosts` 一键切换：
+需要 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`：
 
 ```sh
 git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
@@ -139,20 +123,21 @@ docker compose up -d --build
 
 </details>
 
-> **🔒 安全与信任边界：只批准你信任的设备。**
->
-> - 已配对手机拥有接近本机操作 DSH 的权限。
-> - 公网中继节点或内网穿透服务会终止 TLS 并转发请求，节点运营者可能看到传输内容。
-> - 本插件不提供节点之上的端到端加密，项目方也不托管任何公共节点。
-> - 请仅使用自己部署或明确信任的公网节点。
-
 <details>
-<summary><strong>常见问题：SSH 隧道与远端 Linux 服务器</strong></summary>
+<summary><strong>常见问题：手机消息推送、SSH 隧道与远端 Linux</strong></summary>
 
-- **支持 SSH 连接吗？** 手机直接用浏览器访问，不需要装 SSH 客户端；若已有 VPS，可用 `ssh -R 127.0.0.1:43128:127.0.0.1:43128` 配合 Caddy 接入（见 [Caddy VPS 教程](docs/public-access-caddy.md)）。
-- **能连远程 Linux 服务器上的 DSH 吗？** 直接在那台 Linux 服务器上安装本插件并扫码即可。
+- **手机锁屏消息推送支持哪些设备？**
+  - **iPhone / iPad**：用 Safari 打开外网 HTTPS 地址后「添加到主屏幕」，即可原生支持锁屏推送（走苹果 APNs，国内直连可用）。
+  - **Android**：带谷歌服务框架（GMS）且可访问 FCM 的浏览器支持离线锁屏推送；无谷歌服务的国产安卓手机会自动降级为浏览器前台直连通知。
+- **支持 SSH 反向隧道或远端 Linux 服务器吗？**
+  - 有 VPS 时可直接用 `ssh -R 127.0.0.1:43128:127.0.0.1:43128` 搭配 Caddy 接入（见 [Caddy 教程](docs/public-access-caddy.md)）；在远端 Linux 上运行 DSH 时，直接在该服务器安装本插件扫码即可。
 
 </details>
+
+> **🔒 安全与信任边界：只批准你信任的设备**
+>
+> - 已配对手机拥有接近本机操作 DSH 的权限；电脑端可随时重命名或一键撤销任意设备。
+> - 公网中继或内网穿透服务会终止 TLS 并转发请求，节点运营者可能看到传输内容；本项目不托管任何公共节点，请只使用自己部署或明确信任的通道。
 
 进一步阅读：[AI 快速上手指南](docs/ai-setup.md) · [自托管部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [测试指南](docs/verification.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
 
