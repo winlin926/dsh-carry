@@ -103,15 +103,20 @@ function inside(root: string, target: string): boolean {
   return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`))
 }
 
+function canonicalPath(filePath: string): string {
+  try {
+    return typeof realpathSync.native === 'function' ? realpathSync.native(filePath) : realpathSync(filePath)
+  } catch {
+    return resolve(filePath)
+  }
+}
+
 function insideProtectedRoot(root: string, realFilePath: string): boolean {
   if (inside(root, realFilePath)) return true
-  try {
-    const resolvedRoot = realpathSync(root)
-    if (inside(resolvedRoot, realFilePath)) return true
-  } catch {
-    /* root directory may not exist yet */
-  }
-  return false
+  const resolvedRoot = canonicalPath(root)
+  if (inside(resolvedRoot, realFilePath)) return true
+  const resolvedTarget = canonicalPath(realFilePath)
+  return inside(root, resolvedTarget) || inside(resolvedRoot, resolvedTarget)
 }
 
 /**
