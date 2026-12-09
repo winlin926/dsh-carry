@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { HostCard, canSwitchRelayHost } from '../src/client/components/HostCard.js'
+import { canOpenHostsPage, MobileControlCenter } from '../src/client/components/MobileControlCenter.js'
 import { DeviceRow } from '../src/client/components/PairingAndDevices.js'
 import { latencyTone, type ClientLocale, type RemoteSnapshot, type Status } from '../src/client/model.js'
 import { DirectHost } from '../src/direct/peer.js'
@@ -15,10 +15,11 @@ import { createRemoteRuntime } from '../src/remote-runtime.js'
 
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
-  useState: (initial: unknown) => [initial, vi.fn()],
+  useState: (initial: unknown) => [typeof initial === 'function' ? (initial as () => unknown)() : initial, vi.fn()],
   useRef: (initial: unknown) => ({ current: initial }),
   useEffect: vi.fn(),
   useCallback: (callback: unknown) => callback,
+  useId: () => 'test-id',
   useSyncExternalStore: () => undefined,
 }))
 
@@ -109,47 +110,24 @@ describe('latencyTone', () => {
   })
 })
 
-describe('DeviceRow latency pill', () => {
-  it('hides the latency pill and renders no offline placeholder for offline devices', () => {
+describe('DeviceRow online status & latency subtitle', () => {
+  it('shows relative activity time and no online badge for offline devices', () => {
     const tree = DeviceRow({ device: baseDevice({ online: false }), disabled: false, act: vi.fn(), locale: zhLocale })
-    const pills = elements(tree).filter((el) => el.props.className === 'dsrc-latency-pill')
-    expect(pills).toHaveLength(0)
+    expect(elements(tree).some((el) => el.props.className === 'dsrc-dev-glyph-dot')).toBe(false)
     expect(textOf(tree)).not.toContain('-- ms')
-    expect(textOf(tree)).not.toContain('离线')
+    expect(textOf(tree)).not.toContain('在线')
   })
 
-  it('shows only the route or Online label when an online device has no latency reading yet', () => {
+  it('shows localized route + ms subtitle and green glyph dot for online devices', () => {
     const withRoute = DeviceRow({
-      device: baseDevice({ online: true, route: 'lan' }),
-      disabled: false,
-      act: vi.fn(),
-      locale: zhLocale,
-    })
-    const pill1 = elements(withRoute).find((el) => el.props.className === 'dsrc-latency-pill')!
-    expect(pill1.props['data-tone']).toBe('good')
-    expect(textOf(pill1)).toBe('局域网')
-
-    const noRoute = DeviceRow({
-      device: baseDevice({ online: true }),
-      disabled: false,
-      act: vi.fn(),
-      locale: enLocale,
-    })
-    const pill2 = elements(noRoute).find((el) => el.props.className === 'dsrc-latency-pill')!
-    expect(pill2.props['data-tone']).toBe('good')
-    expect(textOf(pill2)).toBe('Online')
-  })
-
-  it('renders three semantic tones and localized route + ms labels for online devices', () => {
-    const good = DeviceRow({
       device: baseDevice({ online: true, route: 'lan', latencyMs: 12 }),
       disabled: false,
       act: vi.fn(),
       locale: zhLocale,
     })
-    const goodPill = elements(good).find((el) => el.props.className === 'dsrc-latency-pill')!
-    expect(goodPill.props['data-tone']).toBe('good')
-    expect(textOf(goodPill)).toBe('局域网12 ms')
+    expect(elements(withRoute).some((el) => el.props.className === 'dsrc-dev-glyph-dot')).toBe(true)
+    const sub1 = elements(withRoute).find((el) => el.props.className === 'dsrc-device-time')!
+    expect(textOf(sub1)).toBe('在线 · 局域网 12 ms')
 
     const fairEn = DeviceRow({
       device: baseDevice({ online: true, route: 'public', latencyMs: 185 }),
@@ -157,19 +135,17 @@ describe('DeviceRow latency pill', () => {
       act: vi.fn(),
       locale: enLocale,
     })
-    const fairPill = elements(fairEn).find((el) => el.props.className === 'dsrc-latency-pill')!
-    expect(fairPill.props['data-tone']).toBe('fair')
-    expect(textOf(fairPill)).toBe('Public185 ms')
+    const sub2 = elements(fairEn).find((el) => el.props.className === 'dsrc-device-time')!
+    expect(textOf(sub2)).toBe('Online · Public 185 ms')
 
-    const poor = DeviceRow({
-      device: baseDevice({ online: true, latencyMs: 420 }),
+    const noLatency = DeviceRow({
+      device: baseDevice({ online: true }),
       disabled: false,
       act: vi.fn(),
-      locale: zhLocale,
+      locale: enLocale,
     })
-    const poorPill = elements(poor).find((el) => el.props.className === 'dsrc-latency-pill')!
-    expect(poorPill.props['data-tone']).toBe('poor')
-    expect(textOf(poorPill)).toBe('在线420 ms')
+    const sub3 = elements(noLatency).find((el) => el.props.className === 'dsrc-device-time')!
+    expect(textOf(sub3)).toBe('Online')
   })
 })
 
@@ -188,11 +164,9 @@ describe('mobile remote summary latency', () => {
       expect(runtime.api.getSnapshot()).toMatchObject({ directLatencyMs: 14, upstreamLatencyMs: 42 })
       expect(updates).toHaveLength(1)
 
-      // Identical values do not re-emit.
       runtime.reportLatency({ directLatencyMs: 14, upstreamLatencyMs: 42 })
       expect(updates).toHaveLength(1)
 
-      // Invalid readings normalize to undefined.
       runtime.reportLatency({ directLatencyMs: Number.POSITIVE_INFINITY, upstreamLatencyMs: 0 })
       expect(runtime.api.getSnapshot().directLatencyMs).toBeUndefined()
       expect(runtime.api.getSnapshot().upstreamLatencyMs).toBeUndefined()
@@ -202,100 +176,33 @@ describe('mobile remote summary latency', () => {
     }
   })
 
-  it('renders side-by-side latency pills in mobile HostCard and hides the row when empty', () => {
-    const emptyTree = HostCard({
-      state: mobileStatus(),
-      remote: { phase: 'connected', route: 'public' },
-      store: null,
-      feedback: null,
-      copy: vi.fn(),
-      locale: zhLocale,
-    })
-    expect(elements(emptyTree).some((el) => el.props['data-section'] === 'mobile-latency')).toBe(false)
-
-    const dualTree = HostCard({
+  it('renders clean latency pill in MobileControlCenter for active route', () => {
+    const tree = MobileControlCenter({
       state: mobileStatus(),
       remote: { phase: 'connected', route: 'direct', directLatencyMs: 14, upstreamLatencyMs: 180 },
-      store: null,
+      disabled: false,
+      workingAction: '',
       feedback: null,
-      copy: vi.fn(),
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
       locale: zhLocale,
     })
-    const pills = elements(dualTree).filter((el) => el.props.className === 'dsrc-latency-pill')
-    expect(pills).toHaveLength(2)
-    expect(pills[0]!.props['data-tone']).toBe('good')
-    expect(textOf(pills[0]!)).toBe('局域网直连14 ms')
-    expect(pills[1]!.props['data-tone']).toBe('fair')
-    expect(textOf(pills[1]!)).toBe('公网180 ms')
-
-    const enTree = HostCard({
-      state: mobileStatus(),
-      remote: { phase: 'connected', route: 'direct', directLatencyMs: 14, upstreamLatencyMs: 360 },
-      store: null,
-      feedback: null,
-      copy: vi.fn(),
-      locale: enLocale,
-    })
-    const enPills = elements(enTree).filter((el) => el.props.className === 'dsrc-latency-pill')
-    expect(textOf(enPills[0]!)).toBe('Direct LAN14 ms')
-    expect(enPills[1]!.props['data-tone']).toBe('poor')
-    expect(textOf(enPills[1]!)).toBe('Public360 ms')
+    const pill = elements(tree).find((el) => el.props.className === 'dsrc-latency-pill')!
+    expect(pill.props['data-tone']).toBe('good')
+    expect(textOf(pill)).toBe('局域网高速直连 · 14 ms')
   })
-})
 
-describe('mobile HostCard switch-host link', () => {
-  it('shows the /hosts switch entry only when accessed from the active self-hosted relay origin', () => {
+  it('shows /hosts switch link only on active self-hosted service origin', () => {
     const relayState: Status = {
       ...mobileStatus(),
       node: { ...mobileStatus().node, kind: 'service' },
       serviceNode: { origin: 'https://relay.example.com', connected: true, pendingPairings: [] },
     }
-    expect(canSwitchRelayHost(relayState, 'https://relay.example.com')).toBe(true)
-    expect(canSwitchRelayHost(relayState, 'http://192.168.1.5:43128')).toBe(false)
-    expect(canSwitchRelayHost(relayState, 'https://my-pc.ts.net')).toBe(false)
-    expect(canSwitchRelayHost(relayState, 'https://temp.trycloudflare.com')).toBe(false)
-    expect(canSwitchRelayHost({ ...relayState, local: true }, 'https://relay.example.com')).toBe(false)
-    expect(canSwitchRelayHost(mobileStatus(), 'https://gateway.example.com')).toBe(false)
-
-    vi.stubGlobal('location', { origin: 'https://relay.example.com' })
-    try {
-      const zhTree = HostCard({
-        state: relayState,
-        remote: { phase: 'connected', route: 'public' },
-        store: null,
-        feedback: null,
-        copy: vi.fn(),
-        locale: zhLocale,
-      })
-      const linkZh = elements(zhTree).find((el) => el.props['data-action'] === 'switch-host')
-      expect(linkZh?.props.href).toBe('/hosts')
-      expect(textOf(linkZh!)).toBe('切换电脑 →')
-
-      const enTree = HostCard({
-        state: relayState,
-        remote: { phase: 'connected', route: 'public' },
-        store: null,
-        feedback: null,
-        copy: vi.fn(),
-        locale: enLocale,
-      })
-      const linkEn = elements(enTree).find((el) => el.props['data-action'] === 'switch-host')
-      expect(textOf(linkEn!)).toBe('Switch host →')
-
-      // Gateway / LAN origin must not render the /hosts link.
-      vi.stubGlobal('location', { origin: 'http://192.168.1.5:43128' })
-      const lanTree = HostCard({
-        state: relayState,
-        remote: { phase: 'connected', route: 'lan' },
-        store: null,
-        feedback: null,
-        copy: vi.fn(),
-        locale: zhLocale,
-      })
-      expect(elements(lanTree).some((el) => el.props['data-action'] === 'switch-host')).toBe(false)
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    expect(canOpenHostsPage(relayState, 'https://relay.example.com')).toBe(true)
+    expect(canOpenHostsPage({ ...relayState, local: true }, 'https://relay.example.com')).toBe(false)
+    expect(canOpenHostsPage(mobileStatus(), 'https://gateway.example.com')).toBe(false)
   })
 })
 
@@ -337,7 +244,6 @@ describe('DirectHost WebRTC DataChannel RTT reporting', () => {
       ;(host as unknown as { sessions: Map<string, unknown> }).sessions.set('sess-1', session)
       ;(host as unknown as { bindChannel: (s: unknown, c: unknown) => void }).bindChannel(session, fakeChannel)
 
-      // Complete hello handshake -> host immediately sends a keepalive ping.
       onMessage?.(
         encodeDirectFrame({
           t: 'hello',
@@ -349,12 +255,10 @@ describe('DirectHost WebRTC DataChannel RTT reporting', () => {
       expect(pingFrame).toBeDefined()
       const pingAt = readControl(pingFrame).at as number
 
-      // Mismatched/stale pong timestamp must not report a bogus latency.
       vi.advanceTimersByTime(17)
       onMessage?.(encodeDirectFrame({ t: 'pong', id: 'ka', payload: controlPayload({ at: pingAt - 999 }) }))
       expect(reported).toHaveLength(0)
 
-      // Matching pong reports real elapsed RTT (17 ms).
       onMessage?.(encodeDirectFrame({ t: 'pong', id: 'ka', payload: controlPayload({ at: pingAt }) }))
       expect(reported).toEqual([{ deviceId: 'dev-direct-1', ms: 17 }])
     } finally {

@@ -1,16 +1,33 @@
-import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { hostname } from 'node:os'
+import { join } from 'node:path'
+import { createOutboundProxy } from '../outbound-proxy.js'
 import { NODE_API, type HostRegistration } from '../remote/node-api.js'
+import { writeFileAtomic } from '../shared/atomic-file.js'
 
 /** The durable per-node credential file inside the plugin storage directory. */
 export const SERVICE_NODES_FILE = 'service-nodes.json'
 const SERVICE_NODES_VERSION = 1
-/** Name the Host registers with, so the node's panel can tell what kind of client it is. */
+/** Fallback name when neither hostAlias nor OS hostname is available. */
 const REGISTER_NAME = 'DeepSeek Harness'
 const REGISTER_TIMEOUT_MS = 20_000
-/** Windows can briefly refuse a rename while another process holds the destination open. */
-const TRANSIENT_WRITE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+export type ResolveOutboundProxy = () => Promise<string | undefined>
+
+async function proxyFetch(
+  input: string | URL,
+  init: RequestInit,
+  resolveProxy?: ResolveOutboundProxy,
+): Promise<Response> {
+  const address = await resolveProxy?.()
+  if (!address) return fetch(input, init)
+  const proxy = createOutboundProxy(address)
+  try {
+    return await proxy.fetch(input, init)
+  } finally {
+    await proxy.close().catch(() => undefined)
+  }
+}
 
 export interface StoredNode {
   credential: string
@@ -50,14 +67,6 @@ function validCredential(value: string): string {
   return value
 }
 
-async function rmQuietly(file: string): Promise<void> {
-  try {
-    await unlink(file)
-  } catch {
-    /* already gone */
-  }
-}
-
 export async function readNodes(file: string): Promise<Record<string, StoredNode>> {
   let text: string
   try {
@@ -85,24 +94,7 @@ export async function readNodes(file: string): Promise<Record<string, StoredNode
 }
 
 export async function writeNodes(file: string, nodes: Record<string, StoredNode>): Promise<void> {
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temporary, JSON.stringify({ version: SERVICE_NODES_VERSION, nodes }), { mode: 0o600 })
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        await rename(temporary, file)
-        return
-      } catch (failure) {
-        const code = (failure as NodeJS.ErrnoException).code ?? ''
-        if (attempt >= 4 || !TRANSIENT_WRITE_CODES.has(code)) throw failure
-        await new Promise((resolve) => setTimeout(resolve, 20 * (attempt + 1)))
-      }
-    }
-  } catch (failure) {
-    await rmQuietly(temporary)
-    throw failure
-  }
+  await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODES_VERSION, nodes }), { mode: 0o600 })
 }
 
 /**
@@ -122,14 +114,23 @@ export async function forgetServiceNode(storage: string, origin: string): Promis
  * already gone; every other answer (or a network failure) leaves the registration behind and is
  * reported to the caller so the panel can explain what is still there.
  */
-export async function deleteHostRegistration(origin: string, hostId: string, credential: string): Promise<void> {
+export async function deleteHostRegistration(
+  origin: string,
+  hostId: string,
+  credential: string,
+  resolveProxy?: ResolveOutboundProxy,
+): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`${origin}${NODE_API.host.url({ hostId })}`, {
-      method: 'DELETE',
-      headers: { authorization: `Bearer ${credential}` },
-      signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    })
+    response = await proxyFetch(
+      `${origin}${NODE_API.host.url({ hostId })}`,
+      {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${credential}` },
+        signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+      },
+      resolveProxy,
+    )
   } catch (failure) {
     const code = (failure as NodeJS.ErrnoException).code
     throw new ServiceNodeError(
@@ -154,13 +155,14 @@ export async function unregisterServiceNode(
   storage: string,
   origin: string,
   identity?: ServiceNodeIdentity,
+  resolveProxy?: ResolveOutboundProxy,
 ): Promise<void> {
   const file = join(storage, SERVICE_NODES_FILE)
   const nodes = await readNodes(file)
   const stored = nodes[origin]
   if (!stored) return
   if (identity && stored.hostId !== identity.hostId) return
-  await deleteHostRegistration(origin, stored.hostId, stored.credential)
+  await deleteHostRegistration(origin, stored.hostId, stored.credential, resolveProxy)
   delete nodes[origin]
   await writeNodes(file, nodes)
 }
@@ -170,20 +172,27 @@ export async function registerHostOnNode(options: {
   hostId: string
   identityKey: string
   clientVersion: string
+  hostName?: string
+  resolveProxy?: ResolveOutboundProxy
 }): Promise<string> {
+  const name = options.hostName?.trim() || hostname().trim() || REGISTER_NAME
   let response: Response
   try {
-    response = await fetch(`${options.origin}${NODE_API.hosts.url()}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        deviceId: options.hostId,
-        name: REGISTER_NAME,
-        identityKey: options.identityKey,
-        clientVersion: options.clientVersion,
-      } satisfies HostRegistration),
-      signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    })
+    response = await proxyFetch(
+      `${options.origin}${NODE_API.hosts.url()}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: options.hostId,
+          name,
+          identityKey: options.identityKey,
+          clientVersion: options.clientVersion,
+        } satisfies HostRegistration),
+        signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+      },
+      options.resolveProxy,
+    )
   } catch (failure) {
     const code = (failure as NodeJS.ErrnoException).code
     throw new ServiceNodeError(code ? `无法连接服务节点注册接口（${code}）。` : '无法连接服务节点注册接口。')
@@ -233,15 +242,20 @@ export async function issueNodePairingTicket(options: {
   credential: string
   identityKey: string
   onUnauthorized: () => void
+  resolveProxy?: ResolveOutboundProxy
 }): Promise<{ url: string; expiresAt: number }> {
   let response: Response
   try {
-    response = await fetch(`${options.origin}${NODE_API.pairings.url()}`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${options.credential}`, 'content-type': 'application/json' },
-      body: '{}',
-      signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    })
+    response = await proxyFetch(
+      `${options.origin}${NODE_API.pairings.url()}`,
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${options.credential}`, 'content-type': 'application/json' },
+        body: '{}',
+        signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
+      },
+      options.resolveProxy,
+    )
   } catch (failure) {
     const code = (failure as NodeJS.ErrnoException).code
     throw new ServiceNodeError(code ? `无法连接服务节点的配对接口（${code}）。` : '无法连接服务节点的配对接口。')

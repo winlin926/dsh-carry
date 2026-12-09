@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
-  TUNNEL_IDLE_TIMEOUT_MS,
   TUNNEL_REQUEST_TIMEOUT_MS,
   asTunnelHeaders,
   splitTunnelPayload,
@@ -98,8 +97,7 @@ export class HttpTunnelProxy {
     }
     this.exchanges.set(id, exchange)
     this.deps.capacity.acquire(deviceId, hostId)
-    exchange.timer = setTimeout(() => this.onTimeout(exchange), TUNNEL_REQUEST_TIMEOUT_MS)
-    exchange.timer.unref()
+    this.armRequestTimer(exchange)
     this.watchClient(exchange)
 
     const frame: TunnelFrame = {
@@ -195,6 +193,7 @@ export class HttpTunnelProxy {
     try {
       for await (const chunk of exchange.req) {
         if (exchange.done) return
+        this.armRequestTimer(exchange)
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
         for (const slice of splitTunnelPayload(buffer)) {
           if (exchange.done) return
@@ -208,6 +207,7 @@ export class HttpTunnelProxy {
             this.abortExchange(exchange, 502, 'TUNNEL_CLOSED', TUNNEL_CLOSED_MESSAGE)
             return
           }
+          this.armRequestTimer(exchange)
         }
       }
       if (exchange.done) return
@@ -238,12 +238,27 @@ export class HttpTunnelProxy {
     if (exchange.done || exchange.headersSent) return
     const status = Number.isInteger(frame.status) && frame.status >= 200 && frame.status <= 599 ? frame.status : 502
     const headers = sanitizeResponseHeaders(asTunnelHeaders(frame.headers))
+    const existingCookie = exchange.res.getHeader('set-cookie')
+    if (existingCookie !== undefined && headers['set-cookie'] !== undefined) {
+      const existing = Array.isArray(existingCookie) ? existingCookie.map(String) : [String(existingCookie)]
+      const upstream = Array.isArray(headers['set-cookie']) ? headers['set-cookie'] : [headers['set-cookie']]
+      headers['set-cookie'] = [...existing, ...upstream]
+    }
     exchange.res.writeHead(status, headers)
     exchange.headersSent = true
-    const contentType = String(headers['content-type'] ?? '').toLowerCase()
+    const rawContentType = headers['content-type']
+    const contentType = (
+      Array.isArray(rawContentType) ? rawContentType.join(', ') : (rawContentType ?? '')
+    ).toLowerCase()
     if (contentType.includes('text/event-stream')) {
       exchange.streaming = true
-      this.armIdleTimer(exchange)
+      exchange.res.flushHeaders()
+      // Clear the fixed 120s timeout for SSE streams so silent reasoning phases are not aborted;
+      // liveness is governed by the underlying Host tunnel heartbeat and client disconnect events.
+      if (exchange.timer) {
+        clearTimeout(exchange.timer)
+        exchange.timer = null
+      }
     }
   }
 
@@ -259,16 +274,16 @@ export class HttpTunnelProxy {
       this.abortExchange(exchange, 502, 'TUNNEL_ERROR', TUNNEL_ERROR_MESSAGE)
       return
     }
-    if (exchange.streaming) this.armIdleTimer(exchange)
     exchange.pendingWrites++
     res.write(Buffer.from(payload), () => {
       exchange.pendingWrites--
     })
   }
 
-  private armIdleTimer(exchange: HttpExchange): void {
+  private armRequestTimer(exchange: HttpExchange): void {
+    if (exchange.done || exchange.streaming) return
     if (exchange.timer) clearTimeout(exchange.timer)
-    exchange.timer = setTimeout(() => this.onTimeout(exchange), TUNNEL_IDLE_TIMEOUT_MS)
+    exchange.timer = setTimeout(() => this.onTimeout(exchange), TUNNEL_REQUEST_TIMEOUT_MS)
     exchange.timer.unref()
   }
 

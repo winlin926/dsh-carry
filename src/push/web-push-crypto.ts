@@ -1,0 +1,508 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createECDH,
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  hkdfSync,
+  type KeyObject,
+  randomBytes,
+  sign,
+  verify,
+} from 'node:crypto'
+import { chmodSync, readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
+import { writeFileAtomicSync } from '../shared/atomic-file.js'
+
+const VAPID_FILE_VERSION = 1
+const VAPID_CURVE = 'prime256v1'
+const VAPID_DEFAULT_TTL_SECONDS = 12 * 3600
+const DEFAULT_VAPID_SUBJECT = 'https://github.com/winlin926/dsh-carry'
+const AES128GCM_RECORD_SIZE = 4096
+const AES128GCM_HEADER_BYTES = 16 + 4 + 1 + 65 // salt(16) + rs(4) + idlen(1) + asPublic(65) = 86
+const AES128GCM_TAG_BYTES = 16
+const DEFAULT_SEND_TIMEOUT_MS = 15_000
+
+/** Maximum plaintext payload size accepted for RFC 8291 single-record aes128gcm encryption. */
+export const MAX_PUSH_PAYLOAD_BYTES = 3072
+
+export type PushFetch = (input: string | URL, init?: RequestInit) => Promise<Response>
+
+export interface VapidKeys {
+  /** 65-byte uncompressed P-256 public key encoded as base64url (`applicationServerKey`). */
+  publicKey: string
+  /** P-256 private key used for ES256 VAPID JWT signing. */
+  privateKey: KeyObject
+  /** Matching P-256 public key object. */
+  publicKeyObject: KeyObject
+}
+
+interface StoredVapidKeys {
+  version: 1
+  publicKey: string
+  privateKey: string
+  createdAt: string
+}
+
+export interface WebPushTarget {
+  endpoint: string
+  keys: {
+    p256dh: string
+    auth: string
+  }
+}
+
+export interface WebPushSendOptions {
+  ttl?: number
+  urgency?: 'very-low' | 'low' | 'normal' | 'high'
+  topic?: string
+  timeoutMs?: number
+}
+
+export interface WebPushSendResult {
+  ok: boolean
+  gone: boolean
+  status?: number
+  error?: string
+}
+
+export interface WebPushEngineOptions {
+  vapid: VapidKeys
+  subject?: string
+  fetchImpl?: PushFetch
+}
+
+export interface DeterministicEncryptionParams {
+  salt: Uint8Array
+  asPrivateKey: Uint8Array
+}
+
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/
+const TOPIC_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
+const BLOCKED_HOSTNAMES = new Set(['localhost', 'ip6-localhost', 'ip6-loopback'])
+const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan', '.intranet']
+
+function decodeBase64UrlStrict(value: string, label: string): Buffer {
+  if (typeof value !== 'string' || !value || !BASE64URL_PATTERN.test(value)) {
+    throw new Error(`Invalid base64url encoding for ${label}.`)
+  }
+  return Buffer.from(value, 'base64url')
+}
+
+/** Extract the 65-byte uncompressed P-256 public key (`0x04 || x || y`) from an EC KeyObject. */
+export function exportUncompressedP256PublicKey(publicKey: KeyObject): Buffer {
+  if (publicKey.asymmetricKeyType !== 'ec' || publicKey.asymmetricKeyDetails?.namedCurve !== VAPID_CURVE) {
+    throw new Error('VAPID public key must use P-256 (prime256v1).')
+  }
+  const jwk = publicKey.export({ format: 'jwk' }) as { kty?: string; crv?: string; x?: string; y?: string }
+  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y) {
+    throw new Error('Failed to export P-256 JWK coordinates.')
+  }
+  const x = Buffer.from(jwk.x, 'base64url')
+  const y = Buffer.from(jwk.y, 'base64url')
+  if (x.length !== 32 || y.length !== 32) {
+    throw new Error('Unexpected P-256 coordinate length.')
+  }
+  return Buffer.concat([Buffer.from([0x04]), x, y])
+}
+
+/** Convert a 65-byte uncompressed P-256 public key (`base64url` or `Uint8Array`) into a `KeyObject`. */
+export function importUncompressedP256PublicKey(publicKey: string | Uint8Array): KeyObject {
+  const bytes =
+    typeof publicKey === 'string' ? decodeBase64UrlStrict(publicKey, 'p256 public key') : Buffer.from(publicKey)
+  if (bytes.length !== 65 || bytes[0] !== 0x04) {
+    throw new Error('P-256 public key must be a 65-byte uncompressed point starting with 0x04.')
+  }
+  const x = bytes.subarray(1, 33).toString('base64url')
+  const y = bytes.subarray(33, 65).toString('base64url')
+  const key = createPublicKey({
+    key: { kty: 'EC', crv: 'P-256', x, y },
+    format: 'jwk',
+  })
+  if (key.asymmetricKeyType !== 'ec' || key.asymmetricKeyDetails?.namedCurve !== VAPID_CURVE) {
+    throw new Error('Imported key is not a valid P-256 public key.')
+  }
+  return key
+}
+
+/** Validate client `p256dh` (65-byte uncompressed P-256 point) and `auth` (16-byte secret). */
+export function validateSubscriptionKeys(
+  p256dhBase64Url: string,
+  authBase64Url: string,
+): {
+  uaPublic: Buffer
+  authSecret: Buffer
+} {
+  const uaPublic = decodeBase64UrlStrict(p256dhBase64Url, 'p256dh')
+  if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
+    throw new Error('Push subscription p256dh must be a 65-byte uncompressed P-256 public key.')
+  }
+  // Verify the point is actually on the P-256 curve.
+  importUncompressedP256PublicKey(uaPublic)
+
+  const authSecret = decodeBase64UrlStrict(authBase64Url, 'auth')
+  if (authSecret.length !== 16) {
+    throw new Error('Push subscription auth secret must be 16 bytes.')
+  }
+  return { uaPublic, authSecret }
+}
+
+/**
+ * Validate a Web Push subscription endpoint against SSRF and insecure transports.
+ * Requires `https:`, rejects embedded credentials, rejects all IP literals (IPv4/IPv6),
+ * and rejects localhost/private/single-label hostnames.
+ */
+export function validatePushEndpoint(endpoint: string): URL {
+  if (typeof endpoint !== 'string' || !endpoint.trim()) {
+    throw new Error('Push endpoint must be a non-empty HTTPS URL.')
+  }
+  let url: URL
+  try {
+    url = new URL(endpoint)
+  } catch {
+    throw new Error('Push endpoint is not a valid URL.')
+  }
+  if (url.protocol !== 'https:') {
+    throw new Error('Push endpoint must use https:.')
+  }
+  if (url.username || url.password) {
+    throw new Error('Push endpoint must not include credentials.')
+  }
+  const rawHost = url.hostname.toLowerCase()
+  const host = rawHost.replace(/\.$/, '')
+  const unbracketed = host.replace(/^\[|\]$/g, '')
+  if (!unbracketed || /[\s\u0000-\u001f]/.test(unbracketed)) {
+    throw new Error('Push endpoint has an invalid hostname.')
+  }
+  if (isIP(unbracketed) !== 0) {
+    throw new Error('Push endpoint must use a public hostname, not an IP address.')
+  }
+  if (BLOCKED_HOSTNAMES.has(unbracketed)) {
+    throw new Error('Push endpoint hostname is not allowed.')
+  }
+  if (BLOCKED_SUFFIXES.some((suffix) => unbracketed.endsWith(suffix))) {
+    throw new Error('Push endpoint hostname is not allowed.')
+  }
+  if (!unbracketed.includes('.')) {
+    throw new Error('Push endpoint must use a fully qualified public hostname.')
+  }
+  return url
+}
+
+function parseStoredVapidKeys(file: string, raw: string): VapidKeys {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw new Error(`Invalid VAPID key file (malformed JSON): ${file}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid VAPID key file (expected object): ${file}`)
+  }
+  const record = parsed as Record<string, unknown>
+  if (
+    record.version !== VAPID_FILE_VERSION ||
+    typeof record.publicKey !== 'string' ||
+    typeof record.privateKey !== 'string'
+  ) {
+    throw new Error(`Invalid VAPID key file (missing required fields): ${file}`)
+  }
+  let privateKey: KeyObject
+  let publicKeyObject: KeyObject
+  let derivedPublicKey: string
+  try {
+    privateKey = createPrivateKey({
+      key: decodeBase64UrlStrict(record.privateKey, 'vapid privateKey'),
+      format: 'der',
+      type: 'pkcs8',
+    })
+    if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== VAPID_CURVE) {
+      throw new Error('Unsupported curve')
+    }
+    publicKeyObject = createPublicKey(privateKey)
+    derivedPublicKey = exportUncompressedP256PublicKey(publicKeyObject).toString('base64url')
+  } catch {
+    throw new Error(`Invalid VAPID key file (corrupt P-256 key material): ${file}`)
+  }
+  if (derivedPublicKey !== record.publicKey) {
+    throw new Error(`Invalid VAPID key file (public key mismatch): ${file}`)
+  }
+  return { publicKey: derivedPublicKey, privateKey, publicKeyObject }
+}
+
+/**
+ * Load persistent P-256 VAPID keys from `file`, or generate and atomically save
+ * a new keypair (`0o600`) if the file does not yet exist.
+ */
+export function loadOrCreateVapidKeys(file: string): VapidKeys {
+  let raw: string
+  try {
+    raw = readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      throw new Error(`Failed to read VAPID key file: ${file}`)
+    }
+    const { publicKey: publicKeyObject, privateKey } = generateKeyPairSync('ec', { namedCurve: VAPID_CURVE })
+    const publicKey = exportUncompressedP256PublicKey(publicKeyObject).toString('base64url')
+    const privateKeyDer = privateKey.export({ format: 'der', type: 'pkcs8' }) as Buffer
+    const stored: StoredVapidKeys = {
+      version: VAPID_FILE_VERSION,
+      publicKey,
+      privateKey: privateKeyDer.toString('base64url'),
+      createdAt: new Date().toISOString(),
+    }
+    writeFileAtomicSync(file, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 })
+    return { publicKey, privateKey, publicKeyObject }
+  }
+  try {
+    chmodSync(file, 0o600)
+  } catch {
+    /* ignore chmod failures on unsupported filesystems */
+  }
+  return parseStoredVapidKeys(file, raw)
+}
+
+/**
+ * Build an RFC 8292 `Authorization` header (`vapid t=<jwt>, k=<publicKey>`) signed with ES256.
+ */
+export function createVapidAuthHeader(
+  endpoint: string,
+  subject: string,
+  vapid: VapidKeys,
+  nowSec = Math.floor(Date.now() / 1000),
+): string {
+  const url = validatePushEndpoint(endpoint)
+  const header = Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256' }), 'utf8').toString('base64url')
+  const payload = Buffer.from(
+    JSON.stringify({
+      aud: url.origin,
+      exp: nowSec + VAPID_DEFAULT_TTL_SECONDS,
+      sub: subject,
+    }),
+    'utf8',
+  ).toString('base64url')
+  const signingInput = `${header}.${payload}`
+  const signature = sign('sha256', Buffer.from(signingInput, 'utf8'), {
+    key: vapid.privateKey,
+    dsaEncoding: 'ieee-p1363',
+  }).toString('base64url')
+  return `vapid t=${signingInput}.${signature}, k=${vapid.publicKey}`
+}
+
+/** Verify an RFC 8292 VAPID ES256 JWT against a 65-byte uncompressed P-256 public key. */
+export function verifyVapidJwt(
+  jwt: string,
+  publicKeyBase64Url: string,
+): {
+  header: Record<string, unknown>
+  payload: Record<string, unknown>
+} {
+  const parts = jwt.split('.')
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error('Malformed JWT.')
+  }
+  const [headerB64, payloadB64, sigB64] = parts
+  const key = importUncompressedP256PublicKey(publicKeyBase64Url)
+  const valid = verify(
+    'sha256',
+    Buffer.from(`${headerB64}.${payloadB64}`, 'utf8'),
+    { key, dsaEncoding: 'ieee-p1363' },
+    decodeBase64UrlStrict(sigB64, 'jwt signature'),
+  )
+  if (!valid) {
+    throw new Error('Invalid VAPID JWT signature.')
+  }
+  return {
+    header: JSON.parse(decodeBase64UrlStrict(headerB64, 'jwt header').toString('utf8')) as Record<string, unknown>,
+    payload: JSON.parse(decodeBase64UrlStrict(payloadB64, 'jwt payload').toString('utf8')) as Record<string, unknown>,
+  }
+}
+
+/**
+ * Encrypt a Web Push payload according to RFC 8291 + RFC 8188 (`Content-Encoding: aes128gcm`).
+ */
+export function encryptWebPushPayload(
+  payload: string | Uint8Array,
+  p256dhBase64Url: string,
+  authBase64Url: string,
+  deterministic?: DeterministicEncryptionParams,
+): Buffer {
+  const payloadBytes = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : Buffer.from(payload)
+  if (payloadBytes.length > MAX_PUSH_PAYLOAD_BYTES) {
+    throw new Error(`Push payload exceeds maximum size of ${MAX_PUSH_PAYLOAD_BYTES} bytes.`)
+  }
+  const { uaPublic, authSecret } = validateSubscriptionKeys(p256dhBase64Url, authBase64Url)
+
+  const salt = deterministic ? Buffer.from(deterministic.salt) : randomBytes(16)
+  if (salt.length !== 16) {
+    throw new Error('RFC 8291 salt must be 16 bytes.')
+  }
+
+  const asEcdh = createECDH(VAPID_CURVE)
+  if (deterministic) {
+    asEcdh.setPrivateKey(Buffer.from(deterministic.asPrivateKey))
+  } else {
+    asEcdh.generateKeys()
+  }
+  const asPublic = asEcdh.getPublicKey(undefined, 'uncompressed')
+  if (asPublic.length !== 65 || asPublic[0] !== 0x04) {
+    throw new Error('Unexpected ephemeral P-256 public key format.')
+  }
+
+  const ecdhSecret = asEcdh.computeSecret(uaPublic)
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0', 'ascii'), uaPublic, asPublic])
+  const ikm = Buffer.from(hkdfSync('sha256', ecdhSecret, authSecret, keyInfo, 32))
+  const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0', 'ascii'), 16))
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0', 'ascii'), 12))
+
+  // RFC 8188 Section 2: final record uses delimiter octet 0x02 (with zero padding bytes).
+  const paddedPlaintext = Buffer.concat([payloadBytes, Buffer.from([0x02])])
+  const cipher = createCipheriv('aes-128-gcm', cek, nonce)
+  const ciphertext = Buffer.concat([cipher.update(paddedPlaintext), cipher.final()])
+  const authTag = cipher.getAuthTag()
+
+  const header = Buffer.allocUnsafe(AES128GCM_HEADER_BYTES)
+  salt.copy(header, 0)
+  header.writeUInt32BE(AES128GCM_RECORD_SIZE, 16)
+  header[20] = asPublic.length
+  asPublic.copy(header, 21)
+
+  return Buffer.concat([header, ciphertext, authTag])
+}
+
+/**
+ * Decrypt a single-record RFC 8291 / RFC 8188 `aes128gcm` payload using the recipient's
+ * P-256 private key (raw 32-byte scalar) and 16-byte `auth` secret.
+ */
+export function decryptWebPushPayload(encrypted: Uint8Array, uaPrivateKey: Uint8Array, authBase64Url: string): Buffer {
+  const input = Buffer.from(encrypted)
+  if (input.length < AES128GCM_HEADER_BYTES + 1 + AES128GCM_TAG_BYTES) {
+    throw new Error('Encrypted Web Push payload is too short.')
+  }
+  const authSecret = decodeBase64UrlStrict(authBase64Url, 'auth')
+  if (authSecret.length !== 16) {
+    throw new Error('Push subscription auth secret must be 16 bytes.')
+  }
+
+  const salt = input.subarray(0, 16)
+  const recordSize = input.readUInt32BE(16)
+  if (recordSize < 18) {
+    throw new Error('Invalid aes128gcm record size.')
+  }
+  const idLen = input[20]!
+  if (idLen !== 65) {
+    throw new Error(`Expected 65-byte uncompressed P-256 keyid, got ${idLen}.`)
+  }
+  const asPublic = input.subarray(21, 21 + idLen)
+  const body = input.subarray(21 + idLen)
+  if (body.length < 1 + AES128GCM_TAG_BYTES) {
+    throw new Error('Encrypted Web Push ciphertext record is truncated.')
+  }
+  const ciphertext = body.subarray(0, body.length - AES128GCM_TAG_BYTES)
+  const authTag = body.subarray(body.length - AES128GCM_TAG_BYTES)
+
+  const uaEcdh = createECDH(VAPID_CURVE)
+  uaEcdh.setPrivateKey(Buffer.from(uaPrivateKey))
+  const uaPublic = uaEcdh.getPublicKey(undefined, 'uncompressed')
+  const ecdhSecret = uaEcdh.computeSecret(asPublic)
+
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\0', 'ascii'), uaPublic, asPublic])
+  const ikm = Buffer.from(hkdfSync('sha256', ecdhSecret, authSecret, keyInfo, 32))
+  const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0', 'ascii'), 16))
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0', 'ascii'), 12))
+
+  const decipher = createDecipheriv('aes-128-gcm', cek, nonce)
+  decipher.setAuthTag(authTag)
+  const padded = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+
+  // Strip trailing 0x00 padding octets and verify the RFC 8188 final-record delimiter 0x02.
+  let end = padded.length - 1
+  while (end >= 0 && padded[end] === 0x00) {
+    end -= 1
+  }
+  if (end < 0 || padded[end] !== 0x02) {
+    throw new Error('Invalid RFC 8188 padding delimiter in decrypted Web Push record.')
+  }
+  return padded.subarray(0, end)
+}
+
+/**
+ * Proxy-aware Web Push delivery engine using pure `node:crypto` VAPID + `aes128gcm`.
+ */
+export class WebPushEngine {
+  readonly vapid: VapidKeys
+  private readonly subject: string
+  private readonly fetchImpl: PushFetch
+
+  constructor(options: WebPushEngineOptions) {
+    this.vapid = options.vapid
+    this.subject = options.subject ?? DEFAULT_VAPID_SUBJECT
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  }
+
+  async send(target: WebPushTarget, payload: unknown, options: WebPushSendOptions = {}): Promise<WebPushSendResult> {
+    let endpointUrl: URL
+    let encrypted: Buffer
+    let authorization: string
+    try {
+      endpointUrl = validatePushEndpoint(target.endpoint)
+      const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
+      encrypted = encryptWebPushPayload(serialized, target.keys.p256dh, target.keys.auth)
+      authorization = createVapidAuthHeader(endpointUrl.href, this.subject, this.vapid)
+    } catch (error) {
+      return {
+        ok: false,
+        gone: false,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+
+    const ttl = Math.max(0, Math.floor(options.ttl ?? 3600))
+    const headers: Record<string, string> = {
+      Authorization: authorization,
+      'Content-Encoding': 'aes128gcm',
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(encrypted.length),
+      TTL: String(ttl),
+      Urgency: options.urgency ?? 'high',
+    }
+    if (options.topic && TOPIC_PATTERN.test(options.topic)) {
+      headers.Topic = options.topic
+    }
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
+    try {
+      const response = await this.fetchImpl(endpointUrl.href, {
+        method: 'POST',
+        headers,
+        body: Uint8Array.from(encrypted),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (response.status >= 200 && response.status < 300) {
+        return { ok: true, gone: false, status: response.status }
+      }
+      if (response.status === 404 || response.status === 410) {
+        return { ok: false, gone: true, status: response.status }
+      }
+      let detail = ''
+      try {
+        detail = (await response.text()).trim().slice(0, 200)
+      } catch {
+        /* ignore body read errors */
+      }
+      return {
+        ok: false,
+        gone: false,
+        status: response.status,
+        error: detail || `Push gateway responded with HTTP ${response.status}.`,
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        gone: false,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+}

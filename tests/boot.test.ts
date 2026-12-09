@@ -1196,7 +1196,7 @@ it('backs a failing carrier off from 3s to 30s and resets after a live connectio
   expect(timers.at(-1)!.delay).toBe(3000)
 })
 
-it('asks a revoked device to pair again in a modal without a reload action', async () => {
+it('asks a revoked device to pair again in a modal with a clear reload/rescan action', async () => {
   const f = bootPage()
   f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
   const socket = new f.window.WebSocket('/api/remote.mux')
@@ -1211,12 +1211,16 @@ it('asks a revoked device to pair again in a modal without a reload action', asy
   expect(modal.attributes['aria-describedby']).toBe('dsh-rc-disconnected-text')
   expect(modal.children.find((child) => child.tagName === 'H2')?.textContent).toBe('设备授权已失效')
   expect(modal.children.find((child) => child.tagName === 'P')?.textContent).toContain('扫描新的二维码')
-  expect(modal.children.find((child) => child.tagName === 'BUTTON')).toBeUndefined()
+  const actions = modal.children.find((child) => child.className === 'dsh-rc-disconnected-actions')!
+  const reload = actions.children.find((child) => child.tagName === 'BUTTON')!
+  expect(reload.textContent).toBe('重新扫码或刷新')
+  reload.onclick!()
+  expect(f.reloads()).toBe(1)
   f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
   expect(connectionStatus(f)).toBeUndefined()
 })
 
-it('detects an expired relay session after the network returns and the mux fails to reopen', async () => {
+it('detects an expired relay session after the network returns and offers a /hosts link alongside reload', async () => {
   const f = bootPage()
   const socket = new f.window.WebSocket('/api/remote.mux')
   socket.fire('open')
@@ -1228,7 +1232,13 @@ it('detects an expired relay session after the network returns and the mux fails
   expect(f.requests.filter((request) => request.url.endsWith('/manage'))).toHaveLength(2)
   f.answerWith(401, JSON.stringify({ error: { code: 'AUTH_REQUIRED' } }))
   await settle()
-  expect(dialog(f.elements)?.children.find((child) => child.tagName === 'H2')?.textContent).toBe('设备授权已失效')
+  const modal = dialog(f.elements)!
+  expect(modal.children.find((child) => child.tagName === 'H2')?.textContent).toBe('设备授权已失效')
+  const actions = modal.children.find((child) => child.className === 'dsh-rc-disconnected-actions')!
+  const hostsLink = actions.children.find((child) => child.tagName === 'A')!
+  expect(hostsLink.href).toBe('/hosts')
+  expect(hostsLink.textContent).toContain('/hosts')
+  expect(actions.children.find((child) => child.tagName === 'BUTTON')?.textContent).toBe('重新扫码或刷新')
 })
 
 const HOST_ID = '5QKQY_VIKcY52sBuej3ozcSh4gUAwAYe0YENr18qsfA'

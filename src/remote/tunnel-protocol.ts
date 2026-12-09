@@ -180,6 +180,11 @@ export interface TunnelPairCompleteFrame {
   clientDeviceId: string
   clientIdentityKey: string
 }
+/** Either side: a paired device was revoked on the Host or reconciled from the node. */
+export interface TunnelPairRevokedFrame {
+  t: 'pair.revoked'
+  clientDeviceId: string
+}
 
 export type TunnelFrame =
   | TunnelHelloFrame
@@ -201,7 +206,7 @@ export type TunnelFrame =
   | TunnelPairApproveFrame
   | TunnelPairRejectFrame
   | TunnelPairCompleteFrame
-  | { t: 'pair.revoked'; clientDeviceId: string }
+  | TunnelPairRevokedFrame
 
 export type TunnelFrameType = TunnelFrame['t']
 
@@ -220,6 +225,7 @@ export const HOST_TO_NODE_FRAME_TYPES: ReadonlySet<TunnelFrameType> = new Set([
   'pong',
   'pair.approve',
   'pair.reject',
+  'pair.revoked',
 ])
 
 export type TunnelFrameErrorCode = 'FRAME_TOO_LARGE' | 'FRAME_INVALID'

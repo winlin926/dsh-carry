@@ -109,6 +109,11 @@ export class TunnelProxy implements TunnelFrameHandler {
     this.ws.failHost(hostId)
   }
 
+  /** Called by the hub when a Host revokes a paired device: close active exchanges for that pair only. */
+  onDeviceRevoked(hostId: string, deviceId: string): void {
+    this.closeDeviceOnHost(hostId, deviceId)
+  }
+
   shutdown(): void {
     if (this.closed) return
     this.closed = true

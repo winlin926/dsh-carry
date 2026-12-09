@@ -23,8 +23,6 @@ export { closeCode } from './gateway/proxy.js'
 export { REMOTE_MARK } from './upstream-http.js'
 
 export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
-/** The paired browser asks this same-host route whether the LAN entry is the same computer. */
-export const FALLBACK_PATH = '/rc/fallback'
 
 type SessionRoute = 'lan' | 'public' | 'direct'
 
@@ -32,7 +30,7 @@ export interface GatewayOptions {
   pairing: PairingService
   upstreamPort: number
   upstreamCookie: () => string
-  manage: (input: Record<string, unknown>, local: boolean) => Promise<unknown>
+  manage: (input: Record<string, unknown>, local: boolean, callerDeviceId?: string) => Promise<unknown>
   /** The Host's own index page, rendered by the Host so the phone always runs its current version. */
   index: () => Promise<string>
   /** The boot script the page loads from {@link BOOT_PATH}, built per request from the plugin settings. */
@@ -47,12 +45,13 @@ export interface GatewayOptions {
    * expires with the working day instead of the usual 30 days.
    */
   ephemeral?: () => boolean
-  /** This computer's LAN origin while a public entry is running, for the same-host fallback. */
-  lanFallback?: () => string | undefined
   /** Compress the WebSocket legs; a phone with a long session history spends most of its time here. */
   websocketCompression?: boolean
   /** Receives one diagnostic report per remote boot, also from devices that fail to pair. */
-  onBootReport?: (report: Record<string, unknown>, device: { id: string; name: string } | undefined) => void
+  onBootReport?: (
+    report: Record<string, unknown>,
+    device: { id: string; name: string } | undefined,
+  ) => void | Promise<void>
   /** Public identity document at {@link PUBLIC_NODE_PATH}; served before pairing, absent means "not advertised". */
   discovery?: PublicNodeDiscovery
   /**
@@ -240,17 +239,17 @@ export class Gateway {
     for (const cancel of [...(this.active.get(id) ?? [])]) cancel()
     this.active.delete(id)
   }
-  private rate(req: IncomingMessage): boolean {
-    const claim = req.url?.startsWith('/rc/pair/claim') === true
-    const key = `${req.socket.remoteAddress ?? 'unknown'}:${claim ? 'claim' : 'request'}`,
-      now = Date.now()
-    if (this.rates.size > 1024) for (const [ip, row] of this.rates) if (row.until < now) this.rates.delete(ip)
+  private rate(bucket: string, subject: string, limit: number): boolean {
+    const key = `${bucket}:${subject}`
+    const now = Date.now()
+    if (this.rates.size > 1024)
+      for (const [entryKey, row] of this.rates) if (row.until < now) this.rates.delete(entryKey)
     let row = this.rates.get(key)
     if (!row || row.until < now) {
       row = { count: 0, until: now + 60_000 }
       this.rates.set(key, row)
     }
-    return ++row.count <= (claim ? 1000 : 120)
+    return ++row.count <= limit
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -296,7 +295,9 @@ export class Gateway {
         json(res, 403, { error: '需要同源 POST 请求。' })
         return
       }
-      if (!this.rate(req)) {
+      const isClaim = url.pathname === '/rc/pair/claim'
+      const ip = req.socket.remoteAddress ?? 'unknown'
+      if (!this.rate(isClaim ? 'pair-claim' : 'pair-request', ip, isClaim ? 1000 : 120)) {
         json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
         return
       }
@@ -309,7 +310,7 @@ export class Gateway {
         json(res, 403, { error: '需要同源 POST 请求。' })
         return
       }
-      if (!this.rate(req)) {
+      if (!this.rate('boot-report', req.socket.remoteAddress ?? 'unknown', 30)) {
         json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
       }
@@ -354,22 +355,10 @@ export class Gateway {
       json(res, 403, { error: '拒绝跨站请求。' })
       return
     }
-    // A paired browser whose public connection died asks whether this computer's LAN entry is the
-    // same Host. Only then may it navigate there; the browser verifies this answer against the
-    // identity the boot script received, so a wrong or forged URL can never be followed.
-    if (url.pathname === FALLBACK_PATH) {
-      if (req.method !== 'POST' || !this.sameOrigin(req)) {
-        json(res, 403, { error: '需要同源 POST 请求。' })
-        return
-      }
-      if (!this.rate(req)) {
-        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
-        return
-      }
-      return this.localRoutes.fallback(res)
-    }
     if (url.pathname === DIRECT_SIGNAL_PATH) {
-      return this.localRoutes.directSignal(req, res, device.id, source === 'direct', () => this.rate(req))
+      return this.localRoutes.directSignal(req, res, device.id, source === 'direct', () =>
+        this.rate('direct-signal', device.id, 120),
+      )
     }
     // Renew the browser expiry along with the durable 30-day idle authorization; a temporary entry
     // renews only its 24-hour cookie, because the authorization itself dies with this process.
@@ -384,7 +373,11 @@ export class Gateway {
     })
     res.once('close', untrack)
     if (decodeURIComponent(url.pathname) === MANAGE_PATH) {
-      return this.localRoutes.manage(req, res)
+      if (!this.rate('manage', device.id, 300)) {
+        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
+        return
+      }
+      return this.localRoutes.manage(req, res, device.id)
     }
     if (url.pathname === '/rc/workspace-file') {
       await this.previews.serveFile(url, req, res, device.id, source === 'direct')

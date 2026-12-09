@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -93,7 +93,7 @@ test('pairing needs the phone decision and the desktop decision before a cookie 
     assert.equal(cookie.path, '/')
     assert.equal(cookie.secure, true, 'device cookies must be Secure')
     assert.equal(cookie.httpOnly, true, 'device cookies must be HttpOnly')
-    assert.equal(cookie.sameSite, 'Strict')
+    assert.equal(cookie.sameSite, 'Lax')
     assert.ok(cookie.maxAge !== null && cookie.maxAge >= 2_590_000 && cookie.maxAge <= 2_592_000)
 
     const replay = await api(node.baseUrl, 'GET', `/v1/pairings/${claim.json.requestId}`, {
@@ -551,4 +551,105 @@ test('pairing.js ulid() encodes the timestamp across all 10 Crockford characters
   assert.match(first, /^[0-9A-HJKMNP-TV-Z]{26}$/)
   assert.notEqual(new Set(first.slice(0, 10)).size, 1, 'timestamp prefix must not repeat one character')
   assert.ok(second.slice(0, 10) > first.slice(0, 10), 'ULID timestamp prefix must be monotonically increasing')
+})
+
+test('pairing accepts browser X25519 SPKI client keys and renews expiring sessions with SameSite=Lax', async () => {
+  const node = await startNode()
+  try {
+    const x25519Key = generateKeyPairSync('x25519')
+      .publicKey.export({ format: 'der', type: 'spki' })
+      .toString('base64url')
+    const paired = await completePairing(node, {
+      clientOverrides: { identityKey: x25519Key },
+    })
+    assert.equal(paired.cookieParts.sameSite, 'Lax')
+
+    // Backdate expires_at so remaining lifetime is 10 days (< 20-day renewal threshold).
+    const tenDaysFromNow = Date.now() + 10 * 86_400_000
+    node.app.db
+      .prepare('UPDATE device_sessions SET expires_at = ? WHERE device_id = ?')
+      .run(tenDaysFromNow, paired.client.deviceId)
+
+    const refreshed = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: paired.cookie })
+    assert.equal(refreshed.status, 200)
+    assert.equal(refreshed.setCookies.length, 1, 'expiring session must emit a renewed Set-Cookie')
+    const renewedCookie = parseSetCookie(refreshed.setCookies[0]!)
+    assert.equal(renewedCookie.name, 'dsh_session')
+    assert.equal(renewedCookie.value, paired.sessionToken)
+    assert.equal(renewedCookie.sameSite, 'Lax')
+    assert.equal(renewedCookie.httpOnly, true)
+    assert.equal(renewedCookie.secure, true)
+    assert.ok(renewedCookie.maxAge !== null && renewedCookie.maxAge >= 2_590_000)
+
+    const updatedRow: any = node.app.db
+      .prepare('SELECT expires_at FROM device_sessions WHERE device_id = ?')
+      .get(paired.client.deviceId)
+    assert.ok(updatedRow.expires_at > tenDaysFromNow + 15 * 86_400_000)
+
+    // Expired sessions are removed by sweepPairing().
+    node.app.db
+      .prepare('UPDATE device_sessions SET expires_at = ? WHERE device_id = ?')
+      .run(Date.now() - 1_000, paired.client.deviceId)
+    const swept = node.app.services.pairing.sweep()
+    assert.ok(swept >= 1, 'sweepPairing must purge expired device_sessions')
+    const remaining = node.app.db
+      .prepare('SELECT COUNT(*) AS count FROM device_sessions WHERE device_id = ?')
+      .get(paired.client.deviceId) as { count: number }
+    assert.equal(remaining.count, 0)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('pairing.js auto-detects readable device name from userAgent and syncs dsh-rc-language', async () => {
+  const html = await fetchPairingPage()
+  const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
+  assert.ok(script)
+  const storage = new Map<string, string>()
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        textContent: '',
+        value: '',
+        disabled: false,
+        hidden: false,
+        addEventListener: () => {},
+      })
+    }
+    return elements.get(id)
+  }
+  const document = Object.assign(new EventTarget(), {
+    documentElement: { lang: '' },
+    hidden: false,
+    getElementById: get,
+    querySelectorAll: () => [],
+  })
+  await runInNewContext(script, {
+    document,
+    window: new EventTarget(),
+    location: { hash: '', pathname: '/pair', search: '', replace: () => {} },
+    URLSearchParams,
+    AbortController,
+    crypto,
+    atob,
+    btoa,
+    navigator: {
+      language: 'zh-CN',
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    },
+    history: { replaceState: () => {} },
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    fetch: async () => Response.json({ name: 'Test relay', kind: 'service' }),
+  })
+  assert.equal(get('device-name').value, 'iPhone · Safari')
+  get('language').onclick?.()
+  assert.equal(storage.get('dsh-rc-language'), 'en')
+  assert.equal(document.documentElement.lang, 'en')
 })

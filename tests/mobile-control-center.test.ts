@@ -1,0 +1,581 @@
+import * as React from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  MobileControlCenter,
+  arrayBufferToBase64Url,
+  canOpenHostsPage,
+  urlBase64ToUint8Array,
+} from '../src/client/components/MobileControlCenter.js'
+import type { ClientLocale, RemoteSnapshot, Status } from '../src/client/model.js'
+import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
+
+const panelMock = vi.hoisted(() => ({
+  value: null as Record<string, any> | null,
+}))
+
+vi.mock('../src/client/useRemotePanel.js', () => ({
+  useRemotePanel: () => panelMock.value,
+}))
+
+// Lightweight interactive state harness for direct functional component invocation in node tests.
+const reactHookState = vi.hoisted(() => ({
+  values: [] as unknown[],
+  index: 0,
+  reset() {
+    this.values = []
+    this.index = 0
+  },
+  beginRender() {
+    this.index = 0
+  },
+}))
+
+vi.mock('react', async (importOriginal) => ({
+  ...(await importOriginal<typeof React>()),
+  useState: (initial: unknown) => {
+    const slot = reactHookState.index++
+    if (!(slot in reactHookState.values)) {
+      reactHookState.values[slot] = typeof initial === 'function' ? (initial as () => unknown)() : initial
+    }
+    const setValue = (next: unknown) => {
+      reactHookState.values[slot] =
+        typeof next === 'function' ? (next as (prev: unknown) => unknown)(reactHookState.values[slot]) : next
+    }
+    return [reactHookState.values[slot], setValue]
+  },
+  useRef: (initial: unknown) => ({ current: initial }),
+  useEffect: () => {},
+  useCallback: (cb: unknown) => cb,
+  useId: () => 'id-test',
+  useSyncExternalStore: () => undefined,
+}))
+
+interface AnyProps {
+  className?: string
+  children?: React.ReactNode
+  type?: string
+  href?: string
+  value?: string
+  checked?: boolean
+  disabled?: boolean
+  open?: boolean
+  title?: string
+  role?: string
+  'aria-pressed'?: boolean
+  'data-section'?: string
+  'data-action'?: string
+  'data-badge'?: string
+  'data-banner'?: string
+  'data-line'?: string
+  onClick?: (event?: any) => void
+  onChange?: (event: { currentTarget: { value?: string; checked?: boolean } }) => void
+  onConfirm?: () => void
+  onCancel?: () => void
+}
+
+function walk(node: React.ReactNode): React.ReactElement<AnyProps>[] {
+  return React.Children.toArray(node).flatMap((child) => {
+    if (!React.isValidElement<AnyProps>(child)) return []
+    if (typeof child.type === 'function') {
+      const rendered = (child.type as (props: AnyProps) => React.ReactNode)(child.props)
+      return [child, ...walk(rendered)]
+    }
+    return [child, ...walk(child.props.children)]
+  })
+}
+
+function textOf(node: React.ReactNode): string {
+  return React.Children.toArray(node)
+    .map((child) => {
+      if (typeof child === 'string' || typeof child === 'number') return String(child)
+      if (!React.isValidElement<AnyProps>(child)) return ''
+      if (typeof child.type === 'function') {
+        return textOf((child.type as (props: AnyProps) => React.ReactNode)(child.props))
+      }
+      return textOf(child.props.children)
+    })
+    .join('')
+}
+
+const zhLocale: ClientLocale = {
+  resolveText: ({ zh }) => zh,
+  getSnapshot: () => ({ revision: 1 }),
+  subscribe: () => () => {},
+}
+
+const enLocale: ClientLocale = {
+  resolveText: ({ en }) => en,
+  getSnapshot: () => ({ revision: 1 }),
+  subscribe: () => () => {},
+}
+
+function makeMobileStatus(overrides: Partial<Status> = {}): Status {
+  return {
+    enabled: true,
+    busy: false,
+    mode: 'public',
+    activeMode: 'public',
+    line: 'lan',
+    entry: 'public',
+    autoStart: false,
+    proxyConfigured: false,
+    publicPort: 43128,
+    node: {
+      name: 'Workstation',
+      kind: 'gateway',
+      protocol: 2,
+      fingerprint: 'e5029063f54829c639dac06e7a3de8cd',
+      fingerprintGroups: 'E502-9063-F548-29C6-39DA-C06E-7A3D-E8CD',
+    },
+    hostAlias: '家里台式机',
+    repairRequired: 0,
+    phase: 'ready',
+    gatewayPort: 43128,
+    local: false,
+    currentDeviceId: 'dev-self',
+    links: [],
+    requests: [],
+    devices: [
+      {
+        id: 'dev-self',
+        name: 'iPhone · Safari',
+        createdAt: 1_700_000_000_000,
+        lastSeenAt: 1_700_000_500_000,
+        online: true,
+        route: 'direct',
+        latencyMs: 9,
+      },
+      {
+        id: 'dev-other',
+        name: 'iPad · Other User',
+        createdAt: 1_700_000_100_000,
+        lastSeenAt: 1_700_000_200_000,
+        online: true,
+        route: 'public',
+        latencyMs: 45,
+      },
+    ],
+    lanHint: '',
+    push: {
+      supported: true,
+      secureContextRequired: true,
+      vapidPublicKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+      subscription: { enabled: false, approvals: true, taskComplete: true },
+    },
+    ...overrides,
+  }
+}
+
+const origWindow = globalThis.window
+const origNavigator = globalThis.navigator
+
+function stubBrowserEnv(overrides: {
+  isSecureContext?: boolean
+  userAgent?: string
+  standalone?: boolean
+  reprobe?: (line?: 'lan' | 'public') => void
+}) {
+  const storage = new Map<string, string>()
+  const dispatchEvent = vi.fn()
+  vi.stubGlobal('window', {
+    isSecureContext: overrides.isSecureContext ?? true,
+    matchMedia: (query: string) => ({
+      matches: query === '(display-mode: standalone)' && Boolean(overrides.standalone),
+    }),
+    localStorage: {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => storage.set(k, v),
+    },
+    sessionStorage: {
+      getItem: () => null,
+      setItem: () => {},
+    },
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent,
+    location: { origin: 'https://relay.example.com' },
+    __DSH_RC_CONNECTION__: overrides.reprobe ? { reprobe: overrides.reprobe } : undefined,
+    PushManager: {},
+  })
+  vi.stubGlobal('navigator', {
+    userAgent: overrides.userAgent ?? 'Mozilla/5.0 (Linux; Android 14) Chrome/126.0',
+    platform: 'Linux',
+    standalone: overrides.standalone ?? false,
+    serviceWorker: {
+      register: vi.fn(),
+      ready: Promise.resolve({}),
+    },
+    wakeLock: {
+      request: vi.fn(),
+    },
+  })
+  return { storage, dispatchEvent }
+}
+
+afterEach(() => {
+  reactHookState.reset()
+  vi.stubGlobal('window', origWindow)
+  vi.stubGlobal('navigator', origNavigator)
+  panelMock.value = null
+})
+
+describe('RemoteControlPanel mobile routing & strict self-only boundary', () => {
+  it('renders MobileControlCenter when local is false and omits desktop tabs, stop, revokeAll, and other devices', () => {
+    stubBrowserEnv({})
+    const state = makeMobileStatus()
+    const act = vi.fn(async () => true)
+    const copy = vi.fn(async () => {})
+    panelMock.value = {
+      text: (zh: string) => zh,
+      state,
+      remote: { phase: 'connected', route: 'direct', directLatencyMs: 9 } as RemoteSnapshot,
+      statusError: '',
+      error: '',
+      notice: '',
+      toast: '',
+      showToast: vi.fn(),
+      copyFallback: null,
+      feedback: null,
+      workingAction: '',
+      workingNode: '',
+      activeTab: 'connect',
+      setActiveTab: vi.fn(),
+      domainInput: { current: null },
+      connectPill: { text: '公网', tone: 'ok' },
+      publicPill: { text: '已配置', tone: 'ok' },
+      update: null,
+      expired: false,
+      domainBlocked: false,
+      currentNode: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      refresh: vi.fn(),
+      refreshCode: vi.fn(),
+      start: vi.fn(),
+      stopConnection: vi.fn(),
+      openPublic: vi.fn(),
+      setPublicEnabled: vi.fn(),
+      copy,
+      act,
+    }
+
+    reactHookState.beginRender()
+    const tree = RemoteControlPanel({ manager: () => null, locale: zhLocale })
+    const nodes = walk(tree)
+    const fullText = textOf(tree)
+
+    expect(nodes.some((el) => el.props['data-section'] === 'mobile-control-center')).toBe(true)
+    expect(nodes.some((el) => el.props.role === 'tablist')).toBe(false)
+    expect(fullText).toContain('家里台式机')
+    expect(fullText).toContain('iPhone · Safari')
+    expect(fullText).toContain('本设备')
+    // Strict self-only boundary: never show other devices, stop remote service, or revokeAll.
+    expect(fullText).not.toContain('iPad · Other User')
+    expect(fullText).not.toContain('关闭远程连接')
+    expect(fullText).not.toContain('撤销全部')
+  })
+})
+
+describe('MobileControlCenter interactions & smart states', () => {
+  it('displays current device badge, supports inline renameSelf, and confirms unpairSelf via ConfirmDialog', async () => {
+    stubBrowserEnv({})
+    const act = vi.fn(async () => true)
+    const copy = vi.fn(async () => {})
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected', route: 'direct', directLatencyMs: 9 } as RemoteSnapshot,
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy,
+      act,
+      locale: zhLocale,
+    }
+
+    const render = () => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter(props))
+    }
+
+    // 1. Verify "本设备" badge and start inline rename.
+    let nodes = render()
+    expect(nodes.some((el) => el.props['data-badge'] === 'this-device')).toBe(true)
+    const renameBtn = nodes.find((el) => el.props['data-action'] === 'rename-self')!
+    renameBtn.props.onClick?.()
+
+    nodes = render()
+    const input = nodes.find((el) => el.type === 'input' && el.props.type === 'text')!
+    input.props.onChange?.({ currentTarget: { value: '我的 iPhone 16' } })
+
+    nodes = render()
+    const saveBtn = nodes.find((el) => el.type === 'button' && textOf(el) === '保存')!
+    await saveBtn.props.onClick?.()
+    expect(act).toHaveBeenCalledWith('renameSelf', { name: '我的 iPhone 16' })
+
+    // 2. Click unpairSelf -> opens ConfirmDialog -> confirming calls unpairSelf.
+    nodes = render()
+    const unpairBtn = nodes.find((el) => el.props['data-action'] === 'unpair-self')!
+    unpairBtn.props.onClick?.()
+
+    nodes = render()
+    const confirmBtn = nodes.find((el) => el.type === 'button' && textOf(el) === '确认解除')!
+    expect(confirmBtn).toBeDefined()
+    await confirmBtn.props.onClick?.()
+    expect(act).toHaveBeenCalledWith('unpairSelf')
+  })
+
+  it('switches route preference via segmented control and triggers boot reprobe', async () => {
+    const reprobe = vi.fn()
+    stubBrowserEnv({ reprobe })
+    const act = vi.fn(async () => true)
+
+    reactHookState.beginRender()
+    const tree = MobileControlCenter({
+      state: makeMobileStatus({ line: 'lan' }),
+      remote: { phase: 'connected', route: 'direct', directLatencyMs: 9 },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+    })
+    const nodes = walk(tree)
+    const publicBtn = nodes.find((el) => el.props['data-line'] === 'public')!
+    expect(publicBtn.props['aria-pressed']).toBe(false)
+    await publicBtn.props.onClick?.()
+
+    expect(act).toHaveBeenCalledWith('preferences', { line: 'public' })
+    expect(reprobe).toHaveBeenCalledWith('public')
+  })
+
+  it('shows /hosts switch link when connected through a self-hosted service node', () => {
+    stubBrowserEnv({})
+    const serviceStatus = makeMobileStatus({
+      node: {
+        ...makeMobileStatus().node,
+        kind: 'service',
+      },
+    })
+    expect(canOpenHostsPage(serviceStatus)).toBe(true)
+
+    reactHookState.beginRender()
+    const tree = MobileControlCenter({
+      state: serviceStatus,
+      remote: { phase: 'connected', route: 'public', upstreamLatencyMs: 38 },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    })
+    const switchLink = walk(tree).find((el) => el.props['data-action'] === 'switch-host')
+    expect(switchLink).toBeDefined()
+    expect(switchLink?.props.href).toBe('/hosts')
+    expect(textOf(switchLink)).toContain('切换电脑')
+  })
+
+  it('hides top diagnostics banner when connected and promotes it when reconnecting or blocked', () => {
+    stubBrowserEnv({})
+    const base = {
+      state: makeMobileStatus(),
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    }
+
+    reactHookState.beginRender()
+    const healthyNodes = walk(
+      MobileControlCenter({
+        ...base,
+        remote: { phase: 'connected', route: 'direct', directLatencyMs: 11 },
+      }),
+    )
+    expect(healthyNodes.some((el) => el.props['data-section'] === 'mobile-diagnostics-alert')).toBe(false)
+    expect(healthyNodes.some((el) => el.props['data-section'] === 'mobile-diagnostics-quiet')).toBe(true)
+
+    for (const phase of ['reconnecting', 'blocked'] as const) {
+      reactHookState.reset()
+      reactHookState.beginRender()
+      const degradedNodes = walk(
+        MobileControlCenter({
+          ...base,
+          remote: { phase, reason: phase === 'blocked' ? 'unpaired' : 'network' },
+        }),
+      )
+      expect(degradedNodes.some((el) => el.props['data-section'] === 'mobile-diagnostics-alert')).toBe(true)
+      expect(degradedNodes.some((el) => el.props['data-section'] === 'mobile-diagnostics-quiet')).toBe(false)
+    }
+  })
+
+  it('shows HTTP fallback alerts on non-secure LAN and iOS Home Screen guide on non-standalone iOS Safari', () => {
+    // 1. Plain HTTP LAN (isSecureContext = false)
+    stubBrowserEnv({ isSecureContext: false })
+    reactHookState.beginRender()
+    const httpTree = MobileControlCenter({
+      state: makeMobileStatus({ mode: 'lan', entry: 'lan' }),
+      remote: { phase: 'connected', route: 'lan' },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    })
+    const httpNodes = walk(httpTree)
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'http-push-fallback')).toBe(true)
+    expect(textOf(httpTree)).toContain('后台标签页提示音与标题提醒')
+    expect(textOf(httpTree)).toContain('一键外网（HTTPS）')
+
+    // 2. iOS Safari regular tab (HTTPS, iPhone UA, not standalone)
+    reactHookState.reset()
+    stubBrowserEnv({
+      isSecureContext: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1',
+      standalone: false,
+    })
+    reactHookState.beginRender()
+    const iosTree = MobileControlCenter({
+      state: makeMobileStatus(),
+      remote: { phase: 'connected', route: 'public' },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: 'Connected',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: enLocale,
+    })
+    const iosNodes = walk(iosTree)
+    expect(iosNodes.some((el) => el.props['data-banner'] === 'ios-push-guide')).toBe(true)
+    expect(textOf(iosTree)).toContain('Add to Home Screen')
+  })
+
+  it('encodes and decodes base64url push key helpers accurately', () => {
+    const sample = 'SGVsbG8td29ybGRfMTIz'
+    const decoded = urlBase64ToUint8Array(sample)
+    expect(arrayBufferToBase64Url(decoded.buffer)).toBe(sample)
+  })
+
+  it('opens an interactive guide dialog on push toggle and calls Notification.requestPermission before SW registration', async () => {
+    const callOrder: string[] = []
+    stubBrowserEnv({})
+    const fakeSub = {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/demo',
+      getKey: () => new Uint8Array([1, 2, 3]).buffer,
+    }
+    ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
+      register: vi.fn(async () => {
+        callOrder.push('sw.register')
+      }),
+      ready: Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(async () => null),
+          subscribe: vi.fn(async () => fakeSub),
+        },
+      }),
+    }
+    const requestPermission = vi.fn(async () => {
+      callOrder.push('Notification.requestPermission')
+      return 'granted' as NotificationPermission
+    })
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission })
+
+    const act = vi.fn(async () => true)
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+    }
+    const render = () => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter(props))
+    }
+
+    // 1. Tapping toggle opens the ask guide dialog (no silent error).
+    let nodes = render()
+    const toggle = nodes.find((el) => el.props['data-action'] === 'toggle-push')!
+    await toggle.props.onChange?.({ currentTarget: { checked: true } })
+
+    nodes = render()
+    const allowBtn = nodes.find((el) => el.type === 'button' && textOf(el) === '去允许')!
+    expect(allowBtn).toBeDefined()
+
+    // 2. Clicking "去允许" requests permission BEFORE serviceWorker.register so mobile user gesture is preserved.
+    allowBtn.props.onClick?.()
+    await vi.waitFor(() => {
+      expect(act).toHaveBeenCalledWith(
+        'pushSubscribe',
+        expect.objectContaining({ subscription: expect.objectContaining({ endpoint: fakeSub.endpoint }) }),
+      )
+    })
+    expect(callOrder).toEqual(['Notification.requestPermission', 'sw.register'])
+
+    // 3. When already denied, tapping toggle opens the step-by-step blocked guide instead of a dry red banner.
+    reactHookState.reset()
+    vi.stubGlobal('Notification', { permission: 'denied', requestPermission })
+    nodes = render()
+    await nodes
+      .find((el) => el.props['data-action'] === 'toggle-push')!
+      .props.onChange?.({
+        currentTarget: { checked: true },
+      })
+    nodes = render()
+    expect(nodes.some((el) => el.type === 'button' && textOf(el) === '我已允许，重试')).toBe(true)
+
+    // 4. When Google FCM push service fails on Android, falls back seamlessly to local SW notifications.
+    reactHookState.reset()
+    const { storage } = stubBrowserEnv({})
+    const showNotification = vi.fn(async () => {})
+    ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
+      register: vi.fn(async () => {}),
+      ready: Promise.resolve({
+        showNotification,
+        pushManager: {
+          getSubscription: vi.fn(async () => null),
+          subscribe: vi.fn(async () => {
+            const err = new Error('Registration failed - push service error')
+            err.name = 'AbortError'
+            throw err
+          }),
+        },
+      }),
+    }
+    vi.stubGlobal('Notification', { permission: 'granted', requestPermission })
+    nodes = render()
+    nodes
+      .find((el) => el.props['data-action'] === 'toggle-push')!
+      .props.onChange?.({
+        currentTarget: { checked: true },
+      })
+    await vi.waitFor(() => {
+      expect(storage.get('dsh-rc-local-notify')).toBe('1')
+    })
+    nodes = render()
+    expect(showNotification).toHaveBeenCalled()
+    expect(nodes.some((el) => el.props['data-banner'] === 'local-notify-mode')).toBe(true)
+    vi.unstubAllGlobals()
+  })
+})

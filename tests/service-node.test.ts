@@ -7,7 +7,7 @@ import { statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Gateway } from '../src/gateway.js'
@@ -373,7 +373,7 @@ describe('service node tunnel', () => {
     expect(fake.registrations).toHaveLength(1)
     expect(fake.registrations[0]?.body).toEqual({
       deviceId: fixture.identity.hostId,
-      name: 'DeepSeek Harness',
+      name: hostname().trim() || 'DeepSeek Harness',
       identityKey: fixture.identity.identityKey,
       clientVersion: '9.9.9',
     })
@@ -961,6 +961,21 @@ describe('service node tunnel', () => {
     await unregisterServiceNode(storage, fake.origin)
     expect(fake.unregistrations).toHaveLength(1)
   })
+
+  it('registers with a custom hostName and sends pair.revoked over the live tunnel', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port, { hostName: 'Office Workstation' })
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    expect(fake.registrations[0]?.body.name).toBe('Office Workstation')
+    const tunnel = await fake.waitTunnel()
+    await tunnel.waitFrame('hello')
+    fixture.node.notifyDeviceRevoked('client-device-xyz')
+    const revoked = await tunnel.waitFrame('pair.revoked')
+    expect(revoked.frame).toEqual({ t: 'pair.revoked', clientDeviceId: 'client-device-xyz' })
+  })
 })
 
 describe('forwarder edge cases', () => {
@@ -1125,10 +1140,12 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
       forget: async () => {
         forgotten++
       },
+      notifyDeviceRevoked: (_clientId: string) => {},
     }
 
     // Set up connected service node with an EXPIRED serviceQr and active gateway.
     const internal = controller as unknown as Record<string, any>
+    const coord = internal.serviceCoordinator as Record<string, any>
     internal.gateway = {
       close: async () => {
         gatewayClosed++
@@ -1137,18 +1154,27 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
       revoke: () => {},
     }
     internal.activePlan = { kind: 'service', origin, port: 43128 }
-    internal.serviceNode = fakeServiceNode
-    internal.serviceQr = { url: `${origin}/pair#expired`, expiresAt: Date.now() - 10_000 }
+    coord.serviceNode = fakeServiceNode
+    coord.serviceQr = { url: `${origin}/pair#expired`, expiresAt: Date.now() - 10_000 }
 
     await controller.refresh()
     expect(issuedCount).toBe(1)
-    expect(internal.serviceQr.url).toBe(`${origin}/pair#ticket=1`)
-    expect(internal.serviceQr.expiresAt).toBeGreaterThan(Date.now())
+    expect(coord.serviceQr.url).toBe(`${origin}/pair#ticket=1`)
+    expect(coord.serviceQr.expiresAt).toBeGreaterThan(Date.now())
 
-    // Admit a relay device with the service node origin and verify onRemoveServiceNode stops gateway & prunes it.
+    // Admit a relay device with the service node origin and verify revoking notifies the service node,
+    // and onRemoveServiceNode stops gateway & prunes it.
+    const revokedClientIds: string[] = []
+    fakeServiceNode.notifyDeviceRevoked = (clientId: string) => revokedClientIds.push(clientId)
     const relayId = internal.pairing.admitRelay('scope-1', { id: 'relay_client_1234567890', name: 'Phone' }, origin)
     expect(relayId).toMatch(/^relay-/)
     expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId)).toBe(true)
+
+    internal.pairing.revoke(relayId)
+    expect(revokedClientIds).toEqual(['relay_client_1234567890'])
+
+    const relayId2 = internal.pairing.admitRelay('scope-1', { id: 'relay_client_9999999999', name: 'Phone 2' }, origin)
+    expect(relayId2).toMatch(/^relay-/)
 
     const deps = controller.publicNodeDeps()
     await deps.onRemoveServiceNode(origin)
@@ -1160,6 +1186,6 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     expect(forgotten).toBe(1)
     expect(internal.gateway).toBeUndefined()
     expect(internal.activePlan).toBeUndefined()
-    expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId)).toBe(false)
+    expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId2)).toBe(false)
   })
 })

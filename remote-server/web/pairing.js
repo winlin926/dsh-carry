@@ -6,6 +6,9 @@ const TICKET = /^[A-Za-z0-9_-]{43}$/
 const IDENTITY_KEY = /^[A-Za-z0-9_-]{40,120}$/
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 const IDENTITY_STORAGE = 'dsh-pairing-identity'
+const DEVICE_NAME_STORAGE = 'dsh-pairing-device-name'
+const LANG_STORAGE = 'dsh-rc-language'
+
 const copy = {
   title: ['DSH Remote 配对', 'Pair with DSH Remote'],
   scanTitle: ['等待配对二维码', 'Scan a pairing QR code'],
@@ -14,6 +17,8 @@ const copy = {
     'Select this relay in Remote Control on your computer, then scan the pairing QR code once the public entry is ready.',
   ],
   once: ['二维码在有效期内只能使用一次。', 'The QR code can be used once before it expires.'],
+  deviceNameLabel: ['设备名称', 'Device name'],
+  deviceNameHint: ['配对后将显示在电脑端的已连接设备列表中。', 'Shown in the paired devices list on your computer.'],
   trust: [
     '节点终止 TLS，运营者可能看到转发的内容。本服务不提供端到端加密。请只使用你信任的节点。',
     'TLS terminates at the relay. The operator may see forwarded content. This service does not provide end-to-end encryption. Use a relay you trust.',
@@ -91,8 +96,87 @@ const copy = {
     'Both devices approved pairing, but this browser could not access the computer. Generate a new QR code on your computer and scan it.',
   ],
 }
-let language = /^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en'
+
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    // Ignore blocked storage.
+  }
+}
+
+function initialLanguage() {
+  const saved = readStorage(LANG_STORAGE)
+  if (saved === 'zh' || saved === 'zh-CN') return 'zh-CN'
+  if (saved === 'en') return 'en'
+  return /^zh(?:-|$)/i.test(navigator?.language || '') ? 'zh-CN' : 'en'
+}
+
+let language = initialLanguage()
 const t = (key) => copy[key][language === 'zh-CN' ? 0 : 1]
+
+function detectDeviceName() {
+  const ua = typeof navigator?.userAgent === 'string' ? navigator.userAgent : ''
+  const uad = navigator?.userAgentData
+  const platform = typeof uad?.platform === 'string' ? uad.platform : ''
+
+  let device = ''
+  if (/iPhone/i.test(ua)) device = 'iPhone'
+  else if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && (navigator?.maxTouchPoints || 0) > 1)) device = 'iPad'
+  else if (/Android/i.test(ua) || /Android/i.test(platform)) {
+    const pixel = ua.match(/\b(Pixel\s[0-9A-Za-z]+(?:\s(?:Pro|XL|a))?)/i)
+    device = pixel ? pixel[1].trim() : 'Android'
+  } else if (/Mac/i.test(platform) || /Macintosh/i.test(ua)) device = 'Mac'
+  else if (/Win/i.test(platform) || /Windows/i.test(ua)) device = 'Windows'
+  else if (/CrOS/i.test(ua)) device = 'Chromebook'
+  else if (/Linux/i.test(platform) || /Linux/i.test(ua)) device = 'Linux'
+
+  let browser = ''
+  if (/MicroMessenger/i.test(ua)) browser = 'WeChat'
+  else if (/Edg(?:A|iOS)?\//i.test(ua)) browser = 'Edge'
+  else if (/Firefox|FxiOS/i.test(ua)) browser = 'Firefox'
+  else if (/OPR\//i.test(ua)) browser = 'Opera'
+  else if (/CriOS|Chrome/i.test(ua)) browser = 'Chrome'
+  else if (/Safari/i.test(ua)) browser = 'Safari'
+
+  if (device && browser) return `${device} · ${browser}`.slice(0, 64)
+  if (device) return device.slice(0, 64)
+  if (browser) return browser.slice(0, 64)
+  return ''
+}
+
+function currentDeviceName() {
+  const input = $('device-name')
+  const typed = typeof input?.value === 'string' ? input.value.trim() : ''
+  if (typed) return typed.slice(0, 64)
+  const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
+  if (saved) return saved.slice(0, 64)
+  return detectDeviceName() || t('browser')
+}
+
+function initDeviceNameField() {
+  const input = $('device-name')
+  if (!input) return
+  const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
+  const detected = detectDeviceName()
+  input.value = saved || detected || t('browser')
+  if (typeof input.addEventListener === 'function') {
+    input.addEventListener('input', () => {
+      const value = input.value.trim().slice(0, 64)
+      if (value) writeStorage(DEVICE_NAME_STORAGE, value)
+      const confirmDevice = $('confirm-device')
+      if (confirmDevice) confirmDevice.textContent = currentDeviceName()
+    })
+  }
+}
 
 let node
 let expiresAt
@@ -117,6 +201,8 @@ function renderLanguage() {
   toggle.textContent = language === 'en' ? '简体中文' : 'English'
   $('node-name').textContent = $('confirm-name').textContent = node?.name || t('node')
   $('confirm-type').textContent = t(node?.kind === 'gateway' ? 'gateway' : 'relay')
+  const confirmDevice = $('confirm-device')
+  if (confirmDevice) confirmDevice.textContent = currentDeviceName()
   $('expires').textContent = expiresAt
     ? new Date(expiresAt).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     : '—'
@@ -125,6 +211,7 @@ function renderLanguage() {
 
 $('language').onclick = () => {
   language = language === 'en' ? 'zh-CN' : 'en'
+  writeStorage(LANG_STORAGE, language === 'zh-CN' ? 'zh' : 'en')
   renderLanguage()
 }
 
@@ -404,6 +491,9 @@ async function connect(context) {
   $('idle').hidden = true
   $('confirm').hidden = false
   $('host-fp').textContent = target.fingerprint.toUpperCase().match(/.{4}/g).join('-')
+  const deviceName = currentDeviceName()
+  const confirmDevice = $('confirm-device')
+  if (confirmDevice) confirmDevice.textContent = deviceName
   setStatus('requesting')
 
   let claim
@@ -415,7 +505,7 @@ async function connect(context) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         ticket: context.ticket,
-        client: { deviceId: identity.deviceId, name: t('browser'), platform: 'web', identityKey: identity.identityKey },
+        client: { deviceId: identity.deviceId, name: deviceName, platform: 'web', identityKey: identity.identityKey },
       }),
     })
     if (
@@ -441,6 +531,7 @@ async function connect(context) {
 }
 
 async function start() {
+  initDeviceNameField()
   renderLanguage()
   let context
   try {

@@ -81,7 +81,7 @@ export function installFileLinkInterceptor(options: {
       }
       return
     }
-    await openRemoteFile(address, window.fetch, language)
+    await openRemoteFile(address, window.fetch, language, { upstream: link?.line !== 'direct' })
   }
 
   document.addEventListener(

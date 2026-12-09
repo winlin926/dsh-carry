@@ -1,6 +1,10 @@
 import * as React from 'react'
 import { expect, it, vi } from 'vitest'
-import { MainConnectionCard } from '../src/client/components/MainConnectionCard.js'
+import {
+  classifyLanAddress,
+  MainConnectionCard,
+  sortAlternateLinks,
+} from '../src/client/components/MainConnectionCard.js'
 import type { Status } from '../src/client/model.js'
 
 const disclosure = vi.hoisted(() => ({ open: false }))
@@ -9,20 +13,24 @@ vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
   useState: () => [
     disclosure.open,
-    (open: boolean) => {
-      disclosure.open = open
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      disclosure.open = typeof next === 'function' ? next(disclosure.open) : next
     },
   ],
+  useRef: (initial: unknown) => ({ current: initial }),
+  useEffect: () => {},
   useCallback: (callback: unknown) => callback,
   useSyncExternalStore: () => undefined,
 }))
 
 interface ElementProps {
   children?: React.ReactNode
-  onClick?: () => void
+  onClick?: (event?: { stopPropagation?: () => void }) => void
   'aria-label'?: string
   'aria-expanded'?: boolean
   src?: string
+  className?: string
+  'data-kind'?: string
 }
 
 function elements(node: React.ReactNode): React.ReactElement<ElementProps>[] {
@@ -31,44 +39,52 @@ function elements(node: React.ReactNode): React.ReactElement<ElementProps>[] {
   )
 }
 
-it.each(['zh', 'en'] as const)('lets the desktop select or copy an alternate LAN address in %s', (language) => {
-  disclosure.open = false
-  const links = ['http://192.168.1.2:42000', 'http://192.168.2.2:42000'].map((base) => ({
-    base,
-    url: `${base}/pair#pair=test`,
-  }))
-  const selected = links[1]!
-  const state: Status = {
-    enabled: true,
-    busy: false,
-    mode: 'lan',
-    activeMode: 'lan',
-    entry: 'lan',
-    autoStart: false,
-    proxyConfigured: false,
-    publicPort: 43128,
-    node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
-    repairRequired: 0,
-    phase: 'ready',
-    gatewayPort: 42000,
-    local: true,
-    links,
-    requests: [],
-    devices: [],
-    qr: 'data:image/png;base64,initial',
-  }
-  const act = vi.fn(async () => true)
-  const copy = vi.fn(async () => {})
-  const noop = () => {}
-  const render = () =>
-    elements(
+function textContent(node: React.ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textContent).join('')
+  if (React.isValidElement<{ children?: React.ReactNode }>(node)) return textContent(node.props.children)
+  return ''
+}
+
+it.each(['zh', 'en'] as const)(
+  'renders vertical QR card with coral copy CTA, ghost refresh, quiet stop, and floating NIC popover in %s',
+  (language) => {
+    disclosure.open = false
+    const links = ['http://192.168.1.2:42000', 'http://198.18.0.1:42000', 'http://192.168.2.2:42000'].map((base) => ({
+      base,
+      url: `${base}/pair#pair=test`,
+    }))
+    const selected = links[2]!
+    const state: Status = {
+      enabled: true,
+      busy: false,
+      mode: 'lan',
+      activeMode: 'lan',
+      entry: 'lan',
+      autoStart: false,
+      proxyConfigured: false,
+      publicPort: 43128,
+      node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
+      repairRequired: 0,
+      phase: 'ready',
+      gatewayPort: 42000,
+      local: true,
+      links,
+      requests: [],
+      devices: [],
+      lanHint: '',
+      qr: 'data:image/png;base64,initial',
+    }
+    const act = vi.fn(async () => true)
+    const copy = vi.fn(async () => {})
+    const noop = () => {}
+    const renderTree = () =>
       MainConnectionCard({
         state,
         act,
         copy,
         remote: null,
         statusError: '',
-        feedback: null,
         workingAction: '',
         disabled: false,
         expired: false,
@@ -87,32 +103,80 @@ it.each(['zh', 'en'] as const)('lets the desktop select or copy an alternate LAN
           getSnapshot: () => ({ revision: 0 }),
           subscribe: () => noop,
         },
-      }),
-    )
-  const toggle = render().find(({ props }) => props['aria-expanded'] === false)!
-  expect(React.Children.toArray(toggle.props.children)).toContain(
-    language === 'zh' ? '手机扫不开？换一个地址（1）' : "Can't connect after scanning? Try another address (1)",
-  )
-  toggle.props.onClick?.()
-  const buttons = render().filter(({ type }) => type === 'button')
-  const base = selected.base
-  buttons
-    .find(
-      ({ props }) => props['aria-label'] === (language === 'zh' ? `用 ${base} 显示二维码` : `Show QR code for ${base}`),
-    )!
-    .props.onClick?.()
-  expect(act).toHaveBeenCalledWith('selectLanAddress', { base: selected.base })
-  buttons
-    .find(
-      ({ props }) =>
-        props['aria-label'] === (language === 'zh' ? `复制 ${base} 的配对链接` : `Copy pairing link for ${base}`),
-    )!
-    .props.onClick?.()
-  expect(copy).toHaveBeenCalledWith(selected.url, selected.base)
+      })
+    const render = () => elements(renderTree())
 
-  state.links = [selected, links[0]!]
-  state.qr = 'data:image/png;base64,selected'
-  const updated = render()
-  expect(updated.find(({ type }) => type === 'img')?.props.src).toBe(state.qr)
-  expect(updated.find(({ type }) => type === 'code')?.props.children).toBe(`${base}/pair`)
+    // No raw port pill and no always-visible monospace URL bar on the left QR column.
+    const initialText = textContent(renderTree())
+    expect(initialText).not.toContain('42000')
+    expect(render().find(({ type }) => type === 'code')).toBeUndefined()
+
+    // Coral primary copy link, ghost refresh QR, quiet text stop button.
+    const copyPrimary = render().find(
+      ({ type, props }) =>
+        type === 'button' && textContent(props.children) === (language === 'zh' ? '复制配对链接' : 'Copy pairing link'),
+    )!
+    expect(copyPrimary.props.className).toContain('dsrc-primary')
+    copyPrimary.props.onClick?.()
+    expect(copy).toHaveBeenCalledWith(links[0]!.url, 'main-url')
+
+    const refreshBtn = render().find(
+      ({ type, props }) =>
+        type === 'button' && textContent(props.children) === (language === 'zh' ? '刷新二维码' : 'Refresh QR'),
+    )!
+    expect(refreshBtn.props.className).toContain('dsrc-ghost')
+
+    const stopBtn = render().find(
+      ({ type, props }) =>
+        type === 'button' && textContent(props.children) === (language === 'zh' ? '关闭连接' : 'Turn off'),
+    )!
+    expect(stopBtn.props.className).toContain('dsrc-stop')
+
+    // Compact NIC trigger opens floating popover without shifting card height.
+    const toggle = render().find(({ props }) => props.className === 'dsrc-nic-trigger')!
+    expect(toggle.props['aria-expanded']).toBe(false)
+    expect(textContent(toggle)).toContain('192.168.1.2')
+    toggle.props.onClick?.({ stopPropagation: noop })
+    const expanded = render()
+
+    // Active link first, then standard 192.168.* LAN address BEFORE 198.18.* virtual/proxy subnet.
+    const items = expanded.filter(({ props }) => String(props.className ?? '').includes('dsrc-nic-pop-item'))
+    expect(items).toHaveLength(3)
+    expect(items.map((item) => item.props['data-kind'])).toEqual(['lan', 'lan', 'virtual'])
+    expect(textContent(items[1])).toContain(language === 'zh' ? '局域网' : 'LAN')
+    expect(textContent(items[2])).toContain(language === 'zh' ? '虚拟/代理' : 'Virtual')
+
+    // Selecting an alternate address calls selectLanAddress and closes popover.
+    items[1]!.props.onClick?.({ stopPropagation: noop })
+    expect(act).toHaveBeenCalledWith('selectLanAddress', { base: selected.base })
+    expect(disclosure.open).toBe(false)
+
+    state.links = [selected, links[0]!]
+    state.qr = 'data:image/png;base64,selected'
+    const updated = render()
+    expect(updated.find(({ type }) => type === 'img')?.props.src).toBe(state.qr)
+  },
+)
+
+it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', () => {
+  expect(classifyLanAddress('http://192.168.1.5:42000').kind).toBe('lan')
+  expect(classifyLanAddress('http://10.0.0.8:42000').kind).toBe('lan')
+  expect(classifyLanAddress('http://172.16.4.2:42000').kind).toBe('lan')
+  expect(classifyLanAddress('http://198.18.0.1:42000').kind).toBe('virtual')
+  expect(classifyLanAddress('http://100.64.0.1:42000').kind).toBe('virtual')
+
+  const sorted = sortAlternateLinks([
+    { base: 'http://198.18.0.1:42000' },
+    { base: 'http://100.100.1.2:42000' },
+    { base: 'http://172.20.1.3:42000' },
+    { base: 'http://10.0.0.9:42000' },
+    { base: 'http://192.168.31.10:42000' },
+  ])
+  expect(sorted.map((item) => item.base)).toEqual([
+    'http://192.168.31.10:42000',
+    'http://10.0.0.9:42000',
+    'http://172.20.1.3:42000',
+    'http://198.18.0.1:42000',
+    'http://100.100.1.2:42000',
+  ])
 })

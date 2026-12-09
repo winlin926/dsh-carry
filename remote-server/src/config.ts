@@ -31,7 +31,6 @@ export interface Config {
   capabilities: Capability[]
   pairingTicketTtlMs: number
   sessionTtlMs: number
-  assetMaxBytes: number
   logLevel: LogLevel
   limits: {
     http: RateLimitRule
@@ -175,7 +174,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     capabilities: readCapabilities(env),
     pairingTicketTtlMs,
     sessionTtlMs: readInt(env, 'SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
-    assetMaxBytes: readInt(env, 'ASSET_MAX_BYTES', 16 * 1024 * 1024, 1024, 64 * 1024 * 1024),
     logLevel: readLevel(env),
     limits: {
       http: { ratePerSecond: 20, burst: 200 },

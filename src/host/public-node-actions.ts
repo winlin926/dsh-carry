@@ -1,9 +1,11 @@
+import { createOutboundProxy } from '../outbound-proxy.js'
 import type { PublicNodeConfig, PublicNodeRecord } from '../public-node-config.js'
-import { PUBLIC_NODE_PROTOCOL_V2, detectPublicNode } from '../public-node.js'
+import { PUBLIC_NODE_PROTOCOL_V2, detectPublicNode, type PublicNodeDetection } from '../public-node.js'
 import { DOWNGRADE_CHECK, IDENTITY_CHANGE_CHECK, IDENTITY_CHANGE_ERROR } from './types.js'
 
 export interface PublicNodeDeps {
   nodeStore: () => PublicNodeConfig
+  resolveProxy?: () => Promise<string | undefined>
   reconcile: () => Promise<void>
   clearUnregisterNoticeIfOrigin: (origin: string) => void
   onSelectGatewayDomain: (url: string) => Promise<void>
@@ -16,11 +18,22 @@ export interface PublicNodeDeps {
   isPublicActiveAndBusy: () => { enabledPublic: boolean; busy: boolean }
 }
 
+async function detectWithProxy(deps: PublicNodeDeps, url: string): Promise<PublicNodeDetection> {
+  const address = await deps.resolveProxy?.()
+  if (!address) return detectPublicNode(url)
+  const proxy = createOutboundProxy(address)
+  try {
+    return await detectPublicNode(url, { fetch: (target, init) => proxy.fetch(target, init) })
+  } finally {
+    await proxy.close().catch(() => undefined)
+  }
+}
+
 export async function handleAddPublicNode(deps: PublicNodeDeps, input: Record<string, unknown>): Promise<unknown> {
   const store = deps.nodeStore()
   const url = typeof input.url === 'string' ? input.url.trim() : ''
   if (!url) throw new Error('请填写公网节点地址。')
-  const detected = await detectPublicNode(url)
+  const detected = await detectWithProxy(deps, url)
   if (!detected.ok) return { ok: false, message: detected.message }
   // A protocol-2 service node may advertise a placeholder identity until this Host registers
   // there, so this only records what the node published; ServiceNode asserts the real hostId
@@ -48,7 +61,7 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
   const id = String(input.id ?? '')
   const record = store.list().find((item) => item.id === id)
   if (!record) throw new Error('公网节点不存在。')
-  const detected = await detectPublicNode(record.url)
+  const detected = await detectWithProxy(deps, record.url)
   const checkedAt = Date.now()
   if (!detected.ok) {
     store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: detected.message })
@@ -123,7 +136,7 @@ export async function handleConfirmPublicNodeIdentity(
   const confirmed = store.confirmIdentity(id)
   // Re-probe once so the panel shows a fresh state. The confirmation already happened, so a
   // failed probe only lands in the check fields and never undoes it.
-  const detected = await detectPublicNode(confirmed.url)
+  const detected = await detectWithProxy(deps, confirmed.url)
   const checkedAt = Date.now()
   if (!detected.ok) {
     return {

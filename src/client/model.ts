@@ -1,7 +1,21 @@
 import type { ConnectionFace, RemoteRuntime, RemoteSnapshot } from '../remote-runtime.js'
 import type { NodeKind, NodePublicIdentity } from '../remote/node-api.js'
+import type {
+  PublicChannelId,
+  PushStatus,
+  QuickPublicInstallHint,
+  RouteProbeResult,
+  RouteProbesSnapshot,
+} from '../shared/manage-contract.js'
 
-export type { RemoteSnapshot }
+export type {
+  PublicChannelId,
+  PushStatus,
+  QuickPublicInstallHint,
+  RemoteSnapshot,
+  RouteProbeResult,
+  RouteProbesSnapshot,
+}
 
 const ROUTE = '/api/dsh-remote-connect/manage'
 export type PublicNodeKind = NodeKind
@@ -45,11 +59,6 @@ export interface ServiceNodeState {
 }
 export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
 export type QuickPublicProvider = 'tailscale' | 'cloudflared'
-export interface QuickPublicInstallHint {
-  provider: QuickPublicProvider
-  label: string
-  command: string
-}
 /** The one-click public entry: which provider was chosen, its address and the step it reached. */
 export interface QuickPublicState {
   phase: QuickPublicPhase
@@ -63,6 +72,7 @@ export interface Status {
   busy: boolean
   mode: 'public' | 'lan'
   activeMode?: 'public' | 'lan'
+  activePublicChannel?: PublicChannelId | null
   line?: 'public' | 'lan'
   entry?: 'public' | 'lan'
   autoStart: boolean
@@ -73,7 +83,13 @@ export interface Status {
   publicUrl?: string | null
   /** Saved fixed-domain entry, kept separate from any active temporary tunnel URL. */
   savedPublicUrl?: string | null
+  /** All saved fixed custom domains (e.g. FRP / ZeroNews / cpolar / Caddy / DDNS). */
+  savedPublicDomains?: string[]
   publicPort: number
+  /** Per-profile user-customized forwarding port (null when using default 43128). */
+  customPublicPort?: number | null
+  /** Result of an explicit single-domain checkPublicUrl call. */
+  checkedPublicUrl?: Status['publicUrlCheck']
   /** What the public pairing page shows and what the panel confirms: the same name and fingerprint. */
   node: { name: string; kind: 'gateway' | 'service'; protocol: number; fingerprint: string; fingerprintGroups: string }
   /** Why the last pairing attempt was rejected; the panel is the place that has to explain it. */
@@ -121,12 +137,22 @@ export interface Status {
   lanHint: string
   /** Present only on the computer panel; the phone reads its own entry instead. */
   quickPublic?: QuickPublicState
+  /** OS-appropriate install guidance for Tailscale and cloudflared. */
+  installHints?: QuickPublicInstallHint[]
+  /** Cached latency probe results across available public routes. */
+  routeProbes?: RouteProbesSnapshot
   /** Public entries recorded on this Host; the panel adds, probes and chooses among them. */
   publicNodes?: { current: string | null; list: PublicNode[]; pendingReview: boolean }
   /** Present only while this Host is connected through a self-hosted public node. */
   serviceNode?: ServiceNodeState | null
   /** The running plugin version, shown before the plugin manager has answered. */
   version?: string
+  /** Current caller device id when viewed from a paired phone (!local). */
+  currentDeviceId?: string
+  /** User-friendly computer display name (defaults to system hostname). */
+  hostAlias?: string
+  /** Web Push away-notification capability and current device subscription state. */
+  push?: PushStatus
 }
 export interface ClientContext {
   // biome-ignore lint/suspicious/noConfusingVoidType: Mirrors the DSH effect callback contract.
@@ -310,14 +336,20 @@ export async function command(
     )
   }
   const data = await response.json()
+  const localizedMessage =
+    data?.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
+      ? clientText(locale, data.localized.zh, data.localized.en)
+      : undefined
   if (!response.ok)
     throw new Error(
-      data.error ??
+      localizedMessage ??
+        data.error ??
         clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
     )
   // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
-  // panel, so act() shows the same Chinese reason a thrown manage action would.
-  if (data.ok === false && typeof data.message === 'string') throw new Error(data.message)
+  // panel, so act() shows the same localized reason a thrown manage action would.
+  if (data.ok === false && (localizedMessage || typeof data.message === 'string'))
+    throw new Error(localizedMessage ?? data.message)
   return data as Status
 }
 export type Way = 'public' | 'lan'
@@ -458,6 +490,16 @@ export function checkedAtLabel(
   }
   return when(at, locale)
 }
+/** Relative device activity wording for the authorized devices list; full pairing time sits in the title tooltip. */
+export function activeAtLabel(at: number, now = Date.now(), locale?: Pick<ClientLocale, 'resolveText'>): string {
+  const mins = Math.max(0, Math.round((now - at) / 60_000))
+  if (mins < 2) return clientText(locale, '刚刚活跃', 'Active just now')
+  if (mins < 60) return clientText(locale, `${mins} 分钟前使用`, `Used ${mins}m ago`)
+  const hours = Math.round(mins / 60)
+  if (hours < 24) return clientText(locale, `${hours} 小时前使用`, `Used ${hours}h ago`)
+  const days = Math.round(hours / 24)
+  return clientText(locale, `${days} 天前使用`, `Used ${days}d ago`)
+}
 /** The current entry first, then entries awaiting confirmation, then the most recently probed. */
 export function sortPublicNodes(nodes: readonly PublicNode[], current: string | null): PublicNode[] {
   const rank = (node: PublicNode) => (node.id === current ? 0 : node.pending ? 1 : 2)
@@ -481,4 +523,80 @@ export function serviceStateLabel(
   if (service.lastError)
     return { label: clientText(locale, '未连接', 'Disconnected'), tone: 'danger', reason: service.lastError }
   return { label: clientText(locale, '正在连接…', 'Connecting…'), tone: 'warn', reason: '' }
+}
+
+export interface ActivePublicChannelInfo {
+  id: PublicChannelId
+  name: string
+  short: string
+  url: string
+  ms?: number
+}
+
+/** Resolve the currently active public access channel for header badge, home bar, and network hero. */
+export function resolveActivePublicChannel(
+  state: Status | null,
+  currentNode: PublicNode | null,
+  locale?: Pick<ClientLocale, 'resolveText'>,
+): ActivePublicChannelInfo | null {
+  if (!state?.enabled) return null
+  const channelId: PublicChannelId | null =
+    state.activePublicChannel !== undefined
+      ? state.activePublicChannel
+      : state.quickPublic?.phase === 'ready' && state.quickPublic.provider
+        ? state.quickPublic.provider
+        : state.activeMode === 'public' && currentNode?.kind === 'service'
+          ? 'relay'
+          : state.activeMode === 'public' && state.publicUrl
+            ? 'domain'
+            : null
+  if (!channelId) return null
+  const probeMs = state.routeProbes?.results[channelId]?.ok ? state.routeProbes.results[channelId]?.ms : undefined
+  if (channelId === 'tailscale') {
+    const url = state.quickPublic?.url || state.publicUrl || ''
+    if (!url) return null
+    return {
+      id: 'tailscale',
+      name: clientText(locale, 'Tailscale 固定地址', 'Tailscale'),
+      short: 'Tailscale',
+      url,
+      ms: probeMs,
+    }
+  }
+  if (channelId === 'cloudflared') {
+    const url = state.quickPublic?.url || state.publicUrl || ''
+    if (!url) return null
+    return {
+      id: 'cloudflared',
+      name: clientText(locale, 'Cloudflare 临时通道', 'Cloudflare'),
+      short: 'Cloudflare',
+      url,
+      ms: probeMs,
+    }
+  }
+  if (channelId === 'relay') {
+    const url = state.serviceNode?.origin || currentNode?.url || ''
+    if (!url) return null
+    return {
+      id: 'relay',
+      name: clientText(locale, '自建服务器', 'Self-hosted'),
+      short: clientText(locale, '自建服务器', 'Relay'),
+      url,
+      ms: probeMs,
+    }
+  }
+  const url = state.publicUrl || state.savedPublicUrl || ''
+  if (!url) return null
+  return {
+    id: 'domain',
+    name: clientText(locale, '自定义域名', 'Custom domain'),
+    short: clientText(locale, '自定义域名', 'Domain'),
+    url,
+    ms: probeMs,
+  }
+}
+
+/** Strip scheme and port from a LAN base URL for compact display inside the NIC popover pill. */
+export function shortHostLabel(base: string): string {
+  return base.replace(/^https?:\/\//, '').replace(/:\d+$/, '')
 }

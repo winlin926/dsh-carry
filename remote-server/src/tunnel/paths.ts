@@ -8,15 +8,13 @@ const NODE_OWNED_EXACT = new Set([
   '/apple-touch-icon.png',
   '/rc/manifest.webmanifest',
   '/rc/icon-512.png',
-  '/rc/pwa-sw.js',
   '/v1',
-  '/assets',
   '/.well-known',
   '/pair',
   '/hosts',
 ])
 
-const NODE_OWNED_PREFIXES = ['/v1/', '/assets/', '/.well-known/', '/pair/', '/hosts/']
+const NODE_OWNED_PREFIXES = ['/v1/', '/.well-known/', '/pair/', '/hosts/']
 
 /** True when the relay node handles this pathname without the Host tunnel. */
 export function isNodeOwnedPath(pathname: string): boolean {

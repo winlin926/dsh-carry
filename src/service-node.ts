@@ -25,6 +25,7 @@ import {
 import {
   SERVICE_NODES_FILE,
   ServiceNodeError,
+  type ResolveOutboundProxy,
   type ServiceNodeIdentity,
   type StoredNode,
   deleteHostRegistration,
@@ -73,6 +74,10 @@ export interface ServiceNodeOptions {
   upstreamCookie: () => string
   /** Plugin storage directory; the credential file lives directly inside it. */
   storage: string
+  /** Display name registered for this Host on the service node; defaults to OS hostname. */
+  hostName?: string
+  /** Optional outbound HTTP(S) proxy resolver for registration, pairing tickets, and WebSocket tunnel. */
+  resolveProxy?: ResolveOutboundProxy
   /** Structured diagnostics; never receives credentials, cookies, paths or bodies. */
   log?: ServiceNodeLogger
   /** Called after every successful tunnel handshake (initial connect and reconnects). */
@@ -250,6 +255,12 @@ export class ServiceNode {
     this.send({ t: 'pair.reject', requestId })
   }
 
+  /** Inform the service node that a paired client device was revoked on this Host. */
+  notifyDeviceRevoked(clientDeviceId: string): void {
+    if (!clientDeviceId) return
+    this.send({ t: 'pair.revoked', clientDeviceId })
+  }
+
   /**
    * Ask the node for a single-use pairing ticket and build the page URL the panel shows as a QR.
    * The node's pairing page reads `v`, `ticket` and this Host's identity key from the URL hash, so the
@@ -262,6 +273,7 @@ export class ServiceNode {
         origin: this.origin,
         credential,
         identityKey: this.identityKey,
+        resolveProxy: this.options.resolveProxy,
         onUnauthorized: () => {
           void this.forgetCredential(credential)
         },
@@ -292,7 +304,7 @@ export class ServiceNode {
   async unregister(): Promise<void> {
     const stored = this.nodes[this.origin]
     if (!stored || stored.hostId !== this.hostId) return
-    await deleteHostRegistration(this.origin, stored.hostId, stored.credential)
+    await deleteHostRegistration(this.origin, stored.hostId, stored.credential, this.options.resolveProxy)
   }
 
   private takePairing(requestId: string): boolean {
@@ -321,11 +333,15 @@ export class ServiceNode {
   private async connect(): Promise<void> {
     const credential = await this.ensureCredential()
     if (!this.active) throw new ServiceNodeError('隧道已停止。')
+    const proxy = await this.options.resolveProxy?.()
+    if (!this.active) throw new ServiceNodeError('隧道已停止。')
+    const agent = proxy ? new (await import('https-proxy-agent')).HttpsProxyAgent(proxy) : undefined
     const ws = await this.loadWs()
     const socket = new ws.WebSocket(tunnelEndpoint(this.origin), {
       headers: { authorization: `Bearer ${credential}` },
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
       maxPayload: 32 * 1024 * 1024,
+      ...(agent ? { agent } : {}),
     })
     this.socket = socket
     await new Promise<void>((resolve, reject) => {
@@ -460,6 +476,8 @@ export class ServiceNode {
       hostId: this.hostId,
       identityKey: this.identityKey,
       clientVersion: this.clientVersion,
+      hostName: this.options.hostName,
+      resolveProxy: this.options.resolveProxy,
     })
     this.nodes[this.origin] = { credential, hostId: this.hostId, registeredAt: this.now(), lastConnectedAt: null }
     await this.persist()

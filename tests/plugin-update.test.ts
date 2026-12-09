@@ -395,3 +395,50 @@ describe('panel wiring', () => {
     expect(SOURCE).toContain('store={state?.local ? update : null}')
   })
 })
+
+describe('bilingual update snapshots', () => {
+  const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
+
+  it('produces English card copy directly from structured snapshots without CJK leaks', async () => {
+    const missingMgr = await store(null, { installed: () => null }).update.check()
+    expect(missingMgr.statusCode).toBe('manual')
+    const missingCard = updateCard(missingMgr, en)
+    expect(missingCard).toMatchObject({ version: 'Unknown', action: 'Check for updates', tone: 'neutral' })
+    expect(missingCard.status).not.toMatch(/[\u4e00-\u9fff]/)
+    expect(missingCard.detail).not.toMatch(/[\u4e00-\u9fff]/)
+
+    const { face } = manager({
+      versions: async () => ({ ok: true, value: listed([{ version: '0.8.0' }]) }),
+      update: async () => ({ ok: true, value: { result: { changed: true, application: 'restart-required' } } }),
+    })
+    const { update } = store(face)
+    const avail = await update.check()
+    expect(avail.statusCode).toBe('available')
+    const availCard = updateCard(avail, en)
+    expect(availCard).toMatchObject({ status: 'Update available: 0.8.0', action: 'Update to 0.8.0' })
+    expect(availCard.detail).not.toMatch(/[\u4e00-\u9fff]/)
+
+    update.ask()
+    expect(update.snapshot().statusCode).toBe('confirm')
+    expect(updateCard(update.snapshot(), en)).toMatchObject({
+      status: 'Update to 0.8.0?',
+      action: 'Confirm update',
+    })
+
+    const installed = await update.update()
+    expect(installed.statusCode).toBe('installed-restart')
+    const installedCard = updateCard(installed, en)
+    expect(installedCard.status).toBe('Updated to 0.8.0 (restart DSH to apply)')
+    expect(installedCard.detail).not.toMatch(/[\u4e00-\u9fff]/)
+
+    const network = manager({
+      versions: async () => ({ ok: true, value: { status: 'refused', problem: 'network', reason: 'offline' } }),
+    })
+    const netSnap = await store(network.face).update.check()
+    expect(netSnap.statusCode).toBe('check-failed')
+    const netCard = updateCard(netSnap, en)
+    expect(netCard.status).toBe('Update check failed')
+    expect(netCard.detail).toBe('Network error while fetching available versions. offline')
+    expect(netCard.action).toBe('Retry check')
+  })
+})

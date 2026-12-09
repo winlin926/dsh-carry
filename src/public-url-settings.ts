@@ -1,29 +1,59 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
 
 import { normalizePublicUrl } from './public-url.js'
+import { writeFileAtomic } from './shared/atomic-file.js'
 
 export { isPrivateHostname, normalizePublicUrl } from './public-url.js'
 
-export function readPublicUrl(file: string): string | null {
+export interface PublicUrlSettings {
+  publicUrl: string | null
+  domains: string[]
+}
+
+function normalizeDomains(raw: unknown, active: string | null): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const push = (value: unknown) => {
+    if (typeof value !== 'string') return
+    const normalized = normalizePublicUrl(value)
+    if (!normalized || seen.has(normalized)) return
+    seen.add(normalized)
+    out.push(normalized)
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) push(item)
+  }
+  if (active && !seen.has(active)) {
+    out.unshift(active)
+  }
+  return out
+}
+
+export function readPublicUrlSettings(file: string): PublicUrlSettings {
   try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { publicUrl?: unknown }
-    return typeof parsed.publicUrl === 'string' ? normalizePublicUrl(parsed.publicUrl) : null
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { publicUrl?: unknown; domains?: unknown }
+    const publicUrl = typeof parsed.publicUrl === 'string' ? normalizePublicUrl(parsed.publicUrl) : null
+    return { publicUrl, domains: normalizeDomains(parsed.domains, publicUrl) }
   } catch {
-    return null
+    return { publicUrl: null, domains: [] }
   }
 }
 
-export async function writePublicUrl(file: string, publicUrl: string | null): Promise<void> {
-  await mkdir(dirname(file), { recursive: true })
-  const temporary = join(dirname(file), `.${randomUUID()}.settings.tmp`)
-  try {
-    await writeFile(temporary, `${JSON.stringify(publicUrl ? { publicUrl } : {}, null, 2)}\n`, 'utf8')
-    await rename(temporary, file)
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined)
-    throw error
+export async function writePublicUrlSettings(file: string, settings: PublicUrlSettings): Promise<void> {
+  const publicUrl = settings.publicUrl ? normalizePublicUrl(settings.publicUrl) : null
+  const domains = normalizeDomains(settings.domains, publicUrl)
+  const payload: Record<string, unknown> = {}
+  if (publicUrl) payload.publicUrl = publicUrl
+  if (domains.length > 1 || (domains.length === 1 && domains[0] !== publicUrl)) {
+    payload.domains = domains
   }
+  await writeFileAtomic(file, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
+}
+
+export function readPublicUrl(file: string): string | null {
+  return readPublicUrlSettings(file).publicUrl
+}
+
+export async function writePublicUrl(file: string, publicUrl: string | null): Promise<void> {
+  await writeFileAtomic(file, `${JSON.stringify(publicUrl ? { publicUrl } : {}, null, 2)}\n`, { mode: 0o600 })
 }

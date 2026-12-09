@@ -10,15 +10,10 @@ import { fingerprintGroupsOf } from '../host-identity.js'
 import { body, isLoopback, json } from '../http.js'
 import { PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
-import {
-  PUBLIC_NODE_PATH,
-  PUBLIC_NODE_PROTOCOL_V2,
-  isPublicNodeProtocol,
-  nodeIdentityOf,
-  type PublicNodeIdentityFields,
-} from '../public-node.js'
+import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
 import { pwaManifestJson, pwaWorkerScript, readPwaLogo } from '../pwa.js'
+import { LocalizedManageError } from '../shared/manage-contract.js'
 import { deviceCookieHeader, type GatewayAuth } from './auth.js'
 
 function pageLanguage(req: IncomingMessage): PageLanguage {
@@ -105,52 +100,13 @@ export class GatewayRoutes {
       protocol: discovery.protocol,
     }
   }
-  /** The LAN origin of this same computer while the public entry runs; nothing else may be a fallback target. */
-  private lanFallback(): string | undefined {
-    if (this.hasLanTls()) return undefined
-    return this.options.lanFallback?.()
-  }
-  /**
-   * The LAN node's own discovery document must name this same computer: kind, protocol and the node
-   * identity. A LAN address belonging to another computer or another Host never passes. Protocol 1
-   * documents are compared by their flat fields, protocol 2 documents by `node`.
-   */
-  private async checkLanNode(origin: string): Promise<'same' | 'identity' | 'lan-unavailable'> {
-    const expected = this.hostIdentity()
-    if (!expected) return 'identity'
-    try {
-      const response = await globalThis.fetch(origin + PUBLIC_NODE_PATH, {
-        method: 'GET',
-        redirect: 'manual',
-        credentials: 'omit',
-        cache: 'no-store',
-        headers: { accept: 'application/json' },
-        referrerPolicy: 'no-referrer',
-        signal: AbortSignal.timeout(3_000),
-      })
-      if (response.status !== 200 || response.type === 'opaqueredirect') return 'lan-unavailable'
-      const body: unknown = await response.json()
-      if (!body || typeof body !== 'object' || Array.isArray(body)) return 'identity'
-      const node = body as Record<string, unknown>
-      if (!isPublicNodeProtocol(node.protocol) || node.kind !== 'gateway') return 'identity'
-      const actual = nodeIdentityOf(node)
-      return actual?.id === expected.id && actual.fingerprint === expected.fingerprint ? 'same' : 'identity'
-    } catch {
-      return 'lan-unavailable'
-    }
-  }
   private bootContext(publicRequest: boolean, offerDirect: boolean): BootContext {
-    const identity = this.hostIdentity(),
-      lan = publicRequest ? this.lanFallback() : undefined
     const direct =
       offerDirect && this.options.direct && !this.hasLanTls()
         ? { signal: DIRECT_SIGNAL_PATH, preference: this.options.direct.preference?.() ?? 'lan' }
         : undefined
     return {
       entry: publicRequest ? 'public' : 'lan',
-      ...(identity && lan
-        ? { fallback: { node: identity, hostId: identity.id, fingerprint: identity.fingerprint, url: lan } }
-        : {}),
       ...(direct ? { direct } : {}),
     }
   }
@@ -218,7 +174,7 @@ export class GatewayRoutes {
   async bootReport(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       const reporter = this.auth.authenticate(req)?.device
-      this.options.onBootReport?.(
+      await this.options.onBootReport?.(
         await body(req, 8192),
         reporter ? { id: reporter.id, name: reporter.name } : undefined,
       )
@@ -243,32 +199,6 @@ export class GatewayRoutes {
       res.end(deniedPage(reason, language))
     } else json(res, 403, { error: '设备尚未配对或授权已撤销。', code: 'unpaired' })
     req.resume()
-  }
-
-  async fallback(res: ServerResponse): Promise<void> {
-    const lan = this.lanFallback(),
-      identity = this.hostIdentity()
-    if (!lan) {
-      json(res, 200, { sameHost: false, reason: 'no-lan-entry' })
-      return
-    }
-    if (!identity) {
-      json(res, 200, { sameHost: false, reason: 'no-identity' })
-      return
-    }
-    const match = await this.checkLanNode(lan)
-    if (match !== 'same') {
-      json(res, 200, { sameHost: false, reason: match })
-      return
-    }
-    // Protocol 2 identity plus the flat aliases an older boot script may still compare.
-    json(res, 200, {
-      sameHost: true,
-      url: lan,
-      node: identity,
-      hostId: identity.id,
-      fingerprint: identity.fingerprint,
-    })
   }
 
   async directSignal(
@@ -310,15 +240,19 @@ export class GatewayRoutes {
     }
   }
 
-  async manage(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async manage(req: IncomingMessage, res: ServerResponse, callerDeviceId: string): Promise<void> {
     if (req.method !== 'POST') {
       json(res, 405, { error: 'POST only' })
       return
     }
     try {
-      json(res, 200, await this.options.manage(await body(req), false))
+      json(res, 200, await this.options.manage(await body(req), false, callerDeviceId))
     } catch (error) {
-      json(res, 400, { error: error instanceof Error ? error.message : '操作失败。' })
+      if (error instanceof LocalizedManageError) {
+        json(res, error.status, error.toPayload())
+      } else {
+        json(res, 400, { error: error instanceof Error ? error.message : '操作失败。' })
+      }
     }
   }
 

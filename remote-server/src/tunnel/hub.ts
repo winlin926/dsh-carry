@@ -29,6 +29,7 @@ import {
 export interface TunnelFrameHandler {
   onFrame(hostId: string, frame: TunnelFrame, payload: Uint8Array): boolean | undefined
   onClose?(hostId: string): void
+  onDeviceRevoked?(hostId: string, deviceId: string): void
 }
 
 export interface TunnelHubDeps {
@@ -314,6 +315,9 @@ export class TunnelHub {
       case 'pair.reject':
         this.onPairDecision(connection, frame.requestId, frame.t === 'pair.approve')
         return
+      case 'pair.revoked':
+        this.onPairRevoked(connection, frame.clientDeviceId)
+        return
       default:
         this.dispatch(connection.hostId, frame, payload)
     }
@@ -389,6 +393,35 @@ export class TunnelHub {
     }
   }
 
+  private onPairRevoked(connection: HostConnection, clientDeviceId: string): void {
+    if (typeof clientDeviceId !== 'string' || clientDeviceId.length === 0) {
+      this.deps.logger.warn({
+        event: 'tunnel.pair.revoked.rejected',
+        hostId: connection.hostId,
+        reason: 'INVALID_DEVICE_ID',
+      })
+      return
+    }
+    try {
+      const affected = this.deps.repos.deleteHostRelationship(connection.hostId, clientDeviceId)
+      for (const deviceId of affected) {
+        this.notifyDeviceRevoked(connection.hostId, deviceId)
+      }
+      this.deps.logger.info({
+        event: 'tunnel.pair.revoked',
+        hostId: connection.hostId,
+        clientDeviceId,
+        affected: affected.length,
+      })
+    } catch (error) {
+      this.deps.logger.warn({
+        event: 'tunnel.pair.revoked.failed',
+        hostId: connection.hostId,
+        error,
+      })
+    }
+  }
+
   private dispatch(hostId: string, frame: TunnelFrame, payload: Uint8Array): void {
     let handled = false
     for (const handler of [...this.handlers]) {
@@ -407,6 +440,16 @@ export class TunnelHub {
         handler.onClose?.(hostId)
       } catch (error) {
         this.deps.logger.warn({ event: 'tunnel.handler.close.failed', hostId, error })
+      }
+    }
+  }
+
+  private notifyDeviceRevoked(hostId: string, deviceId: string): void {
+    for (const handler of [...this.handlers]) {
+      try {
+        handler.onDeviceRevoked?.(hostId, deviceId)
+      } catch (error) {
+        this.deps.logger.warn({ event: 'tunnel.handler.revoked.failed', hostId, deviceId, error })
       }
     }
   }

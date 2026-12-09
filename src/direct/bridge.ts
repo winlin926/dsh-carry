@@ -194,7 +194,7 @@ export class DirectBridge {
     if (source && typeof source === 'object' && !Array.isArray(source)) {
       for (const [name, value] of Object.entries(source as Record<string, unknown>)) {
         const key = name.toLowerCase()
-        if (BLOCKED.has(key) || key.startsWith('x-forwarded') || key.startsWith('x-dsh-rc')) continue
+        if (BLOCKED.has(key) || key.startsWith('x-forwarded') || key.startsWith('x-dsh')) continue
         if (typeof value === 'string') headers[key] = value
         else if (Array.isArray(value)) headers[key] = value.filter((item) => typeof item === 'string').join(', ')
       }

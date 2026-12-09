@@ -450,3 +450,60 @@ it('reports failed Funnel cleanup and retries it before opening a new tunnel', a
     expect(tunnel.stopped).toBe(2)
   })
 })
+
+it('supports provider-targeted quickPublicStart, activatePublicDomain, disablePublicAccess, and probeRoutes', async () => {
+  const seenProviders: Array<string | undefined> = []
+  tunnel.opening = { provider: 'tailscale', url: TS_ORIGIN }
+  tunnel.prepare = async ({ preferredProvider }) => {
+    seenProviders.push(preferredProvider)
+  }
+  await withHost(async ({ command }) => {
+    answering(JSON.stringify({ protocol: 2, kind: 'gateway', name: 'Host' }))
+
+    // 1. Explicit provider quickPublicStart -> tailscale
+    await command('quickPublicStart', { provider: 'tailscale' })
+    await vi.waitFor(async () => expect((await command('status')).activePublicChannel).toBe('tailscale'))
+    expect(seenProviders).toEqual(['tailscale'])
+
+    // 2. Reject invalid provider with 400
+    expect((await command('quickPublicStart', { provider: 'invalid' })).status).toBe(400)
+
+    // 3. Seamless switch to custom domain via activatePublicDomain (closes quick tunnel automatically)
+    const customDomain = 'https://dsh.custom.example'
+    const switched = await command('activatePublicDomain', { publicUrl: customDomain })
+    expect(switched).toMatchObject({
+      status: 200,
+      enabled: true,
+      mode: 'public',
+      activeMode: 'public',
+      activePublicChannel: 'domain',
+      publicUrl: customDomain,
+      savedPublicUrl: customDomain,
+      quickPublic: { phase: 'idle' },
+    })
+    expect(tunnel.stopped).toBe(1)
+
+    // 4. Probe routes returns structured latency results & bestId
+    const probed = await command('probeRoutes')
+    expect(probed.status).toBe(200)
+    expect(probed.routeProbes).toMatchObject({
+      testedAt: expect.any(Number),
+      bestId: 'domain',
+      results: {
+        domain: { ok: true, kind: 'real', ms: expect.any(Number) },
+        cloudflared: { ok: true, kind: 'edge', ms: expect.any(Number) },
+      },
+    })
+
+    // 5. disablePublicAccess turns off public access while keeping LAN Remote Control enabled
+    const lan = await command('disablePublicAccess')
+    expect(lan).toMatchObject({
+      status: 200,
+      enabled: true,
+      mode: 'lan',
+      activeMode: 'lan',
+      activePublicChannel: null,
+      entry: 'lan',
+    })
+  })
+})

@@ -9,16 +9,12 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { QuickPublicInstallHint } from '../shared/manage-contract.js'
+
+export type { QuickPublicInstallHint }
 
 export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
 export type QuickPublicProvider = 'tailscale' | 'cloudflared'
-
-/** A command the panel can show and copy; the plugin never runs a package manager itself. */
-export interface QuickPublicInstallHint {
-  provider: QuickPublicProvider
-  label: string
-  command: string
-}
 
 export interface QuickPublicState {
   phase: QuickPublicPhase
@@ -68,6 +64,8 @@ export interface QuickPublicOptions {
   port: number
   /** The proxy this computer uses for its own outbound traffic; handed to the tunnel process. */
   proxy?: string
+  /** Optional explicit provider chosen from the settings list instead of auto-selecting. */
+  preferredProvider?: QuickPublicProvider
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   command?: QuickPublicCommand
@@ -384,32 +382,83 @@ export async function waitForPublicEntry(options: QuickPublicWaitOptions): Promi
   return false
 }
 
-/** winget / brew commands for the current system; nothing is executed by the plugin. */
+const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download'
+const CLOUDFLARED_DOWNLOAD_URL =
+  'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
+
+/** Structured bilingual install guidance + winget/brew commands; nothing is executed by the plugin. */
 export function installHints(platform: NodeJS.Platform = process.platform): QuickPublicInstallHint[] {
   if (platform === 'win32')
     return [
       {
         provider: 'tailscale',
-        label: 'Tailscale（长期固定地址）',
+        label: { zh: 'Tailscale（免费固定地址）', en: 'Tailscale (free stable address)' },
+        downloadUrl: TAILSCALE_DOWNLOAD_URL,
         command: 'winget install --id Tailscale.Tailscale -e',
       },
       {
         provider: 'cloudflared',
-        label: 'cloudflared（临时公网）',
+        label: { zh: 'cloudflared（免登录临时外网）', en: 'cloudflared (no-login temporary tunnel)' },
+        downloadUrl: CLOUDFLARED_DOWNLOAD_URL,
         command: 'winget install --id Cloudflare.cloudflared -e',
       },
     ]
   if (platform === 'darwin')
     return [
-      { provider: 'tailscale', label: 'Tailscale（长期固定地址）', command: 'brew install --cask tailscale' },
-      { provider: 'cloudflared', label: 'cloudflared（临时公网）', command: 'brew install cloudflared' },
+      {
+        provider: 'tailscale',
+        label: { zh: 'Tailscale（免费固定地址）', en: 'Tailscale (free stable address)' },
+        downloadUrl: TAILSCALE_DOWNLOAD_URL,
+        command: 'brew install --cask tailscale',
+      },
+      {
+        provider: 'cloudflared',
+        label: { zh: 'cloudflared（免登录临时外网）', en: 'cloudflared (no-login temporary tunnel)' },
+        downloadUrl: CLOUDFLARED_DOWNLOAD_URL,
+        command: 'brew install cloudflared',
+      },
     ]
-  return []
+  return [
+    {
+      provider: 'tailscale',
+      label: { zh: 'Tailscale（免费固定地址）', en: 'Tailscale (free stable address)' },
+      downloadUrl: TAILSCALE_DOWNLOAD_URL,
+      command: 'curl -fsSL https://tailscale.com/install.sh | sh',
+    },
+    {
+      provider: 'cloudflared',
+      label: { zh: 'cloudflared（免登录临时外网）', en: 'cloudflared (no-login temporary tunnel)' },
+      downloadUrl: CLOUDFLARED_DOWNLOAD_URL,
+      command: 'curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg',
+    },
+  ]
 }
 
-/** Opens a public entry with the best provider this computer has, in preference order. */
+/** Opens a public entry with the requested provider, or the best provider this computer has in preference order. */
 export async function openQuickPublic(options: QuickPublicOptions): Promise<QuickPublicOpening> {
   const tools = await detectQuickPublicTools(options)
+  const preferred = options.preferredProvider
+  if (preferred === 'tailscale') {
+    if (!tools.tailscale) {
+      throw new QuickPublicError(
+        '未检测到 Tailscale，请先安装并登录 Tailscale。',
+        installHints(options.platform).filter((hint) => hint.provider === 'tailscale'),
+      )
+    }
+    options.onStarting?.('tailscale')
+    return { provider: 'tailscale', tunnel: await startTailscale(options, tools.tailscale) }
+  }
+  if (preferred === 'cloudflared') {
+    if (!tools.cloudflared) {
+      throw new QuickPublicError(
+        '未检测到 cloudflared，请先安装 cloudflared。',
+        installHints(options.platform).filter((hint) => hint.provider === 'cloudflared'),
+      )
+    }
+    options.onStarting?.('cloudflared')
+    return { provider: 'cloudflared', tunnel: await startCloudflared(options, tools.cloudflared) }
+  }
+
   const reasons: string[] = []
   if (tools.tailscale) {
     options.onStarting?.('tailscale')

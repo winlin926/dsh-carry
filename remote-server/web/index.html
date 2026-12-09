@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="robots" content="noindex" />
     <link rel="manifest" href="/rc/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="apple-touch-icon" href="/rc/icon-512.png" />
@@ -14,7 +15,11 @@
   </head>
   <body>
     <header>
-      <div class="brand"><span class="dot" id="dot" aria-hidden="true"></span><span>DSH Remote</span><button type="button" id="language" lang="en">English</button></div>
+      <div class="brand">
+        <span class="dot" id="dot" aria-hidden="true"></span>
+        <span>DSH Remote</span>
+        <button type="button" class="lang-btn" id="language" lang="en">English</button>
+      </div>
       <div class="node-line" id="node-name">公网节点</div>
     </header>
 
@@ -23,6 +28,11 @@
         <h2 data-text="scanTitle">等待配对二维码</h2>
         <p data-text="scan">请在电脑的「远程控制」面板生成二维码，再用手机扫描。</p>
         <p data-text="once">二维码在有效期内只能使用一次。</p>
+        <div class="field">
+          <label for="device-name" data-text="deviceNameLabel">设备名称</label>
+          <input id="device-name" type="text" maxlength="64" autocomplete="off" />
+          <p class="field-hint" data-text="deviceNameHint">配对后将显示在电脑端的已连接设备列表中。</p>
+        </div>
       </section>
 
       <section class="card" id="confirm" hidden>
@@ -32,6 +42,7 @@
           <dl>
             <dt data-text="node">公网节点</dt><dd id="confirm-name"></dd>
             <dt data-text="kind">类型</dt><dd id="confirm-type"></dd>
+            <dt data-text="deviceNameLabel">设备名称</dt><dd id="confirm-device"></dd>
             <dt data-text="fingerprint">目标主机指纹</dt><dd class="mono" id="host-fp"></dd>
             <dt data-text="expiry">有效期</dt><dd id="expires"></dd>
           </dl>
@@ -47,7 +58,7 @@
       </section>
 
       <div class="status" id="status" role="status" aria-live="polite"></div>
-      <button type="button" id="retry" data-text="retry" hidden>重试</button>
+      <button type="button" class="retry-btn" id="retry" data-text="retry" hidden>重试</button>
     </main>
 
     <footer data-text="trust">

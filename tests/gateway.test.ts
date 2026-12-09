@@ -820,4 +820,76 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect(sw.headers.get('service-worker-allowed')).toBe('/')
     expect(await sw.text()).toContain("addEventListener('fetch'")
   })
+
+  it('isolates /rc/boot-report rate limit from pairing and passes callerDeviceId to manage', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-rate-'))
+    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const upstream = createServer((_req, res) => {
+      res.writeHead(200)
+      res.end('ok')
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      upstream.closeAllConnections()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    })
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const seenCallers: Array<{ action: unknown; local: boolean; callerDeviceId?: string }> = []
+    const gateway = new Gateway({
+      pairing,
+      upstreamPort: (upstream.address() as { port: number }).port,
+      upstreamCookie: () => 'host=1',
+      manage: async (input, local, callerDeviceId) => {
+        seenCallers.push({ action: input.action, local, callerDeviceId })
+        return { ok: true, callerDeviceId }
+      },
+      index: async () => '<!doctype html>',
+      boot: () => '',
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+    const base = `http://127.0.0.1:${gateway.port}`
+
+    // Exhaust the dedicated 30/min boot-report bucket.
+    for (let i = 0; i < 30; i += 1) {
+      const res = await fetch(`${base}/rc/boot-report`, {
+        method: 'POST',
+        headers: { origin: base, 'content-type': 'application/json' },
+        body: '{}',
+      })
+      expect(res.status).toBe(204)
+    }
+    const throttled = await fetch(`${base}/rc/boot-report`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: '{}',
+    })
+    expect(throttled.status).toBe(429)
+
+    // Pairing request uses its own bucket and must still succeed from the same IP.
+    const qr = pairing.issue()
+    const pairReq = await fetch(`${base}/rc/pair/request`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: qr.token }),
+    })
+    expect(pairReq.status).toBe(200)
+    const claimData = (await pairReq.json()) as { id: string; key: string }
+    pairing.approve(claimData.id)
+    const claimed = await fetch(`${base}/rc/pair/claim`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: claimData.id, key: claimData.key }),
+    })
+    const cookie = claimed.headers.get('set-cookie')!.split(';')[0]!
+    const deviceId = pairing.list()[0]!.id
+
+    const manageRes = await fetch(`${base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: base, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'status' }),
+    })
+    expect(manageRes.status).toBe(200)
+    expect(seenCallers).toEqual([{ action: 'status', local: false, callerDeviceId: deviceId }])
+  })
 })

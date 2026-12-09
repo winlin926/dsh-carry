@@ -815,7 +815,11 @@ it('rejects public node management actions from remote clients', () =>
       remoteManage('setCurrentPublicNode', { id: 'any' }),
       remoteManage('removePublicNode', { id: 'any' }),
     ]) {
-      expect(await action).toMatchObject({ status: 400, error: expect.stringContaining('本机面板') })
+      expect(await action).toMatchObject({
+        status: 403,
+        code: 'LOCAL_ONLY',
+        error: expect.stringContaining('本机面板'),
+      })
     }
     await command('stop')
   }))

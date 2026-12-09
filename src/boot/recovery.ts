@@ -7,36 +7,69 @@ const RECONNECT_BANNER_DELAY_MS = 1800
 const DISCONNECTED_STYLE = `
 #dsh-rc-disconnected {
   box-sizing: border-box;
-  width: min(340px, calc(100% - 32px));
-  padding: 20px;
-  border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 16%, Canvas));
-  border-radius: 12px;
-  background: var(--dsw-alias-background-primary, Canvas);
-  color: var(--dsw-alias-label-primary, CanvasText);
+  width: min(356px, calc(100% - 32px));
+  padding: 22px 20px 20px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
+  border-radius: 16px;
+  background: var(--dsw-alias-background-primary, #ffffff);
+  color: var(--dsw-alias-label-primary, #1d1d1f);
   font: inherit;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
 }
-#dsh-rc-disconnected::backdrop { background: rgb(0 0 0 / 25%); }
-#dsh-rc-disconnected h2 { margin: 0; font-size: 16px; font-weight: 600; }
-#dsh-rc-disconnected p { margin: 8px 0 0; font-size: 14px; line-height: 1.55; }
-#dsh-rc-disconnected button {
-  display: block;
-  margin: 12px 0 0 auto;
+#dsh-rc-disconnected::backdrop {
+  background: rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+#dsh-rc-disconnected h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
+#dsh-rc-disconnected p { margin: 8px 0 0; font-size: 14px; line-height: 1.55; color: var(--dsw-alias-label-secondary, #555966); }
+#dsh-rc-disconnected .dsh-rc-disconnected-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+#dsh-rc-disconnected button,
+#dsh-rc-disconnected a.dsh-rc-disconnected-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
   min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--dsw-alias-border-l2, color-mix(in srgb, CanvasText 16%, Canvas));
-  border-radius: 8px;
+  padding: 0 14px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.14));
+  border-radius: 10px;
   background: transparent;
   color: inherit;
   font: inherit;
   font-size: 14px;
+  font-weight: 550;
+  text-decoration: none;
   cursor: pointer;
+}
+#dsh-rc-disconnected button.dsh-rc-primary {
+  border-color: #D97757;
+  background: #D97757;
+  color: #ffffff;
+  font-weight: 600;
+}
+@media (prefers-color-scheme: dark) {
+  #dsh-rc-disconnected {
+    background: var(--dsw-alias-background-primary, #1c1c1e);
+    color: var(--dsw-alias-label-primary, #f5f5f7);
+    border-color: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.14));
+  }
+  #dsh-rc-disconnected p {
+    color: var(--dsw-alias-label-secondary, #a1a1a6);
+  }
 }`
 
 const STATUS_STYLE = `
 #dsh-rc-connection-status {
   position: fixed;
-  inset-inline: 52px;
-  top: calc(env(safe-area-inset-top, 0px) + 3px);
+  inset-inline: 16px;
+  top: calc(env(safe-area-inset-top, 0px) + 6px);
   z-index: 2147483646;
   display: grid;
   justify-items: center;
@@ -53,17 +86,38 @@ const STATUS_STYLE = `
 #dsh-rc-connection-status .connection-line {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-block-size: 44px;
-  max-inline-size: 100%;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: var(--dsw-alias-label-primary, CanvasText);
+  max-inline-size: min(100%, 420px);
+  padding: 0 14px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+  color: var(--dsw-alias-label-primary, #1d1d1f);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   font: inherit;
-  font-size: 12px;
+  font-size: 12.5px;
+  font-weight: 550;
   line-height: 1.35;
   text-align: center;
+}
+@media (prefers-color-scheme: dark) {
+  #dsh-rc-connection-status .connection-line {
+    background: rgba(28, 28, 30, 0.88);
+    color: var(--dsw-alias-label-primary, #f5f5f7);
+    border-color: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+}
+:root[data-theme="dark"] #dsh-rc-connection-status .connection-line,
+:root.dark #dsh-rc-connection-status .connection-line,
+[data-theme="dark"] #dsh-rc-connection-status .connection-line {
+  background: rgba(28, 28, 30, 0.88);
+  color: var(--dsw-alias-label-primary, #f5f5f7);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 #dsh-rc-connection-status button { cursor: pointer; pointer-events: auto; }
 #dsh-rc-connection-status .connection-line::before {
@@ -74,7 +128,7 @@ const STATUS_STYLE = `
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.2' stroke-linecap='round'%3E%3Cpath d='M1.3 5.3a11 11 0 0 1 13.4 0M3.6 7.8a7.2 7.2 0 0 1 8.8 0M5.8 10.2a3.6 3.6 0 0 1 4.4 0M8 12.7h.01'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-#dsh-rc-connection-status button:focus-visible { outline: 1px solid currentColor; outline-offset: -5px; border-radius: 6px; }`
+#dsh-rc-connection-status button:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; border-radius: 999px; }`
 
 export async function isUnpairedResponse(response: Response, fromManagement = false): Promise<boolean> {
   const relayRefusal = fromManagement && response.status === 401
@@ -123,7 +177,22 @@ export function installRecovery(options: {
     reconnectTimer = undefined
   }
 
-  function disconnected(title: string, identityMismatch = false): void {
+  function hasHostsPage(relayDetected: boolean): boolean {
+    if (relayDetected) return true
+    try {
+      if (window.sessionStorage?.getItem('dsh-rc-has-hosts') === '1') return true
+    } catch {
+      /* storage is optional */
+    }
+    try {
+      if (document.referrer && new URL(document.referrer).pathname === '/hosts') return true
+    } catch {
+      /* referrer is optional */
+    }
+    return false
+  }
+
+  function disconnected(title: string, identityMismatch = false, relayDetected = false): void {
     if (document.getElementById('dsh-rc-disconnected')) return
     clearReconnectTimer()
     connectionStatus('')
@@ -153,11 +222,29 @@ export function installRecovery(options: {
     if (identityMismatch) {
       const retry = document.createElement('button')
       retry.type = 'button'
+      retry.className = 'dsh-rc-primary'
       retry.textContent = say('重试当前入口', 'Retry this entry')
       const status = document.createElement('p')
       status.setAttribute('role', 'status')
       retry.onclick = () => retryConnection(status)
       dialog.append(retry, status)
+    } else {
+      const actions = document.createElement('div')
+      actions.className = 'dsh-rc-disconnected-actions'
+      if (hasHostsPage(relayDetected)) {
+        const hosts = document.createElement('a')
+        hosts.className = 'dsh-rc-disconnected-btn'
+        hosts.href = '/hosts'
+        hosts.textContent = say('前往我的电脑 (/hosts)', 'My Computers (/hosts)')
+        actions.append(hosts)
+      }
+      const reload = document.createElement('button')
+      reload.type = 'button'
+      reload.className = 'dsh-rc-primary'
+      reload.textContent = say('重新扫码或刷新', 'Reload / Rescan')
+      reload.onclick = () => location.reload()
+      actions.append(reload)
+      dialog.append(actions)
     }
     ;(document.body ?? document.documentElement).append(dialog)
     dialog.showModal()
@@ -199,11 +286,11 @@ export function installRecovery(options: {
   let fallbackTimer: ReturnType<typeof setTimeout> | undefined
   let fallbackCheck: AbortController | undefined
 
-  const revoke = () => {
+  const revoke = (relayDetected = false) => {
     if (runtime.api.getSnapshot().phase === 'blocked') return
     runtime.report('unpaired')
     document.getElementById('dsh-rc-disconnected')?.remove()
-    disconnected(say('设备授权已失效', 'Device access expired'))
+    disconnected(say('设备授权已失效', 'Device access expired'), false, relayDetected)
   }
 
   // Only navigate to the same Host, on the LAN origin embedded in this authenticated boot.
@@ -394,7 +481,7 @@ export function installRecovery(options: {
       body: JSON.stringify({ action: 'status' }),
     })
       .then(async (response) => {
-        if (await isUnpairedResponse(response, true)) revoke()
+        if (await isUnpairedResponse(response, true)) revoke(response.status === 401)
         else if ([502, 503, 504].includes(response.status)) runtime.report('host-unavailable')
       })
       .catch(() => window.dispatchEvent(new Event('dsh-rc-offline')))

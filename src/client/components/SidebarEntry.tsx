@@ -1,6 +1,7 @@
 import * as React from 'react'
-import { command, when, type ClientLocale, type ServicePairing } from '../model.js'
+import { clientText, command, when, type ClientLocale, type ServicePairing } from '../model.js'
 import { RemoteControlPanel, type PanelProps } from '../RemoteControlPanel.js'
+import { isRemotePanelMounted, subscribeRemotePanelMounted } from '../useRemotePanel.js'
 import { PanelIcon, useText } from './Primitives.js'
 
 interface Waiting {
@@ -10,18 +11,54 @@ interface Waiting {
   servicePairings?: ServicePairing[]
 }
 
-/** Pairing approvals belong to the Host page; both gateway routes set the remote marker before mounting. */
+/** Pairing approvals belong to the Host page; pauses while the desktop panel itself is mounted and polling. */
 export function watchLocalPairings(check: () => void): (() => void) | undefined {
   if ((globalThis as { __DSH_REMOTE_CONTROL__?: boolean }).__DSH_REMOTE_CONTROL__ === true) return
   const poll = () => {
-    if (!document.hidden) check()
+    if (!document.hidden && !isRemotePanelMounted()) check()
   }
   poll()
   const timer = setInterval(poll, 2500)
   document.addEventListener('visibilitychange', poll)
+  const unsubscribePanel = subscribeRemotePanelMounted(() => {
+    if (!isRemotePanelMounted()) poll()
+  })
   return () => {
     clearInterval(timer)
     document.removeEventListener('visibilitychange', poll)
+    unsubscribePanel()
+  }
+}
+
+/** Notify once per pending pairing request if DSH is hidden and browser notifications are already granted. */
+export function notifyPendingPairings(
+  waiting: Pick<Waiting, 'requests' | 'servicePairings'>,
+  notifiedIds: Set<string>,
+  locale?: Pick<ClientLocale, 'resolveText'>,
+): void {
+  const active = new Map<string, string>()
+  for (const request of waiting.requests) active.set(`direct:${request.id}`, request.name)
+  for (const pairing of waiting.servicePairings ?? []) active.set(`service:${pairing.requestId}`, pairing.deviceName)
+  for (const existing of [...notifiedIds]) {
+    if (!active.has(existing)) notifiedIds.delete(existing)
+  }
+  if (typeof document === 'undefined' || !document.hidden) return
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+  for (const [key, deviceName] of active) {
+    if (notifiedIds.has(key)) continue
+    notifiedIds.add(key)
+    try {
+      new Notification(clientText(locale, '新的手机配对请求', 'New phone pairing request'), {
+        body: clientText(
+          locale,
+          `「${deviceName}」正在等待本机确认连接。`,
+          `"${deviceName}" is waiting for approval on this computer.`,
+        ),
+        tag: `dsh-pairing:${key}`,
+      })
+    } catch {
+      /* Ignore Notification constructor errors in restricted webviews. */
+    }
   }
 }
 
@@ -200,13 +237,15 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
   }, [open])
 
   const checking = React.useRef(false)
+  const notifiedIds = React.useRef(new Set<string>())
   const check = React.useCallback(async () => {
     // A slow tunnel answers later than the next tick; one probe in flight at a time keeps an older
-    // answer from overwriting a newer one, and a hidden page does not need to ask at all.
-    if (checking.current || document.hidden) return
+    // answer from overwriting a newer one, and when the desktop panel is open it handles polling.
+    if (checking.current || isRemotePanelMounted()) return
     checking.current = true
     try {
       const next = (await command({ action: 'requests' }, locale)) as unknown as Waiting
+      notifyPendingPairings(next, notifiedIds.current, locale)
       setWaiting(next)
     } catch {
       /* the Host is restarting: ask again on the next tick */

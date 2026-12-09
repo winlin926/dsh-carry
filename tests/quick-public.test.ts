@@ -236,6 +236,14 @@ describe('one-click provider selection', () => {
       'winget install --id Tailscale.Tailscale -e',
       'winget install --id Cloudflare.cloudflared -e',
     ])
+    expect(error.installHints?.map((hint: { downloadUrl: string }) => hint.downloadUrl)).toEqual([
+      'https://tailscale.com/download',
+      'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/',
+    ])
+    expect(error.installHints?.[0]?.label).toEqual({
+      zh: expect.any(String),
+      en: expect.any(String),
+    })
     expect(installHints('darwin').map((hint) => hint.command)).toContain('brew install cloudflared')
     expect(await detectQuickPublicTools(quickOptions({ command: missing }))).toEqual({})
   })

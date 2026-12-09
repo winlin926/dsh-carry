@@ -4,11 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-    <link rel="manifest" href="/rc/manifest.webmanifest" crossorigin="use-credentials" />
-    <link rel="apple-touch-icon" href="/rc/icon-512.png" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <link rel="manifest" href="/rc/manifest.webmanifest" crossorigin="use-credentials" />
+  <link rel="apple-touch-icon" href="/rc/icon-512.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>我的电脑 · dsh-carry</title>
   <!-- hosts.css -->
 </head>
@@ -16,7 +16,7 @@
   <main class="hub-shell">
     <header class="hub-header">
       <div class="hub-brand">
-        <h1 class="brand-title">我的电脑</h1>
+        <h1 class="brand-title" id="brandTitle">我的电脑</h1>
         <p class="brand-sub" id="nodeOrigin"></p>
       </div>
       <div class="hub-header-right">
@@ -24,6 +24,7 @@
           <span class="header-pill-dot" aria-hidden="true"></span>
           <span id="onlineSummaryText"></span>
         </span>
+        <button type="button" class="lang-btn" id="btnLang" lang="en">English</button>
         <button type="button" class="theme-btn" id="btnTheme" aria-label="切换浅色或深色主题" title="切换主题">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="8" cy="8" r="3.2" />
@@ -33,7 +34,7 @@
       </div>
     </header>
 
-    <section class="panel" aria-label="已配对主机列表">
+    <section class="panel" id="hostPanel" aria-label="已配对主机列表">
       <div class="panel-head" id="panelHead">
         <span class="panel-title" id="hostCount">已配对主机</span>
         <div class="head-actions" id="headActions">
@@ -52,7 +53,7 @@
   <div class="modal-backdrop" id="addModal">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
       <h3 id="addModalTitle">添加另一台电脑</h3>
-      <p>在要接入的电脑上打开 DSH「远程控制 → 网络与公网 → 自托管中继」，填入同一个中继地址并连接，然后用手机扫描那台电脑的二维码即可自动加入列表。</p>
+      <p id="addModalBody">在要接入的电脑上打开 DSH「远程控制 → 网络与公网 → 自托管中继」，填入同一个中继地址并连接，然后用手机扫描那台电脑的二维码即可自动加入列表。</p>
       <div class="modal-actions">
         <button type="button" class="btn btn-primary" id="btnCloseAdd">好</button>
       </div>

@@ -1,3 +1,5 @@
+import { ChannelSocket, DIRECT_MAX_BUFFERED_AMOUNT, assertSocketSendCapacity } from './boot/channel-socket.js'
+import { LineSelector, type DirectRouteLine, type RoutePreference } from './boot/line-selector.js'
 import {
   DIRECT_MAX_FRAME,
   DIRECT_MAX_SOCKET_MESSAGE,
@@ -10,15 +12,17 @@ import {
   type DirectFrameType,
 } from './direct/protocol.js'
 
+export { ChannelSocket, LineSelector, type DirectRouteLine, type RoutePreference }
+
 export interface RemoteDirectOptions {
   signalPath: string
   baseUrl: () => string
   visible?: () => boolean
-  preference: () => 'lan' | 'public'
+  preference: () => RoutePreference
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   onState?: (state: {
     ready: boolean
-    line: 'direct' | 'upstream'
+    line: DirectRouteLine
     reason?: string
     directLatencyMs?: number
     upstreamLatencyMs?: number
@@ -30,106 +34,18 @@ export interface RemoteDirectOptions {
   clearInterval: (handle: any) => void
 }
 
+const UPLOAD_HIGH_WATER = 128 * 1024
+const UPLOAD_LOW_WATER = 32 * 1024
+const MAX_CELLULAR_ICE_FAILURES = 3
+
 export function remoteDirect(options: RemoteDirectOptions) {
-  const UPLOAD_HIGH_WATER = 128 * 1024
-  const UPLOAD_LOW_WATER = 32 * 1024
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
-
-  /** One WebSocket carried over the channel, shaped like the browser's own. */
-  class ChannelSocket extends EventTarget {
-    readyState = 0
-    onopen: ((event: Event) => void) | null = null
-    onmessage: ((event: MessageEvent) => void) | null = null
-    onclose: ((event: CloseEvent) => void) | null = null
-    onerror: ((event: Event) => void) | null = null
-    binaryType: BinaryType = 'arraybuffer'
-    readonly url: string
-    extensions = ''
-    protocol = ''
-    bufferedAmount = 0
-    readonly sendText: (data: string) => void
-    readonly sendBinary: (data: Uint8Array) => void
-    readonly sendClose: (code: number, reason: string) => void
-    constructor(
-      url: string,
-      sendText: (data: string) => void,
-      sendBinary: (data: Uint8Array) => void,
-      sendClose: (code: number, reason: string) => void,
-    ) {
-      super()
-      this.url = url
-      this.sendText = sendText
-      this.sendBinary = sendBinary
-      this.sendClose = sendClose
-    }
-    emit(event: Event): void {
-      this.dispatchEvent(event)
-      if (event.type === 'open') this.onopen?.(event)
-      else if (event.type === 'message') this.onmessage?.(event as MessageEvent)
-      else if (event.type === 'close') this.onclose?.(event as CloseEvent)
-      else if (event.type === 'error') this.onerror?.(event)
-    }
-    emitOpen(protocol: string): void {
-      if (this.readyState !== 0) return
-      this.protocol = protocol
-      this.readyState = 1
-      this.emit(new Event('open'))
-    }
-    emitText(data: string): void {
-      if (this.readyState === 1) this.emit(new MessageEvent('message', { data }))
-    }
-    emitBinary(data: Uint8Array): void {
-      if (this.readyState !== 1) return
-      const copy = data.slice()
-      const value = this.binaryType === 'blob' ? new Blob([copy]) : copy.buffer
-      this.emit(new MessageEvent('message', { data: value }))
-    }
-    emitError(): void {
-      this.emit(new Event('error'))
-    }
-    emitClose(code: number, reason: string, wasClean: boolean): void {
-      if (this.readyState === 3) return
-      this.readyState = 3
-      this.emit(new CloseEvent('close', { code, reason, wasClean }))
-    }
-    send(data: string | ArrayBufferLike | ArrayBufferView | Blob): void {
-      if (this.readyState === 0) throw new DOMException('WebSocket is not open.', 'InvalidStateError')
-      if (this.readyState !== 1) return
-      if (typeof data === 'string') {
-        this.sendText(data)
-        return
-      }
-      if (data instanceof ArrayBuffer) {
-        this.sendBinary(new Uint8Array(data))
-        return
-      }
-      if (ArrayBuffer.isView(data)) {
-        this.sendBinary(new Uint8Array(data.buffer, data.byteOffset, data.byteLength))
-        return
-      }
-      void (data as Blob)
-        .arrayBuffer()
-        .then((buffer) => {
-          if (this.readyState === 1) this.sendBinary(new Uint8Array(buffer))
-        })
-        .catch(() => {})
-    }
-    close(code?: number, reason?: string): void {
-      if (this.readyState >= 2) return
-      this.readyState = 2
-      try {
-        this.sendClose(code ?? 1000, reason ?? '')
-      } catch {
-        this.emitClose(1006, reason ?? '', false)
-      }
-    }
-  }
+  const selector = new LineSelector(options.preference())
 
   let peer: RTCPeerConnection | undefined
   let channel: RTCDataChannel | undefined
   let sessionId = ''
-  let ready = false
   let closed = false
   let retry: any
   let attempt = 0
@@ -140,21 +56,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
   let sequence = 0
   let probeId: string | undefined
   let probeStarted = 0
-  let directLatency = Infinity
-  let directHealthySince = 0
-  let hasConnected = false
-  let upstreamLatency = Infinity
-  let upstreamHealthySince = 0
-  let upstreamFailures = 0
-  let directSlow = 0
-  let upstreamSlow = 0
   let publicProbe: Promise<void> | undefined
   let probeGeneration = 0
   let upstreamAbort: AbortController | undefined
-  let healthyUntil = 0
-  let line: 'direct' | 'upstream' = 'upstream'
-  let preference = options.preference()
-  let preferenceSwitchPending = false
+  let connectTimer: ReturnType<typeof options.setTimeout> | undefined
+  let consecutiveIceFailures = 0
+  let icePaused = false
+  let offerAnswered = false
+
   interface Call {
     resolve: (response: Response) => void
     reject: (error: unknown) => void
@@ -165,17 +74,16 @@ export function remoteDirect(options: RemoteDirectOptions) {
     stopUpload?: () => void
     controller?: ReadableStreamDefaultController<Uint8Array>
   }
+
   const calls = new Map<string, Call>()
   const sockets = new Map<string, { socket: ChannelSocket; chunks: Uint8Array[]; size: number; binary?: boolean }>()
 
-  const validLatency = (value: number): number | undefined =>
-    Number.isFinite(value) && value >= 0 ? Math.max(1, Math.round(value)) : undefined
   const report = (reason?: string): void => {
-    const directLatencyMs = validLatency(directLatency)
-    const upstreamLatencyMs = validLatency(upstreamLatency)
+    const directLatencyMs = selector.directLatencyMs
+    const upstreamLatencyMs = selector.upstreamLatencyMs
     options.onState?.({
-      ready,
-      line,
+      ready: selector.ready,
+      line: selector.line,
       ...(reason ? { reason } : {}),
       ...(directLatencyMs !== undefined ? { directLatencyMs } : {}),
       ...(upstreamLatencyMs !== undefined ? { upstreamLatencyMs } : {}),
@@ -184,40 +92,23 @@ export function remoteDirect(options: RemoteDirectOptions) {
   const newId = (): string => 'r' + (++sequence).toString(36)
 
   function selectLine(reason?: string): void {
-    const now = Date.now()
-    const previous = line
-    if (line === 'direct') {
-      if (
-        !ready ||
-        (directSlow >= 3 && upstreamLatency * 2 < directLatency) ||
-        (preference === 'public' &&
-          upstreamHealthySince > 0 &&
-          (preferenceSwitchPending || now - upstreamHealthySince >= 30_000))
-      )
-        line = 'upstream'
-    } else if (
-      ready &&
-      (upstreamFailures >= 2 ||
-        (upstreamSlow >= 3 && directLatency * 2 < upstreamLatency) ||
-        (preference === 'lan' &&
-          (!hasConnected ||
-            (directHealthySince > 0 && (preferenceSwitchPending || now - directHealthySince >= 30_000)))))
-    ) {
-      line = 'direct'
+    const { changed } = selector.select(Date.now())
+    if (changed || reason) report(reason)
+  }
+
+  function resetIceBackoff(): void {
+    consecutiveIceFailures = 0
+    icePaused = false
+    attempt = 0
+    if (retry !== undefined) {
+      options.clearTimeout(retry)
+      retry = undefined
     }
-    if (
-      preferenceSwitchPending &&
-      ((preference === 'public' && line === 'upstream') || (preference === 'lan' && line === 'direct'))
-    ) {
-      preferenceSwitchPending = false
-    }
-    if (line !== previous || reason) report(reason)
   }
 
   function invalidateUpstream(): void {
     probeGeneration++
-    healthyUntil = 0
-    upstreamHealthySince = 0
+    selector.invalidateUpstream()
     upstreamAbort?.abort()
     upstreamAbort = undefined
     publicProbe = undefined
@@ -230,6 +121,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const abort = new AbortController()
     upstreamAbort = abort
     const timer = options.setTimeout(() => abort.abort(), 2_000)
+    let wakeAfterProbe = false
     publicProbe = options
       .fetch(options.signalPath, { method: 'GET', cache: 'no-store', signal: abort.signal, redirect: 'error' })
       .then(async (response) => {
@@ -245,39 +137,32 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (generation !== probeGeneration) return
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
         const preferred = response.headers.get('x-dsh-line-preference')
-        if ((preferred === 'lan' || preferred === 'public') && preferred !== preference) {
-          preference = preferred
-          preferenceSwitchPending = true
+        const { preferenceChanged } = selector.recordUpstreamSuccess(started, Date.now(), preferred)
+        if (preferenceChanged && icePaused) {
+          resetIceBackoff()
+          wakeAfterProbe = true
         }
-        const now = Date.now()
-        upstreamLatency = now - started
-        upstreamFailures = 0
-        upstreamSlow = upstreamLatency >= 1_500 ? upstreamSlow + 1 : 0
-        upstreamHealthySince = upstreamSlow ? 0 : upstreamHealthySince || started
-        healthyUntil = upstreamSlow ? 0 : now + 5_000
       })
       .catch(() => {
         if (generation !== probeGeneration) return
-        healthyUntil = 0
-        upstreamFailures++
-        upstreamHealthySince = 0
-        upstreamLatency = Infinity
+        selector.recordUpstreamFailure()
       })
       .finally(() => {
         options.clearTimeout(timer)
         if (generation !== probeGeneration) return
         upstreamAbort = undefined
         publicProbe = undefined
-        const previousLine = line
+        const previousLine = selector.line
         selectLine()
-        if (line === previousLine) report()
+        if (selector.line === previousLine) report()
+        if (wakeAfterProbe && !peer && !closed) void start()
       })
     return publicProbe
   }
 
   function send(t: DirectFrameType, id: string, payload: Uint8Array): void {
     if (channel?.readyState !== 'open') throw new Error('直连通道不可用。')
-    if (channel.bufferedAmount > 16 * 1024 * 1024) throw new Error('直连发送队列已满。')
+    if (channel.bufferedAmount > DIRECT_MAX_BUFFERED_AMOUNT) throw new Error('直连发送队列已满。')
     channel.send(encodeDirectFrame({ t, id, payload }))
   }
 
@@ -318,6 +203,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
   function openChannel(): void {
     if (opened || closed) return
     opened = true
+    consecutiveIceFailures = 0
+    icePaused = false
     send('hello', 'hello', controlPayload({ protocol: DIRECT_PROTOCOL, sessionId }))
     probe()
     ticker = options.setInterval(probe, 5_000)
@@ -349,18 +236,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
     options.clearTimeout(probing)
     probing = undefined
     probeId = undefined
-    directLatency = Date.now() - probeStarted
-    directSlow = directLatency >= 1_500 ? directSlow + 1 : 0
     failures = 0
-    if (!directHealthySince && !directSlow) directHealthySince = probeStarted
-    if (directSlow) directHealthySince = 0
-    const initial = !ready
-    ready = true
+    consecutiveIceFailures = 0
+    icePaused = false
     attempt = 0
-    const previousLine = line
+    const { initial } = selector.recordDirectPong(probeStarted, Date.now())
+    const previousLine = selector.line
     selectLine()
-    hasConnected = true
-    if (initial || line === previousLine) report()
+    selector.markDirectConnected()
+    if (initial || selector.line === previousLine) report()
   }
 
   function onFrame(bytes: Uint8Array): void {
@@ -532,18 +416,18 @@ export function remoteDirect(options: RemoteDirectOptions) {
     settle(id, error)
   }
 
-  function reset(reason: string): void {
+  function reset(reason: string, countIceFailure = false): void {
     const previous = peer
     const previousChannel = channel
+    const upstreamWasHealthy = selector.isUpstreamHealthy || (offerAnswered && selector.upstreamFailures === 0)
+    if (countIceFailure && !opened) consecutiveIceFailures++
+    offerAnswered = false
     invalidateUpstream()
     peer = undefined
     channel = undefined
     opened = false
-    ready = false
     sessionId = ''
-    directHealthySince = 0
-    directLatency = Infinity
-    directSlow = 0
+    selector.resetDirect()
     if (ticker !== undefined) options.clearInterval(ticker)
     if (probing !== undefined) options.clearTimeout(probing)
     if (connectTimer !== undefined) options.clearTimeout(connectTimer)
@@ -563,12 +447,19 @@ export function remoteDirect(options: RemoteDirectOptions) {
     } catch {
       /* already closed */
     }
-    schedule()
+    schedule(upstreamWasHealthy)
   }
 
-  function schedule(): void {
+  function schedule(upstreamWasHealthy = false): void {
     if (closed || retry !== undefined) return
-    const wait = Math.min(30_000, 1_000 * Math.pow(2, attempt++))
+    // On cellular or remote Wi-Fi, upstream is healthy while local WebRTC ICE repeatedly times out.
+    // Pause background 30s retries to save battery until network changes or the user requests reprobe.
+    if (consecutiveIceFailures >= MAX_CELLULAR_ICE_FAILURES && upstreamWasHealthy) {
+      icePaused = true
+      options.log?.('公网线路健康但直连连续 3 次握手失败，已暂停后台直连重试以节省电量。')
+      return
+    }
+    const wait = Math.min(30_000, 1_000 * 2 ** attempt++)
     retry = options.setTimeout(() => {
       retry = undefined
       void start()
@@ -578,17 +469,19 @@ export function remoteDirect(options: RemoteDirectOptions) {
   function stop(): void {
     if (closed) return
     closed = true
-    if (retry !== undefined) options.clearTimeout(retry)
+    if (retry !== undefined) {
+      options.clearTimeout(retry)
+      retry = undefined
+    }
     reset('直连已关闭。')
   }
 
-  let connectTimer: ReturnType<typeof options.setTimeout> | undefined
   async function start(): Promise<void> {
     try {
       await connect()
     } catch (error) {
       options.log?.('直连建立失败：' + (error instanceof Error ? error.message : String(error)))
-      reset('直连线路建立失败。')
+      reset('直连线路建立失败。', !opened)
     }
   }
 
@@ -596,6 +489,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (closed || peer || options.visible?.() === false) return
     const Connection = globalThis.RTCPeerConnection
     if (!Connection) return
+    offerAnswered = false
     const local = new Connection({ iceServers: [] })
     peer = local
     const handleConnectionState = () => {
@@ -603,7 +497,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const state = local.connectionState
       const ice = local.iceConnectionState
       if (state === 'failed' || state === 'closed' || ice === 'failed' || ice === 'closed') {
-        reset('直连连接已断开。')
+        reset('直连连接已断开。', !opened)
         return
       }
       if (state === 'disconnected' || ice === 'disconnected') {
@@ -618,7 +512,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     channel = dataChannel
     failures = 0
     connectTimer = options.setTimeout(() => {
-      if (peer === local) reset('直连协商超时。')
+      if (peer === local) reset('直连协商超时。', true)
     }, 15_000)
     dataChannel.onmessage = (event) => {
       if (peer !== local) return
@@ -633,11 +527,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
       try {
         openChannel()
       } catch {
-        reset('直连协商失败。')
+        reset('直连协商失败。', true)
       }
     }
     dataChannel.onclose = () => {
-      if (peer === local) reset('直连通道已断开。')
+      if (peer === local) reset('直连通道已断开。', !opened)
     }
     await local.setLocalDescription(await local.createOffer())
     await new Promise<void>((resolve) => {
@@ -681,6 +575,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const answer = await response.json()
       if (peer !== local) return
       if (typeof answer?.sessionId !== 'string' || typeof answer.sdp !== 'string') throw new Error('直连应答无效。')
+      offerAnswered = true
       sessionId = answer.sessionId
       await local.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
       if (dataChannel.readyState === 'open') dataChannel.onopen?.(new Event('open'))
@@ -691,25 +586,54 @@ export function remoteDirect(options: RemoteDirectOptions) {
     }
   }
 
+  function sendSocketMessage(id: string, data: Uint8Array, binary: boolean): void {
+    assertSocketSendCapacity(channel, id, data.length)
+    const type = binary ? 'ws.bin' : 'ws.text'
+    const limit = DIRECT_MAX_FRAME - 1
+    let offset = 0
+    do {
+      const end = Math.min(offset + limit, data.length)
+      const payload = new Uint8Array(end - offset + 1)
+      payload[0] = end === data.length ? 1 : 0
+      payload.set(data.subarray(offset, end), 1)
+      send(offset === 0 ? type : 'ws.cont', id, payload)
+      offset = end
+    } while (offset < data.length)
+  }
+
   return {
     get ready(): boolean {
-      return ready
+      return selector.ready
     },
-    get line(): 'direct' | 'upstream' {
-      return line
+    get line(): DirectRouteLine {
+      return selector.line
     },
     state() {
-      return { ready, line, failures, session: sessionId }
+      return { ready: selector.ready, line: selector.line, failures, session: sessionId, icePaused }
     },
     probe: probeUpstream,
     invalidateUpstream,
+    resetIceBackoff,
+    reprobe(nextPreference?: RoutePreference) {
+      resetIceBackoff()
+      if (nextPreference === 'lan' || nextPreference === 'public') {
+        selector.setPreference(nextPreference)
+      }
+      invalidateUpstream()
+      if (peer && channel?.readyState === 'open') {
+        probe()
+        return
+      }
+      void probeUpstream()
+      if (!peer) void start()
+    },
     async preferDirectForWrite() {
-      while (ready && Date.now() >= healthyUntil) {
+      while (selector.ready && !selector.isUpstreamFresh(Date.now())) {
         const generation = probeGeneration
         await probeUpstream()
         if (generation === probeGeneration) break
       }
-      return ready && (line === 'direct' || upstreamFailures > 0)
+      return selector.ready && (selector.line === 'direct' || selector.upstreamFailures > 0)
     },
     checkLines() {
       if (peer && channel?.readyState === 'open') {
@@ -717,7 +641,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
         return
       }
       void probeUpstream()
-      if (!peer) void start()
+      if (!peer && !icePaused) void start()
     },
     reconnectSockets() {
       for (const { socket } of sockets.values()) socket.close()
@@ -728,7 +652,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const base = options.baseUrl()
       const request =
         input instanceof Request ? new Request(input, init) : new Request(new URL(String(input), base), init)
-      if (!ready || !channel) throw new Error('直连线路不可用。')
+      if (!selector.ready || !channel) throw new Error('直连线路不可用。')
       const url = new URL(request.url)
       if (url.origin !== new URL(base).origin) return options.fetch(request)
       const headers: Record<string, string> = {}
@@ -738,8 +662,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const method = request.method.toUpperCase()
       const stream = request.body
       if (method !== 'GET' && method !== 'HEAD' && typeof stream?.getReader !== 'function') {
-        // Some browsers report null even for a nonempty Request. A known body distinguishes
-        // that case from a genuinely empty write when the caller supplied a Request object.
         const hidesBodies =
           input instanceof Request && !new Request(base, { method: 'POST', body: 'x' }).body?.getReader
         if (stream || init?.body != null || hidesBodies) throw new Error('当前浏览器不支持直连流式上传。')
@@ -755,7 +677,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
           cancelCall(requestId, request.signal.reason ?? new DOMException('Request aborted', 'AbortError'))
         request.signal.addEventListener('abort', abort, { once: true })
         call.cleanup = () => request.signal.removeEventListener('abort', abort)
-        // Per-call idle deadline covers upload progress, the response head, and non-SSE downloads.
         const timeout = () => {
           const remaining = 120_000 - (Date.now() - call.progressed)
           if (remaining > 0) call.timer = options.setTimeout(timeout, remaining)
@@ -774,8 +695,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
             send('open', requestId, controlPayload({ method, path: url.pathname + url.search, headers }))
             if (reader) {
               while (!upload.signal.aborted) {
-                // Readers can hand us a large chunk. Consume it in wire-sized frames and never prefetch
-                // the next chunk while the current channel is full. Other requests can still send control frames.
                 while (dc.bufferedAmount >= UPLOAD_HIGH_WATER) await waitForDrain(dc, upload.signal)
                 const { done, value } = await reader.read()
                 if (done) break
@@ -831,19 +750,5 @@ export function remoteDirect(options: RemoteDirectOptions) {
       }
       return socket
     },
-  }
-
-  function sendSocketMessage(id: string, data: Uint8Array, binary: boolean): void {
-    const type = binary ? 'ws.bin' : 'ws.text'
-    const limit = DIRECT_MAX_FRAME - 1
-    let offset = 0
-    do {
-      const end = Math.min(offset + limit, data.length)
-      const payload = new Uint8Array(end - offset + 1)
-      payload[0] = end === data.length ? 1 : 0
-      payload.set(data.subarray(offset, end), 1)
-      send(offset === 0 ? type : 'ws.cont', id, payload)
-      offset = end
-    } while (offset < data.length)
   }
 }

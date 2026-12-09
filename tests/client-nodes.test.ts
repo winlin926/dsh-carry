@@ -1,6 +1,6 @@
-import { localizedCardText } from '../src/client/components/HostCard.js'
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { notifyPendingPairings } from '../src/client/components/SidebarEntry.js'
 import {
   apply,
   checkedAtLabel,
@@ -20,6 +20,8 @@ import {
   when,
 } from '../src/client/index.js'
 import type { PublicNode } from '../src/client/index.js'
+import { updateCard, type UpdateSnapshot } from '../src/client/plugin-update.js'
+import { setRemotePanelMounted } from '../src/client/useRemotePanel.js'
 import { pairingPage } from '../src/pages.js'
 
 const CLIENT_DIR = new URL('../src/client/', import.meta.url)
@@ -291,7 +293,7 @@ describe('public node identity copy', () => {
 
   it('cannot set a node with a pending identity change as the current one', () => {
     expect(SOURCE).toContain('需先确认身份')
-    expect(SOURCE).toContain('disabled={manageDisabled || current || !!change}')
+    expect(SOURCE).toContain('disabled={disabled || !!change}')
   })
 })
 
@@ -344,6 +346,54 @@ describe('sidebar pairing approvals', () => {
       expect(check).toHaveBeenCalledTimes(3)
       expect(vi.getTimerCount()).toBe(0)
     } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('pauses sidebar polling while the desktop panel is mounted and notifies once when hidden', () => {
+    vi.useFakeTimers()
+    const page = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', page)
+    const check = vi.fn()
+    try {
+      vi.stubGlobal('__DSH_REMOTE_CONTROL__', undefined)
+      setRemotePanelMounted(true)
+      const stop = watchLocalPairings(check)!
+      expect(check).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(5000)
+      expect(check).not.toHaveBeenCalled()
+      setRemotePanelMounted(false)
+      expect(check).toHaveBeenCalledTimes(1)
+      stop()
+
+      const created: Array<{ title: string; options: unknown }> = []
+      class FakeNotification {
+        static permission = 'granted'
+        constructor(title: string, options?: unknown) {
+          created.push({ title, options })
+        }
+      }
+      vi.stubGlobal('Notification', FakeNotification)
+      const notified = new Set<string>()
+      const waiting = {
+        requests: [
+          { id: 'r1', name: 'iPhone', via: 'lan' as const, nodeConfirmed: true, expiresAt: Date.now() + 60_000 },
+        ],
+        servicePairings: [],
+      }
+      const zhLocale = { resolveText: ({ zh }: { zh: string; en: string }) => zh }
+      page.hidden = false
+      notifyPendingPairings(waiting, notified, zhLocale)
+      expect(created).toHaveLength(0)
+
+      page.hidden = true
+      notifyPendingPairings(waiting, notified, zhLocale)
+      notifyPendingPairings(waiting, notified, zhLocale)
+      expect(created).toHaveLength(1)
+      expect(created[0]!.title).toBe('新的手机配对请求')
+    } finally {
+      setRemotePanelMounted(false)
       vi.unstubAllGlobals()
       vi.useRealTimers()
     }
@@ -430,42 +480,57 @@ describe('command', () => {
     expect(result.ok).toBe(true)
   })
 
-  it('keeps the HTTP error wording', async () => {
+  it('keeps the HTTP error wording and prefers localized errors when present', async () => {
     respond({ error: '当前没有连接自托管公网节点。' }, 400)
     await expect(command({ action: 'approveServicePairing', id: 'pair-1' })).rejects.toThrow(
       '当前没有连接自托管公网节点。',
     )
+
+    const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
+    respond(
+      {
+        error: '仅支持在本机修改此项设置。',
+        code: 'LOCAL_ONLY',
+        localized: { zh: '仅支持在本机修改此项设置。', en: 'This setting can only be changed on the computer.' },
+      },
+      403,
+    )
+    await expect(command({ action: 'preferences', autoStart: true }, en)).rejects.toThrow(
+      'This setting can only be changed on the computer.',
+    )
+    await expect(command({ action: 'preferences', autoStart: true })).rejects.toThrow('仅支持在本机修改此项设置。')
   })
 })
 
 describe('panel UX regressions', () => {
   it('keeps QR, pairing links, public nodes, and writable settings strictly on the local host panel', () => {
     expect(SOURCE).toContain('{state.local ? (')
-    expect(SOURCE).toContain('<PublicNodesSection')
-    expect(SOURCE).toContain('data-section="settings-readonly"')
+    expect(SOURCE).toContain('<RelayNodesDrawer')
+    expect(SOURCE).toContain('data-section="mobile-control-center"')
     expect(SOURCE).not.toContain("{state.local || shown === 'public' ? (")
   })
 
-  it('shows self-hosted service-node status in the settings summary and collapses fixed-domain gateway config when no custom domain is set', () => {
-    expect(SOURCE).toContain('isServiceNode && currentNode')
-    expect(SOURCE).toContain('isServiceNode && !publicUrl')
-  })
-
-  it('binds helper tunnel commands to state.publicPort without ephemeral quick tunnels or 3rd-level details nesting', () => {
+  it('wires settings-style public access rows, route latency probing, and seamless channel switching', () => {
     expect(SOURCE).toContain('const port = state.publicPort')
-    expect(SOURCE).toContain('cloudflared tunnel run <tunnel-name>')
+    expect(SOURCE).toContain('probeRoutes')
+    expect(SOURCE).toContain('activatePublicDomain')
+    expect(SOURCE).toContain('disablePublicAccess')
     expect(SOURCE).not.toContain('cloudflared tunnel --url')
-    expect(SOURCE).toContain(`tailscale serve --bg http://127.0.0.1:\${port}`)
-    expect(SOURCE).toContain(`tailscale funnel --bg http://127.0.0.1:\${port}`)
-    expect(SOURCE).toContain('if (certificateAttention) setCertOpen(true)')
-    expect(SOURCE).toContain('collapsedGateway ? (')
-    expect(SOURCE).toContain('or frp, use Fixed public domain')
   })
 
-  it('opens the tokenized pairing URL instead of bare base and saves domains without switching mode', () => {
-    expect(SOURCE).toContain('href={state.links[0].url}')
+  it('removes the duplicate browser entry row and replaces window.confirm with ConfirmDialog', () => {
+    expect(SOURCE).not.toContain('dsrc-browser-entry')
     expect(SOURCE).not.toContain('href={state.links[0].base}')
     expect(SOURCE).not.toContain('enablePublic: true')
+    const pairingSrc = readFileSync(new URL('../src/client/components/PairingAndDevices.tsx', import.meta.url), 'utf8')
+    const drawersSrc = readFileSync(
+      new URL('../src/client/components/PublicChannelDrawers.tsx', import.meta.url),
+      'utf8',
+    )
+    expect(pairingSrc).toContain('<ConfirmDialog')
+    expect(pairingSrc).not.toMatch(/\bconfirm\s*\(/)
+    expect(drawersSrc).toContain('<ConfirmDialog')
+    expect(drawersSrc).not.toMatch(/\bconfirm\s*\(/)
   })
 
   it('guards QR refresh against pending service-node pairings and prompts for them in the sidebar', () => {
@@ -540,20 +605,19 @@ describe('client locale localization', () => {
 
 describe('NodeRow per-action busy state and English i18n', () => {
   const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
-  const enText = (_zh: string, enStr: string) => enStr
 
-  it('isolates per-action busy labels on NodeRow in PublicNodesSection', () => {
-    expect(SOURCE).toContain("workingAction={workingNode === node.id ? workingAction : ''}")
-    expect(SOURCE).toContain(
-      "workingAction === 'checkPublicNode' ? text('正在检测…', 'Checking…') : text('检测', 'Check')",
-    )
-    expect(SOURCE).toContain("workingAction === 'setCurrentPublicNode'")
-    expect(SOURCE).toContain(
-      "workingAction === 'removePublicNode' ? text('正在删除…', 'Removing…') : text('删除', 'Remove')",
-    )
+  it('isolates per-action busy labels on relay node rows in PublicChannelDrawers', () => {
+    expect(SOURCE).toContain("const rowAction = workingNode === node.id ? workingAction : ''")
+    expect(SOURCE).toContain("rowAction === 'checkPublicNode' ? text('检测中…', 'Checking…') : text('检测', 'Check')")
+    expect(SOURCE).toContain("rowAction === 'setCurrentPublicNode'")
+    expect(SOURCE).toContain("rowAction === 'removePublicNode' ? text('删除中…', 'Removing…') : text('删除', 'Remove')")
   })
 
-  it('translates plugin update card details and command() transport errors into English', async () => {
+  it('translates structured plugin update cards and command() transport errors into English', async () => {
+    const headerSrc = readFileSync(new URL('../src/client/components/PanelHeader.tsx', import.meta.url), 'utf8')
+    expect(headerSrc).not.toContain('DETAIL_EN')
+    expect(headerSrc).not.toContain('localizedDetail')
+
     const base = {
       installed: '0.9.0',
       latest: '0.9.1',
@@ -562,34 +626,59 @@ describe('NodeRow per-action busy state and English i18n', () => {
       confirm: false,
       busy: false,
     } as const
-    const samples = [
+    const samples: UpdateSnapshot[] = [
       {
         ...base,
-        phase: 'available' as const,
+        phase: 'available',
+        statusCode: 'available',
         message: '可更新到 0.9.1',
+        messageText: { zh: '可更新到 0.9.1', en: 'Update available: 0.9.1' },
         detail: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+        detailText: {
+          zh: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+          en: 'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
+        },
       },
       {
         ...base,
-        phase: 'unsupported' as const,
+        phase: 'unsupported',
+        statusCode: 'manual',
         message: '请通过 DSH 插件管理器手动更新',
+        messageText: { zh: '请通过 DSH 插件管理器手动更新', en: 'Update manually through DSH Plugin Manager' },
         detail: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
+        detailText: {
+          zh: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
+          en: '@winlin926/dsh-carry is not registered in Plugin Manager; it may not have been installed from a registry.',
+        },
       },
       {
         ...base,
-        phase: 'error' as const,
+        phase: 'error',
+        statusCode: 'uncertain',
         message: '更新结果不确定',
+        messageText: { zh: '更新结果不确定', en: 'Update status uncertain' },
         detail: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+        detailText: {
+          zh: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+          en: 'timeout Open DSH Plugin Manager to check the installed version before retrying.',
+        },
       },
       {
         ...base,
-        phase: 'error' as const,
+        phase: 'error',
+        statusCode: 'check-failed',
         message: '检查更新失败',
+        messageText: { zh: '检查更新失败', en: 'Update check failed' },
         detail: '读取版本列表时网络出错。 offline',
+        detailText: {
+          zh: '读取版本列表时网络出错。 offline',
+          en: 'Network error while fetching available versions. offline',
+        },
       },
     ]
     for (const sample of samples) {
-      const card = localizedCardText(sample, enText)
+      const card = updateCard(sample, en)
+      expect(card.status).not.toMatch(/[\u4e00-\u9fff]/)
       expect(card.detail).not.toMatch(/[\u4e00-\u9fff]/)
     }
 

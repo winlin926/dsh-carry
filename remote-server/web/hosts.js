@@ -1,14 +1,100 @@
 const THEME_STORAGE = 'dsh-hosts-theme'
+const LANG_STORAGE = 'dsh-rc-language'
+const POLL_INTERVAL_MS = 5_000
 
 const $ = (id) => document.getElementById(id)
+
+const copy = {
+  pageTitle: ['我的电脑 · dsh-carry', 'My Computers · dsh-carry'],
+  brandTitle: ['我的电脑', 'My Computers'],
+  panelLabel: ['已配对主机列表', 'Paired computers'],
+  themeLabel: ['切换浅色或深色主题', 'Toggle light or dark theme'],
+  themeTitle: ['切换主题', 'Switch theme'],
+  addHost: ['+ 添加电脑', '+ Add computer'],
+  manage: ['管理', 'Manage'],
+  done: ['完成', 'Done'],
+  loading: ['正在加载已配对主机…', 'Loading paired computers…'],
+  unpairedCount: ['尚未配对电脑', 'No paired computers'],
+  unpairedHeading: ['当前浏览器尚未配对电脑', 'This browser is not paired yet'],
+  unpairedBody: [
+    '请扫描电脑 DSH 远程控制面板中的二维码，完成配对后即可在这里切换多台电脑。',
+    'Scan the QR code in Remote Control on your computer to pair and switch between computers here.',
+  ],
+  goPair: ['前往配对页', 'Open pairing page'],
+  retryLoad: ['重新加载', 'Reload'],
+  emptyList: [
+    '暂无已配对主机，点右上角「+ 添加电脑」扫码接入。',
+    'No paired computers yet. Tap "+ Add computer" to pair by QR code.',
+  ],
+  current: ['当前', 'Current'],
+  online: ['在线', 'Online'],
+  offline: ['当前离线', 'Offline'],
+  offlineTag: ['离线', 'Offline'],
+  continueEnter: ['继续进入 →', 'Continue →'],
+  switchEnter: ['切换并进入', 'Switch & open'],
+  revoke: ['解除', 'Remove'],
+  fingerprintSummary: ['安全指纹', 'Fingerprint'],
+  addModalTitle: ['添加另一台电脑', 'Add another computer'],
+  addModalBody: [
+    '在要接入的电脑上打开 DSH「远程控制 → 网络与公网 → 自托管中继」，填入同一个中继地址并连接，然后用手机扫描那台电脑的二维码即可自动加入列表。',
+    'On the computer you want to add, open DSH "Remote Control → Public & Network → Self-hosted relay", enter the same relay URL, connect, and scan its QR code from this device.',
+  ],
+  ok: ['好', 'OK'],
+  revokeModalTitle: ['解除配对', 'Remove computer'],
+  cancel: ['取消', 'Cancel'],
+  switchFailed: ['切换失败，请重试', 'Could not switch computer. Try again.'],
+  networkSwitchFailed: ['网络异常，切换失败', 'Network error while switching.'],
+  revokeFailed: ['解除配对失败', 'Could not remove pairing.'],
+  networkRevokeFailed: ['网络异常，解除配对失败', 'Network error while removing pairing.'],
+  revokedGeneric: ['已解除配对', 'Pairing removed'],
+  loadFailed: ['无法读取已配对主机列表。', 'Could not load paired computers.'],
+  networkLoadFailed: [
+    '无法连接到中继节点，请检查网络后重试。',
+    'Unable to reach the relay. Check your network and retry.',
+  ],
+}
+
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* ignore storage failure */
+  }
+}
+
+function initialLanguage() {
+  const saved = readStorage(LANG_STORAGE)
+  if (saved === 'en') return 'en'
+  if (saved === 'zh' || saved === 'zh-CN') return 'zh-CN'
+  if (typeof navigator !== 'undefined' && typeof navigator.language === 'string' && navigator.language.length > 0) {
+    return /^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en'
+  }
+  return 'zh-CN'
+}
+
+let language = initialLanguage()
+const t = (key) => copy[key][language === 'zh-CN' ? 0 : 1]
 
 let hosts = []
 let deviceId = ''
 let currentHostId = null
 let managing = false
 let busy = false
+let unpairedState = false
+let lastErrorMessage = null
+let loadedOnce = false
 let pendingRevokeId = null
 let toastTimer = null
+let pollTimer = null
+let lastSignature = ''
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -22,9 +108,8 @@ function escapeHtml(value) {
 function formatFingerprint(fp) {
   if (!fp || typeof fp !== 'string') return ''
   const upper = fp.toUpperCase()
-  return upper.length >= 16
-    ? `${upper.slice(0, 4)}-${upper.slice(4, 8)}-${upper.slice(8, 12)}-${upper.slice(12, 16)}`
-    : upper
+  const groups = upper.match(/.{1,4}/g)
+  return groups ? groups.join('-') : upper
 }
 
 function showToast(msg) {
@@ -35,13 +120,54 @@ function showToast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200)
 }
 
-function initTheme() {
-  let saved = null
-  try {
-    saved = localStorage.getItem(THEME_STORAGE)
-  } catch {
-    /* ignore storage failure */
+function stopPolling() {
+  clearTimeout(pollTimer)
+  pollTimer = null
+}
+
+function schedulePolling() {
+  stopPolling()
+  if (unpairedState || document.hidden) return
+  pollTimer = setTimeout(() => {
+    void loadHosts({ silent: true })
+  }, POLL_INTERVAL_MS)
+}
+
+function applyStaticCopy() {
+  document.documentElement.lang = language
+  document.title = t('pageTitle')
+  const brandTitle = $('brandTitle')
+  if (brandTitle) brandTitle.textContent = t('brandTitle')
+  const panel = $('hostPanel')
+  if (panel && typeof panel.setAttribute === 'function') panel.setAttribute('aria-label', t('panelLabel'))
+  const btnLang = $('btnLang')
+  if (btnLang) {
+    btnLang.lang = language === 'en' ? 'zh-CN' : 'en'
+    btnLang.textContent = language === 'en' ? '简体中文' : 'English'
   }
+  const btnTheme = $('btnTheme')
+  if (btnTheme && typeof btnTheme.setAttribute === 'function') {
+    btnTheme.setAttribute('aria-label', t('themeLabel'))
+    btnTheme.setAttribute('title', t('themeTitle'))
+  }
+  const btnAdd = $('btnAddHost')
+  if (btnAdd) btnAdd.textContent = t('addHost')
+  const addTitle = $('addModalTitle')
+  if (addTitle) addTitle.textContent = t('addModalTitle')
+  const addBody = $('addModalBody')
+  if (addBody) addBody.textContent = t('addModalBody')
+  const closeAdd = $('btnCloseAdd')
+  if (closeAdd) closeAdd.textContent = t('ok')
+  const revokeTitle = $('revokeModalTitle')
+  if (revokeTitle) revokeTitle.textContent = t('revokeModalTitle')
+  const cancelRevoke = $('btnCancelRevoke')
+  if (cancelRevoke) cancelRevoke.textContent = t('cancel')
+  const confirmRevoke = $('btnConfirmRevoke')
+  if (confirmRevoke) confirmRevoke.textContent = t('revoke')
+}
+
+function initTheme() {
+  const saved = readStorage(THEME_STORAGE)
   if (saved === 'light' || saved === 'dark') {
     document.documentElement.setAttribute('data-theme', saved)
   }
@@ -50,11 +176,7 @@ function initTheme() {
     const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches
     const next = current === 'dark' ? 'light' : current === 'light' ? 'dark' : prefersDark ? 'light' : 'dark'
     document.documentElement.setAttribute('data-theme', next)
-    try {
-      localStorage.setItem(THEME_STORAGE, next)
-    } catch {
-      /* ignore storage failure */
-    }
+    writeStorage(THEME_STORAGE, next)
   })
 }
 
@@ -72,24 +194,28 @@ async function apiJson(path, init = {}) {
 }
 
 function renderUnpaired() {
+  unpairedState = true
+  lastErrorMessage = null
+  stopPolling()
   $('onlineSummary').hidden = true
   $('btnManage').hidden = true
-  $('hostCount').textContent = '尚未配对电脑'
+  $('hostCount').textContent = t('unpairedCount')
   $('hostList').innerHTML = `
     <li class="empty-state">
-      <h2>当前浏览器尚未配对电脑</h2>
-      <p>请扫描电脑 DSH 远程控制面板中的二维码，完成配对后即可在这里切换多台电脑。</p>
-      <a class="btn btn-primary" href="/pair">前往配对页</a>
+      <h2>${escapeHtml(t('unpairedHeading'))}</h2>
+      <p>${escapeHtml(t('unpairedBody'))}</p>
+      <a class="btn btn-primary" href="/pair">${escapeHtml(t('goPair'))}</a>
     </li>
   `
 }
 
 function renderError(message) {
+  lastErrorMessage = message
   $('onlineSummary').hidden = true
   $('hostList').innerHTML = `
     <li class="empty-state">
       <p>${escapeHtml(message)}</p>
-      <button type="button" class="btn" id="btnRetryLoad">重新加载</button>
+      <button type="button" class="btn" id="btnRetryLoad">${escapeHtml(t('retryLoad'))}</button>
     </li>
   `
   const retry = $('btnRetryLoad')
@@ -97,26 +223,37 @@ function renderError(message) {
 }
 
 function render() {
+  if (unpairedState) {
+    renderUnpaired()
+    return
+  }
+  if (!loadedOnce && lastErrorMessage) {
+    renderError(lastErrorMessage)
+    return
+  }
+
   const onlineCount = hosts.filter((h) => h.online).length
-  $('hostCount').textContent = `已配对主机（${hosts.length}）`
+  $('hostCount').textContent =
+    language === 'zh-CN' ? `已配对主机（${hosts.length}）` : `Paired computers (${hosts.length})`
 
   const summary = $('onlineSummary')
   if (hosts.length > 0) {
     summary.hidden = false
-    $('onlineSummaryText').textContent = `${onlineCount} / ${hosts.length} 台在线`
+    $('onlineSummaryText').textContent =
+      language === 'zh-CN' ? `${onlineCount} / ${hosts.length} 台在线` : `${onlineCount} / ${hosts.length} online`
   } else {
     summary.hidden = true
   }
 
   const manageBtn = $('btnManage')
   manageBtn.hidden = hosts.length === 0
-  manageBtn.textContent = managing ? '完成' : '管理'
+  manageBtn.textContent = managing ? t('done') : t('manage')
   manageBtn.className = managing ? 'btn-text' : 'btn-text btn-text-muted'
 
   if (hosts.length === 0) {
     managing = false
     manageBtn.hidden = true
-    $('hostList').innerHTML = '<li class="empty-state">暂无已配对主机，点右上角「+ 添加电脑」扫码接入。</li>'
+    $('hostList').innerHTML = `<li class="empty-state">${escapeHtml(t('emptyList'))}</li>`
     return
   }
 
@@ -126,20 +263,25 @@ function render() {
       const isOnline = Boolean(host.online)
       const clickable = isOnline && !managing && !busy
       const dotState = isOnline ? 'online' : 'offline'
-      const currentMark = isCurrent && !managing ? '<span class="current-mark">当前</span>' : ''
+      const currentMark = isCurrent && !managing ? `<span class="current-mark">${escapeHtml(t('current'))}</span>` : ''
       const fp = formatFingerprint(host.fingerprint)
+      const busyAttr = busy ? 'disabled' : ''
 
-      let rightControl = '<span class="offline-text">离线</span>'
+      let rightControl = `<span class="offline-text">${escapeHtml(t('offlineTag'))}</span>`
       if (managing) {
-        rightControl = `<button type="button" class="btn btn-danger-pill" data-revoke="${escapeHtml(host.hostId)}" ${busy ? 'disabled' : ''}>解除</button>`
+        rightControl = `<button type="button" class="btn btn-danger-pill" data-revoke="${escapeHtml(host.hostId)}" ${busyAttr}>${escapeHtml(t('revoke'))}</button>`
       } else if (isOnline) {
-        const label = isCurrent ? '继续进入 →' : '切换并进入'
-        rightControl = `<button type="button" class="btn ${isCurrent ? 'btn-primary' : ''}" data-enter="${escapeHtml(host.hostId)}" ${busy ? 'disabled' : ''}>${label}</button>`
+        const label = isCurrent ? t('continueEnter') : t('switchEnter')
+        rightControl = `<button type="button" class="btn ${isCurrent ? 'btn-primary' : ''}" data-enter="${escapeHtml(host.hostId)}" ${busyAttr}>${escapeHtml(label)}</button>`
       }
 
-      const subContent = managing
-        ? `<span class="host-fp">${escapeHtml(fp)}</span>`
-        : `<span>${isOnline ? '在线' : '当前离线'}</span><span class="host-fp">${escapeHtml(fp)}</span>`
+      const statusLabel = isOnline
+        ? `<span class="host-state-online">${escapeHtml(t('online'))}</span>`
+        : `<span>${escapeHtml(t('offline'))}</span>`
+      const fpDetail = fp
+        ? `<details class="host-details"><summary>${escapeHtml(t('fingerprintSummary'))}</summary><span class="host-fp">${escapeHtml(fp)}</span></details>`
+        : ''
+      const subContent = managing ? `<span class="host-fp">${escapeHtml(fp)}</span>` : `${statusLabel}${fpDetail}`
 
       return `
         <li class="host-row" data-online="${isOnline}" data-clickable="${clickable}" data-editing="${managing}" data-row-id="${escapeHtml(host.hostId)}">
@@ -156,6 +298,13 @@ function render() {
       `
     })
     .join('')
+}
+
+function hostsSignature(list, currentId) {
+  return JSON.stringify({
+    currentId,
+    hosts: list.map((h) => [h.hostId, h.name, Boolean(h.online), Boolean(h.current), h.fingerprint]),
+  })
 }
 
 async function selectHost(hostId) {
@@ -177,13 +326,13 @@ async function selectHost(hostId) {
       return
     }
     if (!res.ok) {
-      showToast(res.data?.error?.message || '切换失败，请重试')
+      showToast(res.data?.error?.message || t('switchFailed'))
       return
     }
-    showToast(`正在进入「${target.name}」…`)
+    showToast(language === 'zh-CN' ? `正在进入「${target.name}」…` : `Opening "${target.name}"…`)
     location.assign(res.data?.redirect || '/')
   } catch {
-    showToast('网络异常，切换失败')
+    showToast(t('networkSwitchFailed'))
   } finally {
     busy = false
     if (!unpaired) render()
@@ -207,13 +356,15 @@ async function revokeHost(hostId) {
       return
     }
     if (!res.ok) {
-      showToast(res.data?.error?.message || '解除配对失败')
+      showToast(res.data?.error?.message || t('revokeFailed'))
       return
     }
-    showToast(target ? `已解除「${target.name}」` : '已解除配对')
+    showToast(
+      target ? (language === 'zh-CN' ? `已解除「${target.name}」` : `Removed "${target.name}"`) : t('revokedGeneric'),
+    )
     shouldReload = true
   } catch {
-    showToast('网络异常，解除配对失败')
+    showToast(t('networkRevokeFailed'))
   } finally {
     busy = false
     if (!unpaired && !shouldReload) render()
@@ -221,7 +372,12 @@ async function revokeHost(hostId) {
   if (shouldReload) await loadHosts()
 }
 
-async function loadHosts() {
+async function loadHosts(options = {}) {
+  const silent = Boolean(options.silent)
+  if (silent && (busy || document.hidden || pendingRevokeId !== null || unpairedState)) {
+    schedulePolling()
+    return
+  }
   try {
     const res = await apiJson('/v1/hosts')
     if (res.status === 401) {
@@ -229,20 +385,43 @@ async function loadHosts() {
       return
     }
     if (!res.ok || !res.data || !Array.isArray(res.data.hosts)) {
-      renderError(res.data?.error?.message || '无法读取已配对主机列表。')
+      if (!silent) renderError(res.data?.error?.message || t('loadFailed'))
+      schedulePolling()
       return
     }
-    hosts = res.data.hosts
-    deviceId = typeof res.data.deviceId === 'string' ? res.data.deviceId : ''
-    currentHostId = typeof res.data.currentHostId === 'string' ? res.data.currentHostId : null
-    render()
+    unpairedState = false
+    lastErrorMessage = null
+    loadedOnce = true
+    const nextHosts = res.data.hosts
+    const nextDeviceId = typeof res.data.deviceId === 'string' ? res.data.deviceId : ''
+    const nextCurrentHostId = typeof res.data.currentHostId === 'string' ? res.data.currentHostId : null
+    const nextSig = hostsSignature(nextHosts, nextCurrentHostId)
+    hosts = nextHosts
+    deviceId = nextDeviceId
+    currentHostId = nextCurrentHostId
+    if (!silent || nextSig !== lastSignature) {
+      lastSignature = nextSig
+      render()
+    }
+    schedulePolling()
   } catch {
-    renderError('无法连接到中继节点，请检查网络后重试。')
+    if (!silent) renderError(t('networkLoadFailed'))
+    schedulePolling()
   }
 }
 
 function bindEvents() {
   $('nodeOrigin').textContent = location.host || location.origin
+
+  const btnLang = $('btnLang')
+  if (btnLang) {
+    btnLang.addEventListener('click', () => {
+      language = language === 'en' ? 'zh-CN' : 'en'
+      writeStorage(LANG_STORAGE, language === 'zh-CN' ? 'zh' : 'en')
+      applyStaticCopy()
+      render()
+    })
+  }
 
   $('hostList').addEventListener('click', (event) => {
     const revokeBtn = event.target.closest('[data-revoke]')
@@ -251,11 +430,14 @@ function bindEvents() {
       const target = hosts.find((h) => h.hostId === pendingRevokeId)
       if (!target) return
       $('revokeModalText').textContent =
-        `确定解除与「${target.name}」的配对？解除后仅影响这台电脑，其他已配对电脑不受影响。`
+        language === 'zh-CN'
+          ? `确定解除与「${target.name}」的配对？解除后仅影响这台电脑，其他已配对电脑不受影响。`
+          : `Remove pairing with "${target.name}"? Other paired computers are not affected.`
       $('revokeModal').classList.add('open')
       return
     }
 
+    if (event.target.closest('details, summary')) return
     if (managing || busy) return
 
     const enterBtn = event.target.closest('[data-enter]')
@@ -301,8 +483,19 @@ function bindEvents() {
     $('revokeModal').classList.remove('open')
     if (targetId) void revokeHost(targetId)
   })
+
+  if (typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopPolling()
+      } else if (!unpairedState) {
+        void loadHosts({ silent: true })
+      }
+    })
+  }
 }
 
 initTheme()
+applyStaticCopy()
 bindEvents()
 void loadHosts()

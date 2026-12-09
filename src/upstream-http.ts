@@ -57,8 +57,9 @@ export function upstreamRequestHeaders(
 ): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {}
   for (const [name, value] of Object.entries(req.headers)) {
-    if (value !== undefined && !BLOCKED.has(name) && !name.startsWith('x-forwarded') && !name.startsWith('x-dsh'))
-      headers[name] = value
+    const key = name.toLowerCase()
+    if (value !== undefined && !BLOCKED.has(key) && !key.startsWith('x-forwarded') && !key.startsWith('x-dsh'))
+      headers[key] = value
   }
   const host = `127.0.0.1:${options.upstreamPort}`
   return {

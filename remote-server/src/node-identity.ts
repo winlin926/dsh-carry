@@ -1,8 +1,9 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { decodeEd25519SpkiBase64Url } from '../../src/remote/identity.js'
 import { nodeIdentitySchema } from './contract.js'
-import { decodeIdentityKey, deriveHostIdentity, toBase64Url } from './identity.js'
+import { deriveHostIdentity, toBase64Url } from './identity.js'
 
 /** File that carries the public half of the node identity inside `DATA_DIR`. */
 export const NODE_IDENTITY_FILE = 'node-identity.json'
@@ -69,8 +70,8 @@ function loadIdentity(file: string): NodeIdentity {
   if (!parsed.success) {
     throw damaged(file, parsed.error.issues[0]?.message ?? '字段不合法')
   }
-  if (decodeIdentityKey(parsed.data.publicKey) === null) {
-    throw damaged(file, 'publicKey 不是合法的 SPKI DER 公钥')
+  if (decodeEd25519SpkiBase64Url(parsed.data.publicKey) === null) {
+    throw damaged(file, 'publicKey 不是合法的 Ed25519 SPKI DER 公钥')
   }
   return identityFrom(parsed.data, file)
 }

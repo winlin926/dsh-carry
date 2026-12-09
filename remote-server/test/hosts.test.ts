@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -153,6 +153,22 @@ test('host registration rejects hostile bodies with 4xx responses', async () => 
   }
 })
 
+test('host registration rejects non-Ed25519 SPKI keys (e.g. X25519)', async () => {
+  const node = await startNode()
+  try {
+    const x25519Key = generateKeyPairSync('x25519')
+      .publicKey.export({ format: 'der', type: 'spki' })
+      .toString('base64url')
+    const rejected = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: hostRegistration({ identityKey: x25519Key }),
+    })
+    assert.equal(rejected.status, 400)
+    assert.equal(rejected.json.error.code, 'INVALID_IDENTITY_KEY')
+  } finally {
+    await node.stop()
+  }
+})
+
 test('writes from a foreign origin are rejected', async () => {
   const node = await startNode()
   try {
@@ -228,25 +244,6 @@ test('two registered Hosts are isolated from each other', async () => {
     assert.equal(crossUnregister.json.error.code, 'FORBIDDEN')
     assert.ok(node.app.db.prepare('SELECT 1 FROM hosts WHERE host_id = ?').get(b.hostId), 'Host B must survive')
 
-    // Asset namespaces: same path/revision, different bytes, no cross-host bleed.
-    const putA = await api(node.baseUrl, 'PUT', `/v1/assets?rev=r1&path=${encodeURIComponent('/app.js')}`, {
-      token: a.host.credential,
-      rawBody: 'host-a-asset',
-      contentType: 'text/javascript',
-    })
-    const putB = await api(node.baseUrl, 'PUT', `/v1/assets?rev=r1&path=${encodeURIComponent('/app.js')}`, {
-      token: b.host.credential,
-      rawBody: 'host-b-asset',
-      contentType: 'text/javascript',
-    })
-    assert.equal(putA.status, 201)
-    assert.equal(putB.status, 201)
-    assert.notEqual(putA.json.etag, putB.json.etag)
-    assert.equal((await api(node.baseUrl, 'GET', `/assets/${a.hostId}/r1/app.js`)).text, 'host-a-asset')
-    assert.equal((await api(node.baseUrl, 'GET', `/assets/${b.hostId}/r1/app.js`)).text, 'host-b-asset')
-    const crossAsset = await api(node.baseUrl, 'GET', `/assets/${b.hostId}/r1/no-such-asset.js`)
-    assert.equal(crossAsset.status, 404)
-
     // Tunnel: Host A may not open a tunnel that claims Host B's id.
     b.hostClient.close()
     await b.hostClient.waitOffline()
@@ -317,20 +314,14 @@ test('DELETE /v1/hosts/:hostId unregisters the caller and purges its data', asyn
   try {
     const paired = await completePairing(node)
     const hostId = paired.host.host.hostId
-    const asset = await api(node.baseUrl, 'PUT', `/v1/assets?rev=r1&path=${encodeURIComponent('/index.html')}`, {
-      token: paired.host.credential,
-      rawBody: '<!doctype html><title>t</title>',
-      contentType: 'text/html',
-    })
-    assert.equal(asset.status, 201)
 
     const before: any = node.app.db
       .prepare(
-        'SELECT (SELECT COUNT(*) FROM relationships) relationships, (SELECT COUNT(*) FROM device_sessions) sessions, (SELECT COUNT(*) FROM assets) assets',
+        'SELECT (SELECT COUNT(*) FROM relationships) relationships, (SELECT COUNT(*) FROM device_sessions) sessions',
       )
       .get()
     assert.ok(Number(before.relationships) >= 1, 'pairing must leave a relationship behind')
-    assert.ok(Number(before.assets) >= 1, 'the asset must be stored before the deletion')
+    assert.ok(Number(before.sessions) >= 1, 'pairing must leave a session behind')
 
     const removed = await api(node.baseUrl, 'DELETE', `/v1/hosts/${hostId}`, { token: paired.host.credential })
     assert.equal(removed.status, 204)

@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { writeFileAtomic } from '../shared/atomic-file.js'
 
 /** One JSON line per remote boot report; the oldest lines drop once the file passes 256 KB. */
 const BOOT_REPORT_LIMIT = 256 * 1024
+const writeQueues = new Map<string, Promise<void>>()
 
 function redactBootReport(report: Record<string, unknown>): Record<string, unknown> {
   const text = (value: unknown, limit: number) => (typeof value === 'string' ? value.slice(0, limit) : undefined)
@@ -65,23 +66,35 @@ function redactBootReport(report: Record<string, unknown>): Record<string, unkno
   }
 }
 
+function truncateBootReports(previous: string): string {
+  if (previous.length <= BOOT_REPORT_LIMIT) return previous
+  const tailStart = previous.length - Math.floor(BOOT_REPORT_LIMIT / 2)
+  const newline = previous.indexOf('\n', tailStart)
+  return newline === -1 ? previous.slice(tailStart) : previous.slice(newline + 1)
+}
+
 export function appendBootReport(
   file: string,
   report: Record<string, unknown>,
   device: { id: string; name: string } | undefined,
-): void {
+): Promise<void> {
   const line = `${JSON.stringify({ time: new Date().toISOString(), device, ...redactBootReport(report) })}\n`
-  let previous = ''
-  try {
-    previous = readFileSync(file, 'utf8')
-  } catch {
-    /* the first report creates the file */
-  }
-  const kept =
-    previous.length > BOOT_REPORT_LIMIT
-      ? previous.slice(previous.indexOf('\n', previous.length - BOOT_REPORT_LIMIT / 2) + 1)
-      : previous
-  const temporary = `${file}.${randomUUID()}.tmp`
-  writeFileSync(temporary, kept + line, { mode: 0o600 })
-  renameSync(temporary, file)
+  const previousQueue = writeQueues.get(file) ?? Promise.resolve()
+  const next = previousQueue
+    .catch(() => undefined)
+    .then(async () => {
+      let previous = ''
+      try {
+        previous = await readFile(file, 'utf8')
+      } catch {
+        /* the first report creates the file */
+      }
+      const kept = truncateBootReports(previous)
+      await writeFileAtomic(file, kept + line, { mode: 0o600 })
+    })
+  const tracked = next.finally(() => {
+    if (writeQueues.get(file) === tracked) writeQueues.delete(file)
+  })
+  writeQueues.set(file, tracked)
+  return next
 }
