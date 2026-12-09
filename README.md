@@ -23,12 +23,12 @@
 - **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.0.0" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
 </p>
 <p align="center"><em>电脑端「连接与设备」：扫码配对 · 在线设备状态 · 一键外网入口 · 安全指纹</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.0.0" width="760" alt="电脑端远程控制面板「外网访问」页签" />
 </p>
 <p align="center"><em>电脑端「外网访问」：一键延迟测速 · Tailscale / Cloudflare / 多自定义域名管理与行内自定义端口 · 自建服务器</em></p>
 
@@ -74,7 +74,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 | 管理多台电脑 | 搭配自建中继服务器，通过 `/hosts` 一键在多台电脑之间切换 |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png" width="260" alt="手机端专属远程控制中心：线路偏好、消息通知、防息屏与当前手机管理" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.0.0" width="260" alt="手机端专属远程控制中心：线路偏好、消息通知、防息屏与当前手机管理" />
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26 秒实机录屏：回答提问卡片、查看工具输出并打开工作区 HTML 预览" />
 </p>

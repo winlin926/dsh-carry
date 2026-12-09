@@ -23,12 +23,12 @@
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.0.0" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
 </p>
 <p align="center"><em>Desktop — Connection &amp; Devices: QR pairing · authorized devices · remote access summary · security fingerprint</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="Desktop Remote Control panel Remote Access tab" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.0.0" width="760" alt="Desktop Remote Control panel Remote Access tab" />
 </p>
 <p align="center"><em>Desktop — Remote Access: parallel latency test · Tailscale / Cloudflare / multi-domain manager with per-profile editable port · self-hosted relay</em></p>
 
@@ -74,7 +74,7 @@ Pair in three steps:
 | Multiple computers | Deploy the self-hosted relay to switch between hosts from `/hosts` |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png" width="260" alt="Dedicated mobile control center: route preference, push notifications, wake lock, and this device management" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.0.0" width="260" alt="Dedicated mobile control center: route preference, push notifications, wake lock, and this device management" />
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26-second screen recording: answering a question card, watching tool output, and opening HTML preview" />
 </p>
