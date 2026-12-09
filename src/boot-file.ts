@@ -1,5 +1,32 @@
 /** Serialized into the gateway boot script. The caller supplies a validated ordinary-file URL. */
-export async function openRemoteFile(address: string, fetchFile: typeof fetch, language: 'zh' | 'en'): Promise<void> {
+export async function openRemoteFile(
+  address: string,
+  fetchFile: typeof fetch,
+  language: 'zh' | 'en',
+  options?: { upstream?: boolean },
+): Promise<void> {
+  const resolved = new URL(address, window.location.href)
+  const name = resolved.searchParams.get('p')?.split(/[\\/]/).pop() || 'file'
+  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase() ?? ''
+  const previewableExt =
+    /^(?:txt|md|csv|json|map|ts|tsx|mts|cts|jsx|js|mjs|css|py|rs|go|java|kt|c|cpp|h|hpp|cs|rb|php|swift|sh|bash|ps1|yaml|yml|toml|ini|sql|graphql|log|diff|patch|png|jpg|jpeg|gif|webp|ico|avif|bmp|pdf|mp4|webm|mov|mp3|wav|ogg|m4a)$/.test(
+      ext,
+    )
+  // For ordinary non-preview files over HTTP/HTTPS upstream, stream natively via the browser
+  // instead of buffering up to 48 MiB into JS Blob memory.
+  if (options?.upstream && !previewableExt && resolved.origin === new URL(window.location.href).origin) {
+    const nativeLink = document.createElement('a')
+    nativeLink.href = resolved.pathname + resolved.search
+    nativeLink.download = name
+    nativeLink.rel = 'noopener noreferrer'
+    nativeLink.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
+    ;(document.body ?? document.documentElement).append(nativeLink)
+    if (typeof nativeLink.click === 'function') nativeLink.click()
+    else window.location.assign(nativeLink.href)
+    nativeLink.remove()
+    return
+  }
+
   let popup: Window | null = null
   let view = document
   try {
@@ -14,7 +41,6 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
   }
 
   const en = language === 'en'
-  const name = new URL(address, window.location.href).searchParams.get('p')?.split(/[\\/]/).pop() || 'file'
   const loading = en ? 'Downloading file…' : '正在下载文件…'
   const tooLarge = en ? 'This file exceeds 48 MiB. Open it on the computer.' : '文件超过 48 MiB，请在电脑上打开。'
   const missing = en
@@ -29,21 +55,25 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
   const panel = view.createElement('section')
   panel.setAttribute('aria-label', en ? 'File preview' : '文件预览')
   panel.style.cssText =
-    'display:grid;gap:8px;padding:16px;background:var(--dsw-alias-background-primary,Canvas);color:var(--dsw-alias-label-primary,CanvasText);border:1px solid var(--dsw-alias-border-l2,GrayText);border-radius:12px;font:14px/1.5 system-ui;overflow-wrap:anywhere'
+    'display:grid;gap:10px;padding:16px 18px;background:var(--dsw-alias-background-primary,rgba(255,255,255,0.92));color:var(--dsw-alias-label-primary,#1d1d1f);border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,0.09));border-radius:16px;font:14px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;overflow-wrap:anywhere'
   const title = view.createElement('strong')
+  title.style.cssText = 'font-size:15px;font-weight:650;letter-spacing:-0.01em'
   title.textContent = name
   const status = view.createElement('div')
   status.setAttribute('role', 'status')
+  status.style.cssText = 'font-size:13px;color:var(--dsw-alias-label-secondary,#6c7080)'
   status.textContent = loading
   const progress = view.createElement('progress')
   progress.setAttribute('aria-label', loading)
-  progress.style.width = '100%'
+  progress.style.cssText = 'width:100%;height:6px;accent-color:#D97757'
   const actions = view.createElement('div')
-  actions.style.cssText = 'display:flex;align-items:center;flex-wrap:wrap;gap:12px;min-height:44px'
+  actions.style.cssText =
+    'display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;min-height:44px'
   const dismiss = view.createElement('button')
   dismiss.type = 'button'
   dismiss.textContent = en ? 'Cancel' : '取消'
-  dismiss.style.minHeight = '44px'
+  dismiss.style.cssText =
+    'min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,0.14));border-radius:10px;background:transparent;color:inherit;font:inherit;font-size:14px;font-weight:550;cursor:pointer'
   actions.append(dismiss)
   panel.append(title, status, progress, actions)
 
@@ -55,12 +85,12 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
     viewport.name = 'viewport'
     viewport.content = 'width=device-width, initial-scale=1'
     view.head.append(viewport)
-    panel.style.cssText += ';max-width:480px;margin:24px auto'
+    panel.style.cssText += ';max-width:480px;margin:24px auto;box-shadow:0 8px 28px rgba(0,0,0,0.08)'
   } else {
     panel.id = 'dsh-rc-file-preview'
     view.getElementById(panel.id)?.dispatchEvent(new Event('dsh-rc-preview-replaced'))
     panel.style.cssText +=
-      ';position:fixed;z-index:2147483646;inset-inline-end:12px;bottom:max(12px,env(safe-area-inset-bottom));box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:50vh;overflow:auto'
+      ';position:fixed;z-index:2147483646;inset-inline-end:12px;bottom:max(12px,env(safe-area-inset-bottom));box-sizing:border-box;width:min(360px,calc(100vw - 24px));max-height:50vh;overflow:auto;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 12px 34px rgba(0,0,0,0.18)'
   }
 
   const transfer = new AbortController()
@@ -162,12 +192,17 @@ export async function openRemoteFile(address: string, fetchFile: typeof fetch, l
       open.target = '_blank'
       open.rel = 'noopener noreferrer'
       open.textContent = en ? 'Open file' : '打开文件'
+      open.style.cssText =
+        'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border-radius:10px;background:#D97757;color:#fff;font-size:14px;font-weight:600;text-decoration:none'
       actions.prepend(open)
     }
     const download = view.createElement('a')
     download.href = objectUrl
     download.download = name
     download.textContent = en ? 'Download' : '下载'
+    download.style.cssText = inline
+      ? 'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,0.14));border-radius:10px;color:inherit;font-size:14px;font-weight:550;text-decoration:none'
+      : 'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border-radius:10px;background:#D97757;color:#fff;font-size:14px;font-weight:600;text-decoration:none'
     actions.insertBefore(download, dismiss)
     if (inline && popup) {
       popup.removeEventListener('pagehide', dispose)

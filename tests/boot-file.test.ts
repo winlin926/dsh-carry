@@ -11,6 +11,11 @@ class Element extends EventTarget {
   onclick?: () => void
   href?: string
   download?: string
+  rel?: string
+  clicked = 0
+  click() {
+    this.clicked++
+  }
   constructor(readonly tag: string) {
     super()
   }
@@ -96,11 +101,18 @@ function fixture(blocked = false) {
     },
     stop,
   ) as typeof openRemoteFile
+  const created: Element[] = []
+  const origCreate = document.createElement
+  document.createElement = (tag: string) => {
+    const el = origCreate(tag)
+    created.push(el)
+    return el
+  }
   const body = blocked ? document.body : popup.document.body
   const statuses = () => body.all((node) => node.attrs.get('role') === 'status')
   const buttons = () => body.all((node) => node.tag === 'button')
   const links = () => body.all((node) => node.tag === 'a')
-  return { run, window, popup, url, statuses, buttons, links, stop, urls: PreviewURL, tick: () => check?.() }
+  return { run, window, popup, url, statuses, buttons, links, created, stop, urls: PreviewURL, tick: () => check?.() }
 }
 
 const address = '/rc/workspace-file?p=C%3A%2Fworkspace%2Freport.txt'
@@ -254,4 +266,19 @@ it('releases the previous inline preview whether it finished or is still downloa
   expect(cancel).toHaveBeenCalledOnce()
   expect(pending.body?.locked).toBe(false)
   expect(f.statuses().map((status) => status.textContent)).toEqual(['File ready.'])
+})
+
+it('uses native browser streaming download for non-preview files over upstream without JS Blob buffering', async () => {
+  const f = fixture(true)
+  const fetchFile = vi.fn()
+  const archiveAddress = '/rc/workspace-file?p=C%3A%2Fworkspace%2Frelease.zip'
+  await f.run(archiveAddress, fetchFile, 'zh', { upstream: true })
+  expect(fetchFile).not.toHaveBeenCalled()
+  expect(f.urls.createObjectURL).not.toHaveBeenCalled()
+  expect(f.window.open).not.toHaveBeenCalled()
+  expect(f.statuses()).toHaveLength(0)
+  const anchor = f.created.find((el) => el.tag === 'a')
+  expect(anchor?.href).toBe(archiveAddress)
+  expect(anchor?.download).toBe('release.zip')
+  expect(anchor?.clicked).toBe(1)
 })

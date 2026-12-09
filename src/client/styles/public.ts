@@ -517,11 +517,6 @@ export const publicSettings = `
   margin-top: 10px;
 }
 
-.dsrc-browser-entry {
-  padding-top: 14px;
-  border-top: 1px solid var(--rc-line);
-}
-
 /* public tab bottom: collapsed advanced network settings */
 .dsrc-preferences {
   padding: 0 15px;
@@ -663,5 +658,113 @@ export const publicSettings = `
   background: var(--rc-teal-soft);
   color: var(--rc-teal);
   font-weight: 600;
+}
+
+/* Tab 2: graphical install choice cards & collapsible developer CLI commands */
+.dsrc-install-cards {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 10px;
+  padding-top: 4px;
+}
+
+@container (max-width: 560px) {
+  .dsrc-install-cards {
+    grid-template-columns: minmax(0,1fr);
+  }
+}
+
+.dsrc-install-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 14px;
+  border: 1px solid var(--rc-line);
+  border-radius: 12px;
+  background: var(--rc-paper);
+  min-width: 0;
+}
+
+.dsrc-install-card-recommended {
+  border-color: color-mix(in srgb,var(--rc-accent) 36%,var(--rc-line));
+  background: linear-gradient(150deg,color-mix(in srgb,var(--rc-accent) 5%,var(--rc-paper)),var(--rc-paper) 75%);
+}
+
+.dsrc-install-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dsrc-install-card-head strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--rc-ink);
+}
+
+.dsrc-install-card-desc {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--rc-ink);
+  line-height: 1.5;
+}
+
+.dsrc-install-card-actions {
+  margin-top: auto;
+  padding-top: 4px;
+}
+
+.dsrc-cli-disclosure {
+  padding-top: 8px;
+  border-top: 1px solid var(--rc-hairline);
+}
+
+.dsrc-cli-disclosure>summary {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--rc-muted);
+  min-height: 26px;
+}
+
+.dsrc-cli-disclosure>summary:hover {
+  color: var(--rc-ink);
+}
+
+/* Tab 2: adaptive progressive disclosure for pro fixed domain & self-hosted relay */
+.dsrc-pro-disclosure {
+  padding: 0 15px;
+}
+
+.dsrc-pro-disclosure>summary {
+  min-height: 52px;
+}
+
+.dsrc-pro-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 13px 0 15px;
+  border-top: 1px solid var(--rc-line);
+}
+
+.dsrc-pro-domain-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dsrc-cmd-disclosure {
+  padding: 0 15px;
+}
+
+.dsrc-cmd-disclosure>summary {
+  min-height: 48px;
+}
+
+.dsrc-cmd-disclosure .dsrc-cmd-list {
+  padding: 10px 0 14px;
+  border-top: 1px solid var(--rc-line);
 }
 `

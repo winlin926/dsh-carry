@@ -1,9 +1,7 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
 
 import { normalizePublicUrl } from './public-url.js'
+import { writeFileAtomic } from './shared/atomic-file.js'
 
 export { isPrivateHostname, normalizePublicUrl } from './public-url.js'
 
@@ -17,13 +15,5 @@ export function readPublicUrl(file: string): string | null {
 }
 
 export async function writePublicUrl(file: string, publicUrl: string | null): Promise<void> {
-  await mkdir(dirname(file), { recursive: true })
-  const temporary = join(dirname(file), `.${randomUUID()}.settings.tmp`)
-  try {
-    await writeFile(temporary, `${JSON.stringify(publicUrl ? { publicUrl } : {}, null, 2)}\n`, 'utf8')
-    await rename(temporary, file)
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined)
-    throw error
-  }
+  await writeFileAtomic(file, `${JSON.stringify(publicUrl ? { publicUrl } : {}, null, 2)}\n`, { mode: 0o600 })
 }

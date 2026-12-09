@@ -25,7 +25,42 @@ interface MainConnectionCardProps {
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
 }
 
-/** Hero card: the pairing QR code, the on/off switch, the pairing link and the startup preference. */
+export type LanAddressKind = 'lan' | 'virtual'
+
+/** Classify an interface URL so standard Wi-Fi LAN subnets appear ahead of virtual/proxy interfaces. */
+export function classifyLanAddress(base: string): { kind: LanAddressKind; rank: number } {
+  let host = base
+  try {
+    host = new URL(base).hostname
+  } catch {
+    /* keep raw string */
+  }
+  const clean = host.replace(/^\[|\]$/g, '')
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(clean)
+  if (!ipv4) {
+    // IPv6 literals are typically virtual/link-local in LAN pickers; hostnames (e.g. LAN TLS domains) are standard.
+    return clean.includes(':') ? { kind: 'virtual', rank: 15 } : { kind: 'lan', rank: 0 }
+  }
+  const a = Number(ipv4[1])
+  const b = Number(ipv4[2])
+  if (a === 192 && b === 168) return { kind: 'lan', rank: 0 }
+  if (a === 10) return { kind: 'lan', rank: 1 }
+  if (a === 172 && b >= 16 && b <= 31) return { kind: 'lan', rank: 2 }
+  if (a === 198 && (b === 18 || b === 19)) return { kind: 'virtual', rank: 10 }
+  if (a === 100) return { kind: 'virtual', rank: 11 }
+  if (a === 169 && b === 254) return { kind: 'virtual', rank: 12 }
+  return { kind: 'virtual', rank: 14 }
+}
+
+/** Sort alternate LAN links with standard private Wi-Fi subnets first while preserving relative order per tier. */
+export function sortAlternateLinks(links: Status['links']): Array<Status['links'][number] & { kind: LanAddressKind }> {
+  return links
+    .map((link, index) => ({ ...link, index, ...classifyLanAddress(link.base) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ base, url, kind }) => ({ base, url, kind }))
+}
+
+/** Hero card: the pairing QR code, the on/off switch, crisp pairing actions and startup preference. */
 export function MainConnectionCard(props: MainConnectionCardProps): React.ReactElement {
   const {
     state,
@@ -89,7 +124,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   const lanCertificate = state.lanTls
   const lanCertificateDue = !!lanCertificate?.expiresAt && lanCertificate.expiresAt - Date.now() <= 30 * 24 * 3600_000
   const firstURL = state.links[0]?.url
-  const otherLinks = state.links.slice(1)
+  const otherLinks = sortAlternateLinks(state.links.slice(1))
   const online = state.devices.filter((device) => device.online).length
 
   const strong = remote
@@ -109,9 +144,6 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       <div className="dsrc-hero-top">
         <div className="dsrc-hero-status">
           <strong>{strong}</strong>
-          <span className={state.enabled ? 'dsrc-tag dsrc-tag-teal' : 'dsrc-tag'}>
-            {state.enabled ? `${text('端口', 'Port')} ${state.gatewayPort}` : text('未监听', 'Not listening')}
-          </span>
         </div>
         {state.enabled ? (
           <button type="button" className="dsrc-button dsrc-stop" disabled={disabled} onClick={stopConnection}>
@@ -131,32 +163,32 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       </div>
 
       {state.local ? (
-        firstURL && !expired ? (
-          <div className="dsrc-url-bar">
-            <code title={firstURL}>{address(firstURL)}</code>
-            <div className="dsrc-action-with-feedback">
-              <button
-                type="button"
-                className="dsrc-button"
-                onClick={() => {
-                  void copy(firstURL, firstURL)
-                }}
-              >
-                {text('复制', 'Copy')}
-              </button>
-              <ActionFeedback feedback={feedback} target={firstURL} />
-            </div>
-          </div>
-        ) : (
-          <div className="dsrc-url-bar">
-            <code className="dsrc-url-placeholder">
-              {text('开启远程连接后生成配对地址', 'Turn on Remote Control to get the pairing address')}
-            </code>
-            <button type="button" className="dsrc-button" disabled>
-              {text('复制', 'Copy')}
+        <div className="dsrc-hero-actions">
+          <div className="dsrc-action-with-feedback">
+            <button
+              type="button"
+              className="dsrc-button"
+              disabled={!firstURL || expired}
+              onClick={() => {
+                if (firstURL) void copy(firstURL, firstURL)
+              }}
+            >
+              {text('复制配对链接', 'Copy pairing link')}
             </button>
+            <ActionFeedback feedback={feedback} target={firstURL ?? 'pair-link'} />
           </div>
-        )
+          <div className="dsrc-action-with-feedback">
+            <button
+              type="button"
+              className="dsrc-button"
+              disabled={disabled || !state.qr || expired}
+              onClick={refreshCode}
+            >
+              {workingAction === 'refresh' ? text('正在刷新…', 'Refreshing…') : text('刷新二维码', 'Refresh QR')}
+            </button>
+            <ActionFeedback feedback={feedback} target="qr" />
+          </div>
+        </div>
       ) : null}
 
       {state.local ? (
@@ -172,7 +204,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 }}
               />
               <span className="dsrc-switch" aria-hidden="true" />
-              <span>{text('随 DSH 自动开启', 'Enable when DSH starts')}</span>
+              <span>{text('随 DSH 自动开启', 'Start automatically with DSH')}</span>
             </label>
             {otherLinks.length ? (
               <button
@@ -182,8 +214,8 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 onClick={() => setShowNics(!showNics)}
               >
                 {text(
-                  `手机扫不开？换一个地址（${otherLinks.length}）`,
-                  `Can't connect after scanning? Try another address (${otherLinks.length})`,
+                  `手机扫不开？换个网络地址（${otherLinks.length}）`,
+                  `Can't scan? Switch network address (${otherLinks.length})`,
                 )}
                 <span aria-hidden="true">{showNics ? '▴' : '▾'}</span>
               </button>
@@ -192,17 +224,23 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
           {showNics && otherLinks.length ? (
             <div className="dsrc-nic-panel">
               {otherLinks.map((link) => (
-                <span key={link.base} className="dsrc-action-with-feedback">
+                <span key={link.base} className="dsrc-nic-row dsrc-action-with-feedback">
                   <button
                     type="button"
                     className="dsrc-nic-chip"
+                    data-kind={link.kind}
                     aria-label={text(`用 ${address(link.base)} 显示二维码`, `Show QR code for ${address(link.base)}`)}
                     disabled={disabled}
                     onClick={() => {
                       void act('selectLanAddress', { base: link.base })
                     }}
                   >
-                    {address(link.base)}
+                    <span>{address(link.base)}</span>
+                    <span className="dsrc-nic-badge" data-kind={link.kind}>
+                      {link.kind === 'lan'
+                        ? text('局域网地址', 'Local Wi-Fi')
+                        : text('虚拟网卡或代理网段', 'Virtual / proxy subnet')}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -323,24 +361,15 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 </div>
               </div>
             )}
-            <div className="dsrc-hero-qr-foot">
-              <span className="dsrc-action-with-feedback">
-                <button
-                  type="button"
-                  className="dsrc-mini-btn"
-                  disabled={disabled || !state.qr || expired}
-                  onClick={refreshCode}
-                >
-                  {workingAction === 'refresh' ? text('正在刷新…', 'Refreshing…') : text('刷新二维码', 'Refresh code')}
-                </button>
-                <ActionFeedback feedback={feedback} target="qr" />
-              </span>
-              {state.enabled && state.qr && !expired ? (
+            {state.enabled && state.qr && !expired ? (
+              <div className="dsrc-hero-qr-foot">
                 <span>
-                  {state.entry === 'public' ? text('公网入口', 'Public entry') : text('局域网入口', 'LAN entry')}
+                  {state.entry === 'public'
+                    ? text('外网扫码入口', 'Public QR entry')
+                    : text('同一 Wi‑Fi 扫码', 'Same Wi-Fi QR')}
                 </span>
-              ) : null}
-            </div>
+              </div>
+            ) : null}
           </div>
           {brief}
         </div>

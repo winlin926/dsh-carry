@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, timingSafeEqual } from 'node:crypto'
+import { decodeEd25519SpkiBase64Url, deriveIdentityFromSpki } from '../../src/remote/identity.js'
 import { ApiError } from './errors.js'
 
 /** Version prefix of the desktop<->server pairing transcript; bump only with a format change. */
@@ -56,16 +57,16 @@ export interface HostIdentity {
 }
 
 /**
- * Decode and validate an identity key: Base64URL(SPKI DER) of a public key.
- * This is the same encoding the Host publishes as `host-identity.publicKey`
- * (Ed25519 SPKI DER), so no key type is guessed and no prefix is prepended.
- * Returns the DER bytes, or null when the value is not a valid SPKI key.
+ * Decode and validate a client identity key: Base64URL(SPKI DER) of an Ed25519 or X25519
+ * public key. Browser pairing clients generate X25519 SPKI keys via WebCrypto while CLI/test
+ * clients may use Ed25519. Returns the DER bytes, or null when the value is not a valid key.
  */
 export function decodeIdentityKey(identityKey: string): Buffer | null {
   const der = decodeCanonicalBase64Url(identityKey)
   if (der === null) return null
   try {
-    createPublicKey({ key: der, format: 'der', type: 'spki' })
+    const key = createPublicKey({ key: der, format: 'der', type: 'spki' })
+    if (key.asymmetricKeyType !== 'ed25519' && key.asymmetricKeyType !== 'x25519') return null
   } catch {
     return null
   }
@@ -73,20 +74,21 @@ export function decodeIdentityKey(identityKey: string): Buffer | null {
 }
 
 /**
- * Derive the node-visible identity of a Host from its SPKI DER public key,
- * exactly as `src/host-identity.ts` does: one sha256 digest over the DER bytes.
- * Both the Host and the phone publish `identityKey` in this encoding, and the
- * same string is fed into the pairing-code transcript.
+ * Derive the node-visible identity of a Host (or Node) from its Ed25519 SPKI DER public key,
+ * sharing the exact verification and digest logic in `src/remote/identity.ts`.
  */
 export function deriveHostIdentity(identityKey: string): HostIdentity {
-  const der = decodeIdentityKey(identityKey)
+  const der = decodeEd25519SpkiBase64Url(identityKey)
   if (der === null) {
-    throw ApiError.badRequest('INVALID_IDENTITY_KEY', 'identityKey must be a Base64URL-encoded SPKI DER public key.')
+    throw ApiError.badRequest(
+      'INVALID_IDENTITY_KEY',
+      'identityKey must be a Base64URL-encoded Ed25519 SPKI DER public key.',
+    )
   }
-  const digest = sha256(der)
+  const derived = deriveIdentityFromSpki(der)
   return {
-    hostId: toBase64Url(digest),
-    fingerprint: digest.subarray(0, 16).toString('hex'),
+    hostId: derived.hostId,
+    fingerprint: derived.fingerprint,
   }
 }
 

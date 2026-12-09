@@ -1,100 +1,7 @@
 import * as React from 'react'
-import { latencyTone, noop, type ClientLocale, type RemoteSnapshot, type Status } from '../model.js'
+import { command, latencyTone, noop, type ClientLocale, type RemoteSnapshot, type Status } from '../model.js'
 import { updateCard, type PluginUpdate, type UpdateSnapshot } from '../plugin-update.js'
 import { ActionFeedback, CardIcon, GearIcon, InfoTip, StatusNote, UpdateIcon, useText } from './Primitives.js'
-
-const DETAIL_EN: Record<string, string> = {
-  '请通过 DSH 插件管理器手动更新。': 'Update manually through DSH Plugin Manager.',
-  '当前面板没有连到 DSH 插件管理器，可能是宿主版本较旧或面板在受限环境下打开。':
-    'DSH Plugin Manager is unavailable in this panel (older Host or restricted environment).',
-  '当前安装方式（本地链接或 Git 固定提交）不提供自动更新。':
-    'Automatic updates are not available for local link or pinned Git installations.',
-  '当前安装方式不提供自动更新。': 'Automatic updates are not available for this installation method.',
-  '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。':
-    'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
-  '更新完成后可能需要手动重启 DSH，远程连接会在重启期间暂时断开。':
-    'You may need to restart DSH after updating; remote connections will briefly disconnect during restart.',
-  '插件管理器正在安装；请不要关闭 DSH。': 'Plugin Manager is installing the update; keep DSH open.',
-  '现在可以手动重启 DSH；重启后本面板会显示新版本。':
-    'You can restart DSH now; this panel will show the new version after restart.',
-  '上一次更新已经完成，不需要重复安装。': 'The previous update already finished; no need to install again.',
-  'DSH 安装缺少内置运行时（找不到 pnpm），请重装或修复 DSH 后重试。':
-    'DSH is missing its bundled runtime (pnpm not found). Reinstall or repair DSH and try again.',
-  '插件管理器没有返回原因。': 'Plugin Manager did not return a reason.',
-  '无法解析 DSH 插件管理器。': 'Could not resolve DSH Plugin Manager.',
-  '插件管理器拒绝了本次查询。': 'Plugin Manager rejected the request.',
-  '无法连接插件管理器。': 'Could not connect to Plugin Manager.',
-  '插件管理器拒绝了版本查询。': 'Plugin Manager rejected the version lookup.',
-  '无法读取可用版本。': 'Could not read available versions.',
-  '插件管理器没有找到可用的发行版本。': 'Plugin Manager found no available releases.',
-  '插件管理器没有完成安装。': 'Plugin Manager did not complete the installation.',
-}
-
-function localizedDetail(detail: string, text: (zh: string, en: string) => string): string {
-  if (!detail) return ''
-  const exact = DETAIL_EN[detail]
-  if (exact) return text(detail, exact)
-  const missingPkg = detail.match(/^插件管理器里没有 (.+)，可能不是通过插件源安装的。$/)
-  if (missingPkg)
-    return text(
-      detail,
-      `${missingPkg[1]} is not registered in Plugin Manager; it may not have been installed from a registry.`,
-    )
-  if (detail.startsWith('读取版本列表时网络出错。')) {
-    const suffix = detail.slice('读取版本列表时网络出错。'.length).trim()
-    return text(
-      detail,
-      suffix
-        ? `Network error while fetching available versions. ${suffix}`
-        : 'Network error while fetching available versions.',
-    )
-  }
-  const uncertainSuffix = '请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。'
-  if (detail.endsWith(uncertainSuffix)) {
-    const prefix = detail.slice(0, detail.length - uncertainSuffix.length).trim()
-    const enSuffix = 'Open DSH Plugin Manager to check the installed version before retrying.'
-    return text(detail, prefix ? `${prefix} ${enSuffix}` : enSuffix)
-  }
-  return detail
-}
-
-export function localizedCardText(snapshot: UpdateSnapshot, text: (zh: string, en: string) => string) {
-  const card = updateCard(snapshot)
-  const version = snapshot.installed ?? text('未知', 'Unknown')
-  let action = card.action
-  if (action === '确认更新') action = text('确认更新', 'Confirm update')
-  else if (action === '重新检查') action = text('重新检查', 'Retry check')
-  else if (action === '检查更新') action = text('检查更新', 'Check for updates')
-  else if (action && snapshot.latest) action = text(`更新到 ${snapshot.latest}`, `Update to ${snapshot.latest}`)
-
-  let status = card.status
-  if (status === '尚未检查更新') status = text('尚未检查更新', 'Not checked yet')
-  else if (status === '正在检查更新…') status = text('正在检查更新…', 'Checking for updates…')
-  else if (status === '已是最新版本') status = text('已是最新版本', 'Up to date')
-  else if (status === '请通过 DSH 插件管理器手动更新')
-    status = text('请通过 DSH 插件管理器手动更新', 'Update manually through DSH Plugin Manager')
-  else if (status === '检查更新失败') status = text('检查更新失败', 'Update check failed')
-  else if (status === '更新失败') status = text('更新失败', 'Update failed')
-  else if (status === '更新结果不确定') status = text('更新结果不确定', 'Update status uncertain')
-  else if (status.startsWith('已取消更新，仍在 '))
-    status = text(status, `Update cancelled; still on ${snapshot.installed ?? 'the current version'}.`)
-  else if (snapshot.phase === 'available' && snapshot.confirm && snapshot.latest)
-    status = text(`确认更新到 ${snapshot.latest}？`, `Update to ${snapshot.latest}?`)
-  else if (snapshot.phase === 'available' && snapshot.latest)
-    status = text(`可更新到 ${snapshot.latest}`, `Update available: ${snapshot.latest}`)
-  else if (snapshot.phase === 'updating' && snapshot.latest)
-    status = text(`正在更新到 ${snapshot.latest}…`, `Updating to ${snapshot.latest}…`)
-  else if (snapshot.phase === 'installed' && snapshot.installed)
-    status = status.includes('重启')
-      ? text(
-          `已更新到 ${snapshot.installed}，重启 DSH 后生效`,
-          `Updated to ${snapshot.installed} (restart DSH to apply)`,
-        )
-      : text(`已更新到 ${snapshot.installed}`, `Updated to ${snapshot.installed}`)
-
-  const detail = localizedDetail(card.detail, text)
-  return { ...card, version, status, detail, action }
-}
 
 /** Read by a panel without an update store (the phone); it never reaches the screen. */
 const NO_UPDATE = {} as UpdateSnapshot
@@ -112,7 +19,7 @@ export function canSwitchRelayHost(state: Status, pageOrigin = globalThis.locati
 }
 
 /**
- * This computer: host name, fingerprint and plugin version, with the update controls merged in.
+ * This computer: editable computer name, collapsible security fingerprint, and plugin version/update controls.
  * Only the computer panel wires the update store; a phone session gets the read-only facts.
  */
 export function HostCard({
@@ -122,6 +29,8 @@ export function HostCard({
   feedback,
   copy,
   locale,
+  act,
+  disabled = false,
 }: {
   state: Status
   remote?: RemoteSnapshot | null
@@ -129,6 +38,8 @@ export function HostCard({
   feedback: { target: string; text: string } | null
   copy: (value: string, target: string) => Promise<void>
   locale?: ClientLocale
+  act?: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
+  disabled?: boolean
 }): React.ReactElement {
   const text = useText(locale)
   const updateState = React.useSyncExternalStore(
@@ -136,21 +47,113 @@ export function HostCard({
     () => store?.snapshot() ?? NO_UPDATE,
   )
   const node = state.node
+  const currentAlias = state.hostAlias?.trim() || node.name
+  const [editingAlias, setEditingAlias] = React.useState<string | null>(null)
+  const [optimisticAlias, setOptimisticAlias] = React.useState<string | null>(null)
+  const [savingAlias, setSavingAlias] = React.useState(false)
+  const [showFingerprint, setShowFingerprint] = React.useState(false)
+  const aliasInput = React.useRef<HTMLInputElement>(null)
+  const aliasFinished = React.useRef(false)
+
+  React.useEffect(() => {
+    if (editingAlias !== null) aliasInput.current?.focus()
+  }, [editingAlias])
+
+  React.useEffect(() => {
+    if (optimisticAlias !== null && currentAlias === optimisticAlias) setOptimisticAlias(null)
+  }, [currentAlias, optimisticAlias])
+
+  const displayName = optimisticAlias ?? currentAlias
+
+  const finishAlias = (save: boolean) => {
+    if (aliasFinished.current) return
+    aliasFinished.current = true
+    const next = save ? (editingAlias?.trim() ?? '') : ''
+    setEditingAlias(null)
+    if (!next || next === displayName) return
+    setOptimisticAlias(next)
+    setSavingAlias(true)
+    const saveOp = act
+      ? act('preferences', { hostAlias: next })
+      : command({ action: 'preferences', hostAlias: next }, locale).then(
+          () => true,
+          () => false,
+        )
+    void saveOp
+      .then((ok) => {
+        if (!ok) setOptimisticAlias(null)
+      })
+      .finally(() => {
+        setSavingAlias(false)
+      })
+  }
 
   const hostRows = (
     <div className="dsrc-host-rows">
       <div className="dsrc-host-row">
-        <span className="dsrc-kv-label">{text('主机', 'Host')}</span>
+        <span className="dsrc-kv-label">{text('这台电脑名称', 'Computer name')}</span>
         <span className="dsrc-host-val">
-          {node.name}
-          <span className="dsrc-tag">
-            {node.kind === 'gateway' ? text('隧道网关', 'Tunnel gateway') : text('自托管服务', 'Self-hosted relay')}
-          </span>
+          {state.local && editingAlias !== null ? (
+            <input
+              ref={aliasInput}
+              className="dsrc-rename dsrc-host-alias-input"
+              aria-label={text('编辑这台电脑名称', 'Edit computer name')}
+              maxLength={40}
+              value={editingAlias}
+              onChange={(event) => setEditingAlias(event.target.value)}
+              onBlur={() => finishAlias(true)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                if (event.key === 'Enter' || event.key === 'Escape') {
+                  event.preventDefault()
+                  if (event.key === 'Escape') event.stopPropagation()
+                  finishAlias(event.key === 'Enter')
+                }
+              }}
+            />
+          ) : (
+            <>
+              <span className="dsrc-host-name">{displayName}</span>
+              {state.local ? (
+                <button
+                  type="button"
+                  className="dsrc-mini-btn"
+                  disabled={disabled || savingAlias}
+                  onClick={() => {
+                    aliasFinished.current = false
+                    setEditingAlias(displayName)
+                  }}
+                >
+                  {savingAlias ? text('保存中…', 'Saving…') : text('修改', 'Rename')}
+                </button>
+              ) : null}
+            </>
+          )}
         </span>
       </div>
       <div className="dsrc-host-row">
-        <span className="dsrc-kv-label">{text('主机指纹', 'Host fingerprint')}</span>
+        <span className="dsrc-kv-label">{text('安全验证', 'Security')}</span>
         <span className="dsrc-host-val">
+          <button
+            type="button"
+            className="dsrc-mini-btn"
+            aria-expanded={showFingerprint}
+            onClick={() => setShowFingerprint((open) => !open)}
+          >
+            {showFingerprint
+              ? text('收起安全指纹', 'Hide fingerprint')
+              : text('查看安全指纹', 'View security fingerprint')}
+          </button>
+          <InfoTip
+            text={text(
+              '仅在首次外网扫码配对时，用于核对手机页面显示的是同一台电脑。',
+              'Used only during initial public QR pairing to verify your phone is connecting to this computer.',
+            )}
+          />
+        </span>
+      </div>
+      {showFingerprint ? (
+        <div className="dsrc-fingerprint-box">
           <code title={node.fingerprint}>{node.fingerprintGroups}</code>
           {store ? (
             <span className="dsrc-action-with-feedback">
@@ -166,8 +169,8 @@ export function HostCard({
               <ActionFeedback feedback={feedback} target="fingerprint" />
             </span>
           ) : null}
-        </span>
-      </div>
+        </div>
+      ) : null}
     </div>
   )
 
@@ -245,7 +248,7 @@ export function HostCard({
     )
   }
 
-  const card = localizedCardText(updateState, text)
+  const card = updateCard(updateState, locale)
   const working = updateState.busy
   const detailInline =
     updateState.phase === 'available' ||

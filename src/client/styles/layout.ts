@@ -568,6 +568,104 @@ export const layout = `
 .dsrc-panel>*:nth-child(n+3) {
   border-top: 1px solid var(--rc-hairline);
 }
+
+/* native modal scroll containment and Apple-styled ConfirmDialog */
+.dsrc-dialog:modal,
+.dsrc-confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.dsrc-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.dsrc-confirm-dialog {
+  box-sizing: border-box;
+  width: min(380px,calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--rc-line);
+  border-radius: 16px;
+  background: var(--rc-paper);
+  color: var(--rc-ink);
+  box-shadow: 0 22px 60px rgba(0,0,0,.24);
+  font: 13px/1.55 var(--dsh-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);
+}
+
+.dsrc-confirm-dialog::backdrop {
+  background: rgba(0,0,0,.42);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.dsrc-confirm-body {
+  padding: 20px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dsrc-confirm-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--rc-ink);
+}
+
+.dsrc-confirm-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--rc-muted);
+  overflow-wrap: anywhere;
+}
+
+.dsrc-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.dsrc-confirm-dialog .dsrc-button {
+  cursor: pointer;
+  color: var(--rc-ink);
+  font: inherit;
+}
+
+.dsrc-confirm-dialog .dsrc-button:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: 2px;
+}
+
+.dsrc-button-primary {
+  background: var(--rc-accent);
+  border-color: var(--rc-accent);
+  color: var(--rc-accent-ink) !important;
+  font-weight: 650;
+}
+
+.dsrc-button-primary:hover:not(:disabled) {
+  background: var(--rc-accent);
+  border-color: var(--rc-accent);
+  filter: brightness(.94);
+}
+
+.dsrc-button-danger {
+  background: var(--rc-danger);
+  border-color: var(--rc-danger);
+  color: #fff !important;
+  font-weight: 650;
+}
+
+.dsrc-button-danger:hover:not(:disabled) {
+  background: var(--rc-danger);
+  border-color: var(--rc-danger);
+  filter: brightness(.92);
+}
 `
 
 export const publicGrid = `

@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, realpathSync } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { json } from './http.js'
 
 export const PREVIEW_PREFIX = '/rc/workspace-preview/'
@@ -24,6 +25,36 @@ export const PREVIEW_MIME: Record<string, string> = {
   txt: 'text/plain; charset=utf-8',
   md: 'text/plain; charset=utf-8',
   csv: 'text/plain; charset=utf-8',
+  ts: 'text/plain; charset=utf-8',
+  tsx: 'text/plain; charset=utf-8',
+  mts: 'text/plain; charset=utf-8',
+  cts: 'text/plain; charset=utf-8',
+  jsx: 'text/plain; charset=utf-8',
+  py: 'text/plain; charset=utf-8',
+  rs: 'text/plain; charset=utf-8',
+  go: 'text/plain; charset=utf-8',
+  java: 'text/plain; charset=utf-8',
+  kt: 'text/plain; charset=utf-8',
+  c: 'text/plain; charset=utf-8',
+  cpp: 'text/plain; charset=utf-8',
+  h: 'text/plain; charset=utf-8',
+  hpp: 'text/plain; charset=utf-8',
+  cs: 'text/plain; charset=utf-8',
+  rb: 'text/plain; charset=utf-8',
+  php: 'text/plain; charset=utf-8',
+  swift: 'text/plain; charset=utf-8',
+  sh: 'text/plain; charset=utf-8',
+  bash: 'text/plain; charset=utf-8',
+  ps1: 'text/plain; charset=utf-8',
+  yaml: 'text/plain; charset=utf-8',
+  yml: 'text/plain; charset=utf-8',
+  toml: 'text/plain; charset=utf-8',
+  ini: 'text/plain; charset=utf-8',
+  sql: 'text/plain; charset=utf-8',
+  graphql: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  diff: 'text/plain; charset=utf-8',
+  patch: 'text/plain; charset=utf-8',
   xml: 'application/xml; charset=utf-8',
   png: 'image/png',
   jpg: 'image/jpeg',
@@ -50,6 +81,100 @@ export const PREVIEW_MIME: Record<string, string> = {
   m4a: 'audio/mp4',
 }
 
+const PROTECTED_BASENAMES = new Set(['.env', '.npmrc', '.pypirc', '.netrc', '.git-credentials', 'id_rsa', 'id_ed25519'])
+
+const PROTECTED_HOME_DIRS = [
+  ['.dsh'],
+  ['.ssh'],
+  ['.gnupg'],
+  ['.aws'],
+  ['.kube'],
+  ['.config', 'gcloud'],
+  ['.docker'],
+] as const
+
+function normalizeForComparison(filePath: string): string {
+  const resolved = resolve(filePath)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function inside(root: string, target: string): boolean {
+  const part = relative(normalizeForComparison(root), normalizeForComparison(target))
+  return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`))
+}
+
+function insideProtectedRoot(root: string, realFilePath: string): boolean {
+  if (inside(root, realFilePath)) return true
+  try {
+    const resolvedRoot = realpathSync(root)
+    if (inside(resolvedRoot, realFilePath)) return true
+  } catch {
+    /* root directory may not exist yet */
+  }
+  return false
+}
+
+/**
+ * Returns true if `realFilePath` points inside a sensitive credential/config directory
+ * (`$DSH_HOME`, `~/.dsh`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gcloud`, `~/.docker`)
+ * or matches a sensitive secret file (`.env`, `.env.*`, `.npmrc`, `.pypirc`, `.netrc`,
+ * `.git/config`, `.git-credentials`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`).
+ */
+export function isProtectedPath(realFilePath: string, storageHome?: string): boolean {
+  const normalized = resolve(realFilePath)
+  const home = homedir()
+  const roots: string[] = PROTECTED_HOME_DIRS.map((parts) => resolve(home, ...parts))
+  if (process.env.DSH_HOME) roots.push(resolve(process.env.DSH_HOME))
+  if (storageHome) roots.push(resolve(storageHome))
+
+  for (const root of roots) {
+    if (insideProtectedRoot(root, normalized)) return true
+  }
+
+  const base = basename(normalized).toLowerCase()
+  if (PROTECTED_BASENAMES.has(base) || base.startsWith('.env.')) return true
+  if (base.endsWith('.pem') || base.endsWith('.key')) return true
+
+  const segments = normalized
+    .split(/[\\/]+/)
+    .filter(Boolean)
+    .map((part) => part.toLowerCase())
+  if (segments.length >= 2 && segments.at(-2) === '.git' && segments.at(-1) === 'config') return true
+
+  return false
+}
+
+type ParsedByteRange = { start: number; end: number } | 'unsatisfiable' | null
+
+function parseByteRange(header: string | undefined, size: number): ParsedByteRange {
+  if (!header) return null
+  const trimmed = header.trim()
+  if (!/^bytes=/i.test(trimmed)) return null
+  const spec = trimmed.slice(6).trim()
+  // Multi-range requests fall back to full 200 per RFC 9110.
+  if (spec.includes(',')) return null
+  const match = /^(\d*)-(\d*)$/.exec(spec)
+  if (!match) return 'unsatisfiable'
+  const [, startRaw, endRaw] = match
+  if (!startRaw && !endRaw) return 'unsatisfiable'
+  if (size <= 0) return 'unsatisfiable'
+
+  if (!startRaw && endRaw) {
+    const suffix = Number(endRaw)
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'unsatisfiable'
+    const start = Math.max(0, size - suffix)
+    return { start, end: size - 1 }
+  }
+
+  const start = Number(startRaw)
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) return 'unsatisfiable'
+  if (!endRaw) return { start, end: size - 1 }
+
+  const end = Number(endRaw)
+  if (!Number.isSafeInteger(end) || end < start) return 'unsatisfiable'
+  return { start, end: Math.min(end, size - 1) }
+}
+
 /** Accept absolute Windows/Unix paths only; relative segments and UNC hosts stay out. */
 function validLocalPath(value: string): boolean {
   if (/[\r\n]/.test(value) || value.startsWith('//')) return false
@@ -68,11 +193,6 @@ export interface PreviewRequest {
   deviceId: string
   root: string
   path: string
-}
-
-function inside(root: string, path: string): boolean {
-  const part = relative(root, path)
-  return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`))
 }
 
 /** Capability URLs let sandboxed module scripts load without the remote-control cookie. */
@@ -120,7 +240,7 @@ export class WorkspacePreviews {
     deviceId: string,
     direct: boolean,
   ): Promise<void> {
-    if (req.method !== 'GET') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
       json(res, 405, { error: 'GET only' })
       return
     }
@@ -130,16 +250,29 @@ export class WorkspacePreviews {
       json(res, 400, { error: '文件路径不正确。' })
       return
     }
-    if (/\.html?$/i.test(cleaned) || (direct && /\.svg$/i.test(cleaned) && url.searchParams.get('preview') === '1')) {
+    let resolvedPath: string
+    try {
+      resolvedPath = await realpath(cleaned)
+    } catch {
+      json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
+      return
+    }
+    if (isProtectedPath(resolvedPath)) {
+      json(res, 403, { error: '该文件属于受保护的敏感凭据路径，禁止远程预览。' })
+      return
+    }
+    if (
+      /\.html?$/i.test(resolvedPath) ||
+      (direct && /\.svg$/i.test(resolvedPath) && url.searchParams.get('preview') === '1')
+    ) {
       try {
-        const path = await realpath(cleaned)
-        if (!(await stat(path)).isFile()) {
+        if (!(await stat(resolvedPath)).isFile()) {
           json(res, 404, { error: '请选择普通文件。' })
           return
         }
         const token = randomBytes(32).toString('base64url')
-        this.add(token, deviceId, dirname(path))
-        const location = PREVIEW_PREFIX + token + '/' + previewEntry(path)
+        this.add(token, deviceId, dirname(resolvedPath))
+        const location = PREVIEW_PREFIX + token + '/' + previewEntry(resolvedPath)
         res.writeHead(303, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
         res.end()
       } catch {
@@ -147,9 +280,9 @@ export class WorkspacePreviews {
       }
       return
     }
-    const mime = PREVIEW_MIME[cleaned.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
+    const mime = PREVIEW_MIME[resolvedPath.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
     try {
-      const file = await open(cleaned, 'r')
+      const file = await open(resolvedPath, 'r')
       try {
         const info = await file.stat()
         if (!info.isFile()) {
@@ -161,20 +294,49 @@ export class WorkspacePreviews {
           return
         }
         if (res.destroyed) return
-        const stream = file.createReadStream({ autoClose: false })
-        stream.on('error', () => res.destroy())
-        res.once('close', () => stream.destroy())
-        res.writeHead(200, {
+        const range = parseByteRange(req.headers.range, info.size)
+        if (range === 'unsatisfiable') {
+          res.writeHead(416, {
+            'content-range': `bytes */${info.size}`,
+            'accept-ranges': 'bytes',
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        const baseHeaders: Record<string, string | number> = {
           'content-type': mime,
-          'content-length': info.size,
+          'accept-ranges': 'bytes',
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'referrer-policy': 'no-referrer',
           ...(mime === 'image/svg+xml' ? { 'content-security-policy': 'sandbox' } : {}),
-        })
-        await new Promise<void>((resolve) => {
-          stream.once('close', resolve)
-          stream.once('end', resolve)
+        }
+        if (range) {
+          const length = range.end - range.start + 1
+          res.writeHead(206, {
+            ...baseHeaders,
+            'content-length': length,
+            'content-range': `bytes ${range.start}-${range.end}/${info.size}`,
+          })
+        } else {
+          res.writeHead(200, {
+            ...baseHeaders,
+            'content-length': info.size,
+          })
+        }
+        if (req.method === 'HEAD') {
+          res.end()
+          return
+        }
+        const stream = file.createReadStream(
+          range ? { start: range.start, end: range.end, autoClose: false } : { autoClose: false },
+        )
+        stream.on('error', () => res.destroy())
+        res.once('close', () => stream.destroy())
+        await new Promise<void>((resolveStream) => {
+          stream.once('close', resolveStream)
+          stream.once('end', resolveStream)
           stream.pipe(res)
         })
       } finally {
@@ -202,6 +364,10 @@ export class WorkspacePreviews {
     }
     try {
       const path = await realpath(candidate)
+      if (isProtectedPath(path)) {
+        if (!res.destroyed) json(res, 403, { error: '该文件属于受保护的敏感凭据路径，禁止远程预览。' })
+        return
+      }
       const info = await stat(path)
       if (!inside(preview.root, path) || !info.isFile()) {
         if (!res.destroyed) {
@@ -215,10 +381,20 @@ export class WorkspacePreviews {
         return
       }
       if (res.destroyed) return
+      const range = parseByteRange(req.headers.range, info.size)
+      if (range === 'unsatisfiable') {
+        res.writeHead(416, {
+          'content-range': `bytes */${info.size}`,
+          'accept-ranges': 'bytes',
+          'cache-control': 'no-store',
+        })
+        res.end()
+        return
+      }
       const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
       const headers: Record<string, string | number> = {
         'content-type': mime,
-        'content-length': info.size,
+        'accept-ranges': 'bytes',
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
@@ -229,14 +405,21 @@ export class WorkspacePreviews {
       // SVG is a document too: without the sandbox its scripts would run in the gateway origin.
       if (mime.startsWith('text/html'))
         headers['content-security-policy'] =
-          'sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads'
+          "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; connect-src 'self'"
       else if (mime === 'image/svg+xml') headers['content-security-policy'] = 'sandbox'
-      res.writeHead(200, headers)
+      if (range) {
+        headers['content-length'] = range.end - range.start + 1
+        headers['content-range'] = `bytes ${range.start}-${range.end}/${info.size}`
+        res.writeHead(206, headers)
+      } else {
+        headers['content-length'] = info.size
+        res.writeHead(200, headers)
+      }
       if (req.method === 'HEAD') {
         res.end()
         return
       }
-      const stream = createReadStream(path)
+      const stream = createReadStream(path, range ? { start: range.start, end: range.end } : undefined)
       stream.on('error', () => res.destroy())
       res.once('close', () => stream.destroy())
       stream.pipe(res)

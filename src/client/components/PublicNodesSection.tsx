@@ -15,7 +15,7 @@ import {
   type PublicNode,
   type Status,
 } from '../model.js'
-import { CardIcon, InlineNotice, NodeIcon, useText } from './Primitives.js'
+import { CardIcon, ConfirmDialog, InlineNotice, NodeIcon, useText } from './Primitives.js'
 
 interface PublicNodesSectionProps {
   state: Status
@@ -183,6 +183,7 @@ function NodeRow({
   const check = nodeCheckStatus(node, locale)
   const host = nodeHost(node.url)
   const change = node.identityChange
+  const [confirmAction, setConfirmAction] = React.useState<'identity' | 'remove' | null>(null)
 
   return (
     <li className="dsrc-node dsrc-row">
@@ -242,18 +243,7 @@ function NodeRow({
               className="dsrc-button dsrc-primary"
               disabled={manageDisabled}
               aria-label={text(`重新确认节点 ${host} 的身份`, `Reconfirm identity for ${host}`)}
-              onClick={() => {
-                if (
-                  confirm(
-                    text(
-                      `确认 ${host} 的新节点指纹？确认前不会通过该节点连接。`,
-                      `Confirm the new fingerprint for ${host}? Connections remain blocked until confirmed.`,
-                    ),
-                  )
-                ) {
-                  void act('confirmPublicNodeIdentity', { id: node.id })
-                }
-              }}
+              onClick={() => setConfirmAction('identity')}
             >
               {workingAction === 'confirmPublicNodeIdentity'
                 ? text('正在确认…', 'Confirming…')
@@ -324,23 +314,42 @@ function NodeRow({
             className="dsrc-button dsrc-danger"
             disabled={manageDisabled}
             aria-label={text(`删除节点 ${host}`, `Remove node ${host}`)}
-            onClick={() => {
-              if (
-                confirm(
-                  text(
-                    `删除公网节点 ${address(node.url)}？通过该节点授权的设备会被撤销。`,
-                    `Remove public node ${address(node.url)}? Devices authorized through it will be revoked.`,
-                  ),
-                )
-              ) {
-                void act('removePublicNode', { id: node.id })
-              }
-            }}
+            onClick={() => setConfirmAction('remove')}
           >
             {workingAction === 'removePublicNode' ? text('正在删除…', 'Removing…') : text('删除', 'Remove')}
           </button>
         </div>
       )}
+      <ConfirmDialog
+        open={confirmAction !== null}
+        title={
+          confirmAction === 'identity'
+            ? text('确认新的节点身份？', 'Confirm new node identity?')
+            : text('删除公网节点？', 'Remove public node?')
+        }
+        description={
+          confirmAction === 'identity'
+            ? text(
+                `确认 ${host} 的新节点指纹？确认前不会通过该节点连接。`,
+                `Confirm the new fingerprint for ${host}? Connections remain blocked until confirmed.`,
+              )
+            : text(
+                `删除公网节点 ${address(node.url)}？通过该节点授权的设备会被撤销。`,
+                `Remove public node ${address(node.url)}? Devices authorized through it will be revoked.`,
+              )
+        }
+        confirmLabel={confirmAction === 'identity' ? text('确认身份', 'Confirm identity') : text('删除节点', 'Remove')}
+        cancelLabel={text('取消', 'Cancel')}
+        danger={confirmAction === 'remove'}
+        busy={manageDisabled}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          const action = confirmAction
+          setConfirmAction(null)
+          if (action === 'identity') void act('confirmPublicNodeIdentity', { id: node.id })
+          else if (action === 'remove') void act('removePublicNode', { id: node.id })
+        }}
+      />
     </li>
   )
 }

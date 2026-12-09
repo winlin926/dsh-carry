@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { writeFileAtomicSync } from './shared/atomic-file.js'
 
 const random = () => randomBytes(32).toString('base64url')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -43,6 +43,8 @@ export interface Device {
    * ends. The phone can reconnect while the computer keeps running.
    */
   ephemeral?: boolean
+  /** Raw clientDeviceId from a self-hosted service node, used to send `pair.revoked` back on revoke. */
+  relayClientId?: string
 }
 interface Pending {
   id: string
@@ -110,7 +112,8 @@ export function deviceName(userAgent: string, reported?: string): string {
 export interface PairingOptions {
   file: string
   now?: () => number
-  onRevoke?: (id: string) => void
+  onRevoke?: (id: string, relayClientId?: string, fromRelay?: boolean) => void
+  onEphemeralCleared?: (ids: string[]) => void
   idleMs?: number
   isOnline?: (id: string) => boolean
 }
@@ -164,7 +167,8 @@ export class PairingService {
           !Number.isFinite(row.createdAt) ||
           (row.host !== undefined && typeof row.host !== 'string') ||
           (row.via !== undefined && row.via !== 'lan' && row.via !== 'public') ||
-          (row.requiresRepair !== undefined && typeof row.requiresRepair !== 'boolean')
+          (row.requiresRepair !== undefined && typeof row.requiresRepair !== 'boolean') ||
+          (row.relayClientId !== undefined && typeof row.relayClientId !== 'string')
         )
           throw new Error('设备授权记录损坏。')
         this.devices.set(row.id, row)
@@ -181,24 +185,16 @@ export class PairingService {
     }
   }
   private save(): void {
-    mkdirSync(dirname(this.options.file), { recursive: true })
-    const temporary = `${this.options.file}.${randomUUID()}.tmp`
-    try {
-      writeFileSync(
-        temporary,
-        JSON.stringify({
-          version: 1,
-          // Temporary authorizations never reach disk: they must not outlive this process.
-          devices: [...this.devices.values()].filter((device) => device.ephemeral !== true),
-          ...(this.revokedRelays.size ? { revokedRelays: [...this.revokedRelays] } : {}),
-        }),
-        { mode: 0o600 },
-      )
-      renameSync(temporary, this.options.file)
-    } catch (error) {
-      if (existsSync(temporary)) unlinkSync(temporary)
-      throw error
-    }
+    writeFileAtomicSync(
+      this.options.file,
+      JSON.stringify({
+        version: 1,
+        // Temporary authorizations never reach disk: they must not outlive this process.
+        devices: [...this.devices.values()].filter((device) => device.ephemeral !== true),
+        ...(this.revokedRelays.size ? { revokedRelays: [...this.revokedRelays] } : {}),
+      }),
+      { mode: 0o600 },
+    )
   }
   private expire(): void {
     const expired = [...this.devices.values()].filter((d) => this.now() - d.lastSeenAt >= this.idleMs)
@@ -213,7 +209,7 @@ export class PairingService {
           for (const device of expired) this.devices.set(device.id, device)
           throw error
         }
-      for (const device of expired) this.disconnectDevice(device.id)
+      for (const device of expired) this.disconnectDevice(device.id, device.relayClientId)
     }
     for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.pending.delete(id)
   }
@@ -298,6 +294,7 @@ export class PairingService {
     via?: PairingEntry,
     deviceId: string = randomUUID(),
     ephemeral = false,
+    relayClientId?: string,
   ): string {
     let replaced: Device | undefined
     if (ephemeral) {
@@ -322,6 +319,7 @@ export class PairingService {
       ...(host ? { host: host.toLowerCase() } : {}),
       ...(via ? { via } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
+      ...(relayClientId ? { relayClientId } : {}),
     }
     if (replaced) this.devices.delete(replaced.id)
     this.devices.set(deviceId, device)
@@ -333,7 +331,7 @@ export class PairingService {
         if (replaced) this.devices.set(replaced.id, replaced)
         throw error
       }
-    if (replaced) this.disconnectDevice(replaced.id)
+    if (replaced) this.disconnectDevice(replaced.id, replaced.relayClientId)
     return `${deviceId}.${secret}`
   }
   reject(id: string): void {
@@ -373,21 +371,32 @@ export class PairingService {
     const host = origin ? hostKey(origin) : undefined
     const existing = this.devices.get(id)
     if (!existing) {
-      this.registerDevice(input.name.trim().slice(0, 80), host, 'public', id)
-    } else if (host && !existing.host) {
-      existing.host = host
-      if (!existing.ephemeral) {
+      this.registerDevice(input.name.trim().slice(0, 80), host, 'public', id, false, input.id)
+    } else {
+      let dirty = false
+      const prevHost = existing.host
+      const prevRelayClientId = existing.relayClientId
+      if (host && !existing.host) {
+        existing.host = host
+        dirty = true
+      }
+      if (!existing.relayClientId) {
+        existing.relayClientId = input.id
+        dirty = true
+      }
+      if (dirty && !existing.ephemeral) {
         try {
           this.save()
         } catch {
-          existing.host = undefined
+          existing.host = prevHost
+          existing.relayClientId = prevRelayClientId
         }
       }
     }
     return id
   }
   revokeRelay(scope: string, clientId: string): void {
-    this.revoke(this.relayId(scope, clientId))
+    this.revoke(this.relayId(scope, clientId), true)
   }
   confirmRelay(scope: string, clientId: string): void {
     const id = this.relayId(scope, clientId)
@@ -428,11 +437,14 @@ export class PairingService {
     }
     return device
   }
-  list(): Array<Omit<Device, 'hash'>> {
+  list(): Array<Omit<Device, 'hash' | 'relayClientId'>> {
     this.expire()
-    return [...this.devices.values()].map(({ hash: _hash, ...device }) => device)
+    return [...this.devices.values()].map(({ hash: _hash, relayClientId: _relayClientId, ...device }) => device)
   }
-  revoke(id: string): void {
+  relayClientIdOf(id: string): string | undefined {
+    return this.devices.get(id)?.relayClientId
+  }
+  revoke(id: string, fromRelay = false): void {
     const previous = this.devices.get(id)
     const relay = /^relay-[a-f0-9]{64}$/.test(id) && !this.revokedRelays.has(id)
     if (!previous && !relay) return
@@ -447,17 +459,19 @@ export class PairingService {
       if (relay) this.revokedRelays.delete(id)
       throw error
     }
-    this.disconnectDevice(id)
+    this.disconnectDevice(id, previous?.relayClientId, fromRelay)
   }
   /** Drop every memory-only authorization; used when the temporary public entry closes. */
   clearEphemeral(): number {
     const temporary = [...this.devices.values()].filter((device) => device.ephemeral === true)
+    const ids = temporary.map((device) => device.id)
     for (const device of temporary) this.devices.delete(device.id)
-    for (const device of temporary) this.disconnectDevice(device.id)
+    for (const device of temporary) this.disconnectDevice(device.id, device.relayClientId)
+    if (ids.length) this.options.onEphemeralCleared?.(ids)
     return temporary.length
   }
-  private disconnectDevice(id: string): void {
-    this.options.onRevoke?.(id)
+  private disconnectDevice(id: string, relayClientId?: string, fromRelay = false): void {
+    this.options.onRevoke?.(id, relayClientId, fromRelay)
     // Do not let an approved-but-unclaimed request restore a revoked device.
     for (const [key, claim] of this.pending) if (claim.credential?.startsWith(`${id}.`)) this.pending.delete(key)
   }
@@ -531,7 +545,7 @@ export class PairingService {
       for (const device of previous) this.devices.set(device.id, device)
       throw error
     }
-    for (const device of previous) this.disconnectDevice(device.id)
+    for (const device of previous) this.disconnectDevice(device.id, device.relayClientId)
     this.invalidate()
   }
 }

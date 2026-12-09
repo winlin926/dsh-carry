@@ -1,8 +1,9 @@
 import type { IncomingMessage } from 'node:http'
 import { claimPairingSchema, createPairingSchema } from '../../contract.js'
 import { ApiError, rateLimited } from '../../errors.js'
-import { canonicalOrigin, serializeCookie } from '../../security.js'
+import { canonicalOrigin } from '../../security.js'
 import type { AppServices } from '../../services.js'
+import { formatSessionCookie } from '../../sessions.js'
 import type { Router } from '../router.js'
 import { NODE_API, type PairingTicketRequest, type PairingTicketResult } from '../../../../src/remote/node-api.js'
 import { readJsonBody, sendJson } from '../util.js'
@@ -19,18 +20,8 @@ function pairingTokenFrom(req: IncomingMessage): string {
   return token
 }
 
-function sessionCookie(token: string, expiresAt: number): string {
-  return serializeCookie('dsh_session', token, {
-    maxAgeSeconds: Math.max(1, Math.floor((expiresAt - Date.now()) / 1_000)),
-    secure: true,
-    httpOnly: true,
-    sameSite: 'Strict',
-    path: '/',
-  })
-}
-
 function cookieHeaders(cookie: { token: string; expiresAt: number } | null): Record<string, string> | undefined {
-  return cookie ? { 'set-cookie': sessionCookie(cookie.token, cookie.expiresAt) } : undefined
+  return cookie ? { 'set-cookie': formatSessionCookie(cookie.token, cookie.expiresAt) } : undefined
 }
 
 /**

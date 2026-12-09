@@ -212,3 +212,105 @@ export function InfoTip({ text }: { text: string }): React.ReactElement {
     </span>
   )
 }
+
+export interface ConfirmDialogProps {
+  open: boolean
+  title: string
+  description?: string
+  confirmLabel: string
+  cancelLabel: string
+  danger?: boolean
+  busy?: boolean
+  onConfirm: () => void
+  onCancel: () => void
+}
+
+/** Apple-styled native modal `<dialog>` replacing abrupt browser `window.confirm()`. */
+export function ConfirmDialog({
+  open,
+  title,
+  description,
+  confirmLabel,
+  cancelLabel,
+  danger = false,
+  busy = false,
+  onConfirm,
+  onCancel,
+}: ConfirmDialogProps): React.ReactElement | null {
+  const dialogRef = React.useRef<HTMLDialogElement>(null)
+  const cancelRef = React.useRef<HTMLButtonElement>(null)
+  const titleId = React.useId()
+  const descId = React.useId()
+
+  React.useEffect(() => {
+    const el = dialogRef.current
+    if (!el) return
+    if (open) {
+      if (!el.open) {
+        if (typeof el.showModal === 'function') el.showModal()
+        else el.setAttribute('open', '')
+      }
+      cancelRef.current?.focus()
+    } else if (el.open) {
+      if (typeof el.close === 'function') el.close()
+      else el.removeAttribute('open')
+    }
+  }, [open])
+
+  if (!open) return null
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="dsrc-confirm-dialog"
+      aria-labelledby={titleId}
+      aria-describedby={description ? descId : undefined}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!busy) onCancel()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !busy && !event.defaultPrevented) {
+          event.preventDefault()
+          onCancel()
+        }
+      }}
+      onClick={(event) => {
+        if (busy) return
+        const el = dialogRef.current
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        const outside =
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        if (outside) onCancel()
+      }}
+    >
+      <div className="dsrc-confirm-body">
+        <h3 id={titleId} className="dsrc-confirm-title">
+          {title}
+        </h3>
+        {description ? (
+          <p id={descId} className="dsrc-confirm-desc">
+            {description}
+          </p>
+        ) : null}
+        <div className="dsrc-confirm-actions">
+          <button ref={cancelRef} type="button" className="dsrc-button" disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={danger ? 'dsrc-button dsrc-button-danger' : 'dsrc-button dsrc-button-primary'}
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  )
+}

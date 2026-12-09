@@ -13,6 +13,7 @@ export function createDirectControl(options: {
 }): {
   link: ReturnType<typeof remoteDirect> | undefined
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+  reprobe: (line?: 'lan' | 'public') => void
 } {
   const { globals, context, originalFetch, runtime, onMuxLost } = options
   const direct = context?.direct
@@ -106,31 +107,48 @@ export function createDirectControl(options: {
     return response
   }
 
+  const reprobe = (nextLine?: 'lan' | 'public'): void => {
+    if (!link) return
+    if (typeof link.reprobe === 'function') {
+      link.reprobe(nextLine)
+      return
+    }
+    link.invalidateUpstream()
+    if (!document.hidden) link.checkLines()
+  }
+
   globals.__DSH_FILE_UPLOAD__ = { fetch: routedFetch }
   // Read-only diagnostics: a phone that cannot reach its own line is otherwise undebuggable.
   if (link) {
-    globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready }
+    globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
     setTimeout(() => {
       void link.start()
     }, 0)
-    const checkNetwork = () => {
+    const checkNetwork = (wakeIce = false) => {
       link.invalidateUpstream()
+      if (wakeIce) link.resetIceBackoff?.()
       if (!document.hidden) link.checkLines()
     }
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) checkNetwork()
+      if (!document.hidden) checkNetwork(false)
     })
     window.addEventListener('offline', link.invalidateUpstream)
-    window.addEventListener('online', checkNetwork)
+    window.addEventListener('online', () => checkNetwork(true))
+    window.addEventListener('dsh-rc-reprobe', (event) => {
+      const detail = (event as CustomEvent<{ line?: 'lan' | 'public' }>).detail
+      reprobe(detail?.line)
+    })
     const network = (navigator as Navigator & { connection?: EventTarget }).connection
-    network?.addEventListener('change', checkNetwork)
+    network?.addEventListener('change', () => checkNetwork(true))
     if (window.isSecureContext && navigator.serviceWorker) {
+      const previewWorkerUrl = new URL(PREVIEW_WORKER_PATH, location.href).href
+      const pwaWorkerUrl = new URL(PWA_WORKER_PATH, location.href).href
       navigator.serviceWorker.addEventListener('message', (event) => {
         const port = event.ports[0]
         const source = event.source as ServiceWorker | null
         if (
           !port ||
-          source?.scriptURL !== new URL(PREVIEW_WORKER_PATH, location.href).href ||
+          (source?.scriptURL !== pwaWorkerUrl && source?.scriptURL !== previewWorkerUrl) ||
           event.data?.type !== 'dsh-preview'
         )
           return
@@ -158,7 +176,7 @@ export function createDirectControl(options: {
           () => port.postMessage(null),
         )
       })
-      void navigator.serviceWorker.register(PREVIEW_WORKER_PATH, { scope: '/' }).catch(() => {})
+      void navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' }).catch(() => {})
     }
   } else if (window.isSecureContext && navigator.serviceWorker) {
     void navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' }).catch(() => {})
@@ -342,5 +360,5 @@ export function createDirectControl(options: {
     },
   })
 
-  return { link, routedFetch }
+  return { link, routedFetch, reprobe }
 }

@@ -12,7 +12,7 @@ const head = (title: string, language: PageLanguage) =>
   `<!doctype html><html lang="${language === 'en' ? 'en' : 'zh-CN'}"><head>
     <meta charset="utf-8">
     <link rel="icon" href="data:,">
-    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">${themeColor}<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials"><link rel="apple-touch-icon" href="${PWA_ICON_PATH}"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="referrer" content="no-referrer">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark">${themeColor}<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials"><link rel="apple-touch-icon" href="${PWA_ICON_PATH}"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="referrer" content="no-referrer">
     <title>${title}</title>
     <style>${PAGE_CSS}</style>
   </head>`

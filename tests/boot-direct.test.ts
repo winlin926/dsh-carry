@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { remoteDirect } from '../src/boot-direct.js'
+import { ChannelSocket, LineSelector, remoteDirect } from '../src/boot-direct.js'
+import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
 import { createDirectControl } from '../src/boot/direct-transport.js'
 
 /** One fake DataChannel: what the page sends, and a way to hand frames back. */
@@ -789,6 +790,143 @@ describe('manual line preference switching', () => {
       serverPref = 'lan'
       await link.probe()
       expect(link.line).toBe('direct')
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('ChannelSocket FIFO ordering & capacity pre-check', () => {
+  it('preserves strict FIFO send order when send(Blob) is followed immediately by send(string) and send(Uint8Array)', async () => {
+    const delivered: Array<{ kind: 'text' | 'bin'; value: string }> = []
+    const decoder = new TextDecoder()
+    const socket = new ChannelSocket(
+      'wss://example.test/ws',
+      (text) => delivered.push({ kind: 'text', value: text }),
+      (bin) => delivered.push({ kind: 'bin', value: decoder.decode(bin) }),
+      () => {},
+    )
+    socket.emitOpen('')
+
+    const deferred = Promise.withResolvers<ArrayBuffer>()
+    const slowBlob = new Blob(['first-blob'])
+    vi.spyOn(slowBlob, 'arrayBuffer').mockReturnValueOnce(deferred.promise)
+
+    socket.send(slowBlob)
+    socket.send('second-text')
+    socket.send(new TextEncoder().encode('third-bin'))
+
+    // Nothing after the pending Blob may jump ahead before the Blob finishes reading.
+    expect(delivered).toEqual([])
+
+    deferred.resolve(new TextEncoder().encode('first-blob').buffer)
+    await vi.waitFor(() => {
+      expect(delivered).toHaveLength(3)
+    })
+
+    expect(delivered).toEqual([
+      { kind: 'bin', value: 'first-blob' },
+      { kind: 'text', value: 'second-text' },
+      { kind: 'bin', value: 'third-bin' },
+    ])
+  })
+
+  it('rejects oversized or over-budget socket payloads before emitting any frames', () => {
+    const almostFull = { readyState: 'open' as RTCDataChannelState, bufferedAmount: 16 * 1024 * 1024 - 16 }
+    expect(() => assertSocketSendCapacity(almostFull, 's1', 64)).toThrow('直连发送队列已满')
+    const empty = { readyState: 'open' as RTCDataChannelState, bufferedAmount: 0 }
+    expect(() => assertSocketSendCapacity(empty, 's1', 64 * 1024 * 1024)).toThrow('直连消息超过大小限制')
+    expect(() => assertSocketSendCapacity(empty, 's1', 1024)).not.toThrow()
+  })
+})
+
+describe('LineSelector hysteresis state machine', () => {
+  it('switches on 2 upstream failures, 3x slow RTT with 2x hysteresis, and 30s recovery debounce', () => {
+    const selector = new LineSelector('public')
+    // Direct becomes ready, upstream is healthy -> stays on preferred public ('upstream').
+    selector.recordDirectPong(1_000, 1_010)
+    selector.recordUpstreamSuccess(1_000, 1_040)
+    selector.markDirectConnected()
+    expect(selector.select(1_040)).toEqual({ line: 'upstream', changed: false })
+
+    // 1 upstream failure stays on upstream; 2nd fails over to direct.
+    selector.recordUpstreamFailure()
+    expect(selector.select(2_000)).toEqual({ line: 'upstream', changed: false })
+    selector.recordUpstreamFailure()
+    expect(selector.select(3_000)).toEqual({ line: 'direct', changed: true })
+
+    // Upstream recovers at t=10_000: waits 30s debounce before returning.
+    selector.recordUpstreamSuccess(10_000, 10_030)
+    expect(selector.select(39_999)).toEqual({ line: 'direct', changed: false })
+    expect(selector.select(40_000)).toEqual({ line: 'upstream', changed: true })
+
+    // Direct is healthy (10ms); upstream gets 3 slow samples (>=1500ms, >2x direct) -> switches to direct.
+    selector.recordUpstreamSuccess(41_000, 42_600)
+    expect(selector.select(42_600)).toEqual({ line: 'upstream', changed: false })
+    selector.recordUpstreamSuccess(43_000, 44_600)
+    expect(selector.select(44_600)).toEqual({ line: 'upstream', changed: false })
+    selector.recordUpstreamSuccess(45_000, 46_600)
+    expect(selector.select(46_600)).toEqual({ line: 'direct', changed: true })
+  })
+})
+
+describe('cellular ICE retry pause & wake', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).RTCPeerConnection
+  })
+
+  it('pauses background 30s ICE retries after 3 consecutive handshake timeouts while upstream is healthy, and wakes on reprobe', async () => {
+    vi.useFakeTimers()
+    const { peers } = fakePeer()
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      fetch: async (_input, init) =>
+        init?.method === 'POST'
+          ? Response.json({ sessionId: 's-cell', sdp: 'v=0' })
+          : new Response(null, { status: 204 }),
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await link.probe()
+      await link.start()
+      expect(peers).toHaveLength(1)
+
+      // 1st ICE timeout (15s) -> schedules retry after 1s.
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(link.state().icePaused).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peers).toHaveLength(2)
+
+      // 2nd ICE timeout (15s) -> schedules retry after 2s.
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(link.state().icePaused).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(peers).toHaveLength(3)
+
+      // 3rd ICE timeout (15s) while upstream is healthy -> pauses background ICE retries!
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(link.state().icePaused).toBe(true)
+
+      // Even after 2 minutes of idle time, no further RTCPeerConnection attempts are spawned.
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(peers).toHaveLength(3)
+
+      // checkLines() while paused probes upstream only and does not restart ICE.
+      link.checkLines()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(peers).toHaveLength(3)
+
+      // reprobe() resets ICE failure counter and wakes direct handshake immediately.
+      link.reprobe('lan')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(link.state().icePaused).toBe(false)
+      expect(peers).toHaveLength(4)
     } finally {
       link.stop()
       vi.useRealTimers()

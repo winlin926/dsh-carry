@@ -164,7 +164,7 @@ export function FixedPublicDomain({
   )
 
   return (
-    <div className="dsrc-grid-2">
+    <div className="dsrc-pro-domain-stack">
       <section className="dsrc-surface dsrc-public-card" data-section="public-domain">
         <div className="dsrc-card-head">
           <CardIcon tone="indigo">

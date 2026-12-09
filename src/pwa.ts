@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { PWA_ICON_PATH } from './pwa-paths.js'
+import { PWA_ICON_PATH, unifiedWorkerScript } from './pwa-paths.js'
 
 export { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
 
@@ -26,10 +26,7 @@ export function pwaManifestJson(): string {
 }
 
 export function pwaWorkerScript(): string {
-  return String.raw`
-self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
-self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
-self.addEventListener('fetch', () => {});`
+  return unifiedWorkerScript()
 }
 
 export function readPwaLogo(): Buffer | undefined {

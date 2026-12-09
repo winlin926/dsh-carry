@@ -16,6 +16,27 @@ export function isConnectionAction(action: string): boolean {
  */
 let updateStore: PluginUpdate | null = null
 let hostVersion: string | null = null
+let mountedPanelCount = 0
+const panelMountListeners = new Set<() => void>()
+
+export function isRemotePanelMounted(): boolean {
+  return mountedPanelCount > 0
+}
+
+export function setRemotePanelMounted(mounted: boolean): void {
+  const wasMounted = mountedPanelCount > 0
+  mountedPanelCount = Math.max(0, mountedPanelCount + (mounted ? 1 : -1))
+  if (wasMounted !== mountedPanelCount > 0) {
+    for (const listener of panelMountListeners) listener()
+  }
+}
+
+export function subscribeRemotePanelMounted(listener: () => void): () => void {
+  panelMountListeners.add(listener)
+  return () => {
+    panelMountListeners.delete(listener)
+  }
+}
 
 function updateStoreFor(manager: UpdateManagerResolver): PluginUpdate {
   updateStore ??= new PluginUpdate({ packageName: PACKAGE_NAME, manager, installed: () => hostVersion })
@@ -33,13 +54,133 @@ export function statusSnapshotKey(state: Status | null, now = Date.now()): strin
   if (!state) return ''
   const certificate = state.certificate?.expiresAt
   const lanCertificate = state.lanTls?.expiresAt
+  const qrSig = state.qr ? [state.qr.length, state.qr.slice(-24)] : null
+  const qp = state.quickPublic
+  const svc = state.serviceNode
+  const nodes = state.publicNodes
+  const push = state.push
   return JSON.stringify([
-    state,
+    state.enabled,
+    state.busy,
+    state.mode,
+    state.activeMode,
+    state.line,
+    state.entry,
+    state.autoStart,
+    state.proxyConfigured,
+    state.proxyMode,
+    state.manualProxy,
+    state.systemProxy?.url,
+    state.systemProxy?.source,
+    state.publicUrl,
+    state.savedPublicUrl,
+    state.publicPort,
+    state.repairRequired,
+    state.phase,
+    state.error,
+    state.gatewayPort,
+    state.local,
+    state.expiresAt,
+    state.lanHint,
+    state.version,
+    state.currentDeviceId,
+    state.hostAlias,
+    qrSig,
+    state.node.name,
+    state.node.kind,
+    state.node.protocol,
+    state.node.fingerprint,
+    state.node.fingerprintGroups,
+    state.pairingFailure ? [state.pairingFailure.at, state.pairingFailure.name, state.pairingFailure.reason] : null,
+    state.publicUrlCheck
+      ? [
+          state.publicUrlCheck.at,
+          state.publicUrlCheck.reachable,
+          state.publicUrlCheck.status,
+          state.publicUrlCheck.failure,
+          state.publicUrlCheck.error,
+        ]
+      : null,
+    state.certificate
+      ? [
+          state.certificate.domain,
+          state.certificate.expiresAt,
+          state.certificate.renewAt,
+          state.certificate.selfSigned,
+          state.certificate.pending,
+          state.certificate.restartRequired,
+          state.certificate.error,
+        ]
+      : null,
+    state.lanTls ? [state.lanTls.origin, state.lanTls.expiresAt, state.lanTls.error] : null,
+    state.links.length,
+    state.links.map((link) => [link.base, link.url ?? '']),
+    state.requests.length,
+    state.requests.map((req) => [req.id, req.name, req.via, req.nodeConfirmed, req.expiresAt]),
+    state.devices.map((dev) => [
+      dev.id,
+      dev.name,
+      dev.createdAt,
+      dev.lastSeenAt,
+      dev.online,
+      dev.via,
+      dev.route,
+      dev.latencyMs,
+      dev.requiresRepair,
+      dev.ephemeral,
+    ]),
+    qp ? [qp.phase, qp.provider, qp.url, qp.reason, qp.installHints?.length ?? 0] : null,
+    svc
+      ? [
+          svc.origin,
+          svc.connected,
+          svc.lastError,
+          svc.pendingPairings.map((p) => [p.requestId, p.deviceName, p.expiresAt]),
+        ]
+      : null,
+    nodes
+      ? [
+          nodes.current,
+          nodes.pendingReview,
+          nodes.list.map((node) => [
+            node.id,
+            node.url,
+            node.kind,
+            node.name,
+            node.version,
+            node.protocol,
+            node.hostId,
+            node.fingerprint,
+            node.node?.id,
+            node.node?.fingerprint,
+            node.addedAt,
+            node.lastCheckAt,
+            node.lastCheckOk,
+            node.lastCheckError,
+            node.pending,
+            node.identityChange?.detectedAt,
+            node.identityChange?.to.fingerprint,
+            checkedAtLabel(node.lastCheckAt, now),
+          ]),
+        ]
+      : null,
+    push
+      ? [
+          push.supported,
+          push.secureContextRequired,
+          push.vapidPublicKey,
+          push.subscription?.enabled,
+          push.subscription?.approvals,
+          push.subscription?.taskComplete,
+          push.pendingAttention?.approvals,
+          push.pendingAttention?.questions,
+          push.pendingAttention?.lastTurnEndedAt,
+        ]
+      : null,
     !!state.expiresAt && now >= state.expiresAt,
     !!certificate && now >= certificate,
     !!lanCertificate && now >= lanCertificate,
     !!lanCertificate && lanCertificate - now <= 30 * 24 * 3600_000,
-    state.publicNodes?.list.map((node) => checkedAtLabel(node.lastCheckAt, now)),
   ])
 }
 
@@ -137,6 +278,11 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       pending.current = false
     }
   }, [locale, renewExpired, updateStatus])
+
+  React.useEffect(() => {
+    setRemotePanelMounted(true)
+    return () => setRemotePanelMounted(false)
+  }, [])
 
   React.useEffect(() => {
     mounted.current = true

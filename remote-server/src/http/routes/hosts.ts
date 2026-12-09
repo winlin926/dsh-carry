@@ -59,7 +59,7 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
   })
 
   router.add('GET', NODE_API.hosts.pattern, (ctx) => {
-    const context = auth.requireSession(ctx.req)
+    const context = auth.requireSession(ctx.req, ctx.res)
     const rows = repos.listRelationshipsForDevice(context.device.device_id)
     const bound = context.session.bound_host_id
     const currentHostId =
@@ -98,7 +98,7 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
   })
 
   router.add('POST', NODE_API.hostSelect.pattern, (ctx) => {
-    const context = auth.requireSession(ctx.req)
+    const context = auth.requireSession(ctx.req, ctx.res)
     const hostId = ctx.params.hostId ?? ''
     const host = repos.findHostById(hostId)
     if (!host) throw ApiError.notFound('HOST_NOT_FOUND', 'The Host is not registered on this node.')
@@ -116,7 +116,7 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
   })
 
   router.add('DELETE', NODE_API.hostDevice.pattern, async (ctx) => {
-    const context = auth.requireSession(ctx.req)
+    const context = auth.requireSession(ctx.req, ctx.res)
     const hostId = ctx.params.hostId ?? ''
     const deviceId = ctx.params.deviceId ?? ''
     if (deviceId !== context.device.device_id) {

@@ -77,4 +77,29 @@ describe('upstreamRequestHeaders', () => {
     })
     expect(headers).not.toHaveProperty(REMOTE_MARK)
   })
+
+  it('strips blocked, x-forwarded*, and x-dsh* headers case-insensitively', () => {
+    const headers = upstreamRequestHeaders(
+      {
+        headers: {
+          Host: 'spoofed.example',
+          COOKIE: 'forged=1',
+          'X-DSH-RC-REMOTE': '0',
+          'X-Dsh-Internal': 'secret',
+          'X-Forwarded-For': '1.2.3.4',
+          'Content-Type': 'application/json',
+        },
+      },
+      { upstreamPort: 43128, cookie: 'dsh_rc=host' },
+    )
+    expect(headers).toEqual({
+      'content-type': 'application/json',
+      host: '127.0.0.1:43128',
+      cookie: 'dsh_rc=host',
+      [REMOTE_MARK]: '1',
+      origin: 'http://127.0.0.1:43128',
+      'sec-fetch-site': 'same-origin',
+      'accept-encoding': 'identity',
+    })
+  })
 })

@@ -1,4 +1,5 @@
 import type { LanTlsConfig } from '../lan-tls.js'
+import type { PushStatus, PushSubscriptionPayload } from '../shared/manage-contract.js'
 
 export type Mode = 'public' | 'lan'
 /** Where outbound domain checks and certificate requests get their proxy. */
@@ -21,6 +22,18 @@ export interface Preferences {
   proxyMode: ProxyMode
   /** The port last used, tried again so the address a phone knows keeps working after a restart. */
   port?: number
+  /** User-chosen display name for this computer; defaults to OS hostname when unset. */
+  hostAlias?: string
+}
+
+export interface PushBridge {
+  status(deviceId: string | undefined, isSecureContext: boolean): PushStatus
+  subscribe(deviceId: string, payload: PushSubscriptionPayload): void
+  unsubscribe(deviceId: string): void
+  updatePreferences(deviceId: string, patch: { enabled?: boolean; approvals?: boolean; taskComplete?: boolean }): void
+  heartbeat(deviceId: string, visible: boolean): void
+  onDeviceRevoked(deviceId: string): void
+  onEphemeralCleared(deviceIds: string[]): void
 }
 
 export type LaunchPlan = Readonly<

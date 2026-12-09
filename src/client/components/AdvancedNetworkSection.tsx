@@ -10,7 +10,7 @@ interface AdvancedNetworkSectionProps {
   locale?: ClientLocale
 }
 
-/** Collapsed at the bottom of the public tab: the computer's outbound proxy, LAN HTTPS and the browser entry. */
+/** Collapsed at the bottom of the public tab: route preference, LAN HTTPS, and the computer's outbound proxy. */
 export function AdvancedNetworkSection({
   state,
   disabled,
@@ -40,6 +40,9 @@ export function AdvancedNetworkSection({
         ? text('手动设置', 'Manual')
         : text('不使用', 'Off')
 
+  const routeLine = state.line ?? 'lan'
+  const routeLabel = routeLine === 'public' ? text('公网优先', 'Prefer Public') : text('局域网优先', 'Prefer LAN')
+
   const lanCertificate = state.lanTls
   const lanCertificateExpired = !!lanCertificate?.expiresAt && lanCertificate.expiresAt <= Date.now()
   const lanCertificateDue = !!lanCertificate?.expiresAt && lanCertificate.expiresAt - Date.now() <= 30 * 24 * 3600_000
@@ -57,10 +60,45 @@ export function AdvancedNetworkSection({
         <span className={`dsrc-summary-value${lanCertificateAttention ? ' dsrc-needs-attention' : ''}`}>
           {lanCertificateAttention
             ? text('局域网证书需处理', 'LAN certificate needs attention')
-            : `${text('代理：', 'Proxy: ')}${proxyName}`}
+            : `${routeLabel} · ${text('代理：', 'Proxy: ')}${proxyName}`}
         </span>
       </summary>
       <div className="dsrc-preferences-body">
+        <section className="dsrc-setting-group" aria-label={text('线路偏好', 'Route preference')}>
+          <div className="dsrc-setting-heading">
+            <h3>{text('线路偏好', 'Route preference')}</h3>
+            <span className="dsrc-setting-kicker">
+              {text('同时可用时的默认选路策略', 'Default route when both are available')}
+            </span>
+          </div>
+          <fieldset className="dsrc-mode-switch" aria-label={text('线路偏好', 'Route preference')} disabled={disabled}>
+            <button
+              type="button"
+              aria-pressed={routeLine === 'lan'}
+              onClick={() => {
+                void act('preferences', { line: 'lan' })
+              }}
+            >
+              {text('局域网优先', 'Prefer LAN')}
+            </button>
+            <button
+              type="button"
+              aria-pressed={routeLine === 'public'}
+              onClick={() => {
+                void act('preferences', { line: 'public' })
+              }}
+            >
+              {text('公网优先', 'Prefer Public')}
+            </button>
+          </fieldset>
+          <p className="dsrc-note">
+            {text(
+              '默认“局域网优先”会在同一 Wi‑Fi 下自动走高速直连，离开 Wi‑Fi 后无缝切换外网。',
+              'Prefer LAN uses fast direct Wi-Fi when available and falls back to public access away from home.',
+            )}
+          </p>
+        </section>
+
         {lanCertificate ? (
           <section className="dsrc-setting-group" aria-label={text('局域网 HTTPS', 'LAN HTTPS')}>
             <div className="dsrc-setting-heading">
@@ -124,14 +162,11 @@ export function AdvancedNetworkSection({
           </section>
         ) : null}
 
-        <section
-          className="dsrc-setting-group"
-          aria-label={text('电脑网络代理与手机入口', 'Desktop proxy & phone entry')}
-        >
+        <section className="dsrc-setting-group" aria-label={text('电脑网络代理', 'Computer outbound proxy')}>
           <div className="dsrc-setting-heading">
             <h3>{text('电脑网络代理', 'Computer outbound proxy')}</h3>
             <span className="dsrc-setting-kicker">
-              {text('仅用于域名检测与证书请求', 'Domain checks & certificate requests only')}
+              {text('仅用于域名检测、节点通信与推送请求', 'Used for domain checks, relay & push requests')}
             </span>
           </div>
           <fieldset className="dsrc-mode-switch" aria-label={text('代理方式', 'Proxy mode')}>
@@ -204,31 +239,10 @@ export function AdvancedNetworkSection({
           ) : null}
           <p className="dsrc-note">
             {text(
-              '仅用于电脑的域名检测和证书请求，不改变手机连接。',
-              'Used only for domain checks and certificate requests on this computer.',
+              '仅用于电脑侧网络请求（外网检测、中继通信、证书与推送），不改变手机连接。',
+              'Used only for outbound requests from this computer; does not change your phone connection.',
             )}
           </p>
-          <div className="dsrc-field dsrc-browser-entry">
-            <span className="dsrc-field-label">{text('手机入口', 'Browser entry')}</span>
-            {state.links[0]?.url ? (
-              <a className="dsrc-button" href={state.links[0].url} target="_blank" rel="noreferrer">
-                {text('在浏览器打开', 'Open in browser')}
-              </a>
-            ) : (
-              <p className="dsrc-note">
-                {text(
-                  '开启远程连接后，这里会给出手机要打开的地址。',
-                  'Enable Remote Control to generate the pairing link.',
-                )}
-              </p>
-            )}
-            <p className="dsrc-note">
-              {text(
-                '手机使用电脑当前版本的 DSH 界面，界面随宿主更新。',
-                'The phone uses this host’s live DSH interface.',
-              )}
-            </p>
-          </div>
         </section>
       </div>
     </details>

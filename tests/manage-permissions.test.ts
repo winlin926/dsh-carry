@@ -1,0 +1,308 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MANAGE_PATH } from '../src/gateway.js'
+import { identityOfPublicKey } from '../src/host-identity.js'
+import { HostController } from '../src/host/controller.js'
+import { createManageHandler } from '../src/host/manage.js'
+import type { PushBridge } from '../src/host/types.js'
+import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2 } from '../src/public-node.js'
+import { LocalizedManageError, type PushSubscriptionPayload } from '../src/shared/manage-contract.js'
+
+const cleanups: Array<() => Promise<unknown> | unknown> = []
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn()
+})
+
+async function createTestHarness() {
+  const storage = mkdtempSync(join(tmpdir(), 'dsh-rc-perms-'))
+  cleanups.push(() => rmSync(storage, { recursive: true, force: true }))
+
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end('<!doctype html><html><body>ok</body></html>')
+  })
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  cleanups.push(async () => {
+    upstream.closeAllConnections()
+    await new Promise<void>((resolve) => upstream.close(() => resolve()))
+  })
+  const upstreamPort = (upstream.address() as { port: number }).port
+
+  const keyPair = generateKeyPairSync('ed25519')
+  const der = keyPair.publicKey.export({ format: 'der', type: 'spki' })
+  const derived = identityOfPublicKey(der)
+  const hostIdentity = {
+    ...derived,
+    publicKey: der.toString('base64url'),
+    privateKey: keyPair.privateKey,
+  }
+
+  let controller!: HostController
+  const manage = createManageHandler(() => controller)
+  controller = new HostController({
+    storage,
+    legacyStorage: join(storage, 'legacy'),
+    config: {},
+    hostIdentity,
+    discovery: {
+      protocol: PUBLIC_NODE_PROTOCOL_V2,
+      kind: 'gateway',
+      name: 'DeepSeek Harness',
+      version: '0.11.1',
+      capabilities: [...PUBLIC_NODE_CAPABILITIES],
+      node: { id: hostIdentity.hostId, fingerprint: hostIdentity.fingerprint, publicKey: hostIdentity.publicKey },
+      hostId: hostIdentity.hostId,
+      fingerprint: hostIdentity.fingerprint,
+    },
+    nodeVersion: '0.11.1',
+    connection: {
+      createPeer: () => ({ principal: { kind: 'owner' }, dispose: () => {} }),
+    } as never,
+    authentication: { register: () => () => {} },
+    upstreamPort,
+    onManage: manage,
+  })
+  await controller.init()
+  cleanups.push(async () => {
+    controller.markDisposed()
+    await controller.stop()
+    controller.disposeResources()
+  })
+
+  const pushCalls = {
+    subscribes: [] as Array<{ deviceId: string; payload: PushSubscriptionPayload }>,
+    unsubscribes: [] as string[],
+    prefs: [] as Array<{ deviceId: string; patch: { enabled?: boolean; approvals?: boolean; taskComplete?: boolean } }>,
+    heartbeats: [] as Array<{ deviceId: string; visible: boolean }>,
+    revoked: [] as string[],
+    ephemeralCleared: [] as string[][],
+  }
+  const bridge: PushBridge = {
+    status: (deviceId, isSecureContext) => ({
+      supported: true,
+      secureContextRequired: !isSecureContext,
+      vapidPublicKey: 'test-vapid-key',
+      subscription: deviceId ? { enabled: true, approvals: true, taskComplete: true } : undefined,
+    }),
+    subscribe: (deviceId, payload) => pushCalls.subscribes.push({ deviceId, payload }),
+    unsubscribe: (deviceId) => pushCalls.unsubscribes.push(deviceId),
+    updatePreferences: (deviceId, patch) => pushCalls.prefs.push({ deviceId, patch }),
+    heartbeat: (deviceId, visible) => pushCalls.heartbeats.push({ deviceId, visible }),
+    onDeviceRevoked: (deviceId) => pushCalls.revoked.push(deviceId),
+    onEphemeralCleared: (ids) => pushCalls.ephemeralCleared.push(ids),
+  }
+  controller.setPushBridge(bridge)
+
+  await controller.start()
+  const status = (await manage({ action: 'status' }, true)) as {
+    gatewayPort: number
+    links: Array<{ base: string; url: string }>
+    node: { fingerprint: string }
+  }
+  const base = `http://127.0.0.1:${status.gatewayPort}`
+
+  async function pairPhone(ua: string) {
+    const current = (await manage({ action: 'status' }, true)) as {
+      links: Array<{ url: string }>
+      node: { fingerprint: string }
+    }
+    const token = new URL(current.links[0]!.url).hash.slice(6)
+    const reqRes = await fetch(`${base}/rc/pair/request`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json', 'user-agent': ua },
+      body: JSON.stringify({ token }),
+    })
+    const pending = (await reqRes.json()) as { id: string; key: string }
+    const s = (await manage({ action: 'status' }, true)) as {
+      requests: Array<{ id: string; name: string }>
+      node: { fingerprint: string }
+    }
+    const match = s.requests.find((r) => r.id === pending.id)!
+    await manage({ action: 'approve', id: pending.id, name: match.name, fingerprint: s.node.fingerprint }, true)
+    const claimRes = await fetch(`${base}/rc/pair/claim`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: pending.id, key: pending.key }),
+    })
+    const cookie = claimRes.headers.get('set-cookie')!.split(';')[0]!
+    const deviceId = cookie.slice('dsh_rc='.length).split('.')[0]!
+    return {
+      deviceId,
+      cookie,
+      call: async (payload: Record<string, unknown>) => {
+        const res = await fetch(`${base}${MANAGE_PATH}`, {
+          method: 'POST',
+          headers: { origin: base, cookie, 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+      },
+    }
+  }
+
+  return { controller, manage, base, pairPhone, pushCalls }
+}
+
+describe('manage action permission matrix (local vs remote)', () => {
+  it('locks start, stop, switch, refresh, revoke, rename, and revokeAll to local-only (403)', async () => {
+    const { manage, pairPhone } = await createTestHarness()
+    const phoneA = await pairPhone('iPhone')
+    const phoneB = await pairPhone('Android')
+
+    const localOnlyCases: Array<Record<string, unknown>> = [
+      { action: 'start' },
+      { action: 'stop' },
+      { action: 'switch' },
+      { action: 'refresh' },
+      { action: 'revoke', id: phoneB.deviceId },
+      { action: 'rename', id: phoneB.deviceId, name: 'Hacked' },
+      { action: 'revokeAll' },
+      { action: 'approve', id: 'req-1' },
+      { action: 'reject', id: 'req-1' },
+      { action: 'quickPublicStart' },
+      { action: 'quickPublicStop' },
+      { action: 'checkPublicUrl' },
+      { action: 'certificate' },
+      { action: 'addPublicNode', url: 'https://node.example.com' },
+    ]
+
+    for (const payload of localOnlyCases) {
+      const res = await phoneA.call(payload)
+      expect(res.status, `remote ${payload.action} must return 403`).toBe(403)
+      expect(res.body).toMatchObject({
+        code: 'LOCAL_ONLY',
+        error: expect.any(String),
+        localized: { zh: expect.any(String), en: expect.any(String) },
+      })
+    }
+
+    // Local caller succeeds on rename, refresh, revoke, revokeAll.
+    await expect(manage({ action: 'rename', id: phoneB.deviceId, name: 'Work Phone' }, true)).resolves.toMatchObject({
+      local: true,
+    })
+    await expect(manage({ action: 'refresh' }, true)).resolves.toMatchObject({ local: true })
+    await expect(manage({ action: 'revoke', id: phoneB.deviceId }, true)).resolves.toEqual({ revoked: true })
+    await expect(manage({ action: 'revokeAll' }, true)).resolves.toEqual({ revoked: true })
+    const afterAll = (await manage({ action: 'status' }, true)) as { devices: unknown[] }
+    expect(afterAll.devices).toHaveLength(0)
+  })
+
+  it('allows remote preferences ONLY for line and rejects proxy/proxyMode/autoStart/mode/publicUrl/hostAlias with 403', async () => {
+    const { manage, pairPhone } = await createTestHarness()
+    const phone = await pairPhone('iPhone')
+
+    const allowed = await phone.call({ action: 'preferences', line: 'public' })
+    expect(allowed.status).toBe(200)
+    expect(allowed.body.line).toBe('public')
+
+    const forbiddenCases: Array<Record<string, unknown>> = [
+      { action: 'preferences', proxy: 'http://evil.proxy:8080' },
+      { action: 'preferences', proxyMode: 'manual' },
+      { action: 'preferences', autoStart: true },
+      { action: 'preferences', mode: 'public' },
+      { action: 'preferences', publicUrl: 'https://evil.example.com' },
+      { action: 'preferences', hostAlias: 'Spoofed Host' },
+      { action: 'preferences', line: 'lan', proxy: 'http://127.0.0.1:7890' },
+    ]
+
+    for (const payload of forbiddenCases) {
+      const res = await phone.call(payload)
+      expect(res.status, `remote preferences ${JSON.stringify(payload)} must return 403`).toBe(403)
+      expect(res.body).toMatchObject({
+        code: 'FORBIDDEN_PREFERENCE',
+        localized: { zh: expect.any(String), en: expect.any(String) },
+      })
+    }
+
+    // Verify none of the forbidden preferences mutated host state.
+    const localStatus = (await manage({ action: 'status' }, true)) as Record<string, unknown>
+    expect(localStatus.line).toBe('public')
+    expect(localStatus.proxyConfigured).toBe(false)
+    expect(localStatus.proxyMode).toBe('off')
+    expect(localStatus.autoStart).toBe(false)
+    expect(localStatus.mode).toBe('lan')
+    expect(localStatus.publicUrl).toBeNull()
+  })
+
+  it('restricts unpairSelf and renameSelf strictly to callerDeviceId and requires callerDeviceId', async () => {
+    const { manage, pairPhone, pushCalls } = await createTestHarness()
+    const phoneA = await pairPhone('iPhone')
+    const phoneB = await pairPhone('Android')
+
+    // Missing callerDeviceId is rejected with CALLER_DEVICE_REQUIRED (403).
+    await expect(manage({ action: 'unpairSelf' }, false)).rejects.toMatchObject({
+      code: 'CALLER_DEVICE_REQUIRED',
+      status: 403,
+    })
+    await expect(manage({ action: 'renameSelf', name: 'X' }, false)).rejects.toMatchObject({
+      code: 'CALLER_DEVICE_REQUIRED',
+      status: 403,
+    })
+
+    // renameSelf renames ONLY phoneA even if another id is passed in input.
+    const renamed = await phoneA.call({ action: 'renameSelf', id: phoneB.deviceId, name: 'My iPhone' })
+    expect(renamed.status).toBe(200)
+    expect(renamed.body.currentDeviceId).toBe(phoneA.deviceId)
+    const devicesAfterRename = renamed.body.devices as Array<{ id: string; name: string }>
+    expect(devicesAfterRename.find((d) => d.id === phoneA.deviceId)?.name).toBe('My iPhone')
+    expect(devicesAfterRename.find((d) => d.id === phoneB.deviceId)?.name).not.toBe('My iPhone')
+
+    // unpairSelf revokes ONLY phoneA after response flushes, leaving phoneB untouched.
+    const unpaired = await phoneA.call({ action: 'unpairSelf', id: phoneB.deviceId })
+    expect(unpaired.status).toBe(200)
+    expect(unpaired.body).toEqual({ revoked: true })
+
+    await vi.waitFor(async () => {
+      const s = (await manage({ action: 'status' }, true)) as { devices: Array<{ id: string }> }
+      expect(s.devices.map((d) => d.id)).toEqual([phoneB.deviceId])
+    })
+    expect(pushCalls.revoked).toContain(phoneA.deviceId)
+    expect(pushCalls.revoked).not.toContain(phoneB.deviceId)
+    expect((await phoneA.call({ action: 'status' })).status).toBe(403)
+    expect((await phoneB.call({ action: 'status' })).status).toBe(200)
+  })
+
+  it('scopes pushSubscribe, pushPreferences, pushHeartbeat, and pushUnsubscribe strictly to callerDeviceId', async () => {
+    const { manage, pairPhone, pushCalls } = await createTestHarness()
+    const phone = await pairPhone('iPhone')
+
+    // Missing callerDeviceId rejected.
+    await expect(manage({ action: 'pushHeartbeat', visible: true }, false)).rejects.toBeInstanceOf(LocalizedManageError)
+
+    // Invalid subscription payload rejected with 400.
+    const badSub = await phone.call({ action: 'pushSubscribe', subscription: { endpoint: '' } })
+    expect(badSub.status).toBe(400)
+    expect(badSub.body.code).toBe('INVALID_INPUT')
+
+    // Valid push actions pass callerDeviceId to PushBridge.
+    const subPayload: PushSubscriptionPayload = {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/example-token',
+      keys: { p256dh: 'p256dh-key', auth: 'auth-key' },
+      approvals: true,
+      taskComplete: false,
+    }
+    const subRes = await phone.call({ action: 'pushSubscribe', subscription: subPayload })
+    expect(subRes.status).toBe(200)
+    expect(subRes.body.push).toMatchObject({ supported: true, vapidPublicKey: 'test-vapid-key' })
+    expect(pushCalls.subscribes).toEqual([{ deviceId: phone.deviceId, payload: subPayload }])
+
+    const prefRes = await phone.call({ action: 'pushPreferences', enabled: true, approvals: false, taskComplete: true })
+    expect(prefRes.status).toBe(200)
+    expect(pushCalls.prefs).toEqual([
+      { deviceId: phone.deviceId, patch: { enabled: true, approvals: false, taskComplete: true } },
+    ])
+
+    const hbRes = await phone.call({ action: 'pushHeartbeat', visible: false })
+    expect(hbRes.status).toBe(200)
+    expect(hbRes.body).toEqual({ ok: true })
+    expect(pushCalls.heartbeats).toEqual([{ deviceId: phone.deviceId, visible: false }])
+
+    const unsubRes = await phone.call({ action: 'pushUnsubscribe' })
+    expect(unsubRes.status).toBe(200)
+    expect(pushCalls.unsubscribes).toEqual([phone.deviceId])
+  })
+})

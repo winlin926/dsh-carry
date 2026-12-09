@@ -1,7 +1,9 @@
 export const tokens = `
-/* Theme: read the Host aliases with light fallbacks; the dialog carries the same variables so nothing shows the page through it. */
+/* Theme: read the Host aliases with light fallbacks; dialogs carry the same variables so nothing shows the page through them. */
 .dsrc,
-.dsrc-dialog {
+.dsrc-dialog,
+.dsrc-confirm-dialog {
+  color-scheme: light dark;
   --rc-ink: var(--dsw-alias-label-primary,#282b3a);
   --rc-muted: var(--dsw-alias-label-secondary,#6c7080);
   --rc-line: var(--dsw-alias-border-l2,#dfe2ea);
@@ -22,6 +24,84 @@ export const tokens = `
   --rc-teal-soft: color-mix(in srgb,var(--rc-teal) 6%,var(--rc-paper));
   --rc-violet-soft: color-mix(in srgb,var(--rc-violet) 8%,var(--rc-paper));
   --rc-warm-soft: color-mix(in srgb,var(--rc-warm) 7%,var(--rc-paper));
+}
+
+@media (prefers-color-scheme: dark) {
+  .dsrc,
+  .dsrc-dialog,
+  .dsrc-confirm-dialog {
+    color-scheme: dark;
+    --rc-ink: var(--dsw-alias-label-primary,#eeedf4);
+    --rc-muted: var(--dsw-alias-label-secondary,#adaeba);
+    --rc-line: var(--dsw-alias-border-l2,#414451);
+    --rc-paper: var(--dsw-alias-background-primary,#292b33);
+    --rc-hairline: color-mix(in srgb,var(--rc-line) 62%,transparent);
+    --rc-fill: color-mix(in srgb,var(--rc-ink) 7%,transparent);
+    --rc-indigo: #a8b4ff;
+    --rc-teal: #78cec0;
+    --rc-violet: #b7a5f5;
+    --rc-warm: #e4ae75;
+    --rc-slate: #9aa7b4;
+    --rc-danger: var(--dsw-alias-color-error,#EF9181);
+    --rc-success: var(--dsw-alias-color-success,#83d2a6);
+  }
+}
+
+[data-theme="dark"] .dsrc,
+[data-theme="dark"] .dsrc-dialog,
+[data-theme="dark"] .dsrc-confirm-dialog,
+.dark .dsrc,
+.dark .dsrc-dialog,
+.dark .dsrc-confirm-dialog,
+:root[data-theme="dark"] .dsrc,
+:root[data-theme="dark"] .dsrc-dialog,
+:root[data-theme="dark"] .dsrc-confirm-dialog,
+:root.dark .dsrc,
+:root.dark .dsrc-dialog,
+:root.dark .dsrc-confirm-dialog {
+  color-scheme: dark;
+  --rc-ink: var(--dsw-alias-label-primary,#eeedf4);
+  --rc-muted: var(--dsw-alias-label-secondary,#adaeba);
+  --rc-line: var(--dsw-alias-border-l2,#414451);
+  --rc-paper: var(--dsw-alias-background-primary,#292b33);
+  --rc-hairline: color-mix(in srgb,var(--rc-line) 62%,transparent);
+  --rc-fill: color-mix(in srgb,var(--rc-ink) 7%,transparent);
+  --rc-indigo: #a8b4ff;
+  --rc-teal: #78cec0;
+  --rc-violet: #b7a5f5;
+  --rc-warm: #e4ae75;
+  --rc-slate: #9aa7b4;
+  --rc-danger: var(--dsw-alias-color-error,#EF9181);
+  --rc-success: var(--dsw-alias-color-success,#83d2a6);
+}
+
+[data-theme="dark"] .dsrc-hero-qr-box,
+.dark .dsrc-hero-qr-box,
+:root[data-theme="dark"] .dsrc-hero-qr-box,
+:root.dark .dsrc-hero-qr-box {
+  border-color: #4a4e5c;
+}
+
+[data-theme="light"] .dsrc,
+[data-theme="light"] .dsrc-dialog,
+[data-theme="light"] .dsrc-confirm-dialog,
+:root[data-theme="light"] .dsrc,
+:root[data-theme="light"] .dsrc-dialog,
+:root[data-theme="light"] .dsrc-confirm-dialog {
+  color-scheme: light;
+  --rc-ink: var(--dsw-alias-label-primary,#282b3a);
+  --rc-muted: var(--dsw-alias-label-secondary,#6c7080);
+  --rc-line: var(--dsw-alias-border-l2,#dfe2ea);
+  --rc-paper: var(--dsw-alias-background-primary,#fff);
+  --rc-hairline: color-mix(in srgb,var(--rc-line) 55%,transparent);
+  --rc-fill: color-mix(in srgb,var(--rc-ink) 5%,transparent);
+  --rc-indigo: #4c5cc5;
+  --rc-teal: #157d75;
+  --rc-violet: #7050c8;
+  --rc-warm: #a75d19;
+  --rc-slate: #5d6b7a;
+  --rc-danger: var(--dsw-alias-color-error,#B34337);
+  --rc-success: var(--dsw-alias-color-success,#177654);
 }
 
 .dsrc {

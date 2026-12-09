@@ -1,0 +1,152 @@
+import { join } from 'node:path'
+import type {
+  PushPendingAttention,
+  PushStatus,
+  PushSubscriptionPayload,
+  PushSubscriptionPreferences,
+} from '../shared/manage-contract.js'
+import { type CordisLikeContext, SessionPushObserver } from './session-observer.js'
+import { SubscriptionStore } from './subscription-store.js'
+import { loadOrCreateVapidKeys, type PushFetch, type VapidKeys, WebPushEngine } from './web-push-crypto.js'
+
+export const VAPID_KEYS_FILE = 'vapid.json'
+export const PUSH_SUBSCRIPTIONS_FILE = 'push-subscriptions.json'
+
+export interface PushStatusOptions {
+  secureContextRequired?: boolean
+}
+
+export interface PushBridge {
+  status(deviceId?: string, isSecureContext?: boolean | PushStatusOptions): PushStatus
+  subscribe(deviceId: string, payload: PushSubscriptionPayload): PushStatus
+  unsubscribe(deviceId: string): PushStatus
+  updatePreferences(deviceId: string, patch: Partial<PushSubscriptionPreferences>): PushStatus
+  heartbeat(deviceId: string, visible: boolean): PushPendingAttention
+  onDeviceRevoked(deviceId: string): void
+  onEphemeralCleared(deviceIds: Iterable<string>): void
+  attach(ctx: CordisLikeContext): () => void
+  dispose(): void
+}
+
+export interface WebPushServiceOptions {
+  storageDir: string
+  subject?: string
+  fetchImpl?: PushFetch
+  approvalDelayMs?: number
+  longTaskThresholdMs?: number
+  foregroundGraceMs?: number
+  now?: () => number
+  onError?: (error: unknown) => void
+}
+
+export class WebPushService implements PushBridge {
+  readonly vapid: VapidKeys
+  readonly store: SubscriptionStore
+  readonly engine: WebPushEngine
+  readonly observer: SessionPushObserver
+  private readonly now: () => number
+
+  constructor(options: WebPushServiceOptions) {
+    this.now = options.now ?? (() => Date.now())
+    this.vapid = loadOrCreateVapidKeys(join(options.storageDir, VAPID_KEYS_FILE))
+    this.store = new SubscriptionStore(join(options.storageDir, PUSH_SUBSCRIPTIONS_FILE))
+    this.engine = new WebPushEngine({
+      vapid: this.vapid,
+      subject: options.subject,
+      fetchImpl: options.fetchImpl,
+    })
+    this.observer = new SessionPushObserver({
+      store: this.store,
+      engine: this.engine,
+      approvalDelayMs: options.approvalDelayMs,
+      longTaskThresholdMs: options.longTaskThresholdMs,
+      foregroundGraceMs: options.foregroundGraceMs,
+      now: this.now,
+      onError: options.onError,
+    })
+  }
+
+  status(deviceId?: string, isSecureContext?: boolean | PushStatusOptions): PushStatus {
+    const subscription = deviceId ? this.store.getPreferences(deviceId) : undefined
+    const secureContextRequired =
+      typeof isSecureContext === 'boolean' ? !isSecureContext : (isSecureContext?.secureContextRequired ?? true)
+    return {
+      supported: true,
+      secureContextRequired,
+      vapidPublicKey: this.vapid.publicKey,
+      ...(subscription ? { subscription } : {}),
+      pendingAttention: this.observer.getPendingAttention(),
+    }
+  }
+
+  subscribe(deviceId: string, payload: PushSubscriptionPayload): PushStatus {
+    this.store.subscribe(deviceId, payload, this.now())
+    return this.status(deviceId)
+  }
+
+  unsubscribe(deviceId: string): PushStatus {
+    this.store.unsubscribe(deviceId)
+    return this.status(deviceId)
+  }
+
+  updatePreferences(deviceId: string, patch: Partial<PushSubscriptionPreferences>): PushStatus {
+    this.store.updatePreferences(deviceId, patch, this.now())
+    return this.status(deviceId)
+  }
+
+  heartbeat(deviceId: string, visible: boolean): PushPendingAttention {
+    this.store.recordHeartbeat(deviceId, visible, this.now())
+    return this.observer.getPendingAttention()
+  }
+
+  onDeviceRevoked(deviceId: string): void {
+    this.store.remove(deviceId)
+  }
+
+  onEphemeralCleared(deviceIds: Iterable<string>): void {
+    this.store.removeMany(deviceIds)
+  }
+
+  attach(ctx: CordisLikeContext): () => void {
+    return this.observer.attach(ctx)
+  }
+
+  dispose(): void {
+    this.observer.dispose()
+  }
+}
+
+export {
+  createVapidAuthHeader,
+  decryptWebPushPayload,
+  encryptWebPushPayload,
+  exportUncompressedP256PublicKey,
+  importUncompressedP256PublicKey,
+  loadOrCreateVapidKeys,
+  MAX_PUSH_PAYLOAD_BYTES,
+  validatePushEndpoint,
+  validateSubscriptionKeys,
+  verifyVapidJwt,
+  WebPushEngine,
+  type DeterministicEncryptionParams,
+  type PushFetch,
+  type VapidKeys,
+  type WebPushEngineOptions,
+  type WebPushSendOptions,
+  type WebPushSendResult,
+  type WebPushTarget,
+} from './web-push-crypto.js'
+export {
+  DEFAULT_FOREGROUND_GRACE_MS,
+  SubscriptionStore,
+  type PushDeliveryTarget,
+  type StoredPushSubscription,
+} from './subscription-store.js'
+export {
+  DEFAULT_APPROVAL_DELAY_MS,
+  DEFAULT_LONG_TASK_THRESHOLD_MS,
+  SessionPushObserver,
+  type CordisLikeContext,
+  type SessionPushObserverOptions,
+  type WebPushNotificationPayload,
+} from './session-observer.js'

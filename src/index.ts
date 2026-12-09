@@ -14,8 +14,11 @@ import { createManageHandler } from './host/manage.js'
 import { hostCookie, lanAddresses, type HostUpstreamAuthentication } from './host/network.js'
 import type { HostPluginConfig } from './host/types.js'
 import { body, isLoopback, json, sameOrigin } from './http.js'
+import { createOutboundProxy, type OutboundProxy } from './outbound-proxy.js'
 import { FRPC_CERTIFICATE_DIR } from './public-access.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery } from './public-node.js'
+import { WebPushService, type PushFetch } from './push/index.js'
+import { LocalizedManageError } from './shared/manage-contract.js'
 
 export { hostCookie, lanAddresses }
 
@@ -125,6 +128,25 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     )
 
     let activeController!: HostController
+    let cachedPushProxy: { url: string; client: OutboundProxy } | undefined
+    const pushFetch: PushFetch = async (url, init) => {
+      const proxyUrl = await activeController.resolveOutboundProxy()
+      if (!proxyUrl) return fetch(url, init)
+      if (!cachedPushProxy || cachedPushProxy.url !== proxyUrl) {
+        const previous = cachedPushProxy?.client
+        cachedPushProxy = { url: proxyUrl, client: createOutboundProxy(proxyUrl) }
+        if (previous) void previous.close().catch(() => undefined)
+      }
+      return cachedPushProxy.client.fetch(url, init)
+    }
+    const pushService = new WebPushService({
+      storageDir: storage,
+      fetchImpl: pushFetch,
+      onError: (failure) =>
+        ready.logger?.warn?.(
+          `web push delivery warning: ${failure instanceof Error ? failure.message : String(failure)}`,
+        ),
+    })
     const manage = createManageHandler(() => activeController)
     activeController = new HostController({
       storage,
@@ -141,6 +163,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       authentication,
       logWarn: (message) => ready.logger?.warn?.(message),
       onManage: manage,
+      pushBridge: pushService,
     })
     controller = activeController
     if (disposed) activeController.markDisposed()
@@ -184,11 +207,25 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       try {
         json(res, 200, await manage(await body(req), true))
       } catch (failure) {
-        json(res, 400, { error: failure instanceof Error ? failure.message : '操作失败。' })
+        if (failure instanceof LocalizedManageError) {
+          json(res, failure.status, failure.toPayload())
+        } else {
+          json(res, 400, { error: failure instanceof Error ? failure.message : '操作失败。' })
+        }
       }
     }
 
-    ready.effect(() => () => activeController.disposeResources(), 'remote-control public access')
+    ready.effect(() => {
+      const detachPush = pushService.attach(ready)
+      return () => {
+        detachPush()
+        pushService.dispose()
+        const proxy = cachedPushProxy?.client
+        cachedPushProxy = undefined
+        if (proxy) void proxy.close().catch(() => undefined)
+        activeController.disposeResources()
+      }
+    }, 'remote-control public access')
     ready.effect(
       () =>
         ready.webServer.register({
@@ -216,6 +253,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
                 headers: { 'cache-control': 'no-store' },
               })
             } catch (failure) {
+              if (failure instanceof LocalizedManageError) {
+                return Response.json(failure.toPayload(), { status: failure.status })
+              }
               return Response.json(
                 { error: failure instanceof Error ? failure.message : '操作失败。' },
                 { status: 400 },

@@ -1,7 +1,8 @@
 import type { ConnectionFace, RemoteRuntime, RemoteSnapshot } from '../remote-runtime.js'
 import type { NodeKind, NodePublicIdentity } from '../remote/node-api.js'
+import type { PushStatus, QuickPublicInstallHint } from '../shared/manage-contract.js'
 
-export type { RemoteSnapshot }
+export type { PushStatus, QuickPublicInstallHint, RemoteSnapshot }
 
 const ROUTE = '/api/dsh-remote-connect/manage'
 export type PublicNodeKind = NodeKind
@@ -45,11 +46,6 @@ export interface ServiceNodeState {
 }
 export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
 export type QuickPublicProvider = 'tailscale' | 'cloudflared'
-export interface QuickPublicInstallHint {
-  provider: QuickPublicProvider
-  label: string
-  command: string
-}
 /** The one-click public entry: which provider was chosen, its address and the step it reached. */
 export interface QuickPublicState {
   phase: QuickPublicPhase
@@ -127,6 +123,12 @@ export interface Status {
   serviceNode?: ServiceNodeState | null
   /** The running plugin version, shown before the plugin manager has answered. */
   version?: string
+  /** Current caller device id when viewed from a paired phone (!local). */
+  currentDeviceId?: string
+  /** User-friendly computer display name (defaults to system hostname). */
+  hostAlias?: string
+  /** Web Push away-notification capability and current device subscription state. */
+  push?: PushStatus
 }
 export interface ClientContext {
   // biome-ignore lint/suspicious/noConfusingVoidType: Mirrors the DSH effect callback contract.
@@ -310,14 +312,20 @@ export async function command(
     )
   }
   const data = await response.json()
+  const localizedMessage =
+    data?.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
+      ? clientText(locale, data.localized.zh, data.localized.en)
+      : undefined
   if (!response.ok)
     throw new Error(
-      data.error ??
+      localizedMessage ??
+        data.error ??
         clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
     )
   // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
-  // panel, so act() shows the same Chinese reason a thrown manage action would.
-  if (data.ok === false && typeof data.message === 'string') throw new Error(data.message)
+  // panel, so act() shows the same localized reason a thrown manage action would.
+  if (data.ok === false && (localizedMessage || typeof data.message === 'string'))
+    throw new Error(localizedMessage ?? data.message)
   return data as Status
 }
 export type Way = 'public' | 'lan'

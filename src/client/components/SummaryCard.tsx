@@ -4,7 +4,7 @@ import { CardIcon, NodeIcon, useText } from './Primitives.js'
 
 type Tone = 'neutral' | 'ok' | 'warn' | 'danger'
 
-/** Three facts about reaching this computer: the entry in use, whether public access is set up, and the route preference. */
+/** Scenario-based connectivity summary: same Wi-Fi guidance with one-click public CTA, or active remote access channel. */
 export function SummaryCard({
   state,
   locale,
@@ -22,49 +22,41 @@ export function SummaryCard({
   const viaDomain = shown === 'public' && !isServiceNode
   const certificate = state.certificate
   const certificateExpired = !!certificate?.expiresAt && certificate.expiresAt <= Date.now()
-
-  let publicStatus: { value: string; tone: Tone } = { value: text('未配置', 'Not set'), tone: 'neutral' }
   const quick = state.quickPublic
-  if (quick?.phase === 'ready' && quick.provider) {
-    publicStatus =
-      viaDomain && state.publicUrlCheck && !state.publicUrlCheck.reachable
-        ? { value: text('公网检测未通过', 'Public check failed'), tone: 'danger' }
-        : {
-            value: quick.provider === 'cloudflared' ? text('临时公网', 'Temporary') : 'Tailscale',
-            tone: 'ok',
-          }
-  } else if (state.mode === 'public' && !publicUrl && !isServiceNode) {
-    publicStatus = { value: text('需配置公网域名', 'Domain required'), tone: 'warn' }
-  } else if (viaDomain && (certificate?.error || certificateExpired)) {
-    publicStatus = { value: text('证书需处理', 'Certificate issue'), tone: 'warn' }
-  } else if (viaDomain && state.publicUrlCheck && !state.publicUrlCheck.reachable) {
-    publicStatus = { value: text('公网检测未通过', 'Public check failed'), tone: 'danger' }
-  } else if (publicUrl || (isServiceNode && currentNode)) {
-    publicStatus = { value: text('已配置', 'Configured'), tone: 'ok' }
+  const quickReady = quick?.phase === 'ready' && !!quick.provider
+
+  let channelLabel = ''
+  let tone: Tone = 'neutral'
+  let issueNote = ''
+
+  if (quickReady && quick?.provider) {
+    channelLabel =
+      quick.provider === 'tailscale'
+        ? text('Tailscale 固定地址', 'Tailscale fixed address')
+        : text('临时外网通道', 'Temporary public tunnel')
+    if (viaDomain && state.publicUrlCheck && !state.publicUrlCheck.reachable) {
+      tone = 'danger'
+      issueNote = text('外网连通性检测未通过', 'Public connectivity check failed')
+    } else {
+      tone = 'ok'
+    }
+  } else if (isServiceNode && currentNode) {
+    channelLabel = text('自托管中继', 'Self-hosted relay')
+    tone = state.serviceNode && !state.serviceNode.connected && state.serviceNode.lastError ? 'danger' : 'ok'
+  } else if (publicUrl) {
+    channelLabel = text('自定义域名', 'Custom domain')
+    if (viaDomain && (certificate?.error || certificateExpired)) {
+      tone = 'warn'
+      issueNote = text('证书需要处理', 'Certificate needs attention')
+    } else if (viaDomain && state.publicUrlCheck && !state.publicUrlCheck.reachable) {
+      tone = 'danger'
+      issueNote = text('外网连通性检测未通过', 'Public connectivity check failed')
+    } else {
+      tone = 'ok'
+    }
   }
 
-  const cells = [
-    {
-      label: text('当前入口', 'Entry'),
-      value:
-        shown === 'public'
-          ? quick?.phase === 'ready' && quick.provider === 'cloudflared'
-            ? text('临时公网', 'Temporary')
-            : quick?.phase === 'ready' && quick.provider === 'tailscale'
-              ? text('Tailscale 公网', 'Tailscale')
-              : isServiceNode
-                ? text('自托管中继', 'Self-hosted relay')
-                : text('公网', 'Public')
-          : text('局域网', 'Local network'),
-      tone: 'neutral' as Tone,
-    },
-    { label: text('公网状态', 'Public access'), value: publicStatus.value, tone: publicStatus.tone },
-    {
-      label: text('线路偏好', 'Route preference'),
-      value: state.line === 'public' ? text('公网优先', 'Public first') : text('局域网优先', 'LAN first'),
-      tone: 'neutral' as Tone,
-    },
-  ]
+  const publicActive = Boolean(channelLabel)
 
   return (
     <section className="dsrc-surface dsrc-bento-card" data-section="public-summary">
@@ -73,22 +65,44 @@ export function SummaryCard({
           <CardIcon tone="teal">
             <NodeIcon />
           </CardIcon>
-          <h3>{text('公网与线路', 'Public access & routing')}</h3>
+          <h3>{text('连接范围', 'Access scope')}</h3>
+          {publicActive ? (
+            <span className="dsrc-tag" data-tone={tone}>
+              {channelLabel}
+            </span>
+          ) : null}
         </div>
-        <button type="button" className="dsrc-link-btn" onClick={onOpenPublic}>
-          {text('配置公网', 'Set up public')} →
-        </button>
+        {publicActive ? (
+          <button type="button" className="dsrc-link-btn" onClick={onOpenPublic}>
+            {text('管理外网', 'Manage public')} →
+          </button>
+        ) : null}
       </div>
-      <dl className="dsrc-kv-grid">
-        {cells.map((cell) => (
-          <div key={cell.label} className="dsrc-kv-box">
-            <dt className="dsrc-kv-label">{cell.label}</dt>
-            <dd className="dsrc-kv-val" data-tone={cell.tone}>
-              {cell.value}
-            </dd>
-          </div>
-        ))}
-      </dl>
+
+      {publicActive ? (
+        <div className="dsrc-summary-body">
+          <p className="dsrc-summary-scope">
+            {text(
+              '当前范围：任何网络均可连接（同一 Wi‑Fi 自动走高速直连）',
+              'Scope: Connect from any network (uses fast direct LAN on same Wi-Fi)',
+            )}
+          </p>
+          {issueNote ? (
+            <p className="dsrc-muted" data-tone={tone}>
+              {issueNote}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <div className="dsrc-summary-body">
+          <p className="dsrc-summary-scope">
+            {text('当前范围：同一 Wi‑Fi 扫码即连', 'Scope: Same Wi-Fi scan to connect')}
+          </p>
+          <button type="button" className="dsrc-summary-cta" onClick={onOpenPublic}>
+            {text('离开 Wi‑Fi 也要用？一键免费开启外网 →', 'Need access away from Wi-Fi? Enable free remote access →')}
+          </button>
+        </div>
+      )}
     </section>
   )
 }

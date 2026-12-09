@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readFileSync } from 'node:fs'
 import {
   FINGERPRINT_PATTERN,
   HOST_ID_PATTERN,
@@ -18,6 +17,7 @@ import {
   type PublicNodeProtocol,
 } from './public-node.js'
 import { readPublicUrl } from './public-url-settings.js'
+import { writeFileAtomicSync } from './shared/atomic-file.js'
 
 export const PUBLIC_NODES_FILE = 'public-nodes.json'
 /** The one on-disk shape this release writes. */
@@ -331,15 +331,7 @@ export class PublicNodeConfig {
     }
   }
   private save(state: PublicNodesFile): void {
-    mkdirSync(dirname(this.file), { recursive: true })
-    const temporary = `${this.file}.${randomUUID()}.tmp`
-    try {
-      writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 })
-      renameSync(temporary, this.file)
-    } catch (failure) {
-      if (existsSync(temporary)) unlinkSync(temporary)
-      throw failure
-    }
+    writeFileAtomicSync(this.file, JSON.stringify(state), { mode: 0o600 })
   }
   private commit(state: PublicNodesFile): void {
     this.save(state)

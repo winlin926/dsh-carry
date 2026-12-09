@@ -6,6 +6,7 @@ import {
 } from './components/PairingAndDevices.js'
 import { HostCard } from './components/HostCard.js'
 import { MainConnectionCard } from './components/MainConnectionCard.js'
+import { MobileControlCenter } from './components/MobileControlCenter.js'
 import { ActionFeedback, InlineNotice } from './components/Primitives.js'
 import { PublicTab } from './components/PublicTab.js'
 import { SummaryCard } from './components/SummaryCard.js'
@@ -61,6 +62,56 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
         ? `${text('连接入口', 'Entry')} · ${remote.entry === 'lan' ? text('局域网', 'Local network') : text('公网', 'Public')}`
         : text('用手机浏览器继续电脑上的会话与审批。', 'Continue your sessions and review approvals on your phone.')
     : ''
+
+  const isMobileRemote = !!state && !state.local
+
+  if (isMobileRemote) {
+    return (
+      <div className="dsrc dsrc-mobile-root" data-dsh-plugin="dsh-remote-connect">
+        <header className="dsrc-head">
+          <div>
+            <h2>{text('远程控制', 'Remote Control')}</h2>
+            {subtitle ? <p className="dsrc-sub">{subtitle}</p> : null}
+          </div>
+        </header>
+
+        {statusError ? (
+          <InlineNotice tone="warn" action={{ label: text('重试', 'Retry'), onClick: () => void refresh() }}>
+            {text('状态更新失败，当前显示上次结果。', 'Status refresh failed; showing the last result. ')}
+            {statusError}
+          </InlineNotice>
+        ) : null}
+        {error && error !== state.error ? <InlineNotice tone="danger">{error}</InlineNotice> : null}
+        {notice ? (
+          <div className="dsrc-panel-message" data-tone="info" role="status">
+            {notice}
+            {copyFallback !== null ? (
+              <textarea
+                className="dsrc-copy-fallback"
+                readOnly
+                aria-label={text('待复制内容，可全选复制', 'Text to copy')}
+                value={copyFallback}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        <MobileControlCenter
+          state={state}
+          remote={remote}
+          disabled={disabled}
+          workingAction={workingAction}
+          feedback={feedback}
+          connectionState={connectionState}
+          connectionLabel={connectionLabel}
+          copy={copy}
+          act={act}
+          locale={locale}
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="dsrc" data-dsh-plugin="dsh-remote-connect">
@@ -211,6 +262,8 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
                   feedback={feedback}
                   copy={copy}
                   locale={locale}
+                  act={act}
+                  disabled={disabled}
                 />
               </>
             ) : null}

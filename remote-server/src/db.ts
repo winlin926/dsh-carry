@@ -116,6 +116,8 @@ export class Database {
     this.sqlite.exec('PRAGMA foreign_keys = ON')
     if (path !== ':memory:') this.sqlite.exec('PRAGMA journal_mode = WAL')
     this.migrate()
+    // Reclaim any legacy cached assets from previous versions while preserving the table schema.
+    this.sqlite.exec('DELETE FROM assets')
   }
 
   private migrate(): void {

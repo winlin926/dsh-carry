@@ -1,14 +1,8 @@
-import {
-  createHash,
-  createPrivateKey,
-  createPublicKey,
-  generateKeyPairSync,
-  randomUUID,
-  type KeyObject,
-} from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto'
+import { chmod, readFile } from 'node:fs/promises'
+import { deriveIdentityFromSpki, fingerprintGroupsOf as formatFingerprintGroups } from './remote/identity.js'
 import { FINGERPRINT_PATTERN } from './remote/node-api.js'
+import { writeFileAtomic } from './shared/atomic-file.js'
 
 /** The file both the gateway and a local remote-server read to present one stable Host identity. */
 export const HOST_IDENTITY_FILE = 'host-identity.json'
@@ -43,14 +37,12 @@ export interface HostIdentity extends HostKeyIdentity {
 /** A person compares the grouped form character by character; the other two encodings are for machines. */
 export function fingerprintGroupsOf(fingerprint: string): string {
   if (!FINGERPRINT_PATTERN.test(fingerprint)) throw new Error('指纹必须是 32 位小写十六进制。')
-  return fingerprint.toUpperCase().match(/.{4}/g)!.join('-')
+  return formatFingerprintGroups(fingerprint)
 }
 
 /** Derive the published identity from a public key: one digest, three encodings, no key material stored twice. */
 export function identityOfPublicKey(publicKey: Buffer): HostKeyIdentity {
-  const digest = createHash('sha256').update(publicKey).digest()
-  const fingerprint = digest.subarray(0, 16).toString('hex')
-  return { hostId: digest.toString('base64url'), fingerprint, fingerprintGroups: fingerprintGroupsOf(fingerprint) }
+  return deriveIdentityFromSpki(publicKey)
 }
 
 function corrupt(file: string): Error {
@@ -108,16 +100,8 @@ function createIdentity(): { identity: HostIdentity; stored: StoredIdentity } {
 }
 
 async function saveIdentity(file: string, stored: StoredIdentity): Promise<void> {
-  await mkdir(dirname(file), { recursive: true })
-  const temporary = `${file}.${randomUUID()}.tmp`
-  try {
-    // The key file is written beside its destination and renamed, so a crash never leaves a truncated key.
-    await writeFile(temporary, JSON.stringify(stored), { mode: 0o600 })
-    await rename(temporary, file)
-  } catch (failure) {
-    await rm(temporary, { force: true })
-    throw failure
-  }
+  // The key file is written beside its destination and renamed, so a crash never leaves a truncated key.
+  await writeFileAtomic(file, JSON.stringify(stored), { mode: 0o600 })
 }
 
 /** Load the Host identity, creating it on first use. Repeated loads of one file return the same hostId. */

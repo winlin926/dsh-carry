@@ -1,10 +1,10 @@
-import type { HostRow, Repositories } from './repositories.js'
-import { bearerToken, canonicalOrigin, parseCookies } from './security.js'
+import type { ServerResponse } from 'node:http'
 import type { Config } from './config.js'
-import type { SessionService } from './sessions.js'
-import type { SessionContext } from './sessions.js'
 import { ApiError } from './errors.js'
 import { hashToken } from './identity.js'
+import type { HostRow, Repositories } from './repositories.js'
+import { bearerToken, canonicalOrigin, parseCookies } from './security.js'
+import type { SessionContext, SessionService } from './sessions.js'
 
 /**
  * Request authentication. Host CLI calls carry a bearer credential; browsers
@@ -26,13 +26,17 @@ export class AuthService {
     return host
   }
 
-  sessionFromRequest(req: Parameters<typeof bearerToken>[0]): SessionContext | null {
+  sessionFromRequest(req: Parameters<typeof bearerToken>[0], res?: ServerResponse): SessionContext | null {
     const cookies = parseCookies(req)
-    return this.sessions.resolve(cookies['dsh_session'] ?? null, canonicalOrigin(req, this.config))
+    const context = this.sessions.resolve(cookies['dsh_session'] ?? null, canonicalOrigin(req, this.config))
+    if (context?.refreshedCookie && res && !res.headersSent) {
+      res.setHeader('set-cookie', context.refreshedCookie)
+    }
+    return context
   }
 
-  requireSession(req: Parameters<typeof bearerToken>[0]): SessionContext {
-    const context = this.sessionFromRequest(req)
+  requireSession(req: Parameters<typeof bearerToken>[0], res?: ServerResponse): SessionContext {
+    const context = this.sessionFromRequest(req, res)
     if (!context) throw ApiError.unauthorized('AUTH_REQUIRED', 'A device session cookie is required.')
     return context
   }

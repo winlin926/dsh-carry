@@ -154,6 +154,3 @@ export const claimPairingSchema = z
     client: pairingClientSchema,
   })
   .strict()
-
-/** Names a Host may push to `/v1/assets` (path length is bounded separately). */
-export const ASSET_REVISION_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u

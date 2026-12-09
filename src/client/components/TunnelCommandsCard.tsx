@@ -38,20 +38,23 @@ export function TunnelCommandsCard({ state, locale, feedback, copy }: TunnelComm
   ]
 
   return (
-    <section className="dsrc-surface dsrc-public-card" data-section="tunnel-commands">
-      <div className="dsrc-card-head">
-        <CardIcon tone="teal">
-          <NodeIcon />
-        </CardIcon>
-        <h3>{text('常用反代 / 隧道接入命令', 'Common tunnel & proxy commands')}</h3>
-        <InfoTip
-          text={text(
-            '命令需在电脑终端运行，插件不保存 SSH 密钥或服务器凭据。',
-            'Run these in your computer terminal; this plugin does not store SSH keys or server credentials.',
-          )}
-        />
-        <span className="dsrc-tag">{`${text('端口', 'Port')} ${port}`}</span>
-      </div>
+    <details className="dsrc-surface dsrc-cmd-disclosure" data-section="tunnel-commands">
+      <summary>
+        <span className="dsrc-settings-title">
+          <CardIcon tone="teal">
+            <NodeIcon />
+          </CardIcon>
+          <span>
+            {text(`查看常用反代与隧道转发命令（端口 ${port}）`, `View reverse proxy & tunnel commands (port ${port})`)}
+          </span>
+          <InfoTip
+            text={text(
+              '命令需在电脑终端运行，插件不保存 SSH 密钥或服务器凭据。',
+              'Run these in your computer terminal; this plugin does not store SSH keys or server credentials.',
+            )}
+          />
+        </span>
+      </summary>
       <div className="dsrc-cmd-list">
         {tunnelCommands.map((item) => (
           <div key={item.id} className="dsrc-cmd-item">
@@ -74,6 +77,6 @@ export function TunnelCommandsCard({ state, locale, feedback, copy }: TunnelComm
           </div>
         ))}
       </div>
-    </section>
+    </details>
   )
 }

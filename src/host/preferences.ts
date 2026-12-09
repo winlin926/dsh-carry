@@ -1,6 +1,9 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { hostname } from 'node:os'
+import { writeFileAtomicSync } from '../shared/atomic-file.js'
 import type { Preferences, ProxyMode } from './types.js'
+
+export const HOST_ALIAS_MAX_LENGTH = 64
 
 export const DEFAULT_PREFERENCES: Preferences = {
   autoStart: false,
@@ -11,6 +14,17 @@ export const DEFAULT_PREFERENCES: Preferences = {
 
 export const isProxyMode = (value: unknown): value is ProxyMode =>
   value === 'system' || value === 'manual' || value === 'off'
+
+export function sanitizeHostAlias(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.replace(/[\u0000-\u001f\u007f]/gu, '').trim()
+  if (!trimmed) return undefined
+  return [...trimmed].slice(0, HOST_ALIAS_MAX_LENGTH).join('')
+}
+
+export function resolveHostAlias(alias?: string): string {
+  return sanitizeHostAlias(alias) ?? sanitizeHostAlias(hostname()) ?? 'DeepSeek Harness'
+}
 
 export function loadPreferences(prefsFile: string): { preferences: Preferences; error?: string } {
   if (!existsSync(prefsFile)) return { preferences: { ...DEFAULT_PREFERENCES } }
@@ -25,6 +39,7 @@ export function loadPreferences(prefsFile: string): { preferences: Preferences; 
         // An address typed before proxy modes existed is still an explicit manual choice.
         proxyMode: isProxyMode(stored.proxyMode) ? stored.proxyMode : stored.proxy ? 'manual' : 'off',
         port: Number.isInteger(stored.port) && stored.port! > 0 && stored.port! < 65536 ? stored.port : undefined,
+        hostAlias: sanitizeHostAlias(stored.hostAlias),
       },
     }
   } catch {
@@ -37,7 +52,5 @@ export function loadPreferences(prefsFile: string): { preferences: Preferences; 
 }
 
 export function savePreferencesFile(prefsFile: string, preferences: Preferences): void {
-  const temporary = `${prefsFile}.${randomUUID()}.tmp`
-  writeFileSync(temporary, JSON.stringify(preferences), { mode: 0o600 })
-  renameSync(temporary, prefsFile)
+  writeFileAtomicSync(prefsFile, JSON.stringify(preferences), { mode: 0o600 })
 }

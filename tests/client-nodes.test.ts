@@ -1,6 +1,6 @@
-import { localizedCardText } from '../src/client/components/HostCard.js'
 import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { notifyPendingPairings } from '../src/client/components/SidebarEntry.js'
 import {
   apply,
   checkedAtLabel,
@@ -20,6 +20,8 @@ import {
   when,
 } from '../src/client/index.js'
 import type { PublicNode } from '../src/client/index.js'
+import { updateCard, type UpdateSnapshot } from '../src/client/plugin-update.js'
+import { setRemotePanelMounted } from '../src/client/useRemotePanel.js'
 import { pairingPage } from '../src/pages.js'
 
 const CLIENT_DIR = new URL('../src/client/', import.meta.url)
@@ -348,6 +350,53 @@ describe('sidebar pairing approvals', () => {
       vi.useRealTimers()
     }
   })
+
+  it('pauses sidebar polling while the desktop panel is mounted and notifies once when hidden', () => {
+    vi.useFakeTimers()
+    const page = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', page)
+    const check = vi.fn()
+    try {
+      vi.stubGlobal('__DSH_REMOTE_CONTROL__', undefined)
+      setRemotePanelMounted(true)
+      const stop = watchLocalPairings(check)!
+      expect(check).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(5000)
+      expect(check).not.toHaveBeenCalled()
+      setRemotePanelMounted(false)
+      expect(check).toHaveBeenCalledTimes(1)
+      stop()
+
+      const created: Array<{ title: string; options: unknown }> = []
+      class FakeNotification {
+        static permission = 'granted'
+        constructor(title: string, options?: unknown) {
+          created.push({ title, options })
+        }
+      }
+      vi.stubGlobal('Notification', FakeNotification)
+      const notified = new Set<string>()
+      const waiting = {
+        requests: [
+          { id: 'r1', name: 'iPhone', via: 'lan' as const, nodeConfirmed: true, expiresAt: Date.now() + 60_000 },
+        ],
+        servicePairings: [],
+      }
+      page.hidden = false
+      notifyPendingPairings(waiting, notified)
+      expect(created).toHaveLength(0)
+
+      page.hidden = true
+      notifyPendingPairings(waiting, notified)
+      notifyPendingPairings(waiting, notified)
+      expect(created).toHaveLength(1)
+      expect(created[0]!.title).toBe('新的手机配对请求')
+    } finally {
+      setRemotePanelMounted(false)
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('remote panel', () => {
@@ -430,11 +479,25 @@ describe('command', () => {
     expect(result.ok).toBe(true)
   })
 
-  it('keeps the HTTP error wording', async () => {
+  it('keeps the HTTP error wording and prefers localized errors when present', async () => {
     respond({ error: '当前没有连接自托管公网节点。' }, 400)
     await expect(command({ action: 'approveServicePairing', id: 'pair-1' })).rejects.toThrow(
       '当前没有连接自托管公网节点。',
     )
+
+    const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
+    respond(
+      {
+        error: '仅支持在本机修改此项设置。',
+        code: 'LOCAL_ONLY',
+        localized: { zh: '仅支持在本机修改此项设置。', en: 'This setting can only be changed on the computer.' },
+      },
+      403,
+    )
+    await expect(command({ action: 'preferences', autoStart: true }, en)).rejects.toThrow(
+      'This setting can only be changed on the computer.',
+    )
+    await expect(command({ action: 'preferences', autoStart: true })).rejects.toThrow('仅支持在本机修改此项设置。')
   })
 })
 
@@ -462,10 +525,16 @@ describe('panel UX regressions', () => {
     expect(SOURCE).toContain('or frp, use Fixed public domain')
   })
 
-  it('opens the tokenized pairing URL instead of bare base and saves domains without switching mode', () => {
-    expect(SOURCE).toContain('href={state.links[0].url}')
+  it('removes the duplicate browser entry row, saves domains without switching mode, and replaces window.confirm with ConfirmDialog', () => {
+    expect(SOURCE).not.toContain('dsrc-browser-entry')
     expect(SOURCE).not.toContain('href={state.links[0].base}')
     expect(SOURCE).not.toContain('enablePublic: true')
+    const pairingSrc = readFileSync(new URL('../src/client/components/PairingAndDevices.tsx', import.meta.url), 'utf8')
+    const nodesSrc = readFileSync(new URL('../src/client/components/PublicNodesSection.tsx', import.meta.url), 'utf8')
+    expect(pairingSrc).toContain('<ConfirmDialog')
+    expect(pairingSrc).not.toMatch(/\bconfirm\s*\(/)
+    expect(nodesSrc).toContain('<ConfirmDialog')
+    expect(nodesSrc).not.toMatch(/\bconfirm\s*\(/)
   })
 
   it('guards QR refresh against pending service-node pairings and prompts for them in the sidebar', () => {
@@ -540,7 +609,6 @@ describe('client locale localization', () => {
 
 describe('NodeRow per-action busy state and English i18n', () => {
   const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
-  const enText = (_zh: string, enStr: string) => enStr
 
   it('isolates per-action busy labels on NodeRow in PublicNodesSection', () => {
     expect(SOURCE).toContain("workingAction={workingNode === node.id ? workingAction : ''}")
@@ -553,7 +621,11 @@ describe('NodeRow per-action busy state and English i18n', () => {
     )
   })
 
-  it('translates plugin update card details and command() transport errors into English', async () => {
+  it('translates structured plugin update cards and command() transport errors into English', async () => {
+    const hostSrc = readFileSync(new URL('../src/client/components/HostCard.tsx', import.meta.url), 'utf8')
+    expect(hostSrc).not.toContain('DETAIL_EN')
+    expect(hostSrc).not.toContain('localizedDetail')
+
     const base = {
       installed: '0.9.0',
       latest: '0.9.1',
@@ -562,34 +634,59 @@ describe('NodeRow per-action busy state and English i18n', () => {
       confirm: false,
       busy: false,
     } as const
-    const samples = [
+    const samples: UpdateSnapshot[] = [
       {
         ...base,
-        phase: 'available' as const,
+        phase: 'available',
+        statusCode: 'available',
         message: '可更新到 0.9.1',
+        messageText: { zh: '可更新到 0.9.1', en: 'Update available: 0.9.1' },
         detail: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+        detailText: {
+          zh: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+          en: 'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
+        },
       },
       {
         ...base,
-        phase: 'unsupported' as const,
+        phase: 'unsupported',
+        statusCode: 'manual',
         message: '请通过 DSH 插件管理器手动更新',
+        messageText: { zh: '请通过 DSH 插件管理器手动更新', en: 'Update manually through DSH Plugin Manager' },
         detail: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
+        detailText: {
+          zh: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
+          en: '@winlin926/dsh-carry is not registered in Plugin Manager; it may not have been installed from a registry.',
+        },
       },
       {
         ...base,
-        phase: 'error' as const,
+        phase: 'error',
+        statusCode: 'uncertain',
         message: '更新结果不确定',
+        messageText: { zh: '更新结果不确定', en: 'Update status uncertain' },
         detail: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+        detailText: {
+          zh: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+          en: 'timeout Open DSH Plugin Manager to check the installed version before retrying.',
+        },
       },
       {
         ...base,
-        phase: 'error' as const,
+        phase: 'error',
+        statusCode: 'check-failed',
         message: '检查更新失败',
+        messageText: { zh: '检查更新失败', en: 'Update check failed' },
         detail: '读取版本列表时网络出错。 offline',
+        detailText: {
+          zh: '读取版本列表时网络出错。 offline',
+          en: 'Network error while fetching available versions. offline',
+        },
       },
     ]
     for (const sample of samples) {
-      const card = localizedCardText(sample, enText)
+      const card = updateCard(sample, en)
+      expect(card.status).not.toMatch(/[\u4e00-\u9fff]/)
       expect(card.detail).not.toMatch(/[\u4e00-\u9fff]/)
     }
 

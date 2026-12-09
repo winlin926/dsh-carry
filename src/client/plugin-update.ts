@@ -5,6 +5,9 @@
  * never runs a shell and never asks the Host for an update endpoint. The manager owns version
  * discovery and installation, so the panel only decides what to show and when to ask the user.
  */
+import type { LocalizedText } from '../shared/manage-contract.js'
+import { clientText, type ClientLocale } from './model.js'
+
 export interface UpdateBundle {
   name: string
   installed: boolean
@@ -53,29 +56,57 @@ export type UpdatePhase =
   | 'error'
   | 'updating'
   | 'installed'
+
+export type UpdateStatusCode =
+  | 'idle'
+  | 'checking'
+  | 'current'
+  | 'available'
+  | 'confirm'
+  | 'updating'
+  | 'installed'
+  | 'installed-restart'
+  | 'cancelled'
+  | 'manual'
+  | 'check-failed'
+  | 'update-failed'
+  | 'uncertain'
+
 export interface UpdateSnapshot {
   phase: UpdatePhase
+  statusCode: UpdateStatusCode
   /** Version the manager reports as installed, or the Host's own version when it reports none. */
   installed: string | null
   latest: string | null
   checkedAt: number | null
   progress: 'checking' | 'removing' | 'installing' | 'restoring' | null
-  /** One line the card shows as its status. */
+  /** One line the card shows as its status (Chinese default kept for compatibility). */
   message: string
-  /** A second line with the reason for an unsupported installation or a failure. */
+  /** Structured bilingual status line. */
+  messageText: LocalizedText
+  /** A second line with the reason for an unsupported installation or a failure (Chinese default). */
   detail: string
+  /** Structured bilingual detail line. */
+  detailText: LocalizedText
   /** The user asked to update and must answer before anything is installed. */
   confirm: boolean
   busy: boolean
 }
+
+const t = (zh: string, en: string): LocalizedText => ({ zh, en })
+const EMPTY_TEXT = t('', '')
+const MANUAL_TEXT = t('请通过 DSH 插件管理器手动更新', 'Update manually through DSH Plugin Manager')
+const FALLBACK_MANUAL_TEXT = t('请通过 DSH 插件管理器手动更新。', 'Update manually through DSH Plugin Manager.')
+const AVAILABLE_DETAIL_TEXT = t(
+  '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+  'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
+)
 
 const STABLE = (item: UpdateVersion): boolean => item.bundle && !item.prerelease && item.incompatible == null
 /** The manager lists candidates newest first, so the first stable bundle is the one to offer. */
 export function pickUpdate(versions: readonly UpdateVersion[]): UpdateVersion | undefined {
   return versions.find(STABLE)
 }
-const MANUAL = '请通过 DSH 插件管理器手动更新'
-const FALLBACK_MANUAL = `${MANUAL}。`
 
 export interface UpdateOptions {
   packageName: string
@@ -94,12 +125,15 @@ export const UPDATE_CACHE_MS = 10 * 60 * 1000
 export class PluginUpdate {
   private state: UpdateSnapshot = {
     phase: 'idle',
+    statusCode: 'idle',
     installed: null,
     latest: null,
     checkedAt: null,
     progress: null,
     message: '尚未检查更新',
+    messageText: t('尚未检查更新', 'Not checked yet'),
     detail: '',
+    detailText: EMPTY_TEXT,
     confirm: false,
     busy: false,
   }
@@ -134,7 +168,10 @@ export class PluginUpdate {
     }
   }
   private patch(change: Partial<UpdateSnapshot>): void {
-    this.state = { ...this.state, ...change }
+    const next: UpdateSnapshot = { ...this.state, ...change }
+    if (change.messageText) next.message = change.messageText.zh
+    if (change.detailText) next.detail = change.detailText.zh
+    this.state = next
     for (const listener of this.listeners) listener()
   }
   /** The resolver is user code: a lazy remote member can throw while the Host is still starting. */
@@ -145,14 +182,16 @@ export class PluginUpdate {
       return null
     }
   }
-  private fail(detail: string): void {
+  private fail(detail: string | LocalizedText): void {
+    const detailText = typeof detail === 'string' ? explainFailureText(detail) : detail
     this.patch({
       phase: 'error',
+      statusCode: 'check-failed',
       busy: false,
       progress: null,
       confirm: false,
-      message: '检查更新失败',
-      detail: explainFailure(detail),
+      messageText: t('检查更新失败', 'Update check failed'),
+      detailText,
       checkedAt: this.now(),
     })
   }
@@ -165,31 +204,59 @@ export class PluginUpdate {
     try {
       manager = this.options.manager()
     } catch (failure) {
-      this.fail(failure instanceof Error ? failure.message : '无法解析 DSH 插件管理器。')
+      this.fail(
+        failure instanceof Error
+          ? explainFailureText(failure.message)
+          : t('无法解析 DSH 插件管理器。', 'Could not resolve DSH Plugin Manager.'),
+      )
       return this.state
     }
     if (!manager) {
       this.patch({
         phase: 'unsupported',
+        statusCode: 'manual',
         busy: false,
-        message: MANUAL,
-        detail: '当前面板没有连到 DSH 插件管理器，可能是宿主版本较旧或面板在受限环境下打开。',
+        messageText: MANUAL_TEXT,
+        detailText: t(
+          '当前面板没有连到 DSH 插件管理器，可能是宿主版本较旧或面板在受限环境下打开。',
+          'DSH Plugin Manager is unavailable in this panel (older Host or restricted environment).',
+        ),
         checkedAt: this.now(),
       })
       return this.state
     }
     const ticket = ++this.generation
-    this.patch({ phase: 'checking', busy: true, confirm: false, progress: null, message: '正在检查更新…', detail: '' })
+    this.patch({
+      phase: 'checking',
+      statusCode: 'checking',
+      busy: true,
+      confirm: false,
+      progress: null,
+      messageText: t('正在检查更新…', 'Checking for updates…'),
+      detailText: EMPTY_TEXT,
+    })
     let bundles: UpdateBundle[]
     try {
       const answer = await manager.listBundles()
       if (!answer.ok) {
-        if (ticket === this.generation) this.fail(answer.error?.message || '插件管理器拒绝了本次查询。')
+        if (ticket === this.generation) {
+          this.fail(
+            answer.error?.message
+              ? explainFailureText(answer.error.message)
+              : t('插件管理器拒绝了本次查询。', 'Plugin Manager rejected the request.'),
+          )
+        }
         return this.state
       }
       bundles = answer.value
     } catch (failure) {
-      if (ticket === this.generation) this.fail(failure instanceof Error ? failure.message : '无法连接插件管理器。')
+      if (ticket === this.generation) {
+        this.fail(
+          failure instanceof Error
+            ? explainFailureText(failure.message)
+            : t('无法连接插件管理器。', 'Could not connect to Plugin Manager.'),
+        )
+      }
       return this.state
     }
     if (ticket !== this.generation) return this.state
@@ -199,9 +266,13 @@ export class PluginUpdate {
       this.patch({
         installed,
         phase: 'unsupported',
+        statusCode: 'manual',
         busy: false,
-        message: MANUAL,
-        detail: `插件管理器里没有 ${this.options.packageName}，可能不是通过插件源安装的。`,
+        messageText: MANUAL_TEXT,
+        detailText: t(
+          `插件管理器里没有 ${this.options.packageName}，可能不是通过插件源安装的。`,
+          `${this.options.packageName} is not registered in Plugin Manager; it may not have been installed from a registry.`,
+        ),
         checkedAt: this.now(),
       })
       return this.state
@@ -211,9 +282,13 @@ export class PluginUpdate {
       this.patch({
         installed,
         phase: 'unsupported',
+        statusCode: 'manual',
         busy: false,
-        message: MANUAL,
-        detail: '当前安装方式（本地链接或 Git 固定提交）不提供自动更新。',
+        messageText: MANUAL_TEXT,
+        detailText: t(
+          '当前安装方式（本地链接或 Git 固定提交）不提供自动更新。',
+          'Automatic updates are not available for local link or pinned Git installations.',
+        ),
         checkedAt: this.now(),
       })
       return this.state
@@ -222,12 +297,24 @@ export class PluginUpdate {
     try {
       const answer = await manager.listVersions(this.options.packageName, {})
       if (!answer.ok) {
-        if (ticket === this.generation) this.fail(answer.error?.message || '插件管理器拒绝了版本查询。')
+        if (ticket === this.generation) {
+          this.fail(
+            answer.error?.message
+              ? explainFailureText(answer.error.message)
+              : t('插件管理器拒绝了版本查询。', 'Plugin Manager rejected the version lookup.'),
+          )
+        }
         return this.state
       }
       list = answer.value
     } catch (failure) {
-      if (ticket === this.generation) this.fail(failure instanceof Error ? failure.message : '无法读取可用版本。')
+      if (ticket === this.generation) {
+        this.fail(
+          failure instanceof Error
+            ? explainFailureText(failure.message)
+            : t('无法读取可用版本。', 'Could not read available versions.'),
+        )
+      }
       return this.state
     }
     if (ticket !== this.generation) return this.state
@@ -236,15 +323,28 @@ export class PluginUpdate {
         this.patch({
           installed,
           phase: 'unsupported',
+          statusCode: 'manual',
           busy: false,
-          message: MANUAL,
-          detail: list.reason || '当前安装方式不提供自动更新。',
+          messageText: MANUAL_TEXT,
+          detailText: list.reason
+            ? t(list.reason, list.reason)
+            : t('当前安装方式不提供自动更新。', 'Automatic updates are not available for this installation method.'),
           checkedAt: this.now(),
         })
       } else if (list.problem === 'network') {
-        this.fail(`读取版本列表时网络出错。${list.reason ? ` ${list.reason}` : ''}`.trim())
+        const suffix = list.reason ? ` ${list.reason}` : ''
+        this.fail(
+          t(
+            `读取版本列表时网络出错。${suffix}`.trim(),
+            `Network error while fetching available versions.${suffix}`.trim(),
+          ),
+        )
       } else {
-        this.fail(list.reason || '插件管理器没有找到可用的发行版本。')
+        this.fail(
+          list.reason
+            ? explainFailureText(list.reason)
+            : t('插件管理器没有找到可用的发行版本。', 'Plugin Manager found no available releases.'),
+        )
       }
       return this.state
     }
@@ -255,11 +355,12 @@ export class PluginUpdate {
       this.patch({
         installed: reported,
         phase: 'current',
+        statusCode: 'current',
         busy: false,
         latest: reported,
         checkedAt: this.now(),
-        message: '已是最新版本',
-        detail: '',
+        messageText: t('已是最新版本', 'Up to date'),
+        detailText: EMPTY_TEXT,
       })
       return this.state
     }
@@ -267,10 +368,11 @@ export class PluginUpdate {
       installed: reported,
       latest: next.version,
       phase: 'available',
+      statusCode: 'available',
       busy: false,
       checkedAt: this.now(),
-      message: `可更新到 ${next.version}`,
-      detail: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+      messageText: t(`可更新到 ${next.version}`, `Update available: ${next.version}`),
+      detailText: AVAILABLE_DETAIL_TEXT,
     })
     return this.state
   }
@@ -279,8 +381,12 @@ export class PluginUpdate {
     if (this.state.phase !== 'available' || this.state.busy) return
     this.patch({
       confirm: true,
-      message: `确认更新到 ${this.state.latest}？`,
-      detail: '更新完成后可能需要手动重启 DSH，远程连接会在重启期间暂时断开。',
+      statusCode: 'confirm',
+      messageText: t(`确认更新到 ${this.state.latest}？`, `Update to ${this.state.latest}?`),
+      detailText: t(
+        '更新完成后可能需要手动重启 DSH，远程连接会在重启期间暂时断开。',
+        'You may need to restart DSH after updating; remote connections will briefly disconnect during restart.',
+      ),
     })
   }
   cancel(): void {
@@ -288,8 +394,9 @@ export class PluginUpdate {
     this.patch({
       confirm: false,
       phase: 'available',
-      message: `可更新到 ${this.state.latest}`,
-      detail: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
+      statusCode: 'available',
+      messageText: t(`可更新到 ${this.state.latest}`, `Update available: ${this.state.latest}`),
+      detailText: AVAILABLE_DETAIL_TEXT,
     })
   }
 
@@ -298,18 +405,25 @@ export class PluginUpdate {
     if (this.state.phase !== 'available' || !this.state.latest || this.state.busy) return this.state
     const manager = this.manager()
     if (!manager) {
-      this.patch({ phase: 'unsupported', confirm: false, message: MANUAL, detail: FALLBACK_MANUAL })
+      this.patch({
+        phase: 'unsupported',
+        statusCode: 'manual',
+        confirm: false,
+        messageText: MANUAL_TEXT,
+        detailText: FALLBACK_MANUAL_TEXT,
+      })
       return this.state
     }
     const target = this.state.latest,
       ticket = ++this.generation
     this.patch({
       phase: 'updating',
+      statusCode: 'updating',
       busy: true,
       confirm: false,
       progress: 'checking',
-      message: `正在更新到 ${target}…`,
-      detail: '插件管理器正在安装；请不要关闭 DSH。',
+      messageText: t(`正在更新到 ${target}…`, `Updating to ${target}…`),
+      detailText: t('插件管理器正在安装；请不要关闭 DSH。', 'Plugin Manager is installing the update; keep DSH open.'),
     })
     let answer: UpdateAnswer<UpdateResult>
     try {
@@ -326,20 +440,27 @@ export class PluginUpdate {
     if (application === 'cancelled') {
       this.patch({
         phase: 'available',
+        statusCode: 'cancelled',
         busy: false,
         progress: null,
-        message: `已取消更新，仍在 ${this.state.installed ?? '当前版本'}。`,
-        detail: '',
+        messageText: t(
+          `已取消更新，仍在 ${this.state.installed ?? '当前版本'}。`,
+          `Update cancelled; still on ${this.state.installed ?? 'the current version'}.`,
+        ),
+        detailText: EMPTY_TEXT,
       })
       return this.state
     }
     if (application === 'failed') {
       this.patch({
         phase: 'error',
+        statusCode: 'update-failed',
         busy: false,
         progress: null,
-        message: '更新失败',
-        detail: explainFailure(answer.value.result.error?.message || '插件管理器没有完成安装。'),
+        messageText: t('更新失败', 'Update failed'),
+        detailText: answer.value.result.error?.message
+          ? explainFailureText(answer.value.result.error.message)
+          : t('插件管理器没有完成安装。', 'Plugin Manager did not complete the installation.'),
         checkedAt: this.now(),
       })
       return this.state
@@ -347,13 +468,23 @@ export class PluginUpdate {
     // `restart-required` is the normal outcome: the profile already points at the new bytes.
     this.patch({
       phase: 'installed',
+      statusCode: application === 'restart-required' ? 'installed-restart' : 'installed',
       busy: false,
       progress: null,
       latest: target,
       installed: target,
       checkedAt: this.now(),
-      message: application === 'restart-required' ? `已更新到 ${target}，重启 DSH 后生效` : `已更新到 ${target}`,
-      detail: application === 'restart-required' ? '现在可以手动重启 DSH；重启后本面板会显示新版本。' : '',
+      messageText:
+        application === 'restart-required'
+          ? t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`)
+          : t(`已更新到 ${target}`, `Updated to ${target}`),
+      detailText:
+        application === 'restart-required'
+          ? t(
+              '现在可以手动重启 DSH；重启后本面板会显示新版本。',
+              'You can restart DSH now; this panel will show the new version after restart.',
+            )
+          : EMPTY_TEXT,
     })
     return this.state
   }
@@ -371,13 +502,17 @@ export class PluginUpdate {
           if (bundle?.version === target) {
             this.patch({
               phase: 'installed',
+              statusCode: 'installed-restart',
               busy: false,
               progress: null,
               installed: target,
               latest: target,
               checkedAt: this.now(),
-              message: `已更新到 ${target}，重启 DSH 后生效`,
-              detail: '上一次更新已经完成，不需要重复安装。',
+              messageText: t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`),
+              detailText: t(
+                '上一次更新已经完成，不需要重复安装。',
+                'The previous update already finished; no need to install again.',
+              ),
             })
             return this.state
           }
@@ -386,15 +521,21 @@ export class PluginUpdate {
         /* the manager is unreachable as well; report the uncertainty below */
       }
     }
-    if (ticket === this.generation)
+    if (ticket === this.generation) {
+      const prefix = reason ? `${reason} ` : ''
       this.patch({
         phase: 'error',
+        statusCode: 'uncertain',
         busy: false,
         progress: null,
-        message: '更新结果不确定',
-        detail: `${reason ? `${reason} ` : ''}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。`,
+        messageText: t('更新结果不确定', 'Update status uncertain'),
+        detailText: t(
+          `${prefix}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。`,
+          `${prefix}Open DSH Plugin Manager to check the installed version before retrying.`,
+        ),
         checkedAt: this.now(),
       })
+    }
     return this.state
   }
 }
@@ -429,21 +570,34 @@ export interface UpdateCard {
   /** Primary button label, or null when the card only reports state. */
   action: string | null
 }
-/** The manager's failure text can be a whole Node stack; the card has one line to give. */
-export function explainFailure(detail: string): string {
+
+/** The manager's failure text can be a whole Node stack; return a structured bilingual single-line reason. */
+export function explainFailureText(detail: string): LocalizedText {
   const text = detail.trim()
-  if (!text) return '插件管理器没有返回原因。'
-  if (/MODULE_NOT_FOUND/.test(text) && /pnpm/.test(text))
-    return 'DSH 安装缺少内置运行时（找不到 pnpm），请重装或修复 DSH 后重试。'
+  if (!text) return t('插件管理器没有返回原因。', 'Plugin Manager did not return a reason.')
+  if (/MODULE_NOT_FOUND/.test(text) && /pnpm/.test(text)) {
+    return t(
+      'DSH 安装缺少内置运行时（找不到 pnpm），请重装或修复 DSH 后重试。',
+      'DSH is missing its bundled runtime (pnpm not found). Reinstall or repair DSH and try again.',
+    )
+  }
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
-  return lines.find((line) => /error|错误|失败|超时|timeout/i.test(line)) ?? lines[0] ?? text
+  const readable = lines.find((line) => /error|错误|失败|超时|timeout/i.test(line)) ?? lines[0] ?? text
+  return t(readable, readable)
 }
-/** Everything the card renders, derived from the snapshot so the component stays dumb. */
-export function updateCard(snapshot: UpdateSnapshot): UpdateCard {
-  const version = snapshot.installed ?? '未知'
+
+/** The manager's failure text can be a whole Node stack; the card has one line to give. */
+export function explainFailure(detail: string, locale?: Pick<ClientLocale, 'resolveText'>): string {
+  const localized = explainFailureText(detail)
+  return clientText(locale, localized.zh, localized.en)
+}
+
+/** Everything the card renders, derived from the snapshot so the component stays dumb and bilingual. */
+export function updateCard(snapshot: UpdateSnapshot, locale?: Pick<ClientLocale, 'resolveText'>): UpdateCard {
+  const version = snapshot.installed ?? clientText(locale, '未知', 'Unknown')
   const tone: UpdateTone =
     snapshot.phase === 'error'
       ? 'danger'
@@ -457,10 +611,16 @@ export function updateCard(snapshot: UpdateSnapshot): UpdateCard {
       ? null
       : snapshot.phase === 'available'
         ? snapshot.confirm
-          ? '确认更新'
-          : `更新到 ${snapshot.latest}`
+          ? clientText(locale, '确认更新', 'Confirm update')
+          : clientText(locale, `更新到 ${snapshot.latest}`, `Update to ${snapshot.latest}`)
         : snapshot.phase === 'error'
-          ? '重新检查'
-          : '检查更新'
-  return { version, status: snapshot.message, detail: snapshot.detail, tone, action }
+          ? clientText(locale, '重新检查', 'Retry check')
+          : clientText(locale, '检查更新', 'Check for updates')
+  const status = snapshot.messageText
+    ? clientText(locale, snapshot.messageText.zh, snapshot.messageText.en)
+    : snapshot.message
+  const detail = snapshot.detailText
+    ? clientText(locale, snapshot.detailText.zh, snapshot.detailText.en)
+    : snapshot.detail
+  return { version, status, detail, tone, action }
 }

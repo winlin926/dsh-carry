@@ -1,6 +1,15 @@
 import * as React from 'react'
 import { latencyTone, shortRouteName, when, type ClientLocale, type Status } from '../model.js'
-import { avatarTone, BellIcon, CardIcon, DeviceIcon, InfoTip, InlineNotice, useText } from './Primitives.js'
+import {
+  avatarTone,
+  BellIcon,
+  CardIcon,
+  ConfirmDialog,
+  DeviceIcon,
+  InfoTip,
+  InlineNotice,
+  useText,
+} from './Primitives.js'
 
 interface SharedSectionProps {
   state: Status
@@ -24,7 +33,7 @@ export function PairingRequestsSection({
         <CardIcon tone="warm">
           <BellIcon />
         </CardIcon>
-        <h3>{text('待确认配对', 'Pairing requests')}</h3>
+        <h3>{text('待确认配对', 'Pending pairing requests')}</h3>
         <span className="dsrc-tag dsrc-pending">{String(state.requests.length)}</span>
       </div>
       <p className="dsrc-note">
@@ -49,11 +58,14 @@ export function PairingRequestsSection({
                 </span>
               ) : null}
             </div>
-            <div className="dsrc-muted">
-              {request.via === 'public'
-                ? `${text('主机指纹', 'Host fingerprint')} ${state.node.fingerprintGroups}`
-                : text('局域网配对请求', 'Local network pairing request')}
-            </div>
+            {request.via === 'public' ? (
+              <div className="dsrc-fingerprint-callout">
+                <span className="dsrc-kv-label">{text('主机指纹', 'Host fingerprint')}</span>
+                <code>{state.node.fingerprintGroups}</code>
+              </div>
+            ) : (
+              <div className="dsrc-muted">{text('局域网配对请求', 'Local network pairing request')}</div>
+            )}
           </div>
           <div className="dsrc-actions">
             <button
@@ -105,19 +117,30 @@ export function ServicePairingsSection({
         <CardIcon tone="warm">
           <BellIcon />
         </CardIcon>
-        <h3>{text('待确认配对', 'Pairing requests')}</h3>
+        <h3>{text('待确认配对', 'Pending pairing requests')}</h3>
         <span className="dsrc-tag dsrc-pending">{String(pairings.length)}</span>
       </div>
       <p className="dsrc-note">
         {text(
-          '手机正在等待本机确认。确认后，该设备可以通过自托管公网节点继续连接。',
-          'The phone is waiting for your approval. Once approved, it can connect through the self-hosted public node.',
+          '手机正在等待本机确认。请核对设备名与主机指纹，确认后即可通过自托管中继连接。',
+          'Your phone is waiting for approval. Check the device name and host fingerprint before allowing relay access.',
         )}
       </p>
       {pairings.map((pairing) => (
         <div key={pairing.requestId} className="dsrc-device dsrc-row">
           <div className="dsrc-device-main">
-            <div className="dsrc-device-name">{pairing.deviceName}</div>
+            <div className="dsrc-device-name">
+              {pairing.deviceName}
+              <span className="dsrc-tag" data-way="public">
+                {text('自托管中继', 'Self-hosted relay')}
+              </span>
+            </div>
+            {state.node.fingerprintGroups ? (
+              <div className="dsrc-fingerprint-callout">
+                <span className="dsrc-kv-label">{text('主机指纹', 'Host fingerprint')}</span>
+                <code>{state.node.fingerprintGroups}</code>
+              </div>
+            ) : null}
             <div className="dsrc-muted">{`${text('过期时间', 'Expires')} ${when(pairing.expiresAt, locale)}`}</div>
           </div>
           <div className="dsrc-actions">
@@ -145,7 +168,7 @@ export function ServicePairingsSection({
             >
               {workingNode === pairing.requestId && workingAction === 'approveServicePairing'
                 ? text('正在确认…', 'Approving…')
-                : text('确认', 'Approve')}
+                : text('允许连接', 'Allow connection')}
             </button>
           </div>
         </div>
@@ -157,6 +180,7 @@ export function ServicePairingsSection({
 /** The authorized devices; with none paired yet, the card stays as tall as the hero and centers its empty state. */
 export function AuthorizedDevicesSection({ state, disabled, act, locale }: SharedSectionProps): React.ReactElement {
   const text = useText(locale)
+  const [confirmRevokeAll, setConfirmRevokeAll] = React.useState(false)
 
   return (
     <section className="dsrc-surface dsrc-device-card" data-section="devices">
@@ -176,18 +200,7 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
               type="button"
               className="dsrc-ghost-sm dsrc-danger"
               disabled={disabled}
-              onClick={() => {
-                if (
-                  confirm(
-                    text(
-                      `确定撤销全部 ${state.devices.length} 台设备的授权？所有已授权手机都需要重新配对。`,
-                      `Revoke authorization for all ${state.devices.length} devices? All paired phones will need to pair again.`,
-                    ),
-                  )
-                ) {
-                  void act('revokeAll')
-                }
-              }}
+              onClick={() => setConfirmRevokeAll(true)}
             >
               {text('撤销全部', 'Revoke all')}
             </button>
@@ -219,6 +232,23 @@ export function AuthorizedDevicesSection({ state, disabled, act, locale }: Share
           )}
         </InlineNotice>
       ) : null}
+      <ConfirmDialog
+        open={confirmRevokeAll}
+        title={text('撤销全部已授权设备？', 'Revoke all authorized devices?')}
+        description={text(
+          `确定撤销全部 ${state.devices.length} 台设备的授权？所有已授权手机都需要重新配对。`,
+          `Revoke authorization for all ${state.devices.length} devices? All paired phones will need to pair again.`,
+        )}
+        confirmLabel={text('撤销全部', 'Revoke all')}
+        cancelLabel={text('取消', 'Cancel')}
+        danger
+        busy={disabled}
+        onCancel={() => setConfirmRevokeAll(false)}
+        onConfirm={() => {
+          setConfirmRevokeAll(false)
+          void act('revokeAll')
+        }}
+      />
     </section>
   )
 }
@@ -239,6 +269,7 @@ export function DeviceRow({
   const hasLatency =
     device.online && typeof device.latencyMs === 'number' && Number.isFinite(device.latencyMs) && device.latencyMs > 0
   const [name, setName] = React.useState<string | null>(null)
+  const [confirmRevoke, setConfirmRevoke] = React.useState(false)
   const renameInput = React.useRef<HTMLInputElement>(null)
   const finished = React.useRef(false)
 
@@ -323,22 +354,28 @@ export function DeviceRow({
           type="button"
           className="dsrc-ghost-sm dsrc-danger"
           disabled={disabled}
-          onClick={() => {
-            if (
-              confirm(
-                text(
-                  `撤销“${device.name}”的授权？这台设备需要重新扫码配对。`,
-                  `Revoke authorization for "${device.name}"? This device will need to pair again.`,
-                ),
-              )
-            ) {
-              void act('revoke', { id: device.id })
-            }
-          }}
+          onClick={() => setConfirmRevoke(true)}
         >
           {text('撤销', 'Revoke')}
         </button>
       </div>
+      <ConfirmDialog
+        open={confirmRevoke}
+        title={text(`撤销“${device.name}”？`, `Revoke "${device.name}"?`)}
+        description={text(
+          `撤销“${device.name}”的授权？这台设备需要重新扫码配对。`,
+          `Revoke authorization for "${device.name}"? This device will need to pair again.`,
+        )}
+        confirmLabel={text('撤销授权', 'Revoke')}
+        cancelLabel={text('取消', 'Cancel')}
+        danger
+        busy={disabled}
+        onCancel={() => setConfirmRevoke(false)}
+        onConfirm={() => {
+          setConfirmRevoke(false)
+          void act('revoke', { id: device.id })
+        }}
+      />
     </div>
   )
 }

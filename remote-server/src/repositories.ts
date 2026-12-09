@@ -78,17 +78,6 @@ export interface DeviceSessionRow {
   expires_at: number
 }
 
-export interface AssetRow {
-  host_id: string
-  revision: string
-  path: string
-  content_type: string
-  etag: string
-  size: number
-  content: Uint8Array
-  created_at: number
-}
-
 /** Typed persistence layer over `node:sqlite`; every statement is prepared once. */
 export class Repositories {
   constructor(private readonly db: Database) {}
@@ -217,7 +206,7 @@ export class Repositories {
     return Number(result.changes) === 1
   }
 
-  /** Delete long-expired pairing material. */
+  /** Delete long-expired pairing material and expired device sessions. */
   sweepPairing(now: number): number {
     const tickets = this.db
       .prepare('DELETE FROM pairing_tickets WHERE expires_at < ? AND request_id IS NULL')
@@ -227,7 +216,8 @@ export class Repositories {
         "DELETE FROM pairing_requests WHERE expires_at < ? AND state IN ('pending', 'client_approved', 'host_approved')",
       )
       .run(now - 60_000)
-    return Number(tickets.changes) + Number(requests.changes)
+    const sessions = this.db.prepare('DELETE FROM device_sessions WHERE expires_at <= ?').run(now)
+    return Number(tickets.changes) + Number(requests.changes) + Number(sessions.changes)
   }
 
   // ----------------------------------------------------- pairing requests
@@ -384,6 +374,42 @@ export class Repositories {
       .run(now, hostId, clientDeviceId)
   }
 
+  /**
+   * Handle a Host-initiated revocation (`pair.revoked`). Deletes ONLY the `(host_id, client_device_id)`
+   * relationship(s) for this Host (supporting `'*'` to revoke all devices on this Host) without
+   * destroying device sessions or relationships with other Hosts; cleanly rebinds or clears `bound_host_id`.
+   */
+  deleteHostRelationship(hostId: string, clientDeviceId: string): string[] {
+    return this.transaction(() => {
+      const deviceIds =
+        clientDeviceId === '*'
+          ? (
+              this.db
+                .prepare('SELECT client_device_id FROM relationships WHERE host_id = ?')
+                .all(hostId) as unknown as Array<{ client_device_id: string }>
+            ).map((row) => row.client_device_id)
+          : [clientDeviceId]
+
+      if (clientDeviceId === '*') {
+        this.db.prepare('DELETE FROM relationships WHERE host_id = ?').run(hostId)
+      } else {
+        this.db
+          .prepare('DELETE FROM relationships WHERE host_id = ? AND client_device_id = ?')
+          .run(hostId, clientDeviceId)
+      }
+
+      for (const deviceId of deviceIds) {
+        const remaining = this.listRelationshipsForDevice(deviceId)
+        const nextHostId = remaining.length === 1 ? (remaining[0]?.host_id ?? null) : null
+        this.db
+          .prepare('UPDATE device_sessions SET bound_host_id = ? WHERE device_id = ? AND bound_host_id = ?')
+          .run(nextHostId, deviceId, hostId)
+      }
+
+      return deviceIds
+    })
+  }
+
   // ------------------------------------------------------------- sessions
 
   insertSession(session: {
@@ -420,6 +446,12 @@ export class Repositories {
     this.db.prepare('UPDATE device_sessions SET last_seen_at = ? WHERE credential_hash = ?').run(now, credentialHash)
   }
 
+  extendSession(credentialHash: string, expiresAt: number, now: number): void {
+    this.db
+      .prepare('UPDATE device_sessions SET expires_at = ?, last_seen_at = ? WHERE credential_hash = ?')
+      .run(expiresAt, now, credentialHash)
+  }
+
   updateSessionHost(credentialHash: string, hostId: string): void {
     this.db
       .prepare('UPDATE device_sessions SET bound_host_id = ? WHERE credential_hash = ?')
@@ -444,46 +476,5 @@ export class Repositories {
       return
     }
     this.db.prepare('DELETE FROM device_sessions WHERE device_id = ?').run(deviceId)
-  }
-
-  // --------------------------------------------------------------- assets
-
-  upsertAsset(asset: {
-    hostId: string
-    revision: string
-    path: string
-    contentType: string
-    etag: string
-    size: number
-    content: Uint8Array
-    now: number
-  }): void {
-    this.db
-      .prepare(
-        `INSERT INTO assets (host_id, revision, path, content_type, etag, size, content, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(host_id, revision, path) DO UPDATE SET
-           content_type = excluded.content_type,
-           etag = excluded.etag,
-           size = excluded.size,
-           content = excluded.content,
-           created_at = excluded.created_at`,
-      )
-      .run(
-        asset.hostId,
-        asset.revision,
-        asset.path,
-        asset.contentType,
-        asset.etag,
-        asset.size,
-        asset.content,
-        asset.now,
-      )
-  }
-
-  findAsset(hostId: string, revision: string, path: string): AssetRow | undefined {
-    return this.db
-      .prepare('SELECT * FROM assets WHERE host_id = ? AND revision = ? AND path = ?')
-      .get(hostId, revision, path) as AssetRow | undefined
   }
 }

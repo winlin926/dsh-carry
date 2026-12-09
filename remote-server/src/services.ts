@@ -1,4 +1,3 @@
-import type { AssetService } from './assets.js'
 import type { AuthService } from './auth.js'
 import type { Config } from './config.js'
 import type { Database } from './db.js'
@@ -22,7 +21,6 @@ export interface AppServices {
   sessions: SessionService
   auth: AuthService
   pairing: PairingService
-  assets: AssetService
   limiter: RateLimiter
   tunnel: TunnelHub
   tunnelProxy: TunnelProxy

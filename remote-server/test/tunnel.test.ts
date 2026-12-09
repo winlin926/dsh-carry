@@ -756,41 +756,58 @@ test('WebSocket fragments and reassembles messages larger than TUNNEL_MESSAGE_MA
   }
 })
 
-test('cached assets win over the tunnel and missing ones fall back to the Host', async () => {
+test('/assets/* proxies directly to the Host and /rc/pwa-sw.js proxies when online with built-in fallback', async () => {
   const node = await startNode()
   try {
     const { paired, host } = await pairAndConnect(node)
+    // Legacy /v1/assets upload route is removed.
     const upload = await api(
       node.baseUrl,
       'PUT',
       `/v1/assets?rev=${encodeURIComponent('r1')}&path=${encodeURIComponent('/index.html')}`,
       { token: paired.host.credential, rawBody: '<html>cached</html>', contentType: 'text/html' },
     )
-    assert.equal(upload.status, 201)
+    assert.equal(upload.status, 404)
 
-    const cached = await api(node.baseUrl, 'GET', `/assets/${paired.hostId}/r1/index.html`, { cookie: paired.cookie })
-    assert.equal(cached.status, 200)
-    assert.equal(cached.text, '<html>cached</html>')
-    assert.equal(host.count('http.request'), 0, 'a cached asset must not reach the Host')
-
-    const pending = api(node.baseUrl, 'GET', `/assets/${paired.hostId}/r1/next.js`, { cookie: paired.cookie })
-    const entry = await host.nextOfType('http.request')
-    const request = requestFrame(entry)
-    assert.equal(request.path, `/assets/${paired.hostId}/r1/next.js`)
-    sendResponse(host, request.id, {
+    // /assets/* belongs to the Host UI and is proxied transparently through the tunnel.
+    const pendingAsset = api(node.baseUrl, 'GET', '/assets/app-bundle.js', { cookie: paired.cookie })
+    const assetReq = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(assetReq.path, '/assets/app-bundle.js')
+    sendResponse(host, assetReq.id, {
       status: 200,
       headers: { 'content-type': 'application/javascript', 'content-length': '19' },
       body: 'console.log("host")',
     })
-    const fallback = await pending
-    assert.equal(fallback.status, 200)
-    assert.equal(fallback.text, 'console.log("host")')
+    const assetRes = await pendingAsset
+    assert.equal(assetRes.status, 200)
+    assert.equal(assetRes.text, 'console.log("host")')
+
+    // Paired + online Host: /rc/pwa-sw.js proxies to the Host so unified Web Push + Preview SW is served.
+    const pendingSw = api(node.baseUrl, 'GET', '/rc/pwa-sw.js', { cookie: paired.cookie })
+    const swReq = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(swReq.path, '/rc/pwa-sw.js')
+    sendResponse(host, swReq.id, {
+      status: 200,
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'service-worker-allowed': '/' },
+      body: '// host unified sw',
+    })
+    const hostSw = await pendingSw
+    assert.equal(hostSw.status, 200)
+    assert.equal(hostSw.text, '// host unified sw')
+
+    // Paired + offline Host: /rc/pwa-sw.js falls back to the node's built-in static SW.
+    host.close()
+    await host.waitOffline()
+    const fallbackSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js', { cookie: paired.cookie })
+    assert.equal(fallbackSw.status, 200)
+    assert.equal(fallbackSw.headers.get('service-worker-allowed'), '/')
+    assert.match(fallbackSw.text, /skipWaiting/u)
   } finally {
     await node.stop()
   }
 })
 
-test('unpaired devices always get 401 AUTH_REQUIRED outside the node namespace', async () => {
+test('unpaired devices get 401 AUTH_REQUIRED for API paths and 302 to / for browser HTML deep links', async () => {
   const node = await startNode()
   try {
     for (const path of ['/api/hello', '/some/deep/path']) {
@@ -799,6 +816,14 @@ test('unpaired devices always get 401 AUTH_REQUIRED outside the node namespace',
       assert.equal(response.json.error.code, 'AUTH_REQUIRED')
       assert.equal(response.json.error.message, '请先完成设备配对后再访问此节点。')
     }
+    const htmlDeepLink = await fetch(`${node.baseUrl}/some/deep/path`, {
+      headers: { accept: 'text/html,application/xhtml+xml' },
+      redirect: 'manual',
+    })
+    assert.equal(htmlDeepLink.status, 302)
+    assert.equal(htmlDeepLink.headers.get('location'), '/')
+    assert.equal(htmlDeepLink.headers.get('cache-control'), 'no-store')
+
     const landing = await api(node.baseUrl, 'GET', '/')
     assert.equal(landing.status, 200)
   } finally {
@@ -912,7 +937,7 @@ test('the tunnel endpoint rejects an unknown Host credential', async () => {
   }
 })
 
-test('isNodeOwnedPath matches /pair and /pair/* without intercepting /pairings', () => {
+test('isNodeOwnedPath matches /pair and /pair/* without intercepting /pairings, /assets/* or /rc/pwa-sw.js', () => {
   assert.equal(isNodeOwnedPath('/pair'), true)
   assert.equal(isNodeOwnedPath('/pair/status'), true)
   assert.equal(isNodeOwnedPath('/pairings'), false)
@@ -920,6 +945,9 @@ test('isNodeOwnedPath matches /pair and /pair/* without intercepting /pairings',
   assert.equal(isNodeOwnedPath('/hosts'), true)
   assert.equal(isNodeOwnedPath('/hosts/'), true)
   assert.equal(isNodeOwnedPath('/hosts/sub'), true)
+  assert.equal(isNodeOwnedPath('/assets'), false)
+  assert.equal(isNodeOwnedPath('/assets/index.js'), false)
+  assert.equal(isNodeOwnedPath('/rc/pwa-sw.js'), false)
 })
 
 test('selecting another host closes active WS on the old host, and unbound multi-host GET / redirects to /hosts', async () => {
@@ -982,7 +1010,7 @@ test('selecting another host closes active WS on the old host, and unbound multi
   }
 })
 
-test('offline bound host redirects browser HTML GET / to /hosts on multi-host, but returns 503 for API or single-host', async () => {
+test('offline bound host redirects browser HTML GET / to /hosts on single-host and multi-host, but returns 503 for API', async () => {
   const node = await startNode()
   try {
     const phoneKey = randomIdentityKey()
@@ -990,13 +1018,26 @@ test('offline bound host redirects browser HTML GET / to /hosts on multi-host, b
     const a = await completePairing(node, {
       clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
     })
-    // Disconnect Host A while only 1 host is paired -> HTML GET / stays 503 HOST_OFFLINE.
+    // Disconnect Host A while only 1 host is paired and clear bound_host_id -> auto-binds and redirects HTML GET / to /hosts.
+    node.app.db.prepare('UPDATE device_sessions SET bound_host_id = NULL WHERE device_id = ?').run(phoneDeviceId)
     node.app.services.tunnel.disconnectHost(a.hostId, 'offline')
-    const singleOffline = await fetch(`${node.baseUrl}/`, {
+    const singleOfflineHtml = await fetch(`${node.baseUrl}/`, {
       headers: { cookie: a.cookie, accept: 'text/html,application/xhtml+xml' },
       redirect: 'manual',
     })
-    assert.equal(singleOffline.status, 503)
+    assert.equal(singleOfflineHtml.status, 302)
+    assert.equal(singleOfflineHtml.headers.get('location'), '/hosts')
+    const boundRow = node.app.db
+      .prepare('SELECT bound_host_id FROM device_sessions WHERE device_id = ?')
+      .get(phoneDeviceId) as { bound_host_id: string | null }
+    assert.equal(boundRow.bound_host_id, a.hostId, 'single-host session must auto-bind')
+
+    // API/JSON request to single-host offline still receives 503 HOST_OFFLINE.
+    const singleOfflineApi = await fetch(`${node.baseUrl}/`, {
+      headers: { cookie: a.cookie, accept: 'application/json' },
+      redirect: 'manual',
+    })
+    assert.equal(singleOfflineApi.status, 503)
 
     // Pair a second host so the phone has 2 paired hosts; session a.cookie is still bound to offline Host A.
     await completePairing(node, {
@@ -1075,6 +1116,97 @@ test('switching host aborts in-flight HTTP/SSE stream on the old host', async ()
     } finally {
       hostA.close()
     }
+  } finally {
+    await node.stop()
+  }
+})
+
+test('Host -> Node pair.revoked deletes only that host relationship, rebinds cleanly, and closes only that host WS', async () => {
+  const node = await startNode()
+  const sockets: WebSocket[] = []
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const selectA = await api(node.baseUrl, 'POST', `/v1/hosts/${a.hostId}/select`, { cookie: a.cookie, body: {} })
+    assert.equal(selectA.status, 200)
+
+    const wsA = await openDeviceSocket(node, a.hostClient, a.cookie, '/api/ws/a')
+    sockets.push(wsA.ws)
+    const wsB = await openDeviceSocket(node, b.hostClient, b.cookie, '/api/ws/b')
+    sockets.push(wsB.ws)
+
+    const aClosed = once(wsA.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    a.hostClient.send({ t: 'pair.revoked', clientDeviceId: phoneDeviceId })
+    assert.equal((await aClosed)[0], 4004)
+
+    // Device session still works for Host B and bound_host_id cleanly rebound to Host B.
+    const hostsAfter = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+    assert.equal(hostsAfter.status, 200)
+    assert.deepEqual(
+      hostsAfter.json.hosts.map((h: { hostId: string }) => h.hostId),
+      [b.hostId],
+    )
+    assert.equal(hostsAfter.json.currentHostId, b.hostId)
+
+    // Host B's WebSocket remains open and functional.
+    const msgPromise = once(wsB.ws, 'message', { signal: AbortSignal.timeout(5_000) })
+    b.hostClient.send({ t: 'ws.frame', id: wsB.id, binary: false }, Buffer.from('still-alive'))
+    assert.equal(String((await msgPromise)[0]), 'still-alive')
+
+    // Wildcard revocation (`*`) from Host B removes all pairings on Host B without destroying the session.
+    const bClosed = once(wsB.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    b.hostClient.send({ t: 'pair.revoked', clientDeviceId: '*' })
+    assert.equal((await bClosed)[0], 4004)
+
+    const hostsEmpty = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+    assert.equal(hostsEmpty.status, 200)
+    assert.deepEqual(hostsEmpty.json.hosts, [])
+  } finally {
+    for (const s of sockets) s.terminate()
+    await node.stop()
+  }
+})
+
+test('SSE responses clear the fixed 120s timer and WS sanitizes reserved close code 1004', async () => {
+  const node = await startNode()
+  try {
+    const { paired, host } = await pairAndConnect(node)
+
+    // Start an SSE stream and verify the HTTP proxy clears its per-request timeout timer once headers arrive.
+    const ssePromise = fetch(`${node.baseUrl}/api/reasoning-sse`, {
+      headers: { cookie: paired.cookie, accept: 'text/event-stream' },
+    })
+    const sseReq = requestFrame(await host.nextOfType('http.request'))
+    host.send({
+      t: 'http.response',
+      id: sseReq.id,
+      status: 200,
+      headers: { 'Content-Type': 'Text/Event-Stream; charset=utf-8' },
+    })
+    const sseRes = await ssePromise
+    assert.equal(sseRes.status, 200)
+    const exchanges = (node.app.services.tunnelProxy as any).http.exchanges as Map<
+      string,
+      { streaming: boolean; timer: unknown }
+    >
+    const exchange = exchanges.get(sseReq.id)
+    assert.ok(exchange)
+    assert.equal(exchange.streaming, true)
+    assert.equal(exchange.timer, null, 'SSE exchange must clear fixed timeout timer so long silent thinking survives')
+    host.send({ t: 'http.end', id: sseReq.id })
+    await sseRes.text()
+
+    // Reserved close code 1004 from Host must be sanitized to 1000 instead of throwing.
+    const ws = await openDeviceSocket(node, host, paired.cookie, '/api/ws/close-code')
+    const closed = once(ws.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    host.send({ t: 'ws.close', id: ws.id, code: 1004, reason: 'reserved' })
+    assert.equal((await closed)[0], 1000)
   } finally {
     await node.stop()
   }

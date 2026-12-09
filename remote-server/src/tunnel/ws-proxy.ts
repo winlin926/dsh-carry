@@ -30,6 +30,7 @@ import { HOST_OFFLINE_MESSAGE, SESSION_REQUIRED_MESSAGE, type TunnelCapacity } f
 const INBOUND_QUEUE_LIMIT = TUNNEL_WS_MESSAGE_MAX + TUNNEL_BACKPRESSURE_HIGH_WATER
 const MIN_QUEUED_MESSAGE_BYTES = 1024
 const CLIENT_PENDING_SEND_LIMIT = 4096
+const CLIENT_PING_INTERVAL_MS = 30_000
 
 const STATUS_TEXT: Record<number, string> = {
   400: 'Bad Request',
@@ -63,6 +64,7 @@ interface WsExchange {
   client: WebSocket | null
   done: boolean
   timer: NodeJS.Timeout | null
+  pingTimer: NodeJS.Timeout | null
   pendingMessage?: TunnelWsMessageAssembly
   pendingSends: number
   sendQueue: Promise<void>
@@ -76,11 +78,11 @@ function toBuffer(data: RawData): Buffer {
   return Buffer.from(data)
 }
 
-/** A close code we are allowed to put on the wire. */
-function sendableCloseCode(code: number | undefined, fallback: number): number {
+/** A close code we are allowed to put on the wire (RFC 6455 excludes 1004/1005/1006). */
+function sendableCloseCode(code: number | undefined, fallback = 1000): number {
   if (code === undefined) return fallback
   if (code >= 3000 && code <= 4999) return code
-  if (code >= 1000 && code <= 1014 && code !== 1005 && code !== 1006) return code
+  if (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) return code
   return fallback
 }
 
@@ -181,6 +183,7 @@ export class WsTunnelProxy {
         client: null,
         done: false,
         timer: null,
+        pingTimer: null,
         pendingSends: 0,
         sendQueue: Promise.resolve(),
         queuedBytes: 0,
@@ -329,6 +332,15 @@ export class WsTunnelProxy {
     }
     exchange.client = client
     this.touch(exchange)
+    exchange.pingTimer = setInterval(() => {
+      if (exchange.done || client.readyState !== client.OPEN) return
+      try {
+        client.ping()
+      } catch {
+        // Socket is already closing.
+      }
+    }, CLIENT_PING_INTERVAL_MS)
+    exchange.pingTimer.unref()
     client.on('message', (data, isBinary) => this.queueClientMessage(exchange, client, toBuffer(data), isBinary))
     client.on('close', (code, reason) => {
       const close = () => this.closeExchange(exchange, sendableCloseCode(code, 1000), reason.toString().slice(0, 120))
@@ -339,6 +351,7 @@ export class WsTunnelProxy {
       // A socket error is always followed by close.
     })
     client.on('pong', () => this.touch(exchange))
+    client.on('ping', () => this.touch(exchange))
   }
 
   private queueClientMessage(exchange: WsExchange, client: WebSocket, data: Buffer, binary: boolean): void {
@@ -388,9 +401,10 @@ export class WsTunnelProxy {
 
   private closeExchange(exchange: WsExchange, code: number, reason: string): void {
     if (exchange.done) return
+    const safeCode = sendableCloseCode(code, 1000)
     this.settle(exchange)
-    this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code, reason })
-    closeEndpoint(exchange.client, exchange.socket, code, reason)
+    this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code: safeCode, reason })
+    closeEndpoint(exchange.client, exchange.socket, safeCode, reason)
   }
 
   private settle(exchange: WsExchange): void {
@@ -401,6 +415,10 @@ export class WsTunnelProxy {
     if (exchange.timer) {
       clearTimeout(exchange.timer)
       exchange.timer = null
+    }
+    if (exchange.pingTimer) {
+      clearInterval(exchange.pingTimer)
+      exchange.pingTimer = null
     }
     this.exchanges.delete(exchange.id)
     this.deps.capacity.release(exchange.deviceId, exchange.hostId)

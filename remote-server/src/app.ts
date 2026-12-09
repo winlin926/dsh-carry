@@ -1,12 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { TUNNEL_PATH } from '../../src/remote/tunnel-protocol.js'
-import { AssetService } from './assets.js'
 import { AuthService } from './auth.js'
 import { loadConfig, type Config } from './config.js'
 import { openDatabase, type Database } from './db.js'
 import { ApiError, rateLimited } from './errors.js'
-import { registerAssetRoutes } from './http/routes/assets.js'
 import { registerDiscoveryRoutes } from './http/routes/discovery.js'
 import { registerHostRoutes } from './http/routes/hosts.js'
 import { registerLandingRoutes } from './http/routes/landing.js'
@@ -69,36 +67,64 @@ async function handleRequest(
     // Everything outside the node's own namespace belongs to the paired Host:
     // including `/`, which serves the official DSH UI.
     if (!isNodeOwnedPath(url.pathname)) {
-      const session = services.auth.sessionFromRequest(req)
+      const session = services.auth.sessionFromRequest(req, res)
       if (session) {
-        if ((method === 'GET' || method === 'HEAD') && url.pathname === '/') {
-          const relationships = services.repos.listRelationshipsForDevice(session.device.device_id)
-          if (relationships.length >= 2) {
-            const bound = session.session.bound_host_id
-            const unbound = !bound
-            const boundOffline =
-              Boolean(bound) &&
-              !services.tunnel.isHostOnline(bound!) &&
-              (req.headers.accept?.includes('text/html') ?? false)
-            if (unbound || boundOffline) {
-              res.writeHead(302, {
-                ...baseHeaders(),
-                location: '/hosts',
-                'cache-control': 'no-store',
-              })
-              res.end()
+        const relationships = services.repos.listRelationshipsForDevice(session.device.device_id)
+        if (relationships.length >= 1) {
+          let bound =
+            session.session.bound_host_id && relationships.some((row) => row.host_id === session.session.bound_host_id)
+              ? session.session.bound_host_id
+              : null
+          if (relationships.length === 1 && !bound) {
+            const onlyHostId = relationships[0]!.host_id
+            services.sessions.selectHost(session.session.credential_hash, onlyHostId)
+            session.session.bound_host_id = onlyHostId
+            bound = onlyHostId
+          }
+
+          // Proxy `/rc/pwa-sw.js` to the Host when online so the unified Web Push + Preview SW is served;
+          // when offline or unbound, fall through to the node's built-in static SW fallback.
+          if ((method === 'GET' || method === 'HEAD') && url.pathname === '/rc/pwa-sw.js') {
+            if (bound && services.tunnel.isHostOnline(bound)) {
+              await services.tunnelProxy.handleRequest(req, res, url, session)
               return
             }
+          } else {
+            if ((method === 'GET' || method === 'HEAD') && url.pathname === '/') {
+              const unbound = !bound
+              const boundOffline =
+                Boolean(bound) &&
+                !services.tunnel.isHostOnline(bound!) &&
+                (req.headers.accept?.includes('text/html') ?? false)
+              if ((relationships.length >= 2 && unbound) || boundOffline) {
+                res.writeHead(302, {
+                  ...baseHeaders(),
+                  location: '/hosts',
+                  'cache-control': 'no-store',
+                })
+                res.end()
+                return
+              }
+            }
+            await services.tunnelProxy.handleRequest(req, res, url, session)
+            return
           }
         }
-        await services.tunnelProxy.handleRequest(req, res, url, session)
-        return
       }
     }
     const handled = await router.dispatch({ req, res, url, ip })
     if (handled) return
     if (isNodeOwnedPath(url.pathname)) {
       throw ApiError.notFound('NOT_FOUND', 'The requested resource does not exist.')
+    }
+    if ((method === 'GET' || method === 'HEAD') && (req.headers.accept?.includes('text/html') ?? false)) {
+      res.writeHead(302, {
+        ...baseHeaders(),
+        location: '/',
+        'cache-control': 'no-store',
+      })
+      res.end()
+      return
     }
     throw ApiError.unauthorized('AUTH_REQUIRED', '请先完成设备配对后再访问此节点。')
   } catch (error) {
@@ -127,7 +153,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
   const sessions = new SessionService(repos, config)
   const auth = new AuthService(repos, config, sessions)
   const pairing = new PairingService(repos, config, sessions)
-  const assets = new AssetService(repos, config)
   const limiter = new RateLimiter()
   const tunnel = new TunnelHub({ config, logger, repos, auth, pairing })
   const tunnelProxy = new TunnelProxy({ config, logger, auth, repos, limiter, hub: tunnel })
@@ -146,7 +171,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
     sessions,
     auth,
     pairing,
-    assets,
     limiter,
     tunnel,
     tunnelProxy,
@@ -157,7 +181,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
   registerLandingRoutes(router, services)
   registerHostRoutes(router, services)
   registerPairingRoutes(router, services)
-  registerAssetRoutes(router, services)
 
   const server = createServer((req, res) => {
     void handleRequest(req, res, router, services)

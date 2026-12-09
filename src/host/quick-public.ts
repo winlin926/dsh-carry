@@ -9,16 +9,12 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { QuickPublicInstallHint } from '../shared/manage-contract.js'
+
+export type { QuickPublicInstallHint }
 
 export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
 export type QuickPublicProvider = 'tailscale' | 'cloudflared'
-
-/** A command the panel can show and copy; the plugin never runs a package manager itself. */
-export interface QuickPublicInstallHint {
-  provider: QuickPublicProvider
-  label: string
-  command: string
-}
 
 export interface QuickPublicState {
   phase: QuickPublicPhase
@@ -384,27 +380,56 @@ export async function waitForPublicEntry(options: QuickPublicWaitOptions): Promi
   return false
 }
 
-/** winget / brew commands for the current system; nothing is executed by the plugin. */
+const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download'
+const CLOUDFLARED_DOWNLOAD_URL =
+  'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/'
+
+/** Structured bilingual install guidance + winget/brew commands; nothing is executed by the plugin. */
 export function installHints(platform: NodeJS.Platform = process.platform): QuickPublicInstallHint[] {
   if (platform === 'win32')
     return [
       {
         provider: 'tailscale',
-        label: 'Tailscale（长期固定地址）',
+        label: { zh: 'Tailscale（免费固定地址）', en: 'Tailscale (free stable address)' },
+        downloadUrl: TAILSCALE_DOWNLOAD_URL,
         command: 'winget install --id Tailscale.Tailscale -e',
       },
       {
         provider: 'cloudflared',
-        label: 'cloudflared（临时公网）',
+        label: { zh: 'cloudflared（免登录临时外网）', en: 'cloudflared (no-login temporary tunnel)' },
+        downloadUrl: CLOUDFLARED_DOWNLOAD_URL,
         command: 'winget install --id Cloudflare.cloudflared -e',
       },
     ]
   if (platform === 'darwin')
     return [
-      { provider: 'tailscale', label: 'Tailscale（长期固定地址）', command: 'brew install --cask tailscale' },
-      { provider: 'cloudflared', label: 'cloudflared（临时公网）', command: 'brew install cloudflared' },
+      {
+        provider: 'tailscale',
+        label: { zh: 'Tailscale（免费固定地址）', en: 'Tailscale (free stable address)' },
+        downloadUrl: TAILSCALE_DOWNLOAD_URL,
+        command: 'brew install --cask tailscale',
+      },
+      {
+        provider: 'cloudflared',
+        label: { zh: 'cloudflared（免登录临时外网）', en: 'cloudflared (no-login temporary tunnel)' },
+        downloadUrl: CLOUDFLARED_DOWNLOAD_URL,
+        command: 'brew install cloudflared',
+      },
     ]
-  return []
+  return [
+    {
+      provider: 'tailscale',
+      label: { zh: 'Tailscale（免费固定地址）', en: 'Tailscale (free stable address)' },
+      downloadUrl: TAILSCALE_DOWNLOAD_URL,
+      command: 'curl -fsSL https://tailscale.com/install.sh | sh',
+    },
+    {
+      provider: 'cloudflared',
+      label: { zh: 'cloudflared（免登录临时外网）', en: 'cloudflared (no-login temporary tunnel)' },
+      downloadUrl: CLOUDFLARED_DOWNLOAD_URL,
+      command: 'curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg',
+    },
+  ]
 }
 
 /** Opens a public entry with the best provider this computer has, in preference order. */

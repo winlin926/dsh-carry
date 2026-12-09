@@ -1,10 +1,26 @@
-import { createToken, hashToken } from './identity.js'
 import type { Config } from './config.js'
+import { createToken, hashToken } from './identity.js'
 import type { DeviceRow, DeviceSessionRow, Repositories } from './repositories.js'
+import { serializeCookie } from './security.js'
+
+/** Slide session expiry forward once remaining lifetime drops below 20 days. */
+export const SESSION_RENEWAL_THRESHOLD_MS = 20 * 86_400_000
+
+export function formatSessionCookie(token: string, expiresAt: number, now = Date.now()): string {
+  return serializeCookie('dsh_session', token, {
+    maxAgeSeconds: Math.max(1, Math.floor((expiresAt - now) / 1_000)),
+    secure: true,
+    httpOnly: true,
+    sameSite: 'Lax',
+    path: '/',
+  })
+}
 
 export interface SessionContext {
   session: DeviceSessionRow
   device: DeviceRow
+  /** Present when sliding renewal extended the session and the response should emit `Set-Cookie`. */
+  refreshedCookie?: string
 }
 
 export interface IssuedSession {
@@ -43,9 +59,25 @@ export class SessionService {
     if (session.bound_origin !== boundOrigin) return null
     const device = this.repos.findDevice(session.device_id)
     if (!device) return null
-    this.repos.touchSession(hash, now)
+
+    let refreshedCookie: string | undefined
+    let resolvedSession = session
+    if (session.expires_at - now < SESSION_RENEWAL_THRESHOLD_MS) {
+      const extended = now + this.config.sessionTtlMs
+      if (extended > session.expires_at) {
+        this.repos.extendSession(hash, extended, now)
+        resolvedSession = { ...session, expires_at: extended, last_seen_at: now }
+        refreshedCookie = formatSessionCookie(token, extended, now)
+      } else {
+        this.repos.touchSession(hash, now)
+      }
+    } else {
+      this.repos.touchSession(hash, now)
+    }
     this.repos.touchDevice(device.device_id, now)
-    return { session, device }
+    return refreshedCookie
+      ? { session: resolvedSession, device, refreshedCookie }
+      : { session: resolvedSession, device }
   }
 
   /** Remove a single session (logout/revocation of one browser credential). */

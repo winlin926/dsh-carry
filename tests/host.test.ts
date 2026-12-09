@@ -561,7 +561,7 @@ it('publishes a fixed HTTPS entry, secures pairing and reloads certificates only
         const claim = await call('/rc/pair/claim', { id: pending.body.id, key: pending.body.key })
         expect(claim.cookie).toContain('; Secure')
         expect((await call(MANAGE_PATH, { action: 'reloadLanCertificate' }, claim.cookie.split(';')[0])).status).toBe(
-          400,
+          403,
         )
         expect((await command('reloadLanCertificate')).status).toBe(200)
         writeFileSync(certFile, readFileSync(join(fixtures, 'wrong-host.pem')))
@@ -580,35 +580,38 @@ it('publishes a fixed HTTPS entry, secures pairing and reloads certificates only
   }
 })
 
-it('acknowledges an authorized remote switch before terminating its old entry', async () =>
+it('rejects remote mode switching, stop, and non-line preferences with 403 while allowing line preference', async () =>
   withHost(async (command) => {
     const remote = await remoteClient(command)
-    expect((await remote.manage('approve', { id: 'anything' })).status).toBe(400)
-    expect((await remote.manage('preferences', { publicUrl: 'https://dsh.example.com' })).status).toBe(400)
+    expect((await remote.manage('approve', { id: 'anything' })).status).toBe(403)
+    expect((await remote.manage('preferences', { publicUrl: 'https://dsh.example.com' })).status).toBe(403)
     await command('preferences', { publicUrl: 'https://dsh.example.com' })
-    await remote.manage('preferences', { mode: 'public' })
-    expect(await remote.manage('switch')).toMatchObject({ switching: true, mode: 'public', status: 200 })
-    await vi.waitFor(async () =>
-      expect(await command('status')).toMatchObject({ activeMode: 'public', phase: 'ready' }),
-    )
-    expect(
-      await fetch(remote.base + '/').then(
-        (response) => response.status,
-        () => 0,
-      ),
-    ).not.toBe(200)
+    expect(await remote.manage('preferences', { mode: 'public' })).toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN_PREFERENCE',
+    })
+    expect(await remote.manage('switch')).toMatchObject({ status: 403, code: 'LOCAL_ONLY' })
+    expect(await remote.manage('stop')).toMatchObject({ status: 403, code: 'LOCAL_ONLY' })
+    expect(await remote.manage('preferences', { line: 'public' })).toMatchObject({ status: 200, line: 'public' })
+    expect(await command('status')).toMatchObject({ activeMode: 'lan', enabled: true, line: 'public' })
     expect((await command('status')).devices).toHaveLength(1)
   }))
 
-it('cancels a remotely queued switch when the local owner closes the gateway', async () =>
+it('supports custom hostAlias persisted locally and exposes currentDeviceId to remote callers', async () =>
   withHost(async (command) => {
     const remote = await remoteClient(command)
-    await command('preferences', { publicUrl: 'https://dsh.example.com' })
-    await remote.manage('preferences', { mode: 'public' })
-    expect((await remote.manage('switch')).switching).toBe(true)
-    await command('stop')
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(await command('status')).toMatchObject({ enabled: false, busy: false, phase: 'off', links: [] })
+    expect(await remote.manage('preferences', { hostAlias: 'Phone Override' })).toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN_PREFERENCE',
+    })
+    const renamed = await command('preferences', { hostAlias: '  Studio Mac  ' })
+    expect(renamed).toMatchObject({ status: 200, hostAlias: 'Studio Mac' })
+    const remoteStatus = await remote.manage('status')
+    expect(remoteStatus).toMatchObject({
+      status: 200,
+      hostAlias: 'Studio Mac',
+      currentDeviceId: remoteStatus.devices[0].id,
+    })
   }))
 
 it('validates all preferences before saving a new public domain', async () =>
@@ -743,7 +746,10 @@ it('switches the LAN QR and copy link together, preserves the selection on polli
         `http://${wifi}:${initial.gatewayPort}`,
         `http://${ethernet}:${initial.gatewayPort}`,
       ])
-      expect(await remote.manage('selectLanAddress', { base: second.base })).toMatchObject({ status: 400 })
+      expect(await remote.manage('selectLanAddress', { base: second.base })).toMatchObject({
+        status: 403,
+        code: 'LOCAL_ONLY',
+      })
       expect(await command('selectLanAddress', { base: 'http://192.168.4.99' })).toMatchObject({ status: 400 })
       expect((await command('status')).links).toEqual(initial.links)
       const switched = await command('selectLanAddress', { base: second.base })

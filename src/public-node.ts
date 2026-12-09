@@ -9,8 +9,7 @@
  * (`id`/`fingerprint`/`publicKey`); a gateway also repeats the flat fields as a compatibility
  * alias for protocol-1 clients, while a protocol-2 service node must not send them.
  */
-import { createPublicKey } from 'node:crypto'
-import { identityOfPublicKey } from './host-identity.js'
+import { decodeEd25519SpkiBase64Url, deriveIdentityFromSpki } from './remote/identity.js'
 import {
   FINGERPRINT_PATTERN,
   HOST_ID_PATTERN,
@@ -154,16 +153,9 @@ export function isPublicNodeIdentity(value: unknown): value is PublicNodeIdentit
  */
 export function parsePublicNodeIdentity(value: unknown): PublicNodeIdentity | null {
   if (!isPublicNodeIdentity(value)) return null
-  let der: Buffer
-  try {
-    der = Buffer.from(value.publicKey, 'base64url')
-    // Only the canonical base64url spelling of these bytes is accepted, so one key has one encoding.
-    if (der.toString('base64url') !== value.publicKey) return null
-    if (createPublicKey({ key: der, format: 'der', type: 'spki' }).asymmetricKeyType !== 'ed25519') return null
-  } catch {
-    return null
-  }
-  const derived = identityOfPublicKey(der)
+  const der = decodeEd25519SpkiBase64Url(value.publicKey)
+  if (!der) return null
+  const derived = deriveIdentityFromSpki(der)
   if (derived.hostId !== value.id || derived.fingerprint !== value.fingerprint) return null
   return { id: derived.hostId, fingerprint: derived.fingerprint, publicKey: value.publicKey }
 }
