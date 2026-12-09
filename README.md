@@ -23,12 +23,12 @@
 - **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.0.0-2" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-v1.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
 </p>
 <p align="center"><em>电脑端「连接与设备」：扫码配对 · 在线设备状态 · 一键外网入口 · 安全指纹</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.0.0" width="760" alt="电脑端远程控制面板「外网访问」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public-v1.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
 </p>
 <p align="center"><em>电脑端「外网访问」：一键延迟测速 · Tailscale / Cloudflare / 多自定义域名管理与行内自定义端口 · 自建服务器</em></p>
 
