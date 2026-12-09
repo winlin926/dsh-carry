@@ -13,17 +13,19 @@ vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
   useState: () => [
     disclosure.open,
-    (open: boolean) => {
-      disclosure.open = open
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      disclosure.open = typeof next === 'function' ? next(disclosure.open) : next
     },
   ],
+  useRef: (initial: unknown) => ({ current: initial }),
+  useEffect: () => {},
   useCallback: (callback: unknown) => callback,
   useSyncExternalStore: () => undefined,
 }))
 
 interface ElementProps {
   children?: React.ReactNode
-  onClick?: () => void
+  onClick?: (event?: { stopPropagation?: () => void }) => void
   'aria-label'?: string
   'aria-expanded'?: boolean
   src?: string
@@ -45,7 +47,7 @@ function textContent(node: React.ReactNode): string {
 }
 
 it.each(['zh', 'en'] as const)(
-  'de-noises MainConnectionCard and lets desktop copy pairing link or switch alternate LAN address in %s',
+  'renders vertical QR card with coral copy CTA, ghost refresh, quiet stop, and floating NIC popover in %s',
   (language) => {
     disclosure.open = false
     const links = ['http://192.168.1.2:42000', 'http://198.18.0.1:42000', 'http://192.168.2.2:42000'].map((base) => ({
@@ -83,7 +85,6 @@ it.each(['zh', 'en'] as const)(
         copy,
         remote: null,
         statusError: '',
-        feedback: null,
         workingAction: '',
         disabled: false,
         expired: false,
@@ -105,50 +106,50 @@ it.each(['zh', 'en'] as const)(
       })
     const render = () => elements(renderTree())
 
-    // No port pill and no always-visible monospace raw URL bar on MainConnectionCard.
+    // No raw port pill and no always-visible monospace URL bar on the left QR column.
     const initialText = textContent(renderTree())
     expect(initialText).not.toContain('42000')
-    expect(initialText).not.toContain('未监听')
-    expect(initialText).not.toContain('Not listening')
     expect(render().find(({ type }) => type === 'code')).toBeUndefined()
 
-    // Crisp action bar copies the primary pairing link.
+    // Coral primary copy link, ghost refresh QR, quiet text stop button.
     const copyPrimary = render().find(
       ({ type, props }) =>
         type === 'button' && textContent(props.children) === (language === 'zh' ? '复制配对链接' : 'Copy pairing link'),
     )!
+    expect(copyPrimary.props.className).toContain('dsrc-primary')
     copyPrimary.props.onClick?.()
-    expect(copy).toHaveBeenCalledWith(links[0]!.url, links[0]!.url)
+    expect(copy).toHaveBeenCalledWith(links[0]!.url, 'main-url')
 
-    const toggle = render().find(({ props }) => props['aria-expanded'] === false)!
-    expect(React.Children.toArray(toggle.props.children)).toContain(
-      language === 'zh' ? '手机扫不开？换个网络地址（2）' : "Can't scan? Switch network address (2)",
-    )
-    toggle.props.onClick?.()
+    const refreshBtn = render().find(
+      ({ type, props }) =>
+        type === 'button' && textContent(props.children) === (language === 'zh' ? '刷新二维码' : 'Refresh QR'),
+    )!
+    expect(refreshBtn.props.className).toContain('dsrc-ghost')
+
+    const stopBtn = render().find(
+      ({ type, props }) =>
+        type === 'button' && textContent(props.children) === (language === 'zh' ? '关闭连接' : 'Turn off'),
+    )!
+    expect(stopBtn.props.className).toContain('dsrc-stop')
+
+    // Compact NIC trigger opens floating popover without shifting card height.
+    const toggle = render().find(({ props }) => props.className === 'dsrc-nic-trigger')!
+    expect(toggle.props['aria-expanded']).toBe(false)
+    expect(textContent(toggle)).toContain('192.168.1.2')
+    toggle.props.onClick?.({ stopPropagation: noop })
     const expanded = render()
 
-    // Standard 192.168.* LAN address is sorted BEFORE 198.18.* virtual/proxy subnet.
-    const chips = expanded.filter(({ props }) => props.className === 'dsrc-nic-chip')
-    expect(chips.map((c) => c.props['data-kind'])).toEqual(['lan', 'virtual'])
-    expect(textContent(chips[0])).toContain(language === 'zh' ? '局域网地址' : 'Local Wi-Fi')
-    expect(textContent(chips[1])).toContain(language === 'zh' ? '虚拟网卡或代理网段' : 'Virtual / proxy subnet')
+    // Active link first, then standard 192.168.* LAN address BEFORE 198.18.* virtual/proxy subnet.
+    const items = expanded.filter(({ props }) => String(props.className ?? '').includes('dsrc-nic-pop-item'))
+    expect(items).toHaveLength(3)
+    expect(items.map((item) => item.props['data-kind'])).toEqual(['lan', 'lan', 'virtual'])
+    expect(textContent(items[1])).toContain(language === 'zh' ? '局域网' : 'LAN')
+    expect(textContent(items[2])).toContain(language === 'zh' ? '虚拟/代理' : 'Virtual')
 
-    const buttons = expanded.filter(({ type }) => type === 'button')
-    const base = selected.base
-    buttons
-      .find(
-        ({ props }) =>
-          props['aria-label'] === (language === 'zh' ? `用 ${base} 显示二维码` : `Show QR code for ${base}`),
-      )!
-      .props.onClick?.()
+    // Selecting an alternate address calls selectLanAddress and closes popover.
+    items[1]!.props.onClick?.({ stopPropagation: noop })
     expect(act).toHaveBeenCalledWith('selectLanAddress', { base: selected.base })
-    buttons
-      .find(
-        ({ props }) =>
-          props['aria-label'] === (language === 'zh' ? `复制 ${base} 的配对链接` : `Copy pairing link for ${base}`),
-      )!
-      .props.onClick?.()
-    expect(copy).toHaveBeenCalledWith(selected.url, selected.base)
+    expect(disclosure.open).toBe(false)
 
     state.links = [selected, links[0]!]
     state.qr = 'data:image/png;base64,selected'

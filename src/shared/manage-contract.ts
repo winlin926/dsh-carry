@@ -10,6 +10,25 @@ export interface LocalizedText {
 
 export type QuickPublicProviderName = 'tailscale' | 'cloudflared'
 
+export type PublicChannelId = 'tailscale' | 'cloudflared' | 'domain' | 'relay'
+
+export interface RouteProbeResult {
+  ok: boolean
+  ms?: number
+  kind?: 'real' | 'edge'
+  error?: string
+}
+
+export interface RouteProbesSnapshot {
+  testedAt: number
+  bestId: PublicChannelId | null
+  results: Partial<Record<PublicChannelId, RouteProbeResult>>
+  /** Per-origin latency results across all saved custom domains. */
+  domainResults?: Record<string, RouteProbeResult>
+  /** Fastest reachable saved custom domain origin, if any. */
+  bestDomain?: string | null
+}
+
 export interface QuickPublicInstallHint {
   provider: QuickPublicProviderName
   label: LocalizedText
@@ -107,16 +126,22 @@ export type ManageActionInput =
       proxy?: string
       proxyMode?: 'system' | 'manual' | 'off'
       publicUrl?: string
+      publicPort?: number | null
       hostAlias?: string
     }
-  | { action: 'checkPublicUrl' }
-  | { action: 'quickPublicStart' }
+  | { action: 'checkPublicUrl'; publicUrl?: string }
+  | { action: 'quickPublicStart'; provider?: QuickPublicProviderName }
   | { action: 'quickPublicStop'; cancel?: boolean }
+  | { action: 'addCustomDomain'; publicUrl: string }
+  | { action: 'removeCustomDomain'; publicUrl: string }
+  | { action: 'activatePublicDomain'; publicUrl: string }
+  | { action: 'disablePublicAccess' }
+  | { action: 'probeRoutes' }
   | { action: 'certificate' }
   | { action: 'addPublicNode'; url: string }
   | { action: 'checkPublicNode'; id: string }
   | { action: 'confirmPublicNodeIdentity'; id: string }
-  | { action: 'setCurrentPublicNode'; id: string | null }
+  | { action: 'setCurrentPublicNode'; id: string | null; activate?: boolean }
   | { action: 'removePublicNode'; id: string }
   | { action: 'approveServicePairing'; id: string }
   | { action: 'rejectServicePairing'; id: string }

@@ -1,12 +1,19 @@
 import * as React from 'react'
-import { address, nodeHost, type ClientLocale, type PublicNode, type RemoteSnapshot, type Status } from '../model.js'
-import { ActionFeedback, InlineNotice, useText } from './Primitives.js'
+import {
+  address,
+  nodeHost,
+  shortHostLabel,
+  type ClientLocale,
+  type PublicNode,
+  type RemoteSnapshot,
+  type Status,
+} from '../model.js'
+import { CopyIcon, InlineNotice, RefreshIcon, useText } from './Primitives.js'
 
 interface MainConnectionCardProps {
   state: Status | null
   remote: RemoteSnapshot | null
   statusError: string
-  feedback: { target: string; text: string } | null
   workingAction: string
   disabled: boolean
   expired: boolean
@@ -20,7 +27,7 @@ interface MainConnectionCardProps {
   refreshCode: () => void
   start: () => void
   stopConnection: () => void
-  openPublic: (focus?: boolean) => void
+  openPublic: (method?: string) => void
   copy: (value: string, target: string) => Promise<void>
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
 }
@@ -60,13 +67,12 @@ export function sortAlternateLinks(links: Status['links']): Array<Status['links'
     .map(({ base, url, kind }) => ({ base, url, kind }))
 }
 
-/** Hero card: the pairing QR code, the on/off switch, crisp pairing actions and startup preference. */
+/** Left zone of the unified Apple sheet: status header, large borderless QR card, floating NIC popover, primary copy + ghost refresh, and auto-start switch. */
 export function MainConnectionCard(props: MainConnectionCardProps): React.ReactElement {
   const {
     state,
     remote,
     statusError,
-    feedback,
     workingAction,
     disabled,
     expired,
@@ -86,10 +92,33 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   } = props
   const text = useText(locale)
   const [showNics, setShowNics] = React.useState(false)
+  const popoverAnchorRef = React.useRef<HTMLDivElement>(null)
+
+  React.useEffect(() => {
+    if (!showNics) return
+    const onOutsideClick = (event: MouseEvent) => {
+      if (popoverAnchorRef.current && event.target instanceof Node && popoverAnchorRef.current.contains(event.target)) {
+        return
+      }
+      setShowNics(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setShowNics(false)
+    }
+    document.addEventListener('click', onOutsideClick, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('click', onOutsideClick, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [showNics])
 
   if (!state) {
     return (
-      <section className="dsrc-surface dsrc-loading" aria-busy={!statusError} role="status">
+      <section className="dsrc-loading" aria-busy={!statusError} role="status">
         <span className="dsrc-loading-mark" aria-hidden="true" />
         <div>
           <h3>
@@ -123,77 +152,160 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   const identityChangePending = currentNode?.identityChange ?? null
   const lanCertificate = state.lanTls
   const lanCertificateDue = !!lanCertificate?.expiresAt && lanCertificate.expiresAt - Date.now() <= 30 * 24 * 3600_000
-  const firstURL = state.links[0]?.url
-  const otherLinks = sortAlternateLinks(state.links.slice(1))
+  const firstLink = state.links[0]
+  const firstURL = firstLink?.url
+  const sortedAlternates = sortAlternateLinks(state.links.slice(1))
+  const allNicOptions = firstLink
+    ? [
+        { ...firstLink, kind: classifyLanAddress(firstLink.base).kind, active: true },
+        ...sortedAlternates.map((l) => ({ ...l, active: false })),
+      ]
+    : []
+  const hasAltLinks = state.entry !== 'public' && allNicOptions.length > 1
   const online = state.devices.filter((device) => device.online).length
 
   const strong = remote
     ? connectionLabel
     : state.busy
-      ? text('正在启动连接…', 'Starting the connection…')
+      ? text('正在启动…', 'Starting…')
       : state.enabled
         ? online
-          ? text(`${online} 台设备在线`, `${online} device${online === 1 ? '' : 's'} online`)
-          : text('等待扫码连接', 'Waiting for a scan')
+          ? text(`${online} 台设备在线`, `${online} online`)
+          : text('等待扫码', 'Waiting for scan')
         : domainBlocked
-          ? text('还差一个固定公网域名', 'Set up a fixed public domain')
+          ? text('需要配置域名', 'Domain required')
           : text('远程连接已关闭', 'Remote Control is off')
 
-  const brief = (
-    <div className="dsrc-hero-main">
-      <div className="dsrc-hero-top">
+  return (
+    <section className="dsrc-qr-vertical" data-section="connection" data-state={connectionState}>
+      <div className="dsrc-qr-top-bar">
         <div className="dsrc-hero-status">
+          <span
+            className={state.enabled && online ? 'dsrc-hero-online-dot' : 'dsrc-hero-online-dot is-off'}
+            aria-hidden="true"
+          />
           <strong>{strong}</strong>
         </div>
         {state.enabled ? (
           <button type="button" className="dsrc-button dsrc-stop" disabled={disabled} onClick={stopConnection}>
-            {workingAction === 'stop'
-              ? text('正在关闭…', 'Disabling…')
-              : text('关闭远程连接', 'Disable Remote Control')}
+            {workingAction === 'stop' ? text('关闭中…', 'Stopping…') : text('关闭连接', 'Turn off')}
           </button>
         ) : (
           <button type="button" className="dsrc-button dsrc-primary" disabled={disabled} onClick={start}>
             {state.busy || workingAction === 'start'
-              ? text('正在开启…', 'Enabling…')
+              ? text('开启中…', 'Starting…')
               : domainBlocked
-                ? text('先配置域名', 'Set up a domain')
-                : text('开启远程连接', 'Enable Remote Control')}
+                ? text('配置域名', 'Set domain')
+                : text('开启连接', 'Enable')}
           </button>
         )}
       </div>
 
       {state.local ? (
-        <div className="dsrc-hero-actions">
-          <div className="dsrc-action-with-feedback">
+        <>
+          <div className="dsrc-hero-qr-box" data-ready={state.qr && !expired ? 'true' : undefined}>
+            {state.qr && !expired ? (
+              <img
+                src={state.qr}
+                alt={text('远程连接配对二维码', 'Remote Control pairing QR code')}
+                draggable={false}
+              />
+            ) : (
+              <div className="dsrc-placeholder">
+                {expired
+                  ? text('正在更新二维码…', 'Refreshing QR code…')
+                  : state.busy
+                    ? text('连接就绪后显示二维码', 'QR code appears when ready')
+                    : domainBlocked
+                      ? text('配置域名后显示二维码', 'Set a domain to show QR code')
+                      : text('开启连接后显示配对二维码', 'Enable to show QR code')}
+              </div>
+            )}
+          </div>
+
+          {state.enabled ? (
+            <div className="dsrc-qr-caption-row" ref={popoverAnchorRef}>
+              <span>
+                {state.entry === 'public'
+                  ? text('外网扫码入口', 'Public QR entry')
+                  : text('同一 Wi‑Fi 扫码', 'Same Wi-Fi')}
+              </span>
+              {hasAltLinks && firstLink ? (
+                <button
+                  type="button"
+                  className="dsrc-nic-trigger"
+                  aria-expanded={showNics}
+                  title={text('手机扫不开时可切换本机其他局域网地址', 'Switch local network address if scan fails')}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setShowNics((open) => !open)
+                  }}
+                >
+                  <span>{shortHostLabel(firstLink.base)}</span>
+                  <span aria-hidden="true">{showNics ? '▴' : '▾'}</span>
+                </button>
+              ) : null}
+              {showNics && hasAltLinks ? (
+                <div className="dsrc-nic-popover">
+                  <div className="dsrc-nic-pop-head">{text('选择扫码网络地址', 'Choose local QR address')}</div>
+                  {allNicOptions.map((item) => (
+                    <button
+                      key={item.base}
+                      type="button"
+                      className={item.active ? 'dsrc-nic-pop-item is-active' : 'dsrc-nic-pop-item'}
+                      data-kind={item.kind}
+                      aria-label={text(`用 ${address(item.base)} 显示二维码`, `Show QR code for ${address(item.base)}`)}
+                      disabled={disabled}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        setShowNics(false)
+                        if (!item.active) void act('selectLanAddress', { base: item.base })
+                      }}
+                    >
+                      <span className="dsrc-nic-pop-ip">{item.base.replace(/^https?:\/\//, '')}</span>
+                      <span className="dsrc-nic-pop-right">
+                        <span className="dsrc-nic-badge" data-kind={item.kind}>
+                          {item.kind === 'lan' ? text('局域网', 'LAN') : text('虚拟/代理', 'Virtual')}
+                        </span>
+                        {item.active ? (
+                          <span className="dsrc-nic-pop-check" aria-hidden="true">
+                            ✓
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="dsrc-qr-actions-centered">
             <button
               type="button"
-              className="dsrc-button"
-              disabled={!firstURL || expired}
+              className="dsrc-button dsrc-primary"
+              disabled={!state.enabled || !firstURL || expired}
               onClick={() => {
-                if (firstURL) void copy(firstURL, firstURL)
+                if (firstURL) void copy(firstURL, 'main-url')
               }}
             >
-              {text('复制配对链接', 'Copy pairing link')}
+              <CopyIcon className="dsrc-inline-icon" />
+              <span>{text('复制配对链接', 'Copy pairing link')}</span>
             </button>
-            <ActionFeedback feedback={feedback} target={firstURL ?? 'pair-link'} />
-          </div>
-          <div className="dsrc-action-with-feedback">
             <button
               type="button"
-              className="dsrc-button"
-              disabled={disabled || !state.qr || expired}
+              className="dsrc-button dsrc-ghost"
+              disabled={disabled || !state.enabled || !state.qr || expired}
               onClick={refreshCode}
             >
-              {workingAction === 'refresh' ? text('正在刷新…', 'Refreshing…') : text('刷新二维码', 'Refresh QR')}
+              <RefreshIcon className="dsrc-inline-icon" />
+              <span>
+                {workingAction === 'refresh' ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR')}
+              </span>
             </button>
-            <ActionFeedback feedback={feedback} target="qr" />
           </div>
-        </div>
-      ) : null}
 
-      {state.local ? (
-        <>
-          <div className="dsrc-hero-controls">
+          <div className="dsrc-qr-footer">
             <label className="dsrc-switch-label">
               <input
                 type="checkbox"
@@ -204,178 +316,67 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 }}
               />
               <span className="dsrc-switch" aria-hidden="true" />
-              <span>{text('随 DSH 自动开启', 'Start automatically with DSH')}</span>
+              <span>{text('随 DSH 自动开启', 'Start with DSH')}</span>
             </label>
-            {otherLinks.length ? (
-              <button
-                type="button"
-                className="dsrc-mini-btn"
-                aria-expanded={showNics}
-                onClick={() => setShowNics(!showNics)}
-              >
-                {text(
-                  `手机扫不开？换个网络地址（${otherLinks.length}）`,
-                  `Can't scan? Switch network address (${otherLinks.length})`,
-                )}
-                <span aria-hidden="true">{showNics ? '▴' : '▾'}</span>
-              </button>
-            ) : null}
           </div>
-          {showNics && otherLinks.length ? (
-            <div className="dsrc-nic-panel">
-              {otherLinks.map((link) => (
-                <span key={link.base} className="dsrc-nic-row dsrc-action-with-feedback">
-                  <button
-                    type="button"
-                    className="dsrc-nic-chip"
-                    data-kind={link.kind}
-                    aria-label={text(`用 ${address(link.base)} 显示二维码`, `Show QR code for ${address(link.base)}`)}
-                    disabled={disabled}
-                    onClick={() => {
-                      void act('selectLanAddress', { base: link.base })
-                    }}
-                  >
-                    <span>{address(link.base)}</span>
-                    <span className="dsrc-nic-badge" data-kind={link.kind}>
-                      {link.kind === 'lan'
-                        ? text('局域网地址', 'Local Wi-Fi')
-                        : text('虚拟网卡或代理网段', 'Virtual / proxy subnet')}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="dsrc-mini-btn"
-                    aria-label={text(
-                      `复制 ${address(link.base)} 的配对链接`,
-                      `Copy pairing link for ${address(link.base)}`,
-                    )}
-                    disabled={!link.url || expired}
-                    onClick={() => {
-                      if (link.url) void copy(link.url, link.base)
-                    }}
-                  >
-                    {text('复制', 'Copy')}
-                  </button>
-                  <ActionFeedback feedback={feedback} target={link.base} />
-                </span>
-              ))}
-            </div>
+
+          {domainBlocked ? (
+            <InlineNotice
+              tone="warn"
+              action={{ label: text('配置域名', 'Configure'), onClick: () => openPublic('domain') }}
+            >
+              {text(
+                '当前模式需要固定公网域名，请在“外网访问”中填写。',
+                'Public mode requires a fixed domain under Remote Access.',
+              )}
+            </InlineNotice>
+          ) : null}
+
+          {identityChangePending && currentNode ? (
+            <InlineNotice
+              tone="danger"
+              action={{ label: text('查看节点', 'Review'), onClick: () => openPublic('relay') }}
+            >
+              {text(
+                `当前公网节点「${currentNode.name?.trim() || nodeHost(currentNode.url)}」的身份已变化，请在“外网访问 → 自建服务器”中重新确认。`,
+                `Identity changed for "${currentNode.name?.trim() || nodeHost(currentNode.url)}". Reconfirm under Remote Access → Self-hosted server.`,
+              )}
+            </InlineNotice>
+          ) : null}
+
+          {shown === 'lan' && lanCertificate && (lanCertificate.error || lanCertificateDue) ? (
+            <InlineNotice tone="warn" action={{ label: text('去重载', 'Reload'), onClick: () => openPublic('proxy') }}>
+              {lanCertificate.error ||
+                text(
+                  '局域网 HTTPS 证书即将到期，请续期后在“外网访问 → 电脑出站代理”中重载。',
+                  'LAN HTTPS certificate expires soon. Renew and reload under Remote Access.',
+                )}
+            </InlineNotice>
+          ) : null}
+
+          {state.error && !identityChangePending ? <InlineNotice tone="danger">{state.error}</InlineNotice> : null}
+
+          {state.pairingFailure ? (
+            <InlineNotice tone="danger">
+              {text(
+                `配对被拒绝${state.pairingFailure.name ? `（${state.pairingFailure.name}）` : ''}：${state.pairingFailure.reason}`,
+                `Pairing declined${state.pairingFailure.name ? ` (${state.pairingFailure.name})` : ''}: ${state.pairingFailure.reason}`,
+              )}
+            </InlineNotice>
+          ) : null}
+
+          {state.activeMode === 'public' && state.entry === 'lan' && !identityChangePending ? (
+            <InlineNotice tone="warn" action={{ label: text('检查', 'Check'), onClick: () => openPublic() }}>
+              {state.publicUrlCheck?.error ??
+                state.serviceNode?.lastError ??
+                text(
+                  '正在检测外网入口，当前二维码可同一 Wi‑Fi 使用。',
+                  'Checking public entry; QR works on same Wi-Fi.',
+                )}
+            </InlineNotice>
           ) : null}
         </>
       ) : null}
-
-      {state.local && domainBlocked ? (
-        <InlineNotice
-          tone="warn"
-          action={{ label: text('配置域名', 'Configure domain'), onClick: () => openPublic(true) }}
-        >
-          {text(
-            '“公网连接”需要固定公网域名，请在“网络与公网”里填写。',
-            'Public connection requires a fixed public domain under Network & public.',
-          )}
-        </InlineNotice>
-      ) : null}
-
-      {identityChangePending && currentNode ? (
-        <div className="dsrc-pane-message">
-          <InlineNotice tone="danger" action={{ label: text('查看节点', 'Review node'), onClick: () => openPublic() }}>
-            {text(
-              `当前公网节点「${currentNode.name?.trim() || nodeHost(currentNode.url)}」的身份已变化，请在“网络与公网 → 自托管中继”中重新确认；确认前不会通过该节点连接。`,
-              `Identity changed for "${currentNode.name?.trim() || nodeHost(currentNode.url)}". Reconfirm it under Network & public → Self-hosted relay before reconnecting.`,
-            )}
-          </InlineNotice>
-        </div>
-      ) : null}
-
-      {state.local && shown === 'lan' && lanCertificate ? (
-        <InlineNotice tone={lanCertificate.error || lanCertificateDue ? 'warn' : 'info'}>
-          {lanCertificate.error ||
-            (lanCertificateDue
-              ? text(
-                  '局域网证书即将到期，请在外部续期后，到“网络与公网”底部的高级网络设置中重载。',
-                  'The LAN certificate is expiring soon. Renew it externally, then reload it under Network & public → advanced network.',
-                )
-              : text(
-                  '使用局域网 HTTPS。请将域名解析到电脑的局域网地址，并使用手机信任的证书。',
-                  'Using LAN HTTPS. Point the domain to this computer and trust the certificate on your phone.',
-                ))}
-        </InlineNotice>
-      ) : null}
-
-      {state.error && !identityChangePending ? (
-        <div className="dsrc-pane-message">
-          <InlineNotice tone="danger">{state.error}</InlineNotice>
-        </div>
-      ) : null}
-
-      {state.pairingFailure ? (
-        <div className="dsrc-pane-message">
-          <InlineNotice tone="danger">
-            {text(
-              `配对被拒绝${state.pairingFailure.name ? `（${state.pairingFailure.name}）` : ''}：${state.pairingFailure.reason}`,
-              `Pairing declined${state.pairingFailure.name ? ` (${state.pairingFailure.name})` : ''}: ${state.pairingFailure.reason}`,
-            )}
-          </InlineNotice>
-        </div>
-      ) : null}
-
-      {state.local && state.activeMode === 'public' && state.entry === 'lan' && !identityChangePending ? (
-        <InlineNotice tone="warn" action={{ label: text('检查设置', 'Check settings'), onClick: () => openPublic() }}>
-          {state.publicUrlCheck?.error ??
-            state.serviceNode?.lastError ??
-            text(
-              '正在检测公网入口。当前二维码可在同一 Wi‑Fi 使用。',
-              'Checking public entry. The QR code works on the same Wi-Fi.',
-            )}
-        </InlineNotice>
-      ) : null}
-    </div>
-  )
-
-  return (
-    <section className="dsrc-hero-card" data-section="connection" data-state={connectionState}>
-      {state.local ? (
-        <div className="dsrc-hero-grid">
-          <div className="dsrc-hero-qr-col">
-            {state.qr && !expired ? (
-              <div className="dsrc-hero-qr-box" data-ready="true">
-                <img
-                  src={state.qr}
-                  alt={text('远程连接配对二维码', 'Remote Control pairing QR code')}
-                  draggable={false}
-                />
-              </div>
-            ) : (
-              <div className="dsrc-hero-qr-box">
-                <div className="dsrc-placeholder">
-                  {expired
-                    ? text('正在更新二维码…', 'Refreshing QR code…')
-                    : state.busy
-                      ? text('连接就绪后显示二维码', 'The QR code appears when the connection is ready')
-                      : domainBlocked
-                        ? text(
-                            '配置域名并开启后显示二维码',
-                            'Set up a domain and enable the connection to show the QR code',
-                          )
-                        : text('开启连接后显示配对二维码', 'Enable the connection to show the pairing QR code')}
-                </div>
-              </div>
-            )}
-            {state.enabled && state.qr && !expired ? (
-              <div className="dsrc-hero-qr-foot">
-                <span>
-                  {state.entry === 'public'
-                    ? text('外网扫码入口', 'Public QR entry')
-                    : text('同一 Wi‑Fi 扫码', 'Same Wi-Fi QR')}
-                </span>
-              </div>
-            ) : null}
-          </div>
-          {brief}
-        </div>
-      ) : (
-        brief
-      )}
     </section>
   )
 }

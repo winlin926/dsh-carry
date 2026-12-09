@@ -4,6 +4,21 @@ import { writeFileAtomicSync } from '../shared/atomic-file.js'
 import type { Preferences, ProxyMode } from './types.js'
 
 export const HOST_ALIAS_MAX_LENGTH = 64
+export const MIN_PUBLIC_PORT = 1024
+export const MAX_PUBLIC_PORT = 65535
+
+export function isValidCustomPublicPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= MIN_PUBLIC_PORT && value <= MAX_PUBLIC_PORT
+}
+
+export function parseCustomPublicPort(value: unknown): number | undefined {
+  if (value === null || value === '' || value === 0) return undefined
+  const num = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value
+  if (!isValidCustomPublicPort(num)) {
+    throw new Error(`公网转发端口需为 ${MIN_PUBLIC_PORT}–${MAX_PUBLIC_PORT} 之间的整数。`)
+  }
+  return num
+}
 
 export const DEFAULT_PREFERENCES: Preferences = {
   autoStart: false,
@@ -39,6 +54,7 @@ export function loadPreferences(prefsFile: string): { preferences: Preferences; 
         // An address typed before proxy modes existed is still an explicit manual choice.
         proxyMode: isProxyMode(stored.proxyMode) ? stored.proxyMode : stored.proxy ? 'manual' : 'off',
         port: Number.isInteger(stored.port) && stored.port! > 0 && stored.port! < 65536 ? stored.port : undefined,
+        publicPort: isValidCustomPublicPort(stored.publicPort) ? stored.publicPort : undefined,
         hostAlias: sanitizeHostAlias(stored.hostAlias),
       },
     }

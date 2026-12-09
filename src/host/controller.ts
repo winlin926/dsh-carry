@@ -10,7 +10,12 @@ import { PUBLIC_PORT, PublicAccess } from '../public-access.js'
 import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.js'
 import type { PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
-import { LocalizedManageError, type PushSubscriptionPayload } from '../shared/manage-contract.js'
+import {
+  LocalizedManageError,
+  type PublicChannelId,
+  type PushSubscriptionPayload,
+  type RouteProbesSnapshot,
+} from '../shared/manage-contract.js'
 import { detectSystemProxy, type SystemProxy } from '../system-proxy.js'
 import { appendBootReport } from './boot-report.js'
 import {
@@ -24,12 +29,15 @@ import {
 import {
   isProxyMode,
   loadPreferences,
+  parseCustomPublicPort,
   resolveHostAlias,
   sanitizeHostAlias,
   savePreferencesFile,
 } from './preferences.js'
-import type { PublicNodeDeps } from './public-node-actions.js'
+import { handleSetCurrentPublicNode, type PublicNodeDeps } from './public-node-actions.js'
 import { QuickPublicCoordinator } from './quick-public-coordinator.js'
+import { installHints, type QuickPublicProvider } from './quick-public.js'
+import { probePublicRoutes } from './route-probe.js'
 import { ServiceNodeCoordinator } from './service-node-coordinator.js'
 import { pairingEntryStatus } from './status.js'
 import {
@@ -53,6 +61,7 @@ const FORBIDDEN_REMOTE_PREF_KEYS = [
   'autoStart',
   'mode',
   'publicUrl',
+  'publicPort',
   'hostAlias',
   'enablePublic',
 ] as const
@@ -100,6 +109,7 @@ export class HostController {
   private qr: { token: string; expiresAt: number } | undefined
   private directHost: DirectHost | undefined
   private error: string | undefined
+  private lastRouteProbes: RouteProbesSnapshot | undefined
 
   constructor(private readonly options: HostControllerOptions) {
     this.pushBridge = options.pushBridge
@@ -261,7 +271,7 @@ export class HostController {
   }
 
   private get publicPort(): number {
-    return this.options.config.gatewayPort || PUBLIC_PORT
+    return this.preferences.publicPort ?? (this.options.config.gatewayPort || PUBLIC_PORT)
   }
 
   private runTransition<T>(fn: () => Promise<T>): Promise<T> {
@@ -521,7 +531,7 @@ export class HostController {
           const code = (failure as NodeJS.ErrnoException).code ?? ''
           if (publicGateway && code === 'EADDRINUSE') {
             throw new Error(
-              `公网端口 ${plan.port} 已被占用：可能另一个 DSH 配置正在使用公网模式，请先关闭它的远程连接。`,
+              `公网端口 ${plan.port} 已被占用：可能另一个 DSH 实例正在使用此端口，请先关闭它，或在「自定义域名」中修改转发端口。`,
             )
           }
           if (
@@ -581,12 +591,101 @@ export class HostController {
     })
   }
 
-  async quickPublicStart(): Promise<void> {
-    this.quickCoordinator.start()
+  async quickPublicStart(provider?: QuickPublicProvider): Promise<void> {
+    this.quickCoordinator.start(provider)
   }
 
   async quickPublicStop(cancelOnly: boolean): Promise<void> {
     await this.quickCoordinator.stop(cancelOnly, () => this.stop())
+  }
+
+  /** Save a custom HTTPS domain to the list without disrupting the current connection. */
+  async addCustomDomain(rawUrl: string): Promise<string> {
+    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    return this.access.addDomain(rawUrl)
+  }
+
+  /** Remove a saved custom domain; falls back to LAN if it was the active public gateway. */
+  async removeCustomDomain(rawUrl: string): Promise<void> {
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    const origin = normalizePublicUrl(rawUrl)
+    if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
+    const wasActive = this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin
+    await this.access.removeDomain(origin)
+    if (this.lastRouteProbes?.domainResults) {
+      delete this.lastRouteProbes.domainResults[origin]
+      if (this.lastRouteProbes.bestDomain === origin) {
+        this.lastRouteProbes.bestDomain = null
+      }
+    }
+    if (wasActive) {
+      this.preferences = { ...this.preferences, mode: 'lan' }
+      savePreferencesFile(this.prefsFile, this.preferences)
+      await this.start()
+    }
+  }
+
+  /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */
+  async activatePublicDomain(rawUrl: string): Promise<void> {
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    const origin = normalizePublicUrl(rawUrl)
+    if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
+    await this.quickCoordinator.closeTunnel()
+    if (this.currentNode()?.kind === 'service') {
+      this.publicNodes?.setCurrent(null)
+    }
+    await this.access.saveDomain(origin)
+    this.preferences = { ...this.preferences, mode: 'public' }
+    savePreferencesFile(this.prefsFile, this.preferences)
+    this.migrateDevices()
+    await this.start()
+  }
+
+  /** Turn off any active public channel (quick tunnel, custom domain, or self-hosted relay) and stay on LAN. */
+  async disablePublicAccess(): Promise<void> {
+    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    await this.quickCoordinator.abortActive('cancel')
+    await this.quickCoordinator.closeTunnel()
+    this.preferences = { ...this.preferences, mode: 'lan' }
+    savePreferencesFile(this.prefsFile, this.preferences)
+    if (this.enabled) {
+      await this.start()
+    }
+  }
+
+  /** Select a public node and activate public mode immediately (closing any active quick tunnel). */
+  async activatePublicNode(id: string): Promise<void> {
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
+    await this.quickCoordinator.closeTunnel()
+    await handleSetCurrentPublicNode(this.publicNodeDeps(), { id })
+    this.preferences = { ...this.preferences, mode: 'public' }
+    savePreferencesFile(this.prefsFile, this.preferences)
+    if (!wasPublicNonQuick) {
+      await this.start()
+    }
+  }
+
+  /** Probe latency across configured public channels and Cloudflare edge using the Host outbound proxy. */
+  async probeRoutes(): Promise<RouteProbesSnapshot> {
+    const quick = this.quickCoordinator.state
+    const nodes = this.publicNodes?.list() ?? []
+    const current = this.currentNode()
+    const relayNode =
+      current?.kind === 'service' ? current : nodes.find((item) => item.kind === 'service' && !item.identityChange)
+    const snapshot = await probePublicRoutes({
+      quickProvider: quick.phase === 'ready' ? quick.provider : null,
+      quickReadyUrl: quick.phase === 'ready' ? quick.url : undefined,
+      savedDomain: this.access.savedDomain,
+      savedDomains: this.access.savedDomains,
+      relayOrigin: relayNode?.url ?? null,
+      proxyUrl: await this.resolveProxy(),
+    })
+    this.lastRouteProbes = snapshot
+    return snapshot
   }
 
   async reloadLanCertificate(): Promise<void> {
@@ -704,8 +803,8 @@ export class HostController {
     this.pushBridge.updatePreferences(deviceId, patch)
   }
 
-  pushHeartbeat(deviceId: string, visible: boolean): void {
-    this.pushBridge?.heartbeat(deviceId, visible)
+  pushHeartbeat(deviceId: string, visible: boolean) {
+    return this.pushBridge?.heartbeat(deviceId, visible)
   }
 
   async updatePreferences(input: Record<string, unknown>, local: boolean): Promise<void> {
@@ -723,6 +822,7 @@ export class HostController {
     }
     const previous = this.preferences
     const previousDomain = this.access.savedDomain
+    const previousDomains = this.access.savedDomains
     if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
     if (this.transitioning && Object.keys(input).some((key) => key !== 'action'))
       throw new Error('请等待当前连接操作完成。')
@@ -746,6 +846,10 @@ export class HostController {
       if (input.hostAlias !== undefined) {
         if (typeof input.hostAlias !== 'string') throw new Error('电脑名称格式不正确。')
         next.hostAlias = sanitizeHostAlias(input.hostAlias)
+      }
+      if (input.publicPort !== undefined) {
+        if (this.quickCoordinator.isReady()) throw new Error('请先关闭当前一键公网通道，再修改转发端口。')
+        next.publicPort = parseCustomPublicPort(input.publicPort)
       }
       if (input.publicUrl !== undefined) {
         rawDomain = String(input.publicUrl)
@@ -774,6 +878,8 @@ export class HostController {
       this.preferences = previous
       if (rawDomain !== undefined) {
         try {
+          const added = normalizePublicUrl(rawDomain)
+          if (added && !previousDomains.includes(added)) await this.access.removeDomain(added)
           await this.access.saveDomain(previousDomain ?? '')
         } catch {
           throw new Error('偏好设置保存失败，且公网域名回滚失败，请检查配置文件。')
@@ -782,6 +888,20 @@ export class HostController {
       throw failure
     }
     if (previous.proxy !== next.proxy || previous.proxyMode !== next.proxyMode) await this.access.resetOutbound()
+    if (previous.publicPort !== next.publicPort && this.activePlan?.kind === 'gateway') {
+      try {
+        await this.start()
+      } catch (failure) {
+        this.preferences = previous
+        try {
+          savePreferencesFile(this.prefsFile, previous)
+        } catch {
+          /* best effort rollback */
+        }
+        await this.start().catch(() => undefined)
+        throw failure
+      }
+    }
     if (rawDomain !== undefined) {
       this.migrateDevices()
       if (input.enablePublic === true && this.enabled && next.mode !== this.activeMode && !this.pairing.outstanding())
@@ -789,8 +909,37 @@ export class HostController {
     }
   }
 
-  async checkPublicUrl(): Promise<void> {
-    await this.access.checkDomain(undefined, this.publicGatewayPlan?.origin ?? this.access.savedDomain)
+  async checkPublicUrl(rawUrl?: string) {
+    const target =
+      rawUrl !== undefined ? normalizePublicUrl(rawUrl) : (this.publicGatewayPlan?.origin ?? this.access.savedDomain)
+    if (rawUrl !== undefined && !target) throw new Error('请输入不带路径的 https:// 域名。')
+    const started = performance.now()
+    const check = await this.access.checkDomain(undefined, target)
+    if (target) {
+      const ms = Math.max(1, Math.round(performance.now() - started))
+      const entry = check.reachable
+        ? { ok: true, ms, kind: 'real' as const }
+        : { ok: false, error: check.error ?? 'unreachable', kind: 'real' as const }
+      const existing = this.lastRouteProbes
+      if (existing) {
+        const domainResults = { ...existing.domainResults, [target]: entry }
+        let bestDomain: string | null = null
+        let bestMs = Number.POSITIVE_INFINITY
+        for (const [origin, res] of Object.entries(domainResults)) {
+          if (res.ok && typeof res.ms === 'number' && res.ms < bestMs) {
+            bestMs = res.ms
+            bestDomain = origin
+          }
+        }
+        this.lastRouteProbes = {
+          ...existing,
+          domainResults,
+          bestDomain,
+          results: bestDomain ? { ...existing.results, domain: domainResults[bestDomain] } : existing.results,
+        }
+      }
+    }
+    return check
   }
 
   requestCertificate(): void {
@@ -920,6 +1069,14 @@ export class HostController {
               : 'off'
     const lastError = identityBlocked ? IDENTITY_CHANGE_ERROR : this.error
     const isSecureContext = Boolean(this.lanTls || (plan && plan.kind !== 'lan'))
+    const activePublicChannel: PublicChannelId | null =
+      plan?.kind === 'quick' && quick.phase === 'ready' && quick.provider
+        ? quick.provider
+        : plan?.kind === 'service'
+          ? 'relay'
+          : plan?.kind === 'gateway'
+            ? 'domain'
+            : null
     return {
       enabled: this.enabled,
       busy: this.busy,
@@ -927,6 +1084,7 @@ export class HostController {
       line: this.preferences.line,
       entry,
       activeMode: this.activeMode,
+      activePublicChannel,
       autoStart: this.preferences.autoStart,
       hostAlias: resolveHostAlias(this.preferences.hostAlias),
       currentDeviceId: local ? undefined : callerDeviceId,
@@ -935,13 +1093,14 @@ export class HostController {
       proxyMode: this.preferences.proxyMode,
       manualProxy: local ? this.preferences.proxy : undefined,
       quickPublic: local ? quick : undefined,
-      systemProxy:
-        this.preferences.proxyMode === 'system' && (this.preferences.mode === 'public' || this.activeMode === 'public')
-          ? await this.systemProxy()
-          : undefined,
+      installHints: local ? installHints() : undefined,
+      routeProbes: local ? this.lastRouteProbes : undefined,
+      systemProxy: local && this.preferences.proxyMode === 'system' ? await this.systemProxy() : undefined,
       publicUrl: domain,
       savedPublicUrl: local ? this.access.savedDomain : undefined,
+      savedPublicDomains: local ? this.access.savedDomains : undefined,
       publicPort: this.publicPort,
+      customPublicPort: local ? (this.preferences.publicPort ?? null) : undefined,
       node: {
         name: this.options.discovery.name,
         kind: this.options.discovery.kind,

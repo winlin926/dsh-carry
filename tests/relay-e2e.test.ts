@@ -140,6 +140,7 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     discovery,
     nodeVersion: '0.11.1',
     connection: ctx.connection,
+    authentication: ctx.get('connection.authentication') as never,
     upstreamPort,
     onManage: manageHandler,
     pushBridge: pushService,

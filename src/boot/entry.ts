@@ -8,7 +8,9 @@ import type { BootContext, SayFn } from './types.js'
 
 const WAKELOCK_STORAGE_KEY = 'dsh-rc-wakelock'
 const PUSH_STORAGE_KEY = 'dsh-rc-push-enabled'
+const LOCAL_NOTIFY_STORAGE_KEY = 'dsh-rc-local-notify'
 const HEARTBEAT_INTERVAL_MS = 30_000
+const LOCAL_NOTIFY_INTERVAL_MS = 6_000
 
 function readStorageFlag(key: string): boolean {
   try {
@@ -98,11 +100,77 @@ export function runRemoteBoot(context: BootContext | null): void {
     say,
   }).probeAuthorization
 
-  // Lightweight foreground visibility heartbeat for Web Push suppression & Wake Lock sync.
+  // Lightweight foreground visibility heartbeat for Web Push suppression, local notifications & Wake Lock sync.
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined
   let lastHeartbeatAt = 0
   let lastHeartbeatVisible: boolean | undefined
-  const shouldHeartbeat = (): boolean => readStorageFlag(PUSH_STORAGE_KEY) || readStorageFlag(WAKELOCK_STORAGE_KEY)
+  let lastPendingCount: number | undefined
+  let lastNotifiedTurnEnd: number | undefined
+  const shouldLocalNotify = (): boolean => readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY)
+  const shouldHeartbeat = (): boolean =>
+    readStorageFlag(PUSH_STORAGE_KEY) || shouldLocalNotify() || readStorageFlag(WAKELOCK_STORAGE_KEY)
+
+  const showLocalNotification = (title: string, body: string, tag: string): void => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    const opts = { body, tag, icon: '/rc/icon-512.png', badge: '/rc/icon-512.png', renotify: true, data: { url: '/' } }
+    const sw = navigator.serviceWorker
+    if (sw?.getRegistration) {
+      void sw
+        .getRegistration()
+        .then((reg) => {
+          if (reg?.showNotification) return reg.showNotification(title, opts)
+          new Notification(title, opts)
+        })
+        .catch(() => {})
+      return
+    }
+    try {
+      new Notification(title, opts)
+    } catch {
+      /* Notification constructor may require SW on Android */
+    }
+  }
+
+  const dismissLocalNotification = (tag: string): void => {
+    void navigator.serviceWorker
+      ?.getRegistration?.()
+      .then((reg) => reg?.getNotifications?.({ tag }))
+      .then((list) => {
+        for (const n of list ?? []) n.close()
+      })
+      .catch(() => {})
+  }
+
+  const handlePendingAttention = (pending?: { approvals?: number; questions?: number; lastTurnEndedAt?: number }) => {
+    if (!pending || !shouldLocalNotify()) return
+    const count = (pending.approvals ?? 0) + (pending.questions ?? 0)
+    const turnEnd = pending.lastTurnEndedAt
+    if (lastPendingCount === undefined) {
+      lastPendingCount = count
+      lastNotifiedTurnEnd = turnEnd
+      return
+    }
+    if (count > lastPendingCount && document.hidden) {
+      showLocalNotification(
+        say('DSH 需要你确认', 'DSH needs your confirmation'),
+        say(`当前有 ${count} 项待审批或提问，点击返回处理`, `${count} pending approval(s) or question(s)`),
+        'dsh-approval',
+      )
+    } else if (count === 0 && lastPendingCount > 0) {
+      dismissLocalNotification('dsh-approval')
+    }
+    if (typeof turnEnd === 'number' && turnEnd !== lastNotifiedTurnEnd) {
+      if (document.hidden && lastNotifiedTurnEnd !== undefined) {
+        showLocalNotification(
+          say('DSH 任务已完成', 'DSH task finished'),
+          say('电脑端长任务已结束，点击查看结果', 'Your task has finished. Tap to view the result.'),
+          'dsh-task',
+        )
+      }
+      lastNotifiedTurnEnd = turnEnd
+    }
+    lastPendingCount = count
+  }
 
   const sendHeartbeat = (force = false): void => {
     if (!shouldHeartbeat()) return
@@ -118,9 +186,16 @@ export function runRemoteBoot(context: BootContext | null): void {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'pushHeartbeat', visible }),
       keepalive: true,
-    }).catch(() => {
-      /* heartbeat must never disturb the page */
     })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (data: { pendingAttention?: { approvals?: number; questions?: number; lastTurnEndedAt?: number } } | null) => {
+          if (data?.pendingAttention) handlePendingAttention(data.pendingAttention)
+        },
+      )
+      .catch(() => {
+        /* heartbeat must never disturb the page */
+      })
   }
 
   const syncHeartbeatTimer = (): void => {
@@ -128,10 +203,12 @@ export function runRemoteBoot(context: BootContext | null): void {
       clearInterval(heartbeatTimer)
       heartbeatTimer = undefined
     }
-    if (!shouldHeartbeat() || document.hidden) return
+    const localNotify = shouldLocalNotify()
+    if (!shouldHeartbeat() || (!localNotify && document.hidden)) return
+    const interval = localNotify ? LOCAL_NOTIFY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS
     heartbeatTimer = setInterval(() => {
-      if (!document.hidden && shouldHeartbeat()) sendHeartbeat(true)
-    }, HEARTBEAT_INTERVAL_MS)
+      if (shouldHeartbeat() && (shouldLocalNotify() || !document.hidden)) sendHeartbeat(true)
+    }, interval)
   }
 
   // Screen Wake Lock manager synced with localStorage['dsh-rc-wakelock'].

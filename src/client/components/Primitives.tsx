@@ -20,105 +20,109 @@ export function PanelIcon(): React.ReactElement {
   )
 }
 
-export function UpdateIcon(): React.ReactElement {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.7}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12 3v11m0 0 4-4m-4 4-4-4" />
-      <path d="M4 16v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2" />
-    </svg>
-  )
-}
-
-function StrokeIcon({ children }: { children: React.ReactNode }): React.ReactElement {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.7}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {children}
-    </svg>
-  )
-}
-
 export function DeviceIcon(): React.ReactElement {
   return (
-    <StrokeIcon>
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.7}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <rect x={3} y={4.5} width={18} height={12} rx={2} />
       <path d="M1.5 19.5h21" />
       <path d="M9 8.5h6" />
-    </StrokeIcon>
+    </svg>
   )
 }
 
-export function BellIcon(): React.ReactElement {
+export function PhoneGlyphIcon(): React.ReactElement {
   return (
-    <StrokeIcon>
-      <path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6" />
-      <path d="M10.3 19.5a2 2 0 0 0 3.4 0" />
-    </StrokeIcon>
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect width={12} height={19} x={6} y={2.5} rx={2.5} />
+      <path d="M12 18h.01" />
+    </svg>
   )
 }
 
-export function GearIcon(): React.ReactElement {
+export function GlobeIcon(): React.ReactElement {
   return (
-    <StrokeIcon>
-      <circle cx={12} cy={12} r={3} />
-      <path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7" />
-    </StrokeIcon>
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx={12} cy={12} r={9} />
+      <path d="M3 12h18" />
+      <path d="M12 3a13.5 13.5 0 0 1 3.6 9 13.5 13.5 0 0 1-3.6 9 13.5 13.5 0 0 1-3.6-9A13.5 13.5 0 0 1 12 3z" />
+    </svg>
   )
 }
 
-export function NodeIcon(): React.ReactElement {
+export function ShieldIcon({ className }: { className?: string }): React.ReactElement {
   return (
-    <StrokeIcon>
-      <rect x={3.5} y={4} width={17} height={6.5} rx={2} />
-      <rect x={3.5} y={13.5} width={17} height={6.5} rx={2} />
-      <path d="M7 7.2h.01M7 16.8h.01" />
-    </StrokeIcon>
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.9}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+    </svg>
   )
 }
 
-export function CardIcon({
-  tone,
-  children,
-}: {
-  tone: 'indigo' | 'teal' | 'violet' | 'warm' | 'slate'
-  children: React.ReactElement
-}): React.ReactElement {
+export function CopyIcon({ className }: { className?: string }): React.ReactElement {
   return (
-    <span className="dsrc-card-icon" data-tone={tone}>
-      {children}
-    </span>
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x={9} y={9} width={13} height={13} rx={2} />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
   )
 }
 
-export function StatusNote({
-  label,
-  value,
-  tone = 'neutral',
-}: {
-  label: string
-  value: string
-  tone?: 'neutral' | 'ok' | 'danger' | 'warn'
-}): React.ReactElement {
+export function RefreshIcon({ className }: { className?: string }): React.ReactElement {
   return (
-    <div className="dsrc-status-note" data-tone={tone}>
-      <span className="dsrc-status-label">{label}</span>
-      <span className="dsrc-status-value">{value}</span>
-    </div>
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <polyline points="21 3 21 9 15 9" />
+    </svg>
   )
 }
 

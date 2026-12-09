@@ -5,6 +5,7 @@ import {
   openQuickPublic,
   waitForPublicEntry,
   type QuickPublicOpening,
+  type QuickPublicProvider,
   type QuickPublicState,
   type QuickPublicTunnel,
 } from './quick-public.js'
@@ -82,12 +83,12 @@ export class QuickPublicCoordinator {
    * One button, three steps: find a provider, open a tunnel, then let the public entry prove it is
    * this computer. The pairing code appears only after that proof, never before.
    */
-  start(): void {
+  start(preferredProvider?: QuickPublicProvider): void {
     if (this.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
     if (this.deps.isGatewayBusy()) throw new Error('连接操作正在进行，请稍后再试。')
-    if (this._state.phase === 'ready') return
+    if (this._state.phase === 'ready' && (!preferredProvider || this._state.provider === preferredProvider)) return
     const abort = new AbortController()
-    this.trackTask(abort, this.run(abort))
+    this.trackTask(abort, this.run(abort, preferredProvider))
   }
 
   async abortActive(reason: 'cancel' | 'stop'): Promise<void> {
@@ -112,7 +113,7 @@ export class QuickPublicCoordinator {
     }
   }
 
-  private async run(abort: AbortController): Promise<void> {
+  private async run(abort: AbortController, preferredProvider?: QuickPublicProvider): Promise<void> {
     const { signal } = abort
     const previousGateway = this.deps.currentGateway()
     const previousPlan = this.deps.currentPlan()
@@ -161,10 +162,11 @@ export class QuickPublicCoordinator {
         if (cleanup) return
       }
       signal.throwIfAborted()
-      this._state = { phase: 'probing', provider: null }
+      this._state = { phase: 'probing', provider: preferredProvider ?? null }
       opening = await openQuickPublic({
         port,
         proxy: await this.deps.resolveProxy(signal),
+        preferredProvider,
         signal,
         onStarting: (provider) => {
           this._state = { phase: 'starting', provider }

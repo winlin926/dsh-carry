@@ -1,16 +1,16 @@
 import * as React from 'react'
+import { MainConnectionCard } from './components/MainConnectionCard.js'
+import { MobileControlCenter } from './components/MobileControlCenter.js'
 import {
   AuthorizedDevicesSection,
   PairingRequestsSection,
+  QuickPublicBar,
   ServicePairingsSection,
 } from './components/PairingAndDevices.js'
-import { HostCard } from './components/HostCard.js'
-import { MainConnectionCard } from './components/MainConnectionCard.js'
-import { MobileControlCenter } from './components/MobileControlCenter.js'
-import { ActionFeedback, InlineNotice } from './components/Primitives.js'
-import { PublicTab } from './components/PublicTab.js'
-import { SummaryCard } from './components/SummaryCard.js'
-import { remoteAdvice, remoteDiagnostics, routeName, type ClientLocale } from './model.js'
+import { PanelHeader } from './components/PanelHeader.js'
+import { InlineNotice } from './components/Primitives.js'
+import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
+import { routeName, type ClientLocale } from './model.js'
 import { useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
 
 export type { UpdateManagerResolver }
@@ -20,15 +20,39 @@ export interface PanelProps {
   locale?: ClientLocale
 }
 
-/** Two tabs on the computer; a phone session gets the connection view only and never the settings. */
+/** Desktop renders the unified Apple Sheet + Settings-style Remote Access tab; phones render the 3-card Mobile Control Center. */
 export function RemoteControlPanel({ manager, locale }: PanelProps): React.ReactElement {
   const panel = useRemotePanel(manager, locale)
-  const { text, state, remote, statusError, error, notice, copyFallback, feedback, workingAction, workingNode } = panel
-  const { activeTab, setActiveTab, domainInput, connectPill, publicPill } = panel
+  const { text, state, remote, statusError, error, notice, toast, showToast, copyFallback, feedback } = panel
+  const { workingAction, workingNode, activeTab, setActiveTab, domainInput } = panel
   const { update, expired, domainBlocked, currentNode, connectionState, connectionLabel } = panel
-  const { refresh, refreshCode, start, stopConnection, openPublic, setPublicEnabled, copy, act } = panel
+  const { refresh, refreshCode, start, stopConnection, copy, act } = panel
+  const [publicMethod, setPublicMethod] = React.useState<PublicMethodRowId | null>(null)
   const connectTabRef = React.useRef<HTMLButtonElement>(null)
   const publicTabRef = React.useRef<HTMLButtonElement>(null)
+
+  const openPublicWithMethod = React.useCallback(
+    (method?: string) => {
+      if (
+        method === 'tailscale' ||
+        method === 'cloudflared' ||
+        method === 'domain' ||
+        method === 'relay' ||
+        method === 'proxy'
+      ) {
+        setPublicMethod(method)
+      } else {
+        setPublicMethod(null)
+      }
+      setActiveTab('public')
+      if (method === 'domain') {
+        setTimeout(() => {
+          domainInput.current?.focus({ preventScroll: true })
+        }, 60)
+      }
+    },
+    [domainInput, setActiveTab],
+  )
 
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
     const next =
@@ -49,12 +73,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   const disabled = !!workingAction || !!state?.busy
   const shown = state?.enabled ? (state.entry ?? state.activeMode) : state?.mode
-  const advise =
-    remote?.reason && Object.hasOwn(remoteAdvice, remote.reason)
-      ? remoteAdvice[remote.reason]
-      : remoteAdvice['host-unavailable']
   const activeRoute = routeName(remote?.route, locale)
-  // Only the phone needs a route line: the computer reads the entry from the tab pills instead.
   const subtitle = remote
     ? activeRoute
       ? `${text('当前线路', 'Active route')} · ${activeRoute}`
@@ -65,11 +84,18 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   const isMobileRemote = !!state && !state.local
 
+  const toastBanner = (
+    <div className={toast ? 'dsrc-toast is-open' : 'dsrc-toast'} role="status" aria-live="polite">
+      {toast}
+    </div>
+  )
+
   if (isMobileRemote) {
     return (
       <div className="dsrc dsrc-mobile-root" data-dsh-plugin="dsh-remote-connect">
+        {toastBanner}
         <header className="dsrc-head">
-          <div>
+          <div className="dsrc-head-left">
             <h2>{text('远程控制', 'Remote Control')}</h2>
             {subtitle ? <p className="dsrc-sub">{subtitle}</p> : null}
           </div>
@@ -115,16 +141,19 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   return (
     <div className="dsrc" data-dsh-plugin="dsh-remote-connect">
-      <header className="dsrc-head">
-        <div>
-          <h2>{text('远程控制', 'Remote Control')}</h2>
-          {subtitle ? <p className="dsrc-sub">{subtitle}</p> : null}
-        </div>
-        <span className="dsrc-badge" data-state={connectionState} role="status">
-          <span className="dsrc-dot" />
-          {connectionLabel}
-        </span>
-      </header>
+      {toastBanner}
+      <PanelHeader
+        state={state}
+        currentNode={currentNode}
+        store={state?.local ? update : null}
+        connectionState={connectionState}
+        workingAction={workingAction}
+        disabled={disabled}
+        onOpenPublic={() => openPublicWithMethod()}
+        act={act}
+        showToast={showToast}
+        locale={locale}
+      />
 
       {state?.local ? (
         <div className="dsrc-tabs" role="tablist" aria-label={text('远程控制分区', 'Remote Control sections')}>
@@ -141,9 +170,6 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             onKeyDown={onTabKeyDown}
           >
             {text('连接与设备', 'Connection & Devices')}
-            <span className="dsrc-tab-pill" data-tone={connectPill.tone}>
-              {connectPill.text}
-            </span>
           </button>
           <button
             ref={publicTabRef}
@@ -157,10 +183,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             onClick={() => setActiveTab('public')}
             onKeyDown={onTabKeyDown}
           >
-            {text('网络与公网', 'Network & Public')}
-            <span className="dsrc-tab-pill" data-tone={publicPill.tone}>
-              {publicPill.text}
-            </span>
+            {text('外网访问', 'Remote Access')}
           </button>
         </div>
       ) : null}
@@ -187,101 +210,95 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
         </div>
       ) : null}
 
-      {remote ? (
-        <section
-          className="dsrc-panel-message"
-          aria-label={text('连接诊断', 'Connection diagnostics')}
-          data-section="remote-diagnostics"
-        >
-          {remote.phase === 'reconnecting' || remote.phase === 'blocked' ? (
-            <p role="status">{text(advise.zh, advise.en)}</p>
-          ) : null}
-          <div className="dsrc-action-with-feedback">
-            <button
-              type="button"
-              className="dsrc-button"
-              onClick={() => {
-                void copy(remoteDiagnostics(remote), 'diagnostics')
-              }}
-            >
-              {text('复制诊断摘要', 'Copy connection diagnostics')}
-            </button>
-            <ActionFeedback feedback={feedback} target="diagnostics" />
-          </div>
-        </section>
-      ) : null}
-
       {activeTab === 'connect' || !state?.local ? (
-        <div id="dsrc-panel-connect" role="tabpanel" aria-labelledby="dsrc-tab-connect">
-          <div className={state?.local ? 'dsrc-panel' : 'dsrc-stack'}>
-            <MainConnectionCard
-              state={state}
-              remote={remote}
-              statusError={statusError}
-              feedback={feedback}
-              workingAction={workingAction}
-              disabled={disabled}
-              expired={expired}
-              domainBlocked={domainBlocked}
-              connectionState={connectionState}
-              connectionLabel={connectionLabel}
-              shown={shown}
-              currentNode={currentNode}
-              locale={locale}
-              refresh={refresh}
-              refreshCode={refreshCode}
-              start={start}
-              stopConnection={stopConnection}
-              openPublic={openPublic}
-              copy={copy}
-              act={act}
-            />
-            <div className="dsrc-device-stack">
-              {state ? <PairingRequestsSection state={state} disabled={disabled} act={act} locale={locale} /> : null}
-              {state ? (
-                <ServicePairingsSection
-                  state={state}
-                  disabled={disabled}
-                  workingAction={workingAction}
-                  workingNode={workingNode}
-                  act={act}
-                  locale={locale}
-                />
-              ) : null}
-              {state ? <AuthorizedDevicesSection state={state} disabled={disabled} act={act} locale={locale} /> : null}
-            </div>
-            {state ? (
-              <>
-                {state.local ? (
-                  <SummaryCard state={state} locale={locale} onOpenPublic={() => setActiveTab('public')} />
-                ) : null}
-                <HostCard
+        <div id="dsrc-panel-connect" className="dsrc-tabpanel-anim" role="tabpanel" aria-labelledby="dsrc-tab-connect">
+          {state?.local ? (
+            <div className="dsrc-unified-home">
+              <div className="dsrc-unified-left">
+                <MainConnectionCard
                   state={state}
                   remote={remote}
-                  store={state?.local ? update : null}
-                  feedback={feedback}
-                  copy={copy}
-                  locale={locale}
-                  act={act}
+                  statusError={statusError}
+                  workingAction={workingAction}
                   disabled={disabled}
+                  expired={expired}
+                  domainBlocked={domainBlocked}
+                  connectionState={connectionState}
+                  connectionLabel={connectionLabel}
+                  shown={shown}
+                  currentNode={currentNode}
+                  locale={locale}
+                  refresh={refresh}
+                  refreshCode={refreshCode}
+                  start={start}
+                  stopConnection={stopConnection}
+                  openPublic={openPublicWithMethod}
+                  copy={copy}
+                  act={act}
                 />
-              </>
-            ) : null}
-          </div>
+              </div>
+              <div className="dsrc-unified-right">
+                <QuickPublicBar
+                  state={state}
+                  currentNode={currentNode}
+                  disabled={disabled}
+                  workingAction={workingAction}
+                  onOpenPublic={() => openPublicWithMethod()}
+                  act={act}
+                  locale={locale}
+                />
+                <div className="dsrc-right-devices">
+                  <PairingRequestsSection state={state} disabled={disabled} act={act} locale={locale} />
+                  <ServicePairingsSection
+                    state={state}
+                    disabled={disabled}
+                    workingAction={workingAction}
+                    workingNode={workingNode}
+                    act={act}
+                    locale={locale}
+                  />
+                  <AuthorizedDevicesSection state={state} disabled={disabled} copy={copy} act={act} locale={locale} />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="dsrc-unified-home dsrc-unified-loading">
+              <MainConnectionCard
+                state={state}
+                remote={remote}
+                statusError={statusError}
+                workingAction={workingAction}
+                disabled={disabled}
+                expired={expired}
+                domainBlocked={domainBlocked}
+                connectionState={connectionState}
+                connectionLabel={connectionLabel}
+                shown={shown}
+                currentNode={currentNode}
+                locale={locale}
+                refresh={refresh}
+                refreshCode={refreshCode}
+                start={start}
+                stopConnection={stopConnection}
+                openPublic={openPublicWithMethod}
+                copy={copy}
+                act={act}
+              />
+            </div>
+          )}
         </div>
       ) : (
-        <div id="dsrc-panel-public" role="tabpanel" aria-labelledby="dsrc-tab-public">
+        <div id="dsrc-panel-public" className="dsrc-tabpanel-anim" role="tabpanel" aria-labelledby="dsrc-tab-public">
           {state ? (
             <PublicTab
               state={state}
               currentNode={currentNode}
               domainInput={domainInput}
+              initialMethod={publicMethod}
               disabled={disabled}
               workingAction={workingAction}
               workingNode={workingNode}
-              feedback={feedback}
               copy={copy}
-              setPublicEnabled={setPublicEnabled}
               act={act}
               locale={locale}
             />

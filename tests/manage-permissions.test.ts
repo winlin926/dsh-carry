@@ -8,7 +8,9 @@ import { MANAGE_PATH } from '../src/gateway.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import { HostController } from '../src/host/controller.js'
 import { createManageHandler } from '../src/host/manage.js'
+import { probePublicRoutes } from '../src/host/route-probe.js'
 import type { PushBridge } from '../src/host/types.js'
+import { PUBLIC_PORT } from '../src/public-access.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2 } from '../src/public-node.js'
 import { LocalizedManageError, type PushSubscriptionPayload } from '../src/shared/manage-contract.js'
 
@@ -164,7 +166,11 @@ describe('manage action permission matrix (local vs remote)', () => {
       { action: 'approve', id: 'req-1' },
       { action: 'reject', id: 'req-1' },
       { action: 'quickPublicStart' },
+      { action: 'quickPublicStart', provider: 'tailscale' },
       { action: 'quickPublicStop' },
+      { action: 'activatePublicDomain', publicUrl: 'https://evil.example.com' },
+      { action: 'disablePublicAccess' },
+      { action: 'probeRoutes' },
       { action: 'checkPublicUrl' },
       { action: 'certificate' },
       { action: 'addPublicNode', url: 'https://node.example.com' },
@@ -304,5 +310,85 @@ describe('manage action permission matrix (local vs remote)', () => {
     const unsubRes = await phone.call({ action: 'pushUnsubscribe' })
     expect(unsubRes.status).toBe(200)
     expect(pushCalls.unsubscribes).toEqual([phone.deviceId])
+  })
+
+  it('supports multiple saved custom domains, parallel probing, and per-profile custom publicPort (local-only)', async () => {
+    const { manage, pairPhone } = await createTestHarness()
+    const phone = await pairPhone('iPhone')
+
+    // Remote phones cannot mutate publicPort or manage custom domains.
+    expect((await phone.call({ action: 'preferences', publicPort: 43129 })).status).toBe(403)
+    expect((await phone.call({ action: 'addCustomDomain', publicUrl: 'https://frp.example.com' })).status).toBe(403)
+    expect((await phone.call({ action: 'removeCustomDomain', publicUrl: 'https://frp.example.com' })).status).toBe(403)
+
+    // Invalid ports are rejected; valid custom port persists and resets cleanly.
+    await expect(manage({ action: 'preferences', publicPort: 80 }, true)).rejects.toThrow(/1024–65535/)
+    await expect(manage({ action: 'preferences', publicPort: 70000 }, true)).rejects.toThrow(/1024–65535/)
+
+    const customPortStatus = (await manage({ action: 'preferences', publicPort: 43199 }, true)) as {
+      publicPort: number
+      customPublicPort: number | null
+    }
+    expect(customPortStatus.publicPort).toBe(43199)
+    expect(customPortStatus.customPublicPort).toBe(43199)
+
+    // Multiple custom domains can be added, activated on the custom port, and removed cleanly.
+    await manage({ action: 'addCustomDomain', publicUrl: 'https://frp.example.com/' }, true)
+    await manage({ action: 'addCustomDomain', publicUrl: 'https://zn.example.com' }, true)
+    const afterAdd = (await manage({ action: 'status' }, true)) as { savedPublicDomains: string[] }
+    expect(afterAdd.savedPublicDomains).toEqual(['https://frp.example.com', 'https://zn.example.com'])
+
+    const activated = (await manage({ action: 'activatePublicDomain', publicUrl: 'https://zn.example.com' }, true)) as {
+      publicUrl: string
+      gatewayPort: number
+      publicPort: number
+      activePublicChannel: string | null
+    }
+    expect(activated.publicUrl).toBe('https://zn.example.com')
+    expect(activated.gatewayPort).toBe(43199)
+    expect(activated.activePublicChannel).toBe('domain')
+
+    // Changing publicPort while custom domain gateway is active relaunches on the new port.
+    const relaunched = (await manage({ action: 'preferences', publicPort: 43200 }, true)) as {
+      publicPort: number
+      gatewayPort: number
+    }
+    expect(relaunched.publicPort).toBe(43200)
+    expect(relaunched.gatewayPort).toBe(43200)
+
+    // Removing the active domain falls back cleanly to LAN and removes it from saved list.
+    const afterRemove = (await manage({ action: 'removeCustomDomain', publicUrl: 'https://zn.example.com' }, true)) as {
+      savedPublicDomains: string[]
+      activeMode: string
+      activePublicChannel: string | null
+    }
+    expect(afterRemove.savedPublicDomains).toEqual(['https://frp.example.com'])
+    expect(afterRemove.activeMode).toBe('lan')
+    expect(afterRemove.activePublicChannel).toBeNull()
+
+    // Resetting publicPort returns to default PUBLIC_PORT.
+    const resetStatus = (await manage({ action: 'preferences', publicPort: null }, true)) as {
+      publicPort: number
+      customPublicPort: number | null
+    }
+    expect(resetStatus.publicPort).toBe(PUBLIC_PORT)
+    expect(resetStatus.customPublicPort).toBeNull()
+
+    // Parallel route probing tests every saved custom domain and picks the fastest reachable one.
+    const snapshot = await probePublicRoutes({
+      quickProvider: null,
+      savedDomains: ['https://slow.example.com', 'https://fast.example.com', 'https://down.example.com'],
+      fetch: async (url) => {
+        if (url.includes('down.example.com')) throw new Error('ECONNREFUSED')
+        if (url.includes('slow.example.com')) await new Promise((r) => setTimeout(r, 40))
+        if (url.includes('1.1.1.1')) return new Response('ok', { status: 200 })
+        return new Response('{}', { status: 200 })
+      },
+    })
+    expect(snapshot.domainResults?.['https://fast.example.com']?.ok).toBe(true)
+    expect(snapshot.domainResults?.['https://slow.example.com']?.ok).toBe(true)
+    expect(snapshot.domainResults?.['https://down.example.com']?.ok).toBe(false)
+    expect(snapshot.bestDomain).toBe('https://fast.example.com')
+    expect(snapshot.bestId).toBe('domain')
   })
 })

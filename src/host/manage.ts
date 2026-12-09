@@ -218,8 +218,8 @@ const ACTIONS: Record<string, ManageActionSpec> = {
     localOnly: false,
     requireCallerDevice: true,
     run: (controller, input, _local, callerDeviceId) => {
-      controller.pushHeartbeat(callerDeviceId!, input.visible !== false)
-      return { ok: true }
+      const pendingAttention = controller.pushHeartbeat(callerDeviceId!, input.visible !== false)
+      return pendingAttention && typeof pendingAttention === 'object' ? { ok: true, pendingAttention } : { ok: true }
     },
   },
   preferences: {
@@ -235,9 +235,11 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       zh: '公网检测只能在本机面板执行。',
       en: 'Public URL checks can only be run on the computer.',
     },
-    run: async (controller, _input, local) => {
-      await controller.checkPublicUrl()
-      return controller.status(local)
+    run: async (controller, input, local) => {
+      const checkedPublicUrl = await controller.checkPublicUrl(
+        typeof input.publicUrl === 'string' ? input.publicUrl : undefined,
+      )
+      return { ...(await controller.status(local)), checkedPublicUrl }
     },
   },
   quickPublicStart: {
@@ -246,8 +248,17 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       zh: '一键开启公网只能在本机面板执行。',
       en: 'One-click public access can only be started on the computer.',
     },
-    run: async (controller, _input, local) => {
-      await controller.quickPublicStart()
+    run: async (controller, input, local) => {
+      const rawProvider = input.provider
+      if (rawProvider !== undefined && rawProvider !== 'tailscale' && rawProvider !== 'cloudflared') {
+        throw new LocalizedManageError(
+          'INVALID_INPUT',
+          '不支持的公网通道类型。',
+          'Unsupported public tunnel provider.',
+          400,
+        )
+      }
+      await controller.quickPublicStart(rawProvider)
       return controller.status(local)
     },
   },
@@ -259,6 +270,61 @@ const ACTIONS: Record<string, ManageActionSpec> = {
     },
     run: async (controller, input, local) => {
       await controller.quickPublicStop(input.cancel === true)
+      return controller.status(local)
+    },
+  },
+  addCustomDomain: {
+    localOnly: true,
+    localOnlyMessage: {
+      zh: '添加自定义域名只能在本机面板执行。',
+      en: 'Custom public domains can only be added on the computer.',
+    },
+    run: async (controller, input, local) => {
+      await controller.addCustomDomain(String(input.publicUrl ?? ''))
+      return controller.status(local)
+    },
+  },
+  removeCustomDomain: {
+    localOnly: true,
+    localOnlyMessage: {
+      zh: '删除自定义域名只能在本机面板执行。',
+      en: 'Custom public domains can only be removed on the computer.',
+    },
+    run: async (controller, input, local) => {
+      await controller.removeCustomDomain(String(input.publicUrl ?? ''))
+      return controller.status(local)
+    },
+  },
+  activatePublicDomain: {
+    localOnly: true,
+    localOnlyMessage: {
+      zh: '启用自定义域名只能在本机面板执行。',
+      en: 'Custom public domains can only be enabled on the computer.',
+    },
+    run: async (controller, input, local) => {
+      await controller.activatePublicDomain(String(input.publicUrl ?? ''))
+      return controller.status(local)
+    },
+  },
+  disablePublicAccess: {
+    localOnly: true,
+    localOnlyMessage: {
+      zh: '关闭外网访问只能在本机面板执行。',
+      en: 'Remote access can only be disabled on the computer.',
+    },
+    run: async (controller, _input, local) => {
+      await controller.disablePublicAccess()
+      return controller.status(local)
+    },
+  },
+  probeRoutes: {
+    localOnly: true,
+    localOnlyMessage: {
+      zh: '外网线路测速只能在本机面板执行。',
+      en: 'Route latency checks can only be run on the computer.',
+    },
+    run: async (controller, _input, local) => {
+      await controller.probeRoutes()
       return controller.status(local)
     },
   },
@@ -304,7 +370,11 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       en: 'Public nodes can only be switched on the computer.',
     },
     run: async (controller, input, local) => {
-      await handleSetCurrentPublicNode(controller.publicNodeDeps(), input)
+      if (input.activate === true) {
+        await controller.activatePublicNode(String(input.id ?? ''))
+      } else {
+        await handleSetCurrentPublicNode(controller.publicNodeDeps(), input)
+      }
       return controller.status(local)
     },
   },

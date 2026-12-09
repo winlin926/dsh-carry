@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { readPublicUrl, normalizePublicUrl, writePublicUrl } from './public-url-settings.js'
+import { normalizePublicUrl, readPublicUrlSettings, writePublicUrlSettings } from './public-url-settings.js'
 import {
   createCertificateManager,
   migrateLegacyAccountKey,
@@ -57,6 +57,8 @@ export class PublicAccess {
   private active = false
   /** The domain saved for the fixed entry; only this one is written and issued certificates for. */
   private storedDomain: string | null
+  /** All saved fixed custom domains (FRP / ZeroNews / cpolar / Caddy / DDNS) for quick switching & probing. */
+  private storedDomains: string[]
   /** The running gateway's origin, held independently of the saved settings. */
   private runtimeDomain: string | null = null
   private probeRevision = 0
@@ -67,9 +69,11 @@ export class PublicAccess {
   constructor(private readonly options: PublicAccessOptions) {
     this.now = options.now ?? Date.now
     this.settingsFile = join(options.storage, 'public-url.json')
-    this.storedDomain = existsSync(this.settingsFile)
-      ? readPublicUrl(this.settingsFile)
-      : readPublicUrl(join(options.legacyStorage, 'settings.json'))
+    const initial = existsSync(this.settingsFile)
+      ? readPublicUrlSettings(this.settingsFile)
+      : readPublicUrlSettings(join(options.legacyStorage, 'settings.json'))
+    this.storedDomain = initial.publicUrl
+    this.storedDomains = initial.domains
     this.challengeDir = join(options.storage, 'acme', 'challenge')
     this.certificates = createCertificateManager({
       domain: () => (this.storedDomain ? new URL(this.storedDomain).hostname : undefined),
@@ -96,6 +100,10 @@ export class PublicAccess {
   get savedDomain(): string | null {
     return this.storedDomain
   }
+  /** All saved custom domains in user-added order (always includes `savedDomain` when set). */
+  get savedDomains(): string[] {
+    return [...this.storedDomains]
+  }
   /** How many probes in a row reported this entry down; the Host tolerates a few before it degrades. */
   get consecutiveMisses(): number {
     return this.misses
@@ -121,17 +129,55 @@ export class PublicAccess {
   }
 
   async migrate(): Promise<void> {
-    if (!existsSync(this.settingsFile) && this.storedDomain) await writePublicUrl(this.settingsFile, this.storedDomain)
+    if (!existsSync(this.settingsFile) && (this.storedDomain || this.storedDomains.length)) {
+      await writePublicUrlSettings(this.settingsFile, {
+        publicUrl: this.storedDomain,
+        domains: this.storedDomains,
+      })
+    }
     await migrateLegacyAccountKey(join(this.options.storage, 'acme'), join(this.options.legacyStorage, 'acme'))
   }
 
   async saveDomain(raw: string): Promise<void> {
     const next = normalizePublicUrl(raw)
-    if (next === this.storedDomain) return
+    const nextDomains = next
+      ? this.storedDomains.includes(next)
+        ? this.storedDomains
+        : [...this.storedDomains, next]
+      : this.storedDomains.length <= 1
+        ? []
+        : this.storedDomains
+    if (next === this.storedDomain && nextDomains.length === this.storedDomains.length) return
     const domain = this.domain
-    await writePublicUrl(this.settingsFile, next)
+    await writePublicUrlSettings(this.settingsFile, { publicUrl: next, domains: nextDomains })
     this.storedDomain = next
+    this.storedDomains = nextDomains
     if (domain !== this.domain) this.resetChecks()
+  }
+
+  async addDomain(raw: string): Promise<string> {
+    const next = normalizePublicUrl(raw)
+    if (!next) throw new Error('请输入不带路径的 https:// 域名。')
+    if (this.storedDomains.includes(next)) return next
+    const nextDomains = [...this.storedDomains, next]
+    const nextActive = this.storedDomain ?? next
+    await writePublicUrlSettings(this.settingsFile, { publicUrl: nextActive, domains: nextDomains })
+    this.storedDomains = nextDomains
+    this.storedDomain = nextActive
+    return next
+  }
+
+  async removeDomain(raw: string): Promise<boolean> {
+    const target = normalizePublicUrl(raw)
+    if (!target || !this.storedDomains.includes(target)) return false
+    const nextDomains = this.storedDomains.filter((item) => item !== target)
+    const nextActive = this.storedDomain === target ? (nextDomains[0] ?? null) : this.storedDomain
+    const domain = this.domain
+    await writePublicUrlSettings(this.settingsFile, { publicUrl: nextActive, domains: nextDomains })
+    this.storedDomains = nextDomains
+    this.storedDomain = nextActive
+    if (domain !== this.domain) this.resetChecks()
+    return true
   }
 
   /**

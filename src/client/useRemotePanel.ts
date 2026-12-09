@@ -1,10 +1,26 @@
 import * as React from 'react'
 import { useText } from './components/Primitives.js'
-import { checkedAtLabel, command, copyText, remoteRuntime, type ClientLocale, type Status } from './model.js'
+import {
+  activeAtLabel,
+  checkedAtLabel,
+  command,
+  copyText,
+  remoteRuntime,
+  type ClientLocale,
+  type Status,
+} from './model.js'
 import { PluginUpdate, type PluginManagerFace } from './plugin-update.js'
 
 const PACKAGE_NAME = '@winlin926/dsh-carry'
-const CONNECTION_ACTIONS = new Set(['start', 'stop', 'switch', 'quickPublicStart', 'quickPublicStop'])
+const CONNECTION_ACTIONS = new Set([
+  'start',
+  'stop',
+  'switch',
+  'quickPublicStart',
+  'quickPublicStop',
+  'activatePublicDomain',
+  'disablePublicAccess',
+])
 
 export function isConnectionAction(action: string): boolean {
   return CONNECTION_ACTIONS.has(action)
@@ -64,6 +80,7 @@ export function statusSnapshotKey(state: Status | null, now = Date.now()): strin
     state.busy,
     state.mode,
     state.activeMode,
+    state.activePublicChannel,
     state.line,
     state.entry,
     state.autoStart,
@@ -74,7 +91,9 @@ export function statusSnapshotKey(state: Status | null, now = Date.now()): strin
     state.systemProxy?.source,
     state.publicUrl,
     state.savedPublicUrl,
+    state.savedPublicDomains,
     state.publicPort,
+    state.customPublicPort,
     state.repairRequired,
     state.phase,
     state.error,
@@ -128,8 +147,19 @@ export function statusSnapshotKey(state: Status | null, now = Date.now()): strin
       dev.latencyMs,
       dev.requiresRepair,
       dev.ephemeral,
+      activeAtLabel(dev.lastSeenAt, now),
     ]),
     qp ? [qp.phase, qp.provider, qp.url, qp.reason, qp.installHints?.length ?? 0] : null,
+    state.routeProbes
+      ? [
+          state.routeProbes.testedAt,
+          state.routeProbes.bestId,
+          state.routeProbes.bestDomain,
+          state.routeProbes.domainResults
+            ? Object.entries(state.routeProbes.domainResults).map(([k, v]) => [k, v.ok, v.ms, v.error])
+            : null,
+        ]
+      : null,
     svc
       ? [
           svc.origin,
@@ -209,10 +239,20 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const [workingAction, setWorkingAction] = React.useState('')
   const [workingNode, setWorkingNode] = React.useState('')
   const [notice, setNotice] = React.useState('')
+  const [toast, setToast] = React.useState('')
   const [copyFallback, setCopyFallback] = React.useState<string | null>(null)
   const [feedback, setFeedback] = React.useState<{ target: string; text: string } | null>(null)
   const [activeTab, setActiveTab] = React.useState<Tab>('connect')
   const quickNotice = React.useRef(false)
+
+  const toastTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const showToast = React.useCallback((message: string, durationMs = 2600) => {
+    clearTimeout(toastTimer.current)
+    setToast(message)
+    if (!message) return
+    toastTimer.current = setTimeout(() => setToast(''), durationMs)
+  }, [])
+  React.useEffect(() => () => clearTimeout(toastTimer.current), [])
 
   const feedbackTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const confirmAction = (target: string, label: string) => {
@@ -314,7 +354,9 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     acting.current = true
     revision.current++
     setWorkingAction(action)
-    setWorkingNode(typeof fields.id === 'string' ? fields.id : '')
+    setWorkingNode(
+      typeof fields.id === 'string' ? fields.id : typeof fields.publicUrl === 'string' ? fields.publicUrl : '',
+    )
     quickNotice.current = false
     setNotice('')
     setCopyFallback(null)
@@ -323,30 +365,68 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       const data = await command({ action, ...fields }, locale)
       if (data.links) updateStatus(data)
       if (action === 'certificate')
-        setNotice(
+        showToast(
           text('证书申请或续期已开始，状态会自动更新。', 'Certificate request started; status updates automatically.'),
         )
       else if (action === 'reloadLanCertificate')
-        setNotice(
+        showToast(
           text(
             '局域网 HTTPS 证书已重载，新连接将使用更新后的证书。',
             'LAN HTTPS certificate reloaded for new connections.',
           ),
         )
       else if (action === 'switch')
-        setNotice(
+        showToast(
           text(
             '已提交切换，当前访问即将断开。请使用新入口重新连接。',
             'Switch queued; reconnect through the new entry.',
           ),
         )
-      else if (action === 'stop' || action === 'quickPublicStop') {
+      else if (action === 'selectLanAddress')
+        showToast(
+          text(`已切换二维码入口为 ${String(fields.base ?? '')}`, `Switched QR entry to ${String(fields.base ?? '')}`),
+        )
+      else if (action === 'addCustomDomain') showToast(text('已添加到自定义域名列表。', 'Custom domain added.'))
+      else if (action === 'removeCustomDomain') showToast(text('已移除自定义域名。', 'Custom domain removed.'))
+      else if (action === 'activatePublicDomain')
+        showToast(text('自定义域名已保存并启用。', 'Custom domain saved & enabled.'))
+      else if (action === 'disablePublicAccess')
+        showToast(text('已关闭外网连接，回到局域网模式。', 'Public access turned off; back to LAN.'))
+      else if (action === 'checkPublicUrl') {
+        const chk = data.checkedPublicUrl ?? data.publicUrlCheck
+        showToast(
+          chk?.reachable
+            ? text(`连通性检测通过（HTTP ${chk.status ?? 200}）。`, `Reachable (HTTP ${chk.status ?? 200}).`)
+            : text(chk?.error || '域名暂不可达，请检查转发配置。', chk?.error || 'Domain unreachable.'),
+        )
+      } else if (action === 'probeRoutes') {
+        const probes = data.routeProbes
+        const bestId = probes?.bestId
+        const bestMs = bestId ? probes?.results[bestId]?.ms : undefined
+        const labels: Record<string, string> = {
+          tailscale: text('Tailscale 固定地址', 'Tailscale'),
+          cloudflared: text('Cloudflare 临时通道', 'Cloudflare'),
+          domain: text('自定义域名', 'Custom domain'),
+          relay: text('自建服务器', 'Self-hosted server'),
+        }
+        if (bestId && bestMs !== undefined) {
+          showToast(
+            text(
+              `测速完成，当前最快：${labels[bestId]}（${bestMs} ms）`,
+              `Fastest route: ${labels[bestId]} (${bestMs} ms)`,
+            ),
+          )
+        } else {
+          showToast(text('测速完成，暂无可用外网线路。', 'Latency test completed; no reachable public route.'))
+        }
+      } else if (action === 'stop' || action === 'quickPublicStop') {
         const previous = displayed.current.state
         if (action === 'stop' && previous) {
           updateStatus({
             ...previous,
             enabled: false,
             activeMode: undefined,
+            activePublicChannel: null,
             phase: 'off',
             links: [],
             requests: [],
@@ -354,65 +434,69 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           })
         }
         if (fields.cancel === true) {
-          if (data.quickPublic?.phase === 'idle') setNotice(text('已取消开启公网。', 'Public access setup canceled.'))
+          if (data.quickPublic?.phase === 'idle') showToast(text('已取消开启外网。', 'Remote access setup canceled.'))
         } else if (data.quickPublic?.phase !== 'error') {
-          setNotice(
+          showToast(
             state?.quickPublic?.provider === 'cloudflared'
               ? text(
                   '临时公网地址已失效，下次开启后需用新二维码重新配对。',
-                  'The temporary public address has expired. Scan the new QR code to pair again next time.',
+                  'Temporary public address expired. Scan the new QR code next time.',
                 )
-              : text(
-                  '远程连接已关闭，设备授权保留。',
-                  'Remote Control is disabled. Device authorizations are retained.',
-                ),
+              : text('远程连接已关闭，设备授权保留。', 'Remote Control is disabled. Paired devices retained.'),
           )
         }
-      } else if (['preferences', 'rename'].includes(action)) {
-        setNotice(
+      } else if (['preferences', 'rename', 'renameSelf'].includes(action)) {
+        showToast(
           action === 'preferences'
-            ? text('设置已保存。', 'Settings saved.')
-            : text('设备名称已更新。', 'Device name updated.'),
+            ? fields.hostAlias !== undefined
+              ? text('电脑名称已保存', 'Computer name saved')
+              : fields.publicPort !== undefined
+                ? fields.publicPort === null
+                  ? text(`转发端口已恢复默认（${data.publicPort}）`, `Port reset to default (${data.publicPort})`)
+                  : text(
+                      `转发端口已更新为 127.0.0.1:${data.publicPort}`,
+                      `Forward port updated to 127.0.0.1:${data.publicPort}`,
+                    )
+                : text('设置已保存。', 'Settings saved.')
+            : text('设备名称已更新。', 'Device renamed.'),
         )
         setTimeout(() => {
           void refresh()
         }, 200)
       } else if (['approve', 'reject', 'revoke', 'revokeAll', 'checkPublicNode'].includes(action)) {
+        if (action === 'checkPublicNode') showToast(text('节点检测正常。', 'Node healthy.'))
         setTimeout(() => {
           void refresh()
         }, 200)
       } else if (action === 'addPublicNode') {
-        setNotice(text('公网节点已添加并通过检测。', 'Public node added and verified.'))
+        showToast(text('节点已添加并通过检测。', 'Node added and verified.'))
         setTimeout(() => {
           void refresh()
         }, 200)
       } else if (action === 'setCurrentPublicNode') {
-        setNotice(text('已切换当前使用的公网节点。', 'Switched current public node.'))
+        showToast(text('已切换当前使用的自建服务器。', 'Switched self-hosted server.'))
       } else if (action === 'confirmPublicNodeIdentity') {
-        setNotice(text('节点身份已确认，正在重新检测。', 'Node identity confirmed; probing again.'))
+        showToast(text('节点身份已确认，正在重新检测。', 'Node identity confirmed; probing again.'))
         setTimeout(() => {
           void refresh()
         }, 200)
       } else if (action === 'removePublicNode') {
-        setNotice(
+        showToast(
           text(
             '公网节点已删除，通过它的设备授权已撤销。',
             'Public node removed and its authorized devices were revoked.',
           ),
         )
       } else if (action === 'approveServicePairing') {
-        setNotice(
+        showToast(
           text('设备已确认，可以通过该节点继续连接。', 'Device approved. It can now connect through this node.'),
         )
       } else if (action === 'rejectServicePairing') {
-        setNotice(text('已拒绝该设备的配对请求。', 'Pairing request declined.'))
+        showToast(text('已拒绝该设备的配对请求。', 'Pairing request declined.'))
       } else if (action === 'quickPublicStart') {
         quickNotice.current = true
-        setNotice(
-          text(
-            '正在开启公网入口：检测环境、建立通道、验证指纹，通过后自动出码。',
-            'Opening the public entry: check, tunnel, fingerprint. The QR code appears once it verifies.',
-          ),
+        showToast(
+          text('正在开启外网通道：检测工具、建立通道、核验连接…', 'Opening remote tunnel: check, connect, verify…'),
         )
       }
       return true
@@ -439,6 +523,17 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     setNotice('')
     if (await copyText(value)) {
       confirmAction(target, text('已复制', 'Copied'))
+      const message =
+        target === 'main-url'
+          ? text('已复制配对链接', 'Pairing link copied')
+          : target === 'fingerprint'
+            ? text('已复制安全指纹', 'Fingerprint copied')
+            : target === 'diagnostics'
+              ? text('已复制诊断摘要', 'Diagnostics copied')
+              : target.startsWith('pub-')
+                ? text('已复制外网地址', 'Public URL copied')
+                : text('已复制', 'Copied')
+      showToast(message, 2200)
       return
     }
     setCopyFallback(value)
@@ -507,7 +602,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
 
   const refreshCode = () => {
     if (pendingPairingsCount) {
-      setNotice(
+      showToast(
         text(
           '还有配对请求在等待确认，请先处理后再刷新二维码。',
           'Review pending requests before refreshing the QR code.',
@@ -517,7 +612,10 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     }
     setFeedback(null)
     void act('refresh').then((saved) => {
-      if (saved) confirmAction('qr', text('已刷新', 'Refreshed'))
+      if (saved) {
+        confirmAction('qr', text('已刷新', 'Refreshed'))
+        showToast(text('已刷新配对二维码', 'QR code refreshed'), 2200)
+      }
     })
   }
 
@@ -603,6 +701,8 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     statusError,
     error,
     notice,
+    toast,
+    showToast,
     copyFallback,
     feedback,
     workingAction,

@@ -1,5 +1,5 @@
 import type { LanTlsConfig } from '../lan-tls.js'
-import type { PushStatus, PushSubscriptionPayload } from '../shared/manage-contract.js'
+import type { PushPendingAttention, PushStatus, PushSubscriptionPayload } from '../shared/manage-contract.js'
 
 export type Mode = 'public' | 'lan'
 /** Where outbound domain checks and certificate requests get their proxy. */
@@ -22,6 +22,8 @@ export interface Preferences {
   proxyMode: ProxyMode
   /** The port last used, tried again so the address a phone knows keeps working after a restart. */
   port?: number
+  /** Per-profile custom local forwarding port for public tunnels (1024-65535); unset uses default 43128. */
+  publicPort?: number
   /** User-chosen display name for this computer; defaults to OS hostname when unset. */
   hostAlias?: string
 }
@@ -31,7 +33,7 @@ export interface PushBridge {
   subscribe(deviceId: string, payload: PushSubscriptionPayload): void
   unsubscribe(deviceId: string): void
   updatePreferences(deviceId: string, patch: { enabled?: boolean; approvals?: boolean; taskComplete?: boolean }): void
-  heartbeat(deviceId: string, visible: boolean): void
+  heartbeat(deviceId: string, visible: boolean): PushPendingAttention | unknown
   onDeviceRevoked(deviceId: string): void
   onEphemeralCleared(deviceIds: string[]): void
 }

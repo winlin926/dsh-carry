@@ -8,20 +8,11 @@ import {
   type RemoteSnapshot,
   type Status,
 } from '../model.js'
-import {
-  ActionFeedback,
-  BellIcon,
-  CardIcon,
-  ConfirmDialog,
-  DeviceIcon,
-  InlineNotice,
-  PanelIcon,
-  avatarTone,
-  useText,
-} from './Primitives.js'
+import { ActionFeedback, ConfirmDialog, InlineNotice, avatarTone, useText } from './Primitives.js'
 
 const WAKELOCK_KEY = 'dsh-rc-wakelock'
 const PUSH_ENABLED_KEY = 'dsh-rc-push-enabled'
+const LOCAL_NOTIFY_KEY = 'dsh-rc-local-notify'
 const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
 const PWA_DISMISSED_KEY = 'dsh-rc-pwa-dismissed'
 const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
@@ -167,8 +158,10 @@ export function MobileControlCenter({
 
   const [pushBusy, setPushBusy] = React.useState(false)
   const [pushError, setPushError] = React.useState('')
+  const [pushGuide, setPushGuide] = React.useState<'ask' | 'blocked' | null>(null)
   const [reprobeNote, setReprobeNote] = React.useState('')
   const [wakeLockOn, setWakeLockOn] = React.useState(() => readStorage(WAKELOCK_KEY) === '1')
+  const [localNotifyOn, setLocalNotifyOn] = React.useState(() => readStorage(LOCAL_NOTIFY_KEY) === '1')
   const [httpAlertsOn, setHttpAlertsOn] = React.useState(() => readStorage(HTTP_ALERTS_KEY) === '1')
   const [pwaDismissed, setPwaDismissed] = React.useState(() => readStorage(PWA_DISMISSED_KEY) === '1')
   const [installPrompt, setInstallPrompt] = React.useState<BeforeInstallPromptEvent | null>(
@@ -196,6 +189,7 @@ export function MobileControlCenter({
     typeof globalThis.Notification !== 'undefined'
 
   const pushEnabled = Boolean(state.push?.subscription?.enabled)
+  const effectivePushOn = pushEnabled || localNotifyOn
   const approvalsEnabled = state.push?.subscription?.approvals ?? true
   const taskCompleteEnabled = state.push?.subscription?.taskComplete ?? true
   const hostsAvailable = canOpenHostsPage(state)
@@ -306,60 +300,67 @@ export function MobileControlCenter({
     setTimeout(() => setReprobeNote(''), 2200)
   }
 
-  const handleTogglePush = async (next: boolean) => {
+  const subscribePush = async () => {
     if (pushBusy || disabled) return
     setPushError('')
+    const vapidKey = state.push?.vapidPublicKey
+    if (!webPushApiAvailable) {
+      setPushGuide(null)
+      setPushError(
+        text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
+      )
+      return
+    }
+    if (!vapidKey) {
+      setPushGuide(null)
+      setPushError(
+        text('电脑端尚未提供推送公钥，请稍后重试或升级插件。', 'Push public key unavailable from the computer.'),
+      )
+      return
+    }
     setPushBusy(true)
     try {
-      if (!next) {
-        try {
-          const reg = await navigator.serviceWorker?.ready
-          const existing = await reg?.pushManager?.getSubscription()
-          await existing?.unsubscribe()
-        } catch {
-          /* local cleanup is best-effort */
-        }
-        const ok = await act('pushUnsubscribe')
-        if (ok) {
-          writeStorage(PUSH_ENABLED_KEY, '0')
-          globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-        }
+      // Request permission BEFORE awaiting serviceWorker registration so mobile browsers preserve the user gesture.
+      const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
+      if (permission !== 'granted') {
+        setPushGuide('blocked')
         return
       }
-
-      if (!webPushApiAvailable) {
-        setPushError(
-          text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
-        )
-        return
-      }
-      const vapidKey = state.push?.vapidPublicKey
-      if (!vapidKey) {
-        setPushError(
-          text('电脑端尚未提供推送公钥，请稍后重试或升级插件。', 'Push public key unavailable from the computer.'),
-        )
-        return
-      }
+      setPushGuide(null)
 
       await navigator.serviceWorker.register(PWA_SW_PATH, { scope: '/' })
       const reg = await navigator.serviceWorker.ready
-      const permission = await Notification.requestPermission()
-      if (permission !== 'granted') {
-        setPushError(
-          text(
-            '通知权限未授予，请在系统或浏览器设置中允许此站点发送通知。',
-            'Notification permission was denied. Allow notifications for this site in browser settings.',
-          ),
-        )
+      let sub: PushSubscription | null = null
+      try {
+        sub = await reg.pushManager.getSubscription()
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(vapidKey),
+          })
+        }
+      } catch (subErr) {
+        const rawMsg = subErr instanceof Error ? subErr.message : ''
+        const fcmUnavailable =
+          /push service|Registration failed|AbortError/i.test(rawMsg) ||
+          (subErr instanceof Error && subErr.name === 'AbortError')
+        if (!fcmUnavailable) throw subErr
+        // Android in Mainland China often cannot reach Google FCM for PushManager.subscribe();
+        // fall back seamlessly to direct ServiceWorker local notifications without requiring Google Play/FCM.
+        setLocalNotifyOn(true)
+        writeStorage(LOCAL_NOTIFY_KEY, '1')
+        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
+        void reg
+          .showNotification?.(text('DSH 手机通知已开启', 'DSH notifications enabled'), {
+            body: text(
+              '保持浏览器在后台运行，有审批或任务完成时会发送系统提醒',
+              'Keep the browser running in background to receive approval and task alerts',
+            ),
+            tag: 'dsh-notify-ready',
+            icon: '/rc/icon-512.png',
+          })
+          ?.catch(() => {})
         return
-      }
-
-      let sub = await reg.pushManager.getSubscription()
-      if (!sub) {
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidKey),
-        })
       }
       const p256dh = arrayBufferToBase64Url(sub.getKey('p256dh'))
       const auth = arrayBufferToBase64Url(sub.getKey('auth'))
@@ -376,10 +377,13 @@ export function MobileControlCenter({
         },
       })
       if (ok) {
+        setLocalNotifyOn(false)
+        writeStorage(LOCAL_NOTIFY_KEY, '0')
         writeStorage(PUSH_ENABLED_KEY, '1')
         globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
       }
     } catch (failure) {
+      setPushGuide(null)
       setPushError(
         failure instanceof Error
           ? failure.message
@@ -387,6 +391,57 @@ export function MobileControlCenter({
       )
     } finally {
       setPushBusy(false)
+    }
+  }
+
+  const handleTogglePush = async (next: boolean) => {
+    if (pushBusy || disabled) return
+    setPushError('')
+    if (!next) {
+      setPushGuide(null)
+      setLocalNotifyOn(false)
+      writeStorage(LOCAL_NOTIFY_KEY, '0')
+      globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
+      if (!pushEnabled) return
+      setPushBusy(true)
+      try {
+        try {
+          const reg = await navigator.serviceWorker?.ready
+          const existing = await reg?.pushManager?.getSubscription()
+          await existing?.unsubscribe()
+        } catch {
+          /* local cleanup is best-effort */
+        }
+        const ok = await act('pushUnsubscribe')
+        if (ok) {
+          writeStorage(PUSH_ENABLED_KEY, '0')
+          globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
+        }
+      } catch (failure) {
+        setPushError(
+          failure instanceof Error
+            ? failure.message
+            : text('关闭推送通知失败，请重试。', 'Failed to disable push notifications.'),
+        )
+      } finally {
+        setPushBusy(false)
+      }
+      return
+    }
+
+    if (!webPushApiAvailable) {
+      setPushError(
+        text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
+      )
+      return
+    }
+    const perm = Notification.permission
+    if (perm === 'granted') {
+      await subscribePush()
+    } else if (perm === 'denied') {
+      setPushGuide('blocked')
+    } else {
+      setPushGuide('ask')
     }
   }
 
@@ -475,9 +530,6 @@ export function MobileControlCenter({
       <section className="dsrc-surface dsrc-mobile-card" data-section="mobile-connection">
         <div className="dsrc-mobile-card-head">
           <div className="dsrc-card-head">
-            <CardIcon tone="teal">
-              <DeviceIcon />
-            </CardIcon>
             <h3>{text('连接状态与智能线路', 'Connection & Route')}</h3>
           </div>
           {hostsAvailable ? (
@@ -497,7 +549,6 @@ export function MobileControlCenter({
           </div>
           <div className="dsrc-mobile-route-pills">
             <span className="dsrc-latency-pill" data-tone={latencyTone(activeLatencyMs)} data-route={activeRoute ?? ''}>
-              <span className="dsrc-latency-dot" aria-hidden="true" />
               <span>{routeBadgeLabel}</span>
               {activeLatencyMs !== undefined ? (
                 <span className="dsrc-latency-ms">{` · ${activeLatencyMs} ms`}</span>
@@ -517,7 +568,7 @@ export function MobileControlCenter({
               disabled={disabled}
               onClick={() => void handleSelectLine('lan')}
             >
-              {text('局域网直连优先', 'Prefer LAN')}
+              {text('局域网优先', 'Prefer LAN')}
             </button>
             <button
               type="button"
@@ -527,7 +578,7 @@ export function MobileControlCenter({
               disabled={disabled}
               onClick={() => void handleSelectLine('public')}
             >
-              {text('公网稳定优先', 'Prefer Public')}
+              {text('公网优先', 'Prefer Public')}
             </button>
           </fieldset>
           <div className="dsrc-mobile-reprobe-row">
@@ -552,9 +603,6 @@ export function MobileControlCenter({
       <section className="dsrc-surface dsrc-mobile-card" data-section="mobile-experience">
         <div className="dsrc-mobile-card-head">
           <div className="dsrc-card-head">
-            <CardIcon tone="warm">
-              <BellIcon />
-            </CardIcon>
             <h3>{text('消息推送与手机体验', 'Notifications & Experience')}</h3>
           </div>
         </div>
@@ -602,7 +650,7 @@ export function MobileControlCenter({
           <div className="dsrc-mobile-group">
             <label className="dsrc-mobile-toggle-row">
               <div className="dsrc-mobile-toggle-copy">
-                <strong>{text('离席推送通知', 'Away push notifications')}</strong>
+                <strong>{text('手机消息通知', 'Away push notifications')}</strong>
                 <span>
                   {text('离开页面或锁屏时接收关键审批与任务提醒', 'Get lock-screen alerts when away from the session')}
                 </span>
@@ -611,13 +659,22 @@ export function MobileControlCenter({
                 <input
                   type="checkbox"
                   data-action="toggle-push"
-                  checked={pushEnabled}
-                  disabled={disabled || pushBusy || (!pushEnabled && !webPushApiAvailable)}
+                  checked={effectivePushOn}
+                  disabled={disabled || pushBusy || (!effectivePushOn && !webPushApiAvailable)}
                   onChange={(event) => void handleTogglePush(event.currentTarget.checked)}
                 />
                 <span className="dsrc-switch" aria-hidden="true" />
               </span>
             </label>
+
+            {localNotifyOn && !pushEnabled ? (
+              <p className="dsrc-mobile-guide-pill" data-banner="local-notify-mode">
+                {text(
+                  '已启用浏览器直连通知（当前手机缺少谷歌推送服务，仅浏览器在前台打开时生效；如需后台锁屏推送，需带谷歌服务的安卓或 iOS 主屏幕 PWA）',
+                  'Using direct browser alerts (Google push service unavailable; active only while browser stays open in foreground)',
+                )}
+              </p>
+            ) : null}
 
             {pushEnabled ? (
               <div className="dsrc-mobile-subtoggles">
@@ -725,9 +782,6 @@ export function MobileControlCenter({
       <section className="dsrc-surface dsrc-mobile-card" data-section="mobile-device">
         <div className="dsrc-mobile-card-head">
           <div className="dsrc-card-head">
-            <CardIcon tone="indigo">
-              <PanelIcon />
-            </CardIcon>
             <h3>{text('当前手机管理', 'This Device')}</h3>
           </div>
         </div>
@@ -814,6 +868,42 @@ export function MobileControlCenter({
         >
           {text('断开并解除本手机配对', 'Disconnect & unpair this phone')}
         </button>
+
+        <ConfirmDialog
+          open={pushGuide !== null}
+          title={
+            pushGuide === 'blocked'
+              ? text('需要允许通知权限', 'Allow notification permission')
+              : text('开启手机消息通知', 'Enable push notifications')
+          }
+          description={
+            pushGuide === 'blocked'
+              ? isIosBrowser()
+                ? text(
+                    '1. 打开手机「设置」→「通知」→ 找到本应用\n2. 打开「允许通知」开关\n3. 回到此页面，点下方「我已开启，重试」',
+                    '1. Open Settings → Notifications → this app\n2. Turn on Allow Notifications\n3. Return here and tap Retry',
+                  )
+                : text(
+                    '浏览器当前已拦截通知弹窗，按下面 2 步即可放行：\n1. 点地址栏左侧的「🔒 锁图标」（或底部菜单 ≡ → 设置 → 网站权限）\n2. 找到「通知」→ 改为「允许」\n3. 完成后点下方「我已允许，重试」',
+                    'Your browser blocked the prompt. To enable it:\n1. Tap the 🔒 lock icon beside the address bar (or Menu → Site settings)\n2. Set Notifications to Allow\n3. Tap Retry below',
+                  )
+              : text(
+                  '点击下方「去允许」后，浏览器会弹出授权提示，点「允许」即可在离开页面或锁屏时收到审批与任务提醒。',
+                  'Tap Allow below, then choose Allow in the browser prompt to receive lock-screen alerts.',
+                )
+          }
+          confirmLabel={
+            pushBusy
+              ? text('正在开启…', 'Enabling…')
+              : pushGuide === 'blocked'
+                ? text('我已允许，重试', 'Retry')
+                : text('去允许', 'Allow')
+          }
+          cancelLabel={pushGuide === 'blocked' ? text('知道了', 'Close') : text('暂不开启', 'Not now')}
+          busy={pushBusy}
+          onConfirm={() => void subscribePush()}
+          onCancel={() => setPushGuide(null)}
+        />
 
         <ConfirmDialog
           open={unpairOpen}

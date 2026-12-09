@@ -64,6 +64,8 @@ export interface QuickPublicOptions {
   port: number
   /** The proxy this computer uses for its own outbound traffic; handed to the tunnel process. */
   proxy?: string
+  /** Optional explicit provider chosen from the settings list instead of auto-selecting. */
+  preferredProvider?: QuickPublicProvider
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   command?: QuickPublicCommand
@@ -432,9 +434,31 @@ export function installHints(platform: NodeJS.Platform = process.platform): Quic
   ]
 }
 
-/** Opens a public entry with the best provider this computer has, in preference order. */
+/** Opens a public entry with the requested provider, or the best provider this computer has in preference order. */
 export async function openQuickPublic(options: QuickPublicOptions): Promise<QuickPublicOpening> {
   const tools = await detectQuickPublicTools(options)
+  const preferred = options.preferredProvider
+  if (preferred === 'tailscale') {
+    if (!tools.tailscale) {
+      throw new QuickPublicError(
+        '未检测到 Tailscale，请先安装并登录 Tailscale。',
+        installHints(options.platform).filter((hint) => hint.provider === 'tailscale'),
+      )
+    }
+    options.onStarting?.('tailscale')
+    return { provider: 'tailscale', tunnel: await startTailscale(options, tools.tailscale) }
+  }
+  if (preferred === 'cloudflared') {
+    if (!tools.cloudflared) {
+      throw new QuickPublicError(
+        '未检测到 cloudflared，请先安装 cloudflared。',
+        installHints(options.platform).filter((hint) => hint.provider === 'cloudflared'),
+      )
+    }
+    options.onStarting?.('cloudflared')
+    return { provider: 'cloudflared', tunnel: await startCloudflared(options, tools.cloudflared) }
+  }
+
   const reasons: string[] = []
   if (tools.tailscale) {
     options.onStarting?.('tailscale')

@@ -232,6 +232,8 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
       statusError: '',
       error: '',
       notice: '',
+      toast: '',
+      showToast: vi.fn(),
       copyFallback: null,
       feedback: null,
       workingAction: '',
@@ -468,5 +470,112 @@ describe('MobileControlCenter interactions & smart states', () => {
     const sample = 'SGVsbG8td29ybGRfMTIz'
     const decoded = urlBase64ToUint8Array(sample)
     expect(arrayBufferToBase64Url(decoded.buffer)).toBe(sample)
+  })
+
+  it('opens an interactive guide dialog on push toggle and calls Notification.requestPermission before SW registration', async () => {
+    const callOrder: string[] = []
+    stubBrowserEnv({})
+    const fakeSub = {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/demo',
+      getKey: () => new Uint8Array([1, 2, 3]).buffer,
+    }
+    ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
+      register: vi.fn(async () => {
+        callOrder.push('sw.register')
+      }),
+      ready: Promise.resolve({
+        pushManager: {
+          getSubscription: vi.fn(async () => null),
+          subscribe: vi.fn(async () => fakeSub),
+        },
+      }),
+    }
+    const requestPermission = vi.fn(async () => {
+      callOrder.push('Notification.requestPermission')
+      return 'granted' as NotificationPermission
+    })
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission })
+
+    const act = vi.fn(async () => true)
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+    }
+    const render = () => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter(props))
+    }
+
+    // 1. Tapping toggle opens the ask guide dialog (no silent error).
+    let nodes = render()
+    const toggle = nodes.find((el) => el.props['data-action'] === 'toggle-push')!
+    await toggle.props.onChange?.({ currentTarget: { checked: true } })
+
+    nodes = render()
+    const allowBtn = nodes.find((el) => el.type === 'button' && textOf(el) === '去允许')!
+    expect(allowBtn).toBeDefined()
+
+    // 2. Clicking "去允许" requests permission BEFORE serviceWorker.register so mobile user gesture is preserved.
+    allowBtn.props.onClick?.()
+    await vi.waitFor(() => {
+      expect(act).toHaveBeenCalledWith(
+        'pushSubscribe',
+        expect.objectContaining({ subscription: expect.objectContaining({ endpoint: fakeSub.endpoint }) }),
+      )
+    })
+    expect(callOrder).toEqual(['Notification.requestPermission', 'sw.register'])
+
+    // 3. When already denied, tapping toggle opens the step-by-step blocked guide instead of a dry red banner.
+    reactHookState.reset()
+    vi.stubGlobal('Notification', { permission: 'denied', requestPermission })
+    nodes = render()
+    await nodes
+      .find((el) => el.props['data-action'] === 'toggle-push')!
+      .props.onChange?.({
+        currentTarget: { checked: true },
+      })
+    nodes = render()
+    expect(nodes.some((el) => el.type === 'button' && textOf(el) === '我已允许，重试')).toBe(true)
+
+    // 4. When Google FCM push service fails on Android, falls back seamlessly to local SW notifications.
+    reactHookState.reset()
+    const { storage } = stubBrowserEnv({})
+    const showNotification = vi.fn(async () => {})
+    ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
+      register: vi.fn(async () => {}),
+      ready: Promise.resolve({
+        showNotification,
+        pushManager: {
+          getSubscription: vi.fn(async () => null),
+          subscribe: vi.fn(async () => {
+            const err = new Error('Registration failed - push service error')
+            err.name = 'AbortError'
+            throw err
+          }),
+        },
+      }),
+    }
+    vi.stubGlobal('Notification', { permission: 'granted', requestPermission })
+    nodes = render()
+    nodes
+      .find((el) => el.props['data-action'] === 'toggle-push')!
+      .props.onChange?.({
+        currentTarget: { checked: true },
+      })
+    await vi.waitFor(() => {
+      expect(storage.get('dsh-rc-local-notify')).toBe('1')
+    })
+    nodes = render()
+    expect(showNotification).toHaveBeenCalled()
+    expect(nodes.some((el) => el.props['data-banner'] === 'local-notify-mode')).toBe(true)
+    vi.unstubAllGlobals()
   })
 })

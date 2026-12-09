@@ -293,7 +293,7 @@ describe('public node identity copy', () => {
 
   it('cannot set a node with a pending identity change as the current one', () => {
     expect(SOURCE).toContain('需先确认身份')
-    expect(SOURCE).toContain('disabled={manageDisabled || current || !!change}')
+    expect(SOURCE).toContain('disabled={disabled || !!change}')
   })
 })
 
@@ -382,13 +382,14 @@ describe('sidebar pairing approvals', () => {
         ],
         servicePairings: [],
       }
+      const zhLocale = { resolveText: ({ zh }: { zh: string; en: string }) => zh }
       page.hidden = false
-      notifyPendingPairings(waiting, notified)
+      notifyPendingPairings(waiting, notified, zhLocale)
       expect(created).toHaveLength(0)
 
       page.hidden = true
-      notifyPendingPairings(waiting, notified)
-      notifyPendingPairings(waiting, notified)
+      notifyPendingPairings(waiting, notified, zhLocale)
+      notifyPendingPairings(waiting, notified, zhLocale)
       expect(created).toHaveLength(1)
       expect(created[0]!.title).toBe('新的手机配对请求')
     } finally {
@@ -504,37 +505,32 @@ describe('command', () => {
 describe('panel UX regressions', () => {
   it('keeps QR, pairing links, public nodes, and writable settings strictly on the local host panel', () => {
     expect(SOURCE).toContain('{state.local ? (')
-    expect(SOURCE).toContain('<PublicNodesSection')
-    expect(SOURCE).toContain('data-section="settings-readonly"')
+    expect(SOURCE).toContain('<RelayNodesDrawer')
+    expect(SOURCE).toContain('data-section="mobile-control-center"')
     expect(SOURCE).not.toContain("{state.local || shown === 'public' ? (")
   })
 
-  it('shows self-hosted service-node status in the settings summary and collapses fixed-domain gateway config when no custom domain is set', () => {
-    expect(SOURCE).toContain('isServiceNode && currentNode')
-    expect(SOURCE).toContain('isServiceNode && !publicUrl')
-  })
-
-  it('binds helper tunnel commands to state.publicPort without ephemeral quick tunnels or 3rd-level details nesting', () => {
+  it('wires settings-style public access rows, route latency probing, and seamless channel switching', () => {
     expect(SOURCE).toContain('const port = state.publicPort')
-    expect(SOURCE).toContain('cloudflared tunnel run <tunnel-name>')
+    expect(SOURCE).toContain('probeRoutes')
+    expect(SOURCE).toContain('activatePublicDomain')
+    expect(SOURCE).toContain('disablePublicAccess')
     expect(SOURCE).not.toContain('cloudflared tunnel --url')
-    expect(SOURCE).toContain(`tailscale serve --bg http://127.0.0.1:\${port}`)
-    expect(SOURCE).toContain(`tailscale funnel --bg http://127.0.0.1:\${port}`)
-    expect(SOURCE).toContain('if (certificateAttention) setCertOpen(true)')
-    expect(SOURCE).toContain('collapsedGateway ? (')
-    expect(SOURCE).toContain('or frp, use Fixed public domain')
   })
 
-  it('removes the duplicate browser entry row, saves domains without switching mode, and replaces window.confirm with ConfirmDialog', () => {
+  it('removes the duplicate browser entry row and replaces window.confirm with ConfirmDialog', () => {
     expect(SOURCE).not.toContain('dsrc-browser-entry')
     expect(SOURCE).not.toContain('href={state.links[0].base}')
     expect(SOURCE).not.toContain('enablePublic: true')
     const pairingSrc = readFileSync(new URL('../src/client/components/PairingAndDevices.tsx', import.meta.url), 'utf8')
-    const nodesSrc = readFileSync(new URL('../src/client/components/PublicNodesSection.tsx', import.meta.url), 'utf8')
+    const drawersSrc = readFileSync(
+      new URL('../src/client/components/PublicChannelDrawers.tsx', import.meta.url),
+      'utf8',
+    )
     expect(pairingSrc).toContain('<ConfirmDialog')
     expect(pairingSrc).not.toMatch(/\bconfirm\s*\(/)
-    expect(nodesSrc).toContain('<ConfirmDialog')
-    expect(nodesSrc).not.toMatch(/\bconfirm\s*\(/)
+    expect(drawersSrc).toContain('<ConfirmDialog')
+    expect(drawersSrc).not.toMatch(/\bconfirm\s*\(/)
   })
 
   it('guards QR refresh against pending service-node pairings and prompts for them in the sidebar', () => {
@@ -610,21 +606,17 @@ describe('client locale localization', () => {
 describe('NodeRow per-action busy state and English i18n', () => {
   const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
 
-  it('isolates per-action busy labels on NodeRow in PublicNodesSection', () => {
-    expect(SOURCE).toContain("workingAction={workingNode === node.id ? workingAction : ''}")
-    expect(SOURCE).toContain(
-      "workingAction === 'checkPublicNode' ? text('正在检测…', 'Checking…') : text('检测', 'Check')",
-    )
-    expect(SOURCE).toContain("workingAction === 'setCurrentPublicNode'")
-    expect(SOURCE).toContain(
-      "workingAction === 'removePublicNode' ? text('正在删除…', 'Removing…') : text('删除', 'Remove')",
-    )
+  it('isolates per-action busy labels on relay node rows in PublicChannelDrawers', () => {
+    expect(SOURCE).toContain("const rowAction = workingNode === node.id ? workingAction : ''")
+    expect(SOURCE).toContain("rowAction === 'checkPublicNode' ? text('检测中…', 'Checking…') : text('检测', 'Check')")
+    expect(SOURCE).toContain("rowAction === 'setCurrentPublicNode'")
+    expect(SOURCE).toContain("rowAction === 'removePublicNode' ? text('删除中…', 'Removing…') : text('删除', 'Remove')")
   })
 
   it('translates structured plugin update cards and command() transport errors into English', async () => {
-    const hostSrc = readFileSync(new URL('../src/client/components/HostCard.tsx', import.meta.url), 'utf8')
-    expect(hostSrc).not.toContain('DETAIL_EN')
-    expect(hostSrc).not.toContain('localizedDetail')
+    const headerSrc = readFileSync(new URL('../src/client/components/PanelHeader.tsx', import.meta.url), 'utf8')
+    expect(headerSrc).not.toContain('DETAIL_EN')
+    expect(headerSrc).not.toContain('localizedDetail')
 
     const base = {
       installed: '0.9.0',
