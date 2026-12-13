@@ -8,8 +8,7 @@ const COOKIE_MAX_AGE = 2592000
 const EPHEMERAL_COOKIE_MAX_AGE = 86400
 
 type DeviceAuthorization =
-  | { device: Device; source: 'direct' | 'relay' }
-  | { device: Device; source: 'cookie'; credential: string }
+  { device: Device; source: 'direct' | 'relay' } | { device: Device; source: 'cookie'; credential: string }
 
 export function deviceCookieHeader(credential: string, secure: boolean, ephemeral = false): string {
   // A paired browser can arrive from a QR scanner or chat. Requests from other origins are checked separately.

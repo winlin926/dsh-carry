@@ -48,14 +48,7 @@ export interface PluginManagerFace {
 }
 
 export type UpdatePhase =
-  | 'idle'
-  | 'checking'
-  | 'current'
-  | 'available'
-  | 'unsupported'
-  | 'error'
-  | 'updating'
-  | 'installed'
+  'idle' | 'checking' | 'current' | 'available' | 'unsupported' | 'error' | 'updating' | 'installed'
 
 export type UpdateStatusCode =
   | 'idle'
