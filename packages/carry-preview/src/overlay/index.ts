@@ -58,6 +58,8 @@ function mount(collector: Collector): void {
   let annotating = false
   let picked: Element | null = null
   let toastTimer = 0
+  let pressing: { pointerId: number; x: number; y: number } | undefined
+  let suppressClickUntil = 0
 
   function setAnnotating(next: boolean): void {
     annotating = next
@@ -105,6 +107,20 @@ function mount(collector: Collector): void {
     return !!meta && /viewport-fit\s*=\s*cover/i.test(meta.getAttribute('content') ?? '')
   }
 
+  /** Visual viewport shrinks when the soft keyboard opens; the layout viewport does not. */
+  function visualViewport(): { visual?: { w: number; h: number; offsetTop: number; scale: number } } {
+    const view = window.visualViewport
+    if (!view) return {}
+    return {
+      visual: {
+        w: Math.round(view.width),
+        h: Math.round(view.height),
+        offsetTop: Math.round(view.offsetTop),
+        scale: view.scale,
+      },
+    }
+  }
+
   function openSheet(element: Element): void {
     const target = targetOf(element)
     selectorText.textContent = target.selector
@@ -132,6 +148,7 @@ function mount(collector: Collector): void {
         dpr: window.devicePixelRatio || 1,
         safeArea: readSafeArea(),
         viewportFit: viewportFit(),
+        ...visualViewport(),
       },
       console: collector.console(),
       network: collector.network(),
@@ -161,21 +178,50 @@ function mount(collector: Collector): void {
   ;(root.querySelector('.cancel') as HTMLButtonElement).addEventListener('click', closeSheet)
   sendButton.addEventListener('click', () => void send())
 
+  function isOwnUi(target: EventTarget | null): boolean {
+    return target === host || (!!target && host.contains(target as Node))
+  }
+
+  function pickElement(event: PointerEvent): void {
+    const element = document.elementFromPoint(event.clientX, event.clientY)
+    if (!element || element === host || host.contains(element)) return
+    event.preventDefault()
+    event.stopPropagation()
+    // The tap that picked the element must not also reach a link or a submit button underneath.
+    suppressClickUntil = Date.now() + 400
+    setAnnotating(false)
+    picked = element
+    const rect = element.getBoundingClientRect()
+    rectBox.style.cssText =
+      'left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px'
+    rectBox.hidden = false
+    openSheet(element)
+  }
+
+  // Scrolling stays untouched: a press only records where it started.
   document.addEventListener(
     'pointerdown',
     (event) => {
-      if (!annotating) return
-      event.preventDefault()
-      event.stopPropagation()
-      const element = document.elementFromPoint(event.clientX, event.clientY)
-      if (!element || element === host || host.contains(element)) return
-      setAnnotating(false)
-      picked = element
-      const rect = element.getBoundingClientRect()
-      rectBox.style.cssText =
-        'left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px'
-      rectBox.hidden = false
-      openSheet(element)
+      if (!annotating || isOwnUi(event.target)) return
+      pressing = { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+    },
+    true,
+  )
+
+  document.addEventListener('pointercancel', () => {
+    pressing = undefined
+  }, true)
+
+  document.addEventListener(
+    'pointerup',
+    (event) => {
+      const start = pressing
+      pressing = undefined
+      if (!annotating || !start || start.pointerId !== event.pointerId) return
+      // A drag is a scroll, not a pick.
+      if (Math.abs(event.clientX - start.x) + Math.abs(event.clientY - start.y) >= 8) return
+      if (isOwnUi(event.target)) return
+      pickElement(event)
     },
     true,
   )
@@ -183,7 +229,8 @@ function mount(collector: Collector): void {
   document.addEventListener(
     'click',
     (event) => {
-      if (!annotating) return
+      if (isOwnUi(event.target)) return
+      if (!annotating && Date.now() > suppressClickUntil) return
       event.preventDefault()
       event.stopPropagation()
     },

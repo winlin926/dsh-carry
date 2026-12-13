@@ -35,13 +35,13 @@ npx carry-preview 5173
   "mcpServers": {
     "carry-preview": {
       "command": "npx",
-      "args": ["-y", "carry-preview-mcp@latest"]
+      "args": ["-y", "carry-preview@latest", "mcp"]
     }
   }
 }
 ```
 
-`carry-preview-mcp` 会从当前目录向上查找 `.carry-preview/state.json`；工作目录不一致时用环境变量
+`carry-preview mcp` 会从当前目录向上查找 `.carry-preview/state.json`；工作目录不一致时用环境变量
 `CARRY_PREVIEW_DIR` 指向状态目录。
 
 暴露两个工具：

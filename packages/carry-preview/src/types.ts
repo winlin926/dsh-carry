@@ -24,6 +24,8 @@ export interface ViewportInfo {
   /** env(safe-area-inset-*) in CSS px; all zero unless the page opts into viewport-fit=cover. */
   safeArea: { t: number; r: number; b: number; l: number }
   viewportFit: boolean
+  /** window.visualViewport, so an AI can tell when the soft keyboard shrinks the visible area. */
+  visual?: { w: number; h: number; offsetTop: number; scale: number }
 }
 
 export interface ConsoleEntry {

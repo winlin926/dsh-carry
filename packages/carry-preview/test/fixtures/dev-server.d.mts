@@ -3,6 +3,7 @@ export interface FixtureRequest {
   host?: string
   origin?: string
   cookie?: string
+  encoding?: string
   upgrade?: boolean
 }
 

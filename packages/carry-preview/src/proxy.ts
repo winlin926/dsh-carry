@@ -46,6 +46,8 @@ function upstreamHeaders(req: IncomingMessage, options: ProxyOptions): Record<st
   if (req.headers.origin) headers.origin = 'http://' + authority
   if (req.headers.host) headers['x-forwarded-host'] = req.headers.host
   headers['x-forwarded-proto'] = 'http'
+  // Only encodings this proxy can decode: a `zstd` document would arrive opaque and skip the injection.
+  headers['accept-encoding'] = 'gzip, deflate, br'
   return headers
 }
 
@@ -59,6 +61,28 @@ function decode(body: Buffer, encoding: string): Buffer | undefined {
   } catch {
     return undefined
   }
+}
+
+/**
+ * A dev server that redirects to an absolute loopback URL would send the phone back to its own
+ * localhost; a relative Location keeps the phone on this proxy.
+ */
+function rewriteLocation(location: string, options: ProxyOptions): string {
+  const origins = [
+    'http://' + authorityOf(options),
+    'http://localhost:' + options.upstreamPort,
+    'http://127.0.0.1:' + options.upstreamPort,
+  ]
+  for (const origin of origins) {
+    if (location !== origin && !location.startsWith(origin + '/')) continue
+    try {
+      const url = new URL(location)
+      return url.pathname + url.search + url.hash
+    } catch {
+      return location
+    }
+  }
+  return location
 }
 
 /** Answer a dead upstream with a page the phone can actually read. */
@@ -96,7 +120,11 @@ export function forward(req: IncomingMessage, res: ServerResponse, options: Prox
         req.method === 'GET' &&
         req.headers.range === undefined
       if (!rewrap) {
-        res.writeHead(status, incoming.headers)
+        const headers = { ...incoming.headers }
+        if (status >= 300 && status < 400 && typeof headers.location === 'string') {
+          headers.location = rewriteLocation(headers.location, options)
+        }
+        res.writeHead(status, headers)
         incoming.pipe(res)
         return
       }
@@ -139,6 +167,12 @@ export function forward(req: IncomingMessage, res: ServerResponse, options: Prox
         const headers = { ...incoming.headers }
         delete headers['content-encoding']
         delete headers['transfer-encoding']
+        // A strict CSP would block the same-origin overlay script; the dev page is ours to annotate.
+        if (headers['content-security-policy'] !== undefined || headers['content-security-policy-report-only'] !== undefined) {
+          delete headers['content-security-policy']
+          delete headers['content-security-policy-report-only']
+          options.log('已移除上游 CSP 头，否则批注脚本会被拦截')
+        }
         delete headers.etag
         delete headers['last-modified']
         headers['content-length'] = String(html.length)

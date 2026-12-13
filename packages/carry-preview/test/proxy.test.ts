@@ -29,6 +29,7 @@ function call(port: number, path: string, options: { host?: string; method?: str
 }
 
 const dev = startDevServer(0)
+const logs: string[] = []
 let upstreamPort = 0
 let port = 0
 let server: ReturnType<typeof createCarryServer>
@@ -44,7 +45,7 @@ beforeAll(async () => {
     overlayScript: 'window.__carryTest = 1',
     version: '0.0.0-test',
     localHosts: new Set(['127.0.0.1', 'localhost']),
-    log: () => {},
+    log: (message: string) => logs.push(message),
   })
   port = await listen(server, 0)
 })
@@ -114,4 +115,26 @@ it('proxies a WebSocket upgrade', async () => {
   })
   socket.close()
   expect(message).toBe('echo:ping')
+})
+
+it('only asks upstream for encodings it can decode', async () => {
+  await call(port, '/')
+  const last = dev.requests.filter((item) => item.url === '/').at(-1)
+  expect(last?.encoding).toBe('gzip, deflate, br')
+  expect(String(last?.encoding)).not.toContain('zstd')
+})
+
+it('strips a strict CSP from the injected document and says so', async () => {
+  logs.length = 0
+  const reply = await call(port, '/csp')
+  expect(reply.status).toBe(200)
+  expect(reply.headers['content-security-policy']).toBeUndefined()
+  expect(reply.body.toString('utf8')).toContain('/_carry_/overlay.js')
+  expect(logs.some((line) => line.includes('CSP'))).toBe(true)
+})
+
+it('rewrites a loopback redirect into a relative location', async () => {
+  const reply = await call(port, '/redirect')
+  expect(reply.status).toBe(302)
+  expect(reply.headers.location).toBe('/next?x=1')
 })

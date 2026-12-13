@@ -1,6 +1,8 @@
 import type { ConsoleEntry, NetworkEntry } from '../types.js'
 
 const LIMIT = 20
+/** Our own endpoints; watching them would report our own upload failures as page errors. */
+const RESERVED_PATH = '/_carry_/'
 
 export interface Collector {
   console: () => ConsoleEntry[]
@@ -60,6 +62,7 @@ export function installCollectors(win: Window & typeof globalThis): Collector {
     const started = Date.now()
     const method = init?.method ?? 'GET'
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes(RESERVED_PATH)) return nativeFetch(input, init)
     try {
       const response = await nativeFetch(input, init)
       if (!response.ok) {
@@ -89,7 +92,7 @@ export function installCollectors(win: Window & typeof globalThis): Collector {
     } as typeof Xhr.prototype.open
     Xhr.prototype.send = function send(this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
       const entry = meta.get(this)
-      if (entry) {
+      if (entry && !entry.url.includes(RESERVED_PATH)) {
         entry.started = Date.now()
         this.addEventListener('loadend', () => {
           if (this.status === 0 || this.status >= 400) {

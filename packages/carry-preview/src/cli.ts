@@ -13,6 +13,8 @@ interface Options {
   upstream: number
   upstreamHost: string
   listenPort: number
+  /** Only then is a busy port an error instead of a reason to pick another one. */
+  listenPortExplicit: boolean
   tunnel: TunnelChoice
   dir?: string
   quiet: boolean
@@ -20,6 +22,7 @@ interface Options {
 
 const USAGE = [
   'carry-preview <upstream-port> [options]',
+  'carry-preview mcp                    # 以 MCP stdio 服务运行（给编码 Agent 用）',
   '',
   '  手机打开本地开发页面，戳一下错位元素，批注经 MCP 交给编码 Agent。',
   '',
@@ -40,6 +43,7 @@ function parse(argv: string[]): Options {
     upstream: 0,
     upstreamHost: '127.0.0.1',
     listenPort: DEFAULT_LISTEN_PORT,
+    listenPortExplicit: false,
     tunnel: 'auto',
     quiet: false,
   }
@@ -56,6 +60,7 @@ function parse(argv: string[]): Options {
     }
     if (arg === '--listen' || arg === '--port') {
       options.listenPort = Number(argv[++index])
+      options.listenPortExplicit = true
       continue
     }
     if (arg === '--tunnel') {
@@ -115,7 +120,18 @@ async function main(): Promise<void> {
     localHosts: new Set(['localhost', '127.0.0.1', '::1', ...lan]),
     log,
   })
-  const port = await listen(server, options.listenPort)
+  let port: number
+  try {
+    port = await listen(server, options.listenPort)
+  } catch (error) {
+    const busy = (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
+    if (!busy) throw error
+    if (options.listenPortExplicit) {
+      fail('端口 ' + options.listenPort + ' 已被占用，请换一个：--listen <port>')
+    }
+    log('端口 ' + options.listenPort + ' 被占用，改用系统分配的端口')
+    port = await listen(server, 0)
+  }
   const localUrl = 'http://127.0.0.1:' + port + '/?k=' + token
   const lanUrls = lan.map((address) => 'http://' + address + ':' + port + '/?k=' + token)
 
@@ -131,7 +147,7 @@ async function main(): Promise<void> {
   process.stdout.write('  本机    ' + localUrl + '\n')
   if (publicUrl) process.stdout.write('  公网    ' + publicUrl + '\n')
   process.stdout.write('  批注    ' + store.eventsPath + '\n')
-  process.stdout.write('  MCP     npx carry-preview-mcp\n\n')
+  process.stdout.write('  MCP     npx -y carry-preview@latest mcp\n\n')
 
   if (!options.quiet) {
     const primary = lanUrls[0] ?? publicUrl ?? localUrl

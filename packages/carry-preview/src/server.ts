@@ -88,6 +88,14 @@ function networkFrom(value: unknown): NetworkEntry[] {
   })
 }
 
+/** Keep only the fields of window.visualViewport that mean something numerically. */
+function visualFrom(value: unknown): { visual?: { w: number; h: number; offsetTop: number; scale: number } } {
+  if (!value || typeof value !== 'object') return {}
+  const raw = value as Record<string, unknown>
+  const scale = typeof raw.scale === 'number' && Number.isFinite(raw.scale) && raw.scale > 0 ? raw.scale : 1
+  return { visual: { w: round(raw.w), h: round(raw.h), offsetTop: round(raw.offsetTop), scale } }
+}
+
 function feedbackFrom(raw: Record<string, unknown>): FeedbackRecord {
   const viewport = (raw.viewport ?? {}) as Record<string, unknown>
   const safe = (viewport.safeArea ?? {}) as Record<string, unknown>
@@ -106,6 +114,7 @@ function feedbackFrom(raw: Record<string, unknown>): FeedbackRecord {
       dpr: typeof viewport.dpr === 'number' ? viewport.dpr : 0,
       safeArea: { t: round(safe.t), r: round(safe.r), b: round(safe.b), l: round(safe.l) },
       viewportFit: viewport.viewportFit === true,
+      ...visualFrom(viewport.visual),
     },
     console: consoleFrom(raw.console),
     network: networkFrom(raw.network),
@@ -207,10 +216,17 @@ export function createCarryServer(options: ServerOptions): Server {
 
 export function listen(server: Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, '0.0.0.0', () => {
+    const onError = (error: Error): void => {
+      server.removeListener('listening', onListening)
+      reject(error)
+    }
+    const onListening = (): void => {
+      server.removeListener('error', onError)
       const address = server.address()
       resolve(typeof address === 'object' && address ? address.port : port)
-    })
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(port, '0.0.0.0')
   })
 }

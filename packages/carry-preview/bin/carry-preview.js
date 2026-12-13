@@ -1,2 +1,8 @@
 #!/usr/bin/env node
-import '../dist/cli.js'
+// `carry-preview mcp` must never load the CLI: it would print to stdout and corrupt the MCP stream.
+if (process.argv[2] === 'mcp') {
+  process.argv.splice(2, 1)
+  await import('../dist/mcp.js')
+} else {
+  await import('../dist/cli.js')
+}

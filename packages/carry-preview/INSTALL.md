@@ -24,19 +24,21 @@ npx carry-preview 5173
 服务是 stdio 型 MCP，命令统一为：
 
 ```
-npx -y carry-preview-mcp@latest
+npx -y carry-preview@latest mcp
 ```
+
+（`carry-preview-mcp` 这个旧 bin 仍然保留，等价于同一条命令。）
 
 ### Claude Code
 
 ```bash
-claude mcp add carry-preview -- npx -y carry-preview-mcp@latest
+claude mcp add carry-preview -- npx -y carry-preview@latest mcp
 ```
 
 或写进项目里的 `.mcp.json`：
 
 ```json
-{ "mcpServers": { "carry-preview": { "command": "npx", "args": ["-y", "carry-preview-mcp@latest"] } } }
+{ "mcpServers": { "carry-preview": { "command": "npx", "args": ["-y", "carry-preview@latest", "mcp"] } } }
 ```
 
 ### Cursor
@@ -50,12 +52,12 @@ claude mcp add carry-preview -- npx -y carry-preview-mcp@latest
 ```toml
 [mcp_servers.carry-preview]
 command = "npx"
-args = ["-y", "carry-preview-mcp@latest"]
+args = ["-y", "carry-preview@latest", "mcp"]
 ```
 
 ### DeepSeek Harness
 
-在 DSH 的 MCP 服务设置里添加一个 stdio 服务，命令同样是 `npx -y carry-preview-mcp@latest`
+在 DSH 的 MCP 服务设置里添加一个 stdio 服务，命令同样是 `npx -y carry-preview@latest mcp`
 （不同版本的入口位置可能不同，以你所用版本的 MCP 设置为准）。
 
 > 注意：MCP 进程会用 Agent 自己的工作目录去查找 `.carry-preview/state.json`。

@@ -56,9 +56,16 @@ function frame(payload) {
 /** A dependency-free dev server: HTML page, 500 endpoint, gzip endpoint, binary endpoint and a WS echo. */
 export function startDevServer(port = 0) {
   const requests = []
+  let boundPort = port
   const server = createServer((req, res) => {
     const url = req.url ?? '/'
-    requests.push({ url, host: req.headers.host, origin: req.headers.origin, cookie: req.headers.cookie })
+    requests.push({
+      url,
+      host: req.headers.host,
+      origin: req.headers.origin,
+      cookie: req.headers.cookie,
+      encoding: req.headers['accept-encoding'],
+    })
     if (url === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end(PAGE)
@@ -67,6 +74,19 @@ export function startDevServer(port = 0) {
     if (url === '/gzip') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-encoding': 'gzip' })
       res.end(gzipSync(Buffer.from(PAGE)))
+      return
+    }
+    if (url === '/csp') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': "default-src 'none'",
+      })
+      res.end(PAGE)
+      return
+    }
+    if (url === '/redirect') {
+      res.writeHead(302, { location: 'http://127.0.0.1:' + boundPort + '/next?x=1' })
+      res.end()
       return
     }
     if (url === '/binary') {
@@ -113,7 +133,8 @@ export function startDevServer(port = 0) {
 
   const ready = new Promise((resolve) => server.listen(port, '127.0.0.1', () => {
     const address = server.address()
-    resolve({ port: typeof address === 'object' && address ? address.port : port })
+    boundPort = typeof address === 'object' && address ? address.port : port
+    resolve({ port: boundPort })
   }))
 
   return {
