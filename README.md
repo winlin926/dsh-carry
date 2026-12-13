@@ -17,6 +17,8 @@
 
 `dsh-carry` 是 DeepSeek Harness（DSH）的远程控制插件。手机浏览器扫码即可接管电脑上正在运行的 DSH——继续对话、审批工具调用、查看工作区文件或预览 HTML 页面。所有模型、会话与文件都留在你的电脑本地，手机只是你的另一块屏幕。
 
+> 同仓库里还孵化了一个独立工具：**[carry-preview](packages/carry-preview)** —— 手机真机预览本地开发页面，手指戳一下错位元素，批注经 MCP 直接交给编码 Agent（DSH / Claude Code / Codex / Cursor）。它不依赖本插件，单独 `npx carry-preview <port>` 即可使用。
+
 - **扫码即用，免装 App**：手机浏览器扫一下即可连接，支持添加到主屏幕像原生 App 一样全屏打开。
 - **一键开启外网 + 线路测速**：免域名、免服务器一键开通（优先 Tailscale 固定地址，自动兜底 Cloudflare 临时通道）；同时配了多条自定义域名（FRP / ZeroNews / cpolar / Caddy / DDNS）时支持并发测速、一键切到最快线路。
 - **手机专属控制中心 & 提醒**：手机端可随时切换局域网/公网优先、开启防息屏、查看实时延迟，并接收待审批与长任务完成提醒。
