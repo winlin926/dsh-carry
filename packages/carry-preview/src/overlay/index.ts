@@ -169,12 +169,12 @@ function mount(collector: Collector): void {
       event.stopPropagation()
       const element = document.elementFromPoint(event.clientX, event.clientY)
       if (!element || element === host || host.contains(element)) return
+      setAnnotating(false)
       picked = element
       const rect = element.getBoundingClientRect()
       rectBox.style.cssText =
         'left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px'
       rectBox.hidden = false
-      setAnnotating(false)
       openSheet(element)
     },
     true,
