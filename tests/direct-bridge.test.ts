@@ -79,7 +79,7 @@ function channel() {
   }
 }
 
-async function fixture(mark = 'mark-1', requestTimeoutMs?: number) {
+async function fixture(mark = 'mark-1', requestTimeoutMs?: number, bigBytes = 4 * 1024 * 1024) {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-direct-'))
   cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
   const seen: Array<{ path: string; cookie?: string; body: number }> = []
@@ -88,7 +88,7 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number) {
   pairing.approve(claim.id)
   const credential = pairing.claim(claim.id, claim.key).credential!
   const deviceId = pairing.list()[0]!.id
-  const bigData = Buffer.allocUnsafe(4 * 1024 * 1024)
+  const bigData = Buffer.allocUnsafe(bigBytes)
   for (let index = 0; index < bigData.length; index++) bigData[index] = (index * 13 + (index >>> 10)) & 0xff
   let bigPushed = 0
   const upstream = createServer((req, res) => {
@@ -350,7 +350,8 @@ describe('direct bridge', () => {
   })
 
   it('stops reading an upstream response after pause and resumes with the complete body', async () => {
-    const f = await fixture()
+    // Larger than any loopback socket buffer so a paused bridge leaves the upstream visibly blocked.
+    const f = await fixture('mark-1', undefined, 32 * 1024 * 1024)
     open(f.wire, 'big', 'GET', '/api/big')
     f.wire.send({ t: 'pause', id: 'big', payload: new Uint8Array() })
     await f.wire.until((frames) => frames.some((frame) => frame.id === 'big' && frame.t === 'result'))
