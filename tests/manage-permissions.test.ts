@@ -1,6 +1,6 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -152,7 +152,7 @@ async function createTestHarness() {
     }
   }
 
-  return { controller, manage, base, pairPhone, pushCalls }
+  return { controller, manage, base, pairPhone, pushCalls, storage }
 }
 
 describe('manage action permission matrix (local vs remote)', () => {
@@ -263,19 +263,32 @@ describe('manage action permission matrix (local vs remote)', () => {
     expect(devicesAfterRename.find((d) => d.id === phoneA.deviceId)?.name).toBe('My iPhone')
     expect(devicesAfterRename.find((d) => d.id === phoneB.deviceId)?.name).not.toBe('My iPhone')
 
-    // unpairSelf revokes ONLY phoneA after response flushes, leaving phoneB untouched.
+    // unpairSelf persists phoneA's revocation before answering, leaving phoneB untouched.
     const unpaired = await phoneA.call({ action: 'unpairSelf', id: phoneB.deviceId })
     expect(unpaired.status).toBe(200)
     expect(unpaired.body).toEqual({ revoked: true })
 
-    await vi.waitFor(async () => {
-      const s = (await manage({ action: 'status' }, true)) as { devices: Array<{ id: string }> }
-      expect(s.devices.map((d) => d.id)).toEqual([phoneB.deviceId])
-    })
-    expect(pushCalls.revoked).toContain(phoneA.deviceId)
+    const s = (await manage({ action: 'status' }, true)) as { devices: Array<{ id: string }> }
+    expect(s.devices.map((d) => d.id)).toEqual([phoneB.deviceId])
+    await vi.waitFor(() => expect(pushCalls.revoked).toContain(phoneA.deviceId))
     expect(pushCalls.revoked).not.toContain(phoneB.deviceId)
     expect((await phoneA.call({ action: 'status' })).status).toBe(403)
     expect((await phoneB.call({ action: 'status' })).status).toBe(200)
+  })
+
+  it('leaves the device paired and returns an error when unpairSelf cannot persist', async () => {
+    const { manage, pairPhone, storage } = await createTestHarness()
+    const phoneA = await pairPhone('iPhone')
+    const phoneB = await pairPhone('Android')
+    const devicesFile = join(storage, 'devices.json')
+    rmSync(devicesFile, { force: true })
+    mkdirSync(devicesFile)
+    const failed = await phoneA.call({ action: 'unpairSelf' })
+    expect(failed.status).toBe(400)
+    expect(failed.body.error).toEqual(expect.any(String))
+    const after = (await manage({ action: 'status' }, true)) as { devices: Array<{ id: string }> }
+    expect(after.devices.map((d) => d.id).sort()).toEqual([phoneA.deviceId, phoneB.deviceId].sort())
+    expect((await phoneA.call({ action: 'status' })).status).toBe(200)
   })
 
   it('scopes pushSubscribe, pushPreferences, pushHeartbeat, and pushUnsubscribe strictly to callerDeviceId', async () => {

@@ -1,16 +1,20 @@
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from 'node:crypto'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { ApiError } from '../dist/remote-server/src/errors.js'
 import {
   api,
+  claimBodyFor,
   completePairing,
   hostIdentityFromKey,
   hostRegistration,
+  keyPairIdentity,
+  makeClaimProof,
   parseSetCookie,
+  privateKeyForIdentity,
   randomDeviceId,
   randomIdentityKey,
   randomToken,
@@ -43,7 +47,7 @@ test('pairing needs the phone decision and the desktop decision before a cookie 
       platform: 'ios',
       identityKey: randomIdentityKey(),
     }
-    const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', { body: { ticket, client } })
+    const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', { body: claimBodyFor(node, ticket, client) })
     assert.equal(claim.status, 201)
     assert.match(claim.json.requestId, /^[0-9a-f-]{36}$/u)
     assert.match(claim.json.pairingToken, /^[A-Za-z0-9_-]{43}$/u)
@@ -135,7 +139,7 @@ test('desktop approval first still waits for the phone decision', async () => {
     const ticketResponse = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
     const client = { deviceId: randomDeviceId(), name: '手机', platform: 'android', identityKey: randomIdentityKey() }
     const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticketResponse.json.ticket, client },
+      body: claimBodyFor(node, ticketResponse.json.ticket, client),
     })
     await hostClient.nextOfType('pair.request')
 
@@ -171,14 +175,13 @@ test('pairing tickets are single use and pairing tokens are enforced', async () 
   try {
     const ticketResponse = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
     const client = { deviceId: randomDeviceId(), name: '手机', platform: 'ios', identityKey: randomIdentityKey() }
-    const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticketResponse.json.ticket, client },
-    })
+    const claimBody = claimBodyFor(node, ticketResponse.json.ticket, client)
+    const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', { body: claimBody })
     assert.equal(claim.status, 201)
     await hostClient.nextOfType('pair.request')
 
     const replayClaim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticketResponse.json.ticket, client },
+      body: claimBody,
     })
     assert.equal(replayClaim.status, 409)
     assert.equal(replayClaim.json.error.code, 'TICKET_USED')
@@ -210,23 +213,32 @@ test('expired tickets and expired pairing requests are rejected', async () => {
   try {
     const PairingService = (await import('../dist/remote-server/src/pairing.js')).PairingService
     let now = Date.now()
-    const service = new PairingService(node.app.services.repos, node.app.config, node.app.services.sessions, () => now)
+    const service = new PairingService(
+      node.app.services.repos,
+      node.app.config,
+      node.app.services.sessions,
+      node.app.services.pairingKey,
+      () => now,
+    )
     service.attach({
       isHostOnline: () => true,
       sendToHost: () => true,
     })
     const hostRow = node.app.services.repos.findHostByDeviceId(host.registration.deviceId)
     const client = { deviceId: randomDeviceId(), name: '手机', platform: 'ios', identityKey: randomIdentityKey() }
+    const clientPrivateKey = privateKeyForIdentity(client.identityKey)!
+    const proofFor = (ticket: string): string =>
+      makeClaimProof(ticket, client, clientPrivateKey, node.app.services.pairingKey.publicKey)
 
     const expiredTicket = service.createTicket(hostRow, {})
     now += 6 * 60_000
     assert.throws(
-      () => service.claim({ ticket: expiredTicket.ticket, client }),
+      () => service.claim({ ticket: expiredTicket.ticket, proof: proofFor(expiredTicket.ticket), client }),
       (error: unknown) => error instanceof ApiError && error.status === 410 && error.code === 'TICKET_EXPIRED',
     )
 
     const freshTicket = service.createTicket(hostRow, {})
-    const claim = service.claim({ ticket: freshTicket.ticket, client })
+    const claim = service.claim({ ticket: freshTicket.ticket, proof: proofFor(freshTicket.ticket), client })
     now += 6 * 60_000
     for (const check of [
       () => service.poll(claim.requestId, claim.pairingToken, node.baseUrl),
@@ -285,7 +297,7 @@ test('a ticket cannot be claimed while the Host is offline', async () => {
     assert.equal(ticket.status, 201)
     const client = { deviceId: randomDeviceId(), name: '手机', platform: 'ios', identityKey: randomIdentityKey() }
     const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticket.json.ticket, client },
+      body: claimBodyFor(node, ticket.json.ticket, client),
     })
     assert.equal(claim.status, 409)
     assert.equal(claim.json.error.code, 'HOST_OFFLINE')
@@ -302,7 +314,7 @@ test('rejections issue no cookie and are visible to both sides', async () => {
     const ticketA = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
     const clientA = { deviceId: randomDeviceId(), name: '手机A', platform: 'ios', identityKey: randomIdentityKey() }
     const claimA = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticketA.json.ticket, client: clientA },
+      body: claimBodyFor(node, ticketA.json.ticket, clientA),
     })
     await hostClient.nextOfType('pair.request')
     hostClient.send({ t: 'pair.reject', requestId: claimA.json.requestId })
@@ -321,7 +333,7 @@ test('rejections issue no cookie and are visible to both sides', async () => {
     const ticketB = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
     const clientB = { deviceId: randomDeviceId(), name: '手机B', platform: 'ios', identityKey: randomIdentityKey() }
     const claimB = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticketB.json.ticket, client: clientB },
+      body: claimBodyFor(node, ticketB.json.ticket, clientB),
     })
     await hostClient.nextOfType('pair.request')
     const phoneReject = await api(node.baseUrl, 'POST', `/v1/pairings/${claimB.json.requestId}/reject`, {
@@ -353,7 +365,7 @@ test('reusing a paired device id with another identity key fails closed', async 
       identityKey: randomIdentityKey(),
     }
     const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: { ticket: ticket.json.ticket, client: impostor },
+      body: claimBodyFor(node, ticket.json.ticket, impostor),
     })
     assert.equal(claim.status, 409)
     assert.equal(claim.json.error.code, 'DEVICE_IDENTITY_MISMATCH')
@@ -399,6 +411,8 @@ test('the relay page retries the config read and follows server pairing status e
   const key = randomIdentityKey()
   const host = hostIdentityFromKey(key)
   const ticket = randomToken()
+  const relay = generateKeyPairSync('x25519')
+  const relayPublicKey = relay.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
   const claimPath = '/v1/pairings/claim'
   const statusPath = '/v1/pairings/test-request'
   const confirmPath = `${statusPath}/confirm`
@@ -432,6 +446,7 @@ test('the relay page retries the config read and follows server pairing status e
       },
     }
     const calls: string[] = []
+    const storage = new Map<string, string>()
     let opened = ''
     await runInNewContext(script, {
       document,
@@ -442,13 +457,19 @@ test('the relay page retries the config read and follows server pairing status e
       crypto,
       atob,
       btoa,
+      TextEncoder,
       navigator: { language: 'en-US' },
       history: {
         replaceState: () => {
           location.hash = ''
         },
       },
-      localStorage: { getItem: () => null, setItem: () => {} },
+      localStorage: {
+        getItem: (storageKey: string) => storage.get(storageKey) ?? null,
+        setItem: (storageKey: string, value: string) => {
+          storage.set(storageKey, value)
+        },
+      },
       Date: class extends Date {
         static now() {
           return now + (outcome === 'expired' ? -120_000 : 120_000)
@@ -463,11 +484,28 @@ test('the relay page retries the config read and follows server pairing status e
         calls.push(path)
         if (path === '/v1/config') {
           if (calls.length === 1) throw new TypeError('network interrupted')
-          return Response.json({ name: 'Test relay', kind: 'service' })
+          return Response.json({ name: 'Test relay', kind: 'service', pairingKey: relayPublicKey })
         }
         if (path === claimPath) {
           assert.equal(location.hash, '')
-          assert.equal(JSON.parse(String(options.body)).ticket, ticket)
+          const body = JSON.parse(String(options.body))
+          assert.equal(body.ticket, ticket)
+          const stored = JSON.parse(storage.get('dsh-pairing-identity') ?? 'null')
+          assert.ok(stored && typeof stored.privateKey === 'string')
+          assert.equal(body.client.deviceId, stored.deviceId)
+          assert.equal(body.client.identityKey, stored.identityKey)
+          const clientPublic = createPublicKey({
+            key: Buffer.from(stored.identityKey, 'base64url'),
+            format: 'der',
+            type: 'spki',
+          })
+          const shared = diffieHellman({ privateKey: relay.privateKey, publicKey: clientPublic })
+          const transcript = Buffer.from(
+            `DSH-RELAY-PAIR-PROOF\0v=1\0${ticket}\0${stored.deviceId}\0${stored.identityKey}`,
+            'utf8',
+          )
+          const expected = createHmac('sha256', shared).update(transcript).digest().toString('base64url')
+          assert.equal(body.proof, expected)
           if (outcome === 'claim-lost') throw new TypeError('claim response lost')
           return Response.json({ requestId: 'test-request', pairingToken: randomToken(), host, expiresAt })
         }
@@ -556,11 +594,9 @@ test('pairing.js ulid() encodes the timestamp across all 10 Crockford characters
 test('pairing accepts browser X25519 SPKI client keys and renews expiring sessions with SameSite=Lax', async () => {
   const node = await startNode()
   try {
-    const x25519Key = generateKeyPairSync('x25519')
-      .publicKey.export({ format: 'der', type: 'spki' })
-      .toString('base64url')
+    const x25519Key = keyPairIdentity('x25519')
     const paired = await completePairing(node, {
-      clientOverrides: { identityKey: x25519Key },
+      clientOverrides: { ...x25519Key },
     })
     assert.equal(paired.cookieParts.sameSite, 'Lax')
 
@@ -646,10 +682,249 @@ test('pairing.js auto-detects readable device name from userAgent and syncs dsh-
     },
     setTimeout: () => 1,
     clearTimeout: () => {},
-    fetch: async () => Response.json({ name: 'Test relay', kind: 'service' }),
+    fetch: async () =>
+      Response.json({
+        name: 'Test relay',
+        kind: 'service',
+        pairingKey: generateKeyPairSync('x25519')
+          .publicKey.export({ format: 'der', type: 'spki' })
+          .toString('base64url'),
+      }),
   })
   assert.equal(get('device-name').value, 'iPhone · Safari')
   get('language').onclick?.()
   assert.equal(storage.get('dsh-rc-language'), 'en')
   assert.equal(document.documentElement.lang, 'en')
+})
+
+test('claim requires a valid possession proof and never consumes the ticket on failure', async () => {
+  const node = await startNode()
+  const host = await registerHost(node, hostRegistration())
+  const hostClient = await TestHost.connect(node, host)
+  try {
+    const ticketResponse = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
+    const ticket = ticketResponse.json.ticket
+    const client = { deviceId: randomDeviceId(), name: '手机', platform: 'ios', identityKey: randomIdentityKey() }
+
+    const missing = await api(node.baseUrl, 'POST', '/v1/pairings/claim', { body: { ticket, client } })
+    assert.equal(missing.status, 400)
+    assert.equal(missing.json.error.code, 'INVALID_REQUEST')
+
+    const forged = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+      body: { ticket, proof: randomToken(), client },
+    })
+    assert.equal(forged.status, 401)
+    assert.equal(forged.json.error.code, 'PAIRING_PROOF_INVALID')
+
+    const attacker = keyPairIdentity('ed25519')
+    const victim = { ...client }
+    const stolen = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+      body: {
+        ticket,
+        proof: makeClaimProof(ticket, victim, attacker.privateKey, node.app.services.pairingKey.publicKey),
+        client: victim,
+      },
+    })
+    assert.equal(stolen.status, 401)
+    assert.equal(stolen.json.error.code, 'PAIRING_PROOF_INVALID')
+    assert.equal(hostClient.count('pair.request'), 0)
+    const rows = node.app.db.prepare('SELECT COUNT(*) AS count FROM pairing_requests').get() as { count: number }
+    assert.equal(rows.count, 0)
+    const ticketRow: any = node.app.db.prepare('SELECT request_id FROM pairing_tickets').get()
+    assert.equal(ticketRow.request_id, null)
+
+    const invalidIdentity = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+      body: { ticket, proof: randomToken(), client: { ...client, identityKey: 'A'.repeat(59) } },
+    })
+    assert.equal(invalidIdentity.status, 400)
+    assert.equal(invalidIdentity.json.error.code, 'INVALID_IDENTITY_KEY')
+
+    const validEd = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+      body: claimBodyFor(node, ticket, client),
+    })
+    assert.equal(validEd.status, 201)
+    await hostClient.nextOfType('pair.request')
+
+    const ticket2 = (await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })).json.ticket
+    const x25519 = keyPairIdentity('x25519')
+    const client2 = { deviceId: randomDeviceId(), name: '手机2', platform: 'ios', identityKey: x25519.identityKey }
+    const validX = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+      body: claimBodyFor(node, ticket2, client2, x25519.privateKey),
+    })
+    assert.equal(validX.status, 201)
+    await hostClient.nextOfType('pair.request')
+  } finally {
+    hostClient.close()
+    await node.stop()
+  }
+})
+
+test('an explicit duplicate pairing ticket is rejected with 409 TICKET_CONFLICT', async () => {
+  const node = await startNode()
+  try {
+    const host = await registerHost(node, hostRegistration())
+    const ticket = randomToken()
+    const first = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential, body: { ticket } })
+    assert.equal(first.status, 201)
+    const second = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential, body: { ticket } })
+    assert.equal(second.status, 409)
+    assert.equal(second.json.error.code, 'TICKET_CONFLICT')
+  } finally {
+    await node.stop()
+  }
+})
+
+test('sweepPairing purges terminal pairing rows after retention and deletes their used tickets', async () => {
+  const node = await startNode()
+  try {
+    const paired = await completePairing(node)
+    try {
+      const { TERMINAL_PAIRING_RETENTION_MS } = await import('../dist/remote-server/src/repositories.js')
+      const now = Date.now()
+      const oldTimestamp = now - TERMINAL_PAIRING_RETENTION_MS - 1
+      node.app.db
+        .prepare('UPDATE pairing_requests SET completed_at = ? WHERE request_id = ?')
+        .run(oldTimestamp, paired.claim.requestId)
+      const completedRow: any = node.app.db
+        .prepare('SELECT ticket_hash FROM pairing_requests WHERE request_id = ?')
+        .get(paired.claim.requestId)
+      assert.ok(completedRow)
+
+      const insertRow = async (
+        requestId: string,
+        state: 'complete' | 'rejected',
+        completedAt: number | null,
+        expiresAt: number,
+      ) => {
+        const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: paired.host.credential })
+        assert.equal(ticket.status, 201)
+        const ticketHash = sha256Hex(ticket.json.ticket)
+        node.app.services.repos.insertPairingRequest({
+          requestId,
+          hostId: paired.hostId,
+          ticketHash,
+          clientDeviceId: paired.client.deviceId,
+          clientName: '手机',
+          clientPlatform: 'ios',
+          clientIdentityKey: paired.client.identityKey,
+          claimTokenHash: sha256Hex(randomToken()),
+          expiresAt,
+          createdAt: expiresAt,
+        })
+        node.app.db
+          .prepare('UPDATE pairing_tickets SET request_id = ? WHERE ticket_hash = ?')
+          .run(requestId, ticketHash)
+        node.app.db
+          .prepare('UPDATE pairing_requests SET state = ?, completed_at = ?, expires_at = ? WHERE request_id = ?')
+          .run(state, completedAt, expiresAt, requestId)
+        return ticketHash
+      }
+
+      const oldRejectedHash = await insertRow('old-rejected', 'rejected', null, oldTimestamp)
+      const freshCompletedHash = await insertRow('fresh-complete', 'complete', now, now + 60_000)
+      const freshRejectedHash = await insertRow('fresh-rejected', 'rejected', null, now + 60_000)
+
+      node.app.services.repos.sweepPairing(now)
+
+      const requestCount = (id: string): number =>
+        (
+          node.app.db.prepare('SELECT COUNT(*) AS count FROM pairing_requests WHERE request_id = ?').get(id) as {
+            count: number
+          }
+        ).count
+      const ticketCount = (hash: string): number =>
+        (
+          node.app.db.prepare('SELECT COUNT(*) AS count FROM pairing_tickets WHERE ticket_hash = ?').get(hash) as {
+            count: number
+          }
+        ).count
+
+      assert.equal(requestCount(paired.claim.requestId), 0, 'old completed request swept')
+      assert.equal(ticketCount(completedRow.ticket_hash), 0, 'used ticket swept with its request')
+      assert.equal(requestCount('old-rejected'), 0, 'old rejected request swept')
+      assert.equal(ticketCount(oldRejectedHash), 0, 'rejected request ticket swept')
+      assert.equal(requestCount('fresh-complete'), 1, 'recent terminal request retained')
+      assert.equal(ticketCount(freshCompletedHash), 1, 'recent used ticket retained')
+      assert.equal(requestCount('fresh-rejected'), 1)
+      assert.equal(ticketCount(freshRejectedHash), 1)
+    } finally {
+      paired.hostClient.close()
+    }
+  } finally {
+    await node.stop()
+  }
+})
+
+test('pairing.js regenerates a legacy identity without a private key and keeps the new identity', async () => {
+  const html = await fetchPairingPage()
+  const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
+  assert.ok(script)
+  const storage = new Map<string, string>([
+    ['dsh-pairing-identity', JSON.stringify({ deviceId: 'legacy-device', identityKey: 'legacy-key' })],
+  ])
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        textContent: '',
+        value: '',
+        disabled: false,
+        hidden: false,
+        className: '',
+        lang: '',
+        dataset: {},
+        addEventListener: () => {},
+      })
+    }
+    return elements.get(id)
+  }
+  const configFetch = async () =>
+    Response.json({
+      name: 'Test relay',
+      kind: 'service',
+      pairingKey: generateKeyPairSync('x25519').publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+    })
+  const sandbox: any = {
+    document: Object.assign(new EventTarget(), {
+      documentElement: { lang: '' },
+      hidden: false,
+      getElementById: get,
+      querySelectorAll: () => [],
+    }),
+    window: new EventTarget(),
+    location: { hash: '', pathname: '/pair', search: '', replace: () => {} },
+    URLSearchParams,
+    AbortController,
+    crypto,
+    atob,
+    btoa,
+    TextEncoder,
+    navigator: { language: 'en', userAgent: '', maxTouchPoints: 0 },
+    history: { replaceState: () => {} },
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value)
+      },
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    fetch: configFetch,
+  }
+  runInNewContext(`${script}\n;globalThis.__pairingTest = { loadIdentity }`, sandbox)
+  await new Promise((resolve) => setImmediate(resolve))
+  const identity = await sandbox.__pairingTest.loadIdentity()
+  assert.notEqual(identity.deviceId, 'legacy-device', 'a legacy identity without the private key must be replaced')
+  assert.equal(typeof identity.privateKey, 'string')
+  assert.ok(identity.privateKey.length > 0)
+  assert.equal(typeof identity.identityKey, 'string')
+  assert.ok(identity.identityKey.length > 0)
+  const stored = JSON.parse(storage.get('dsh-pairing-identity')!)
+  assert.equal(stored.deviceId, identity.deviceId)
+  assert.equal(stored.identityKey, identity.identityKey)
+  assert.equal(stored.privateKey, identity.privateKey)
+  const again = await sandbox.__pairingTest.loadIdentity()
+  assert.equal(again.deviceId, identity.deviceId, 'the regenerated identity must be reused')
+  assert.equal(again.identityKey, identity.identityKey)
+  assert.equal(again.privateKey, identity.privateKey)
 })

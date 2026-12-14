@@ -91,7 +91,7 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
 服务节点**不会**返回扁平的 `hostId`/`fingerprint`：一个节点可以被多台 Host 共用，扁平字段无法
 如实表达。`node.id` = `base64url(sha256(SPKI DER))`，`node.fingerprint` = 同一摘要前 16 字节的
 小写十六进制；界面上展示为 8 组 4 位大写，如 `0E2E-A5C3-9BEC-BE17-4B29-8006-E0B1-4EA0`。
-`/v1/config` 返回公开配置（协议、类型、名称、版本、能力），不含任何密钥。
+`/v1/config` 返回公开配置（协议、类型、名称、版本、能力与配对公钥 `pairingKey`），不含任何私钥。
 
 > 仓库 CI 仅在本地容器做 HTTP 冒烟校验；公网首次上线或更换域名后，请务必用真实的 `https://` 域名跑通以上三条检查（不加 `-k`），确认 Caddy 已成功签发并加载正式 TLS 证书。
 
@@ -111,13 +111,13 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
 
 同一台手机配对接入同一中继的多台电脑后，可直接访问 `https://relay.example.com/hosts`，或在手机端打开「设置 → 远程控制 → 切换电脑」一键切换到其他在线电脑。若当前绑定的电脑已离线且名下还有其他已配对电脑，打开中继首页 `/` 时也会自动引导至 `/hosts`。
 
-在支持此功能的手机浏览器中打开中继页面，从菜单选「添加到主屏幕」。从中继配对页或 `/hosts` 添加时，图标启动地址是中继首页 `/`；打开后会按设备的配对和绑定状态显示配对页、宿主页面或 `/hosts`。要从中继配对页或 `/hosts` 添加，`remote-server` 需升级到 `0.11.0` 并重建容器（见第 6 节）；现有节点数据、指纹和配对记录保留，无需重新配对。
+在支持此功能的手机浏览器中打开中继页面，从菜单选「添加到主屏幕」。从中继配对页或 `/hosts` 添加时，图标启动地址是中继首页 `/`；打开后会按设备的配对和绑定状态显示配对页、宿主页面或 `/hosts`。要从中继配对页或 `/hosts` 添加，`remote-server` 需升级到 `0.11.0` 或更新版本并重建容器（见第 6 节）；现有节点数据、指纹和配对记录保留，无需重新配对。
 
 <p align="center"><img src="../assets/relay-hosts.png" width="360" alt="自托管中继 /hosts 多机切换中心手机端界面" /></p>
 
 ## 5. 备份与恢复
 
-`data` 卷保存 `node-identity.json`（节点身份公钥）和 `remote-server.sqlite`（注册、授权、会话与资源）。丢失公钥文件会改变节点指纹，已信任该节点的客户端需重新确认；丢失数据库会丢失注册与配对记录。
+`data` 卷保存 `node-identity.json`（节点身份公钥）、`pairing-key.json`（用于校验配对持有证明的 X25519 密钥对，包含私钥）和 `remote-server.sqlite`（注册、授权、会话与资源）。丢失公钥文件会改变节点指纹，已信任该节点的客户端需重新确认；丢失或更换 `pairing-key.json` 后，未完成的配对认领需重新扫码；丢失数据库会丢失注册与配对记录。
 
 快照前停止服务端，完整保存数据卷；运行中的 SQLite 不能只复制主数据库文件而遗漏 WAL。
 
@@ -140,6 +140,8 @@ docker compose up -d --build
 数据卷保留 `node-identity.json`，**升级不改变节点指纹**。数据库迁移是版本表 + 幂等
 `CREATE TABLE IF NOT EXISTS`，重启时自动执行，无需手工迁移脚本。
 
+**1.1.0 升级说明**：自 1.1.0 起中继隧道协议升级为 v2，且配对认领要求设备持有证明。请将电脑上的 `dsh-carry` 插件与 `remote-server` 同步升级到 `1.1.0` 后重建容器；旧版插件或旧版中继无法互通（会提示协议不兼容或连接失败）。数据卷中的 `node-identity.json`、`pairing-key.json` 与 `remote-server.sqlite` 会保留，节点指纹、配对记录与设置无需重新扫码。
+
 ## 7. 撤销设备 / 关闭节点
 
 - 撤销某台手机：手机端「删除此 Host」会调 `DELETE /v1/hosts/:hostId/devices/:deviceId`；
@@ -156,12 +158,13 @@ docker compose up -d --build
   可能看到转发给本机的请求与内容；不提供端到端加密。不要把节点运营者视为不可见内容的保护者。
 - 服务端**不持有** Host/手机的私钥，**不落盘**聊天或审批内容，**不记录**聊天/审批内容；
   日志对 token、ticket、cookie、authorization、identityKey、ciphertext 等字段一律打码。
-- 持久化内容包括：节点身份公钥（`node-identity.json`）、Host 公钥及其派生
+- 中继自身会生成并持久化用于配对持有证明的 X25519 密钥对（`pairing-key.json`，权限 `0600`、原子写）；私钥仅用于校验配对认领证明，不会出现在接口或日志中。文件损坏或公私钥不匹配时启动失败，不会静默重建。
+- 持久化内容包括：节点身份公钥（`node-identity.json`）、配对持有证明密钥（`pairing-key.json`）、Host 公钥及其派生
   `hostId`/`fingerprint`、Host 凭证哈希、配对票据哈希、设备身份公钥、设备会话哈希、配对关系、
   静态资源内容。
 - 传输安全由 Caddy 终止 TLS；服务端只在 `TRUST_PROXY=1` 时信任 `X-Forwarded-*`。
-- 所有写接口校验 Origin，设备 cookie 为 `Secure; HttpOnly; SameSite=Strict` 并绑定 HTTPS origin。
-- 有多层限流（HTTP、注册、配对、升级、隧道帧），隧道帧头上限 16 KiB、负载上限 48 KiB（大包及 WebSocket 超长消息由发送端自动切片、接收端重组），另有背压与空闲超时。
+- 所有写接口校验 Origin，设备 cookie 为 `Secure; HttpOnly; SameSite=Lax` 并绑定 HTTPS origin。
+- 有多层限流（HTTP、注册、配对、升级、隧道帧），隧道帧头上限 16 KiB、负载上限 48 KiB（大包及 WebSocket 超长消息由发送端自动切片、接收端重组）。隧道协议 v2 对 HTTP 请求/响应与 WebSocket 增加高低水位流控（HTTP 保留 64 MiB 防御上限），另有空闲超时。
   注册默认开放由这些限流与双端授权共同兜底；若需要限制来源，请在 Caddy/反向代理层做 IP 白名单，
   不要引入应用内共享令牌。
 - `remote-server` 仅承担公网 `/v1/tunnel` 反向隧道与静态资产中继，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机与电脑之间协商建立）。

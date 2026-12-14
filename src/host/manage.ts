@@ -17,6 +17,7 @@ interface ManageActionSpec {
     input: Record<string, unknown>,
     local: boolean,
     callerDeviceId?: string,
+    afterResponse?: (fn: () => void) => void,
   ) => Promise<unknown> | unknown
 }
 
@@ -176,7 +177,8 @@ const ACTIONS: Record<string, ManageActionSpec> = {
   unpairSelf: {
     localOnly: false,
     requireCallerDevice: true,
-    run: (controller, _input, _local, callerDeviceId) => controller.scheduleRevoke(callerDeviceId!),
+    run: (controller, _input, _local, callerDeviceId, afterResponse) =>
+      controller.scheduleRevoke(callerDeviceId!, afterResponse),
   },
   renameSelf: {
     localOnly: false,
@@ -415,8 +417,18 @@ const ACTIONS: Record<string, ManageActionSpec> = {
 
 export function createManageHandler(
   getController: () => HostController,
-): (input: Record<string, unknown>, local: boolean, callerDeviceId?: string) => Promise<unknown> {
-  return async (input: Record<string, unknown>, local: boolean, callerDeviceId?: string): Promise<unknown> => {
+): (
+  input: Record<string, unknown>,
+  local: boolean,
+  callerDeviceId?: string,
+  afterResponse?: (fn: () => void) => void,
+) => Promise<unknown> {
+  return async (
+    input: Record<string, unknown>,
+    local: boolean,
+    callerDeviceId?: string,
+    afterResponse?: (fn: () => void) => void,
+  ): Promise<unknown> => {
     const action = typeof input.action === 'string' ? input.action : ''
     const spec = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : undefined
     if (!spec) {
@@ -437,6 +449,6 @@ export function createManageHandler(
         403,
       )
     }
-    return spec.run(getController(), input, local, callerDeviceId)
+    return spec.run(getController(), input, local, callerDeviceId, afterResponse)
   }
 }

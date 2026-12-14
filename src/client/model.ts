@@ -182,7 +182,6 @@ export interface ClientLocale {
 }
 export const noSnapshot = () => undefined
 export const noop = () => {}
-export const noSubscribe = () => noop
 
 export function clientText(locale: Pick<ClientLocale, 'resolveText'> | undefined, zh: string, en: string): string {
   if (locale) return locale.resolveText({ zh, en })
@@ -344,22 +343,37 @@ export async function command(
           : clientText(locale, '连接失败。', 'Connection failed.'),
     )
   }
-  const data = await response.json()
+  let parsed: unknown
+  try {
+    parsed = await response.json()
+  } catch {
+    parsed = undefined
+  }
+  const data: Record<string, any> =
+    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, any>) : {}
   const localizedMessage =
-    data?.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
+    data.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
       ? clientText(locale, data.localized.zh, data.localized.en)
       : undefined
   if (!response.ok)
     throw new Error(
       localizedMessage ??
-        data.error ??
+        (typeof data.error === 'string' && data.error ? data.error : undefined) ??
         clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
+    )
+  if (parsed === undefined)
+    throw new Error(
+      clientText(
+        locale,
+        '连接失败：电脑返回了无法识别的响应。',
+        'Connection failed: the computer returned an unrecognized response.',
+      ),
     )
   // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
   // panel, so act() shows the same localized reason a thrown manage action would.
   if (data.ok === false && (localizedMessage || typeof data.message === 'string'))
     throw new Error(localizedMessage ?? data.message)
-  return data as Status
+  return data as unknown as Status
 }
 export type Way = 'public' | 'lan'
 export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {

@@ -239,6 +239,7 @@ describe('SessionPushObserver & WebPushService', () => {
     const service = new WebPushService({
       storageDir: tempDir,
       fetchImpl,
+      lookup: async () => [{ address: '142.250.190.78', family: 4 }],
       approvalDelayMs: 3_000,
       longTaskThresholdMs: 15_000,
       foregroundGraceMs: 10_000,
@@ -657,5 +658,87 @@ describe('Unified Service Worker (PWA + Preview + Web Push)', () => {
     })
     await Promise.all(waitPromises.splice(0))
     expect(openedUrls).toEqual(['https://dsh.example.com/chat'])
+  })
+})
+describe('Web Push send-time SSRF protection', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'dsh-carry-push-'))
+  })
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  const blockedAddresses = [
+    '127.0.0.1',
+    '::1',
+    '10.0.0.5',
+    '172.16.5.4',
+    '192.168.1.20',
+    '169.254.169.254',
+    '100.64.0.1',
+    '0.0.0.0',
+    '::',
+    '224.0.0.1',
+    'ff02::1',
+    '::ffff:127.0.0.1',
+    '::ffff:10.1.2.3',
+    'fd00::1',
+    'fe80::1',
+  ]
+
+  it('refuses hostnames that resolve to private, loopback, link-local or reserved addresses', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://push.example.com/send/a')
+    for (const address of blockedAddresses) {
+      const fetchImpl = vi.fn(async () => new Response('', { status: 201 }))
+      const engine = new WebPushEngine({
+        vapid,
+        fetchImpl,
+        lookup: async () => [{ address, family: address.includes(':') ? 6 : 4 }],
+      })
+      const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+      expect(result.ok, address).toBe(false)
+      expect(result.error, address).toMatch(/non-public/)
+      expect(fetchImpl, address).not.toHaveBeenCalled()
+    }
+  })
+
+  it('refuses the hostname when any resolved address is private', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://push.example.com/send/a')
+    const fetchImpl = vi.fn(async () => new Response('', { status: 201 }))
+    const engine = new WebPushEngine({
+      vapid,
+      fetchImpl,
+      lookup: async () => [
+        { address: '142.250.190.78', family: 4 },
+        { address: '169.254.169.254', family: 4 },
+      ],
+    })
+    const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+    expect(result.ok).toBe(false)
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('sends with redirect mode error and reports redirect failures without throwing', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://push.example.com/send/a')
+    let redirectMode: RequestRedirect | undefined
+    const fetchImpl: PushFetch = async (_input, init) => {
+      redirectMode = init?.redirect
+      throw new TypeError('unexpected redirect')
+    }
+    const engine = new WebPushEngine({
+      vapid,
+      fetchImpl,
+      lookup: async () => [{ address: '142.250.190.78', family: 4 }],
+    })
+    const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+    expect(redirectMode).toBe('error')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('redirect')
   })
 })

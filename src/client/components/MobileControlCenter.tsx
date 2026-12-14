@@ -110,31 +110,6 @@ function triggerRouteReprobe(line?: 'lan' | 'public'): void {
   }
 }
 
-function playGentleChime(): void {
-  try {
-    const win = globalThis.window as
-      | (Window & { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
-      | undefined
-    const AudioCtx = win?.AudioContext ?? win?.webkitAudioContext
-    if (!AudioCtx) return
-    const ctx = new AudioCtx()
-    const osc = ctx.createOscillator()
-    const gain = ctx.createGain()
-    osc.type = 'sine'
-    osc.frequency.setValueAtTime(660, ctx.currentTime)
-    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14)
-    gain.gain.setValueAtTime(0.05, ctx.currentTime)
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22)
-    osc.connect(gain)
-    gain.connect(ctx.destination)
-    osc.start()
-    osc.stop(ctx.currentTime + 0.24)
-    setTimeout(() => void ctx.close().catch(() => {}), 350)
-  } catch {
-    /* WebAudio is best-effort */
-  }
-}
-
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>
   userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
@@ -162,6 +137,7 @@ export function MobileControlCenter({
   const [pushError, setPushError] = React.useState('')
   const [pushGuide, setPushGuide] = React.useState<'ask' | 'blocked' | null>(null)
   const [reprobeNote, setReprobeNote] = React.useState('')
+  const reprobeTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [wakeLockOn, setWakeLockOn] = React.useState(() => readStorage(WAKELOCK_KEY) === '1')
   const [localNotifyOn, setLocalNotifyOn] = React.useState(() => readStorage(LOCAL_NOTIFY_KEY) === '1')
   const [httpAlertsOn, setHttpAlertsOn] = React.useState(() => readStorage(HTTP_ALERTS_KEY) === '1')
@@ -228,40 +204,7 @@ export function MobileControlCenter({
     return () => globalThis.window.removeEventListener('dsh-rc-install-prompt-ready', syncPrompt)
   }, [])
 
-  // Plain HTTP LAN fallback: update document.title badge and play a subtle chime when pending attention grows.
-  const pendingCount = (state.push?.pendingAttention?.approvals ?? 0) + (state.push?.pendingAttention?.questions ?? 0)
-  const prevPendingRef = React.useRef(pendingCount)
-  const baseTitleRef = React.useRef<string | null>(null)
-  React.useEffect(() => {
-    if (typeof globalThis.document === 'undefined') return
-    if (secureContext || !httpAlertsOn) {
-      if (baseTitleRef.current !== null) {
-        globalThis.document.title = baseTitleRef.current
-        baseTitleRef.current = null
-      }
-      prevPendingRef.current = pendingCount
-      return
-    }
-    if (baseTitleRef.current === null) {
-      baseTitleRef.current = globalThis.document.title || 'DSH'
-    }
-    if (pendingCount > 0) {
-      globalThis.document.title = text(
-        `● (${pendingCount}) 待确认 · ${baseTitleRef.current}`,
-        `● (${pendingCount}) Attention · ${baseTitleRef.current}`,
-      )
-      if (pendingCount > prevPendingRef.current) playGentleChime()
-    } else {
-      globalThis.document.title = baseTitleRef.current
-    }
-    prevPendingRef.current = pendingCount
-    return () => {
-      if (baseTitleRef.current !== null && typeof globalThis.document !== 'undefined') {
-        globalThis.document.title = baseTitleRef.current
-        baseTitleRef.current = null
-      }
-    }
-  }, [secureContext, httpAlertsOn, pendingCount, text])
+  React.useEffect(() => () => clearTimeout(reprobeTimer.current), [])
 
   const hostName = state.hostAlias?.trim() || state.node.name
   const currentLine: 'lan' | 'public' = state.line === 'public' ? 'public' : 'lan'
@@ -299,7 +242,8 @@ export function MobileControlCenter({
   const handleReprobe = () => {
     triggerRouteReprobe()
     setReprobeNote(text('已开始重新检测线路', 'Re-checking routes…'))
-    setTimeout(() => setReprobeNote(''), 2200)
+    clearTimeout(reprobeTimer.current)
+    reprobeTimer.current = setTimeout(() => setReprobeNote(''), 2200)
   }
 
   const subscribePush = async () => {
@@ -401,23 +345,29 @@ export function MobileControlCenter({
     setPushError('')
     if (!next) {
       setPushGuide(null)
-      setLocalNotifyOn(false)
-      writeStorage(LOCAL_NOTIFY_KEY, '0')
-      globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-      if (!pushEnabled) return
+      if (!pushEnabled) {
+        setLocalNotifyOn(false)
+        writeStorage(LOCAL_NOTIFY_KEY, '0')
+        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
+        return
+      }
       setPushBusy(true)
       try {
+        const ok = await act('pushUnsubscribe')
+        if (!ok) {
+          setPushError(text('关闭推送通知失败，请重试。', 'Failed to disable push notifications. Please try again.'))
+          return
+        }
+        setLocalNotifyOn(false)
+        writeStorage(LOCAL_NOTIFY_KEY, '0')
+        writeStorage(PUSH_ENABLED_KEY, '0')
+        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
         try {
           const reg = await navigator.serviceWorker?.ready
           const existing = await reg?.pushManager?.getSubscription()
           await existing?.unsubscribe()
         } catch {
-          /* local cleanup is best-effort */
-        }
-        const ok = await act('pushUnsubscribe')
-        if (ok) {
-          writeStorage(PUSH_ENABLED_KEY, '0')
-          globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
+          /* local unsubscribe is best-effort once the Host revoked the subscription */
         }
       } catch (failure) {
         setPushError(
@@ -468,6 +418,11 @@ export function MobileControlCenter({
   const handleToggleHttpAlerts = (next: boolean) => {
     setHttpAlertsOn(next)
     writeStorage(HTTP_ALERTS_KEY, next ? '1' : '0')
+    try {
+      globalThis.window?.dispatchEvent?.(new Event('dsh-rc-http-alerts-change'))
+    } catch {
+      /* optional */
+    }
   }
 
   const handleInstallPwa = async () => {

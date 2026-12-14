@@ -1,4 +1,5 @@
 import type { Database } from './db.js'
+import { ApiError } from './errors.js'
 
 export interface HostRow {
   host_id: string
@@ -77,6 +78,9 @@ export interface DeviceSessionRow {
   last_seen_at: number | null
   expires_at: number
 }
+
+/** Terminal pairing rows (and their used tickets) are retained for this long before sweeping. */
+export const TERMINAL_PAIRING_RETENTION_MS = 24 * 60 * 60_000
 
 /** Typed persistence layer over `node:sqlite`; every statement is prepared once. */
 export class Repositories {
@@ -185,11 +189,14 @@ export class Repositories {
   // -------------------------------------------------------------- tickets
 
   insertTicket(ticket: { ticketHash: string; hostId: string; expiresAt: number; createdAt: number }): void {
-    this.db
+    const result = this.db
       .prepare(
-        'INSERT INTO pairing_tickets (ticket_hash, host_id, expires_at, created_at, request_id) VALUES (?, ?, ?, ?, NULL)',
+        'INSERT INTO pairing_tickets (ticket_hash, host_id, expires_at, created_at, request_id) VALUES (?, ?, ?, ?, NULL) ON CONFLICT(ticket_hash) DO NOTHING',
       )
       .run(ticket.ticketHash, ticket.hostId, ticket.expiresAt, ticket.createdAt)
+    if (Number(result.changes) !== 1) {
+      throw ApiError.conflict('TICKET_CONFLICT', 'This pairing ticket was already issued.')
+    }
   }
 
   findTicket(ticketHash: string): PairingTicketRow | undefined {
@@ -208,16 +215,34 @@ export class Repositories {
 
   /** Delete long-expired pairing material and expired device sessions. */
   sweepPairing(now: number): number {
-    const tickets = this.db
-      .prepare('DELETE FROM pairing_tickets WHERE expires_at < ? AND request_id IS NULL')
-      .run(now - 60_000)
+    const staleBefore = now - 60_000
     const requests = this.db
       .prepare(
         "DELETE FROM pairing_requests WHERE expires_at < ? AND state IN ('pending', 'client_approved', 'host_approved')",
       )
-      .run(now - 60_000)
+      .run(staleBefore)
+    const terminalRequests = this.db
+      .prepare(
+        "DELETE FROM pairing_requests WHERE state IN ('complete', 'rejected') AND COALESCE(completed_at, expires_at) < ?",
+      )
+      .run(now - TERMINAL_PAIRING_RETENTION_MS)
+    const unusedTickets = this.db
+      .prepare('DELETE FROM pairing_tickets WHERE expires_at < ? AND request_id IS NULL')
+      .run(staleBefore)
+    const usedTickets = this.db
+      .prepare(
+        `DELETE FROM pairing_tickets WHERE request_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM pairing_requests WHERE pairing_requests.ticket_hash = pairing_tickets.ticket_hash)`,
+      )
+      .run()
     const sessions = this.db.prepare('DELETE FROM device_sessions WHERE expires_at <= ?').run(now)
-    return Number(tickets.changes) + Number(requests.changes) + Number(sessions.changes)
+    return (
+      Number(requests.changes) +
+      Number(terminalRequests.changes) +
+      Number(unusedTickets.changes) +
+      Number(usedTickets.changes) +
+      Number(sessions.changes)
+    )
   }
 
   // ----------------------------------------------------- pairing requests
@@ -256,12 +281,6 @@ export class Repositories {
 
   findPairingRequest(requestId: string): PairingRequestRow | undefined {
     return this.db.prepare('SELECT * FROM pairing_requests WHERE request_id = ?').get(requestId) as
-      | PairingRequestRow
-      | undefined
-  }
-
-  findPairingRequestByTicket(ticketHash: string): PairingRequestRow | undefined {
-    return this.db.prepare('SELECT * FROM pairing_requests WHERE ticket_hash = ?').get(ticketHash) as
       | PairingRequestRow
       | undefined
   }

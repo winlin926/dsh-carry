@@ -219,13 +219,65 @@ function tailscaleFailure(result: QuickPublicCommandResult): string {
   return line ? `Tailscale Funnel 开启失败：${line.slice(0, 160)}` : 'Tailscale Funnel 开启失败。'
 }
 
+/** Normalized proxy target as Tailscale stores it in the funnel serve config. */
+function funnelTarget(value: string): string {
+  return value.trim().replace(/\/+$/, '').toLowerCase()
+}
+
+/** The 443 funnel targets in `tailscale funnel status --json`, or undefined when the shape is unknown. */
+function funnelTargetsOf(config: unknown): string[] | undefined {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return undefined
+  const row = config as Record<string, unknown>
+  const web = row.Web
+  if (web === undefined || web === null) return []
+  if (typeof web !== 'object' || Array.isArray(web)) return undefined
+  const allow = row.AllowFunnel
+  if (allow !== undefined && (!allow || typeof allow !== 'object' || Array.isArray(allow))) return undefined
+  const targets: string[] = []
+  for (const [site, value] of Object.entries(web as Record<string, unknown>)) {
+    if (!site.endsWith(':443')) continue
+    if (allow && (allow as Record<string, unknown>)[site] !== true) continue
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    const handlers = (value as Record<string, unknown>).Handlers
+    if (!handlers || typeof handlers !== 'object' || Array.isArray(handlers)) continue
+    for (const handler of Object.values(handlers as Record<string, unknown>)) {
+      if (!handler || typeof handler !== 'object' || Array.isArray(handler)) continue
+      const proxy = (handler as Record<string, unknown>).Proxy
+      if (typeof proxy === 'string') targets.push(funnelTarget(proxy))
+    }
+  }
+  return targets
+}
+
+async function readFunnelTargets(options: QuickPublicOptions, file: string): Promise<string[] | undefined> {
+  const command = options.command ?? runCommand
+  const result = await command(file, ['funnel', 'status', '--json'], 8000)
+  if (!result.ok) return undefined
+  try {
+    return funnelTargetsOf(JSON.parse(result.stdout))
+  } catch {
+    return undefined
+  }
+}
+
 async function startTailscale(options: QuickPublicOptions, file: string): Promise<QuickPublicTunnel> {
   const command = options.command ?? runCommand
   const status = await readTailscaleStatus(options, file)
   if (!status.running) throw new QuickPublicError(status.reason ?? 'Tailscale 不可用。')
+  const target = funnelTarget(`http://127.0.0.1:${options.port}`)
+  const before = await readFunnelTargets(options, file)
   let stopped = false
   const stop = async () => {
     if (stopped) return
+    const current = await readFunnelTargets(options, file)
+    const stillOurs =
+      current !== undefined && current.length > 0 && current.every((item) => item === funnelTarget(target))
+    // Never close a funnel this run did not create, or one that now points at another service.
+    const mayClose = stillOurs && (before === undefined || before.length === 0)
+    if (!mayClose) {
+      stopped = true
+      return
+    }
     const result = await command(file, ['funnel', '--https=443', 'off'], 10_000)
     if (!result.ok) {
       const detail = result.stderr.trim().split('\n')[0]?.slice(0, 160)

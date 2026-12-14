@@ -332,13 +332,19 @@ export async function detectPublicNode(
       return timedOut ? timeoutFailure() : transportFailure(error)
     }
     // Undici reports the 3xx itself, browsers may hand back an opaque redirect; both mean "refused".
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400))
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+      await response.body?.cancel().catch(() => undefined)
       return failure('redirect', '公网节点不允许重定向：发现请求不跟随任何 3xx。')
-    if (response.status !== 200) return failure('bad-response', `节点发现接口返回 HTTP ${response.status}。`)
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined)
+      return failure('bad-response', `节点发现接口返回 HTTP ${response.status}。`)
+    }
     let body: unknown
     try {
       body = await response.json()
     } catch {
+      await response.body?.cancel().catch(() => undefined)
       return timedOut ? timeoutFailure() : failure('bad-response', '节点发现接口没有返回有效的 JSON。')
     }
     if (timedOut) return timeoutFailure()

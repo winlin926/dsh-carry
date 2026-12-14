@@ -14,6 +14,30 @@ import { normalizePublicUrl, readPublicUrl } from '../src/public-url-settings.js
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 
+const outbound = vi.hoisted(() => ({
+  created: [] as Array<{
+    address?: string
+    close: ReturnType<typeof vi.fn>
+    fetch: (input: string | URL, init?: RequestInit) => Promise<Response>
+  }>,
+}))
+
+vi.mock('../src/outbound-proxy.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/outbound-proxy.js')>()
+  return {
+    ...actual,
+    createOutboundProxy: (address?: string) => {
+      const client = {
+        address,
+        fetch: (input: string | URL, init?: RequestInit) => fetch(input, init),
+        close: vi.fn(async () => {}),
+      }
+      outbound.created.push(client)
+      return client
+    },
+  }
+})
+
 const HOST_ID = '5QKQY_VIKcY52sBuej3ozcSh4gUAwAYe0YENr18qsfA'
 const FINGERPRINT = 'e5029063f54829c639dac06e7a3de8cd'
 const IDENTITY = { hostId: HOST_ID, fingerprint: FINGERPRINT }
@@ -30,6 +54,8 @@ const node = (changes: Record<string, unknown> = {}) => ({
 
 const folders: string[] = []
 afterEach(async () => {
+  outbound.created.length = 0
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   for (const folder of folders.splice(0)) await rm(folder, { recursive: true, force: true })
@@ -179,6 +205,53 @@ describe('public node probe', () => {
     })
     expect(signals).toHaveLength(1)
     expect(value.lastCheck).toBeUndefined()
+  })
+  it('retires a replaced outbound client after a delay and clears prior probe results', async () => {
+    vi.useFakeTimers()
+    const root = await folder()
+    const value = new PublicAccess({
+      storage: join(root, 'new'),
+      legacyStorage: join(root, 'legacy'),
+      certificateDir: join(root, 'cert'),
+      proxy: async () => 'http://127.0.0.1:7897',
+      identity: IDENTITY,
+    })
+    await value.saveDomain('https://dsh.example.com')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(node())),
+    )
+    expect(await value.checkDomain()).toMatchObject({ reachable: true })
+    expect(outbound.created).toHaveLength(1)
+    const first = outbound.created[0]!
+    expect(value.lastCheck?.reachable).toBe(true)
+    await value.resetOutbound()
+    expect(first.close).not.toHaveBeenCalled()
+    expect(value.lastCheck).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(first.close).toHaveBeenCalledTimes(1)
+  })
+  it('does not record a probe that raced a proxy reset', async () => {
+    const root = await folder()
+    const proxied = new PublicAccess({
+      storage: join(root, 'new'),
+      legacyStorage: join(root, 'legacy'),
+      certificateDir: join(root, 'cert'),
+      proxy: async () => 'http://127.0.0.1:7897',
+      identity: IDENTITY,
+    })
+    await proxied.saveDomain('https://dsh.example.com')
+    const gate = Promise.withResolvers<Response>()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => gate.promise),
+    )
+    const probe = proxied.checkDomain()
+    await vi.waitFor(() => expect(outbound.created).toHaveLength(1))
+    await proxied.resetOutbound()
+    gate.resolve(Response.json(node()))
+    expect(await probe).toMatchObject({ reachable: true })
+    expect(proxied.lastCheck).toBeUndefined()
   })
 })
 

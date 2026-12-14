@@ -632,6 +632,32 @@ describe('gateway admission and transport', () => {
     expect(f.reports[1]!.device).toEqual({ id: expect.any(String), name: expect.any(String) })
     expect(f.reports[0]!.report.errors).toEqual(['资源加载失败: <script> x'])
   })
+  it('limits pair requests per ticket instead of per shared loopback address', async () => {
+    const f = await fixture()
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${f.base}/rc/pair/request`, {
+        method: 'POST',
+        headers: { origin: f.base, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    for (let i = 0; i < 120; i += 1) expect((await post({ token: 'ticket-a' })).status).toBe(400)
+    expect((await post({ token: 'ticket-a' })).status).toBe(429)
+    expect((await post({ token: 'ticket-b' })).status).toBe(400)
+  })
+  it('charges ticketless pair spam only to the global fallback bucket', async () => {
+    const f = await fixture()
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${f.base}/rc/pair/request`, {
+        method: 'POST',
+        headers: { origin: f.base, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    for (let i = 0; i < 130; i += 1) expect((await post({})).status).toBe(400)
+    expect((await post({ token: 'ticket-a' })).status).toBe(400)
+    for (let i = 0; i < 119; i += 1) expect((await post({ token: 'ticket-a' })).status).toBe(400)
+    expect((await post({ token: 'ticket-a' })).status).toBe(429)
+    expect((await post({ token: 'ticket-b' })).status).toBe(400)
+  })
 })
 it('normalizes every close code ws refuses to send', () => {
   expect(closeCode(1005)).toBe(1011)
@@ -851,21 +877,22 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     cleanup.push(() => gateway.close())
     const base = `http://127.0.0.1:${gateway.port}`
 
-    // Exhaust the dedicated 30/min boot-report bucket.
-    for (let i = 0; i < 30; i += 1) {
-      const res = await fetch(`${base}/rc/boot-report`, {
+    const report = (body: Record<string, unknown>) =>
+      fetch(`${base}/rc/boot-report`, {
         method: 'POST',
         headers: { origin: base, 'content-type': 'application/json' },
-        body: '{}',
+        body: JSON.stringify(body),
       })
-      expect(res.status).toBe(204)
-    }
-    const throttled = await fetch(`${base}/rc/boot-report`, {
-      method: 'POST',
-      headers: { origin: base, 'content-type': 'application/json' },
-      body: '{}',
-    })
-    expect(throttled.status).toBe(429)
+    // One identity has its own 30/min bucket; another identity on the same loopback address is unaffected.
+    for (let i = 0; i < 30; i += 1) expect((await report({ hostId: 'host-a' })).status).toBe(204)
+    expect((await report({ hostId: 'host-a' })).status).toBe(429)
+    expect((await report({ hostId: 'host-b' })).status).toBe(204)
+    for (let i = 0; i < 30; i += 1) expect((await report({ origin: 'https://a.example' })).status).toBe(204)
+    expect((await report({ origin: 'https://a.example' })).status).toBe(429)
+    expect((await report({ origin: 'https://b.example' })).status).toBe(204)
+    // Ticketless garbage only consumes the much larger global fallback bucket.
+    for (let i = 0; i < 40; i += 1) expect((await report({})).status).toBe(204)
+    expect((await report({ hostId: 'host-b' })).status).toBe(204)
 
     // Pairing request uses its own bucket and must still succeed from the same IP.
     const qr = pairing.issue()

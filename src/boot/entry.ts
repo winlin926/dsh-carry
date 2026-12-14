@@ -10,14 +10,66 @@ import type { BootContext, SayFn } from './types.js'
 const WAKELOCK_STORAGE_KEY = 'dsh-rc-wakelock'
 const PUSH_STORAGE_KEY = 'dsh-rc-push-enabled'
 const LOCAL_NOTIFY_STORAGE_KEY = 'dsh-rc-local-notify'
+const HTTP_ALERTS_STORAGE_KEY = 'dsh-rc-http-alerts'
 const HEARTBEAT_INTERVAL_MS = 30_000
 const LOCAL_NOTIFY_INTERVAL_MS = 6_000
+const ATTENTION_TITLE_PREFIX = /^● \(\d+\) (?:待确认|Attention) · /
 
 function readStorageFlag(key: string): boolean {
   try {
     return window.localStorage?.getItem(key) === '1'
   } catch {
     return false
+  }
+}
+
+export function shouldLocalNotify(): boolean {
+  return readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) && !readStorageFlag(PUSH_STORAGE_KEY)
+}
+
+export function shouldHeartbeat(): boolean {
+  return (
+    readStorageFlag(PUSH_STORAGE_KEY) ||
+    shouldLocalNotify() ||
+    readStorageFlag(WAKELOCK_STORAGE_KEY) ||
+    readStorageFlag(HTTP_ALERTS_STORAGE_KEY)
+  )
+}
+
+export function httpAlertsActive(): boolean {
+  return window.isSecureContext === false && readStorageFlag(HTTP_ALERTS_STORAGE_KEY)
+}
+
+export function stripAttentionTitle(title: string): string {
+  return title.replace(ATTENTION_TITLE_PREFIX, '')
+}
+
+export function attentionTitle(current: string, count: number, language: 'zh' | 'en'): string {
+  const base = stripAttentionTitle(current)
+  if (count <= 0) return base
+  return `● (${count}) ${language === 'en' ? 'Attention' : '待确认'} · ${base || 'DSH'}`
+}
+
+function playGentleChime(): void {
+  try {
+    const win = window as Window & { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }
+    const AudioCtx = win.AudioContext ?? win.webkitAudioContext
+    if (!AudioCtx) return
+    const ctx = new AudioCtx()
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(660, ctx.currentTime)
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14)
+    gain.gain.setValueAtTime(0.05, ctx.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.22)
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+    osc.start()
+    osc.stop(ctx.currentTime + 0.24)
+    setTimeout(() => void ctx.close().catch(() => {}), 350)
+  } catch {
+    /* WebAudio is best-effort */
   }
 }
 
@@ -95,7 +147,6 @@ export function runRemoteBoot(context: BootContext | null): void {
     runtime,
     originalFetch,
     routedFetch,
-    lanFallback: context?.fallback,
     link,
     announceLan,
     say,
@@ -106,10 +157,31 @@ export function runRemoteBoot(context: BootContext | null): void {
   let heartbeat: AbortController | undefined
   let lastPendingCount: number | undefined
   let lastNotifiedTurnEnd: number | undefined
-  const shouldLocalNotify = (): boolean =>
-    readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) && !readStorageFlag(PUSH_STORAGE_KEY)
-  const shouldHeartbeat = (): boolean =>
-    readStorageFlag(PUSH_STORAGE_KEY) || shouldLocalNotify() || readStorageFlag(WAKELOCK_STORAGE_KEY)
+  let lastPendingAttention: number | undefined
+  let lastHttpPendingCount: number | undefined
+
+  const clearAttentionTitle = (): void => {
+    if (typeof document.title !== 'string') return
+    const current = document.title
+    const base = stripAttentionTitle(current)
+    if (base !== current) document.title = base
+  }
+
+  const handleHttpAlerts = (count: number): void => {
+    if (!httpAlertsActive()) {
+      clearAttentionTitle()
+      lastHttpPendingCount = undefined
+      return
+    }
+    if (count > 0) {
+      const next = attentionTitle(typeof document.title === 'string' ? document.title : '', count, language)
+      if (document.title !== next) document.title = next
+      if (lastHttpPendingCount !== undefined && count > lastHttpPendingCount) playGentleChime()
+    } else {
+      clearAttentionTitle()
+    }
+    lastHttpPendingCount = count
+  }
 
   const showLocalNotification = (title: string, body: string, tag: string): void => {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
@@ -143,8 +215,11 @@ export function runRemoteBoot(context: BootContext | null): void {
   }
 
   const handlePendingAttention = (pending?: PushPendingAttention) => {
-    if (!pending || !shouldLocalNotify()) return
+    if (!pending) return
     const count = (pending.approvals ?? 0) + (pending.questions ?? 0)
+    lastPendingAttention = count
+    handleHttpAlerts(count)
+    if (!shouldLocalNotify()) return
     const turnEnd = pending.lastTurnEndedAt
     if (lastPendingCount === undefined) {
       lastPendingCount = count
@@ -174,6 +249,16 @@ export function runRemoteBoot(context: BootContext | null): void {
       lastNotifiedTurnEnd = turnEnd
     }
     lastPendingCount = count
+  }
+
+  const refreshHttpAlerts = (): void => {
+    if (!httpAlertsActive()) {
+      clearAttentionTitle()
+      lastHttpPendingCount = undefined
+    } else if (lastPendingAttention !== undefined) {
+      handleHttpAlerts(lastPendingAttention)
+    }
+    void sendHeartbeat()
   }
 
   const stopHeartbeat = () => {
@@ -209,9 +294,9 @@ export function runRemoteBoot(context: BootContext | null): void {
       clearTimeout(timeout)
       if (heartbeat === request) {
         heartbeat = undefined
-        const local = shouldLocalNotify()
-        if (shouldHeartbeat() && (local || !document.hidden)) {
-          heartbeatTimer = setTimeout(sendHeartbeat, local ? LOCAL_NOTIFY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS)
+        const pulse = shouldLocalNotify() || httpAlertsActive()
+        if (shouldHeartbeat() && (pulse || !document.hidden)) {
+          heartbeatTimer = setTimeout(sendHeartbeat, pulse ? LOCAL_NOTIFY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS)
         }
       }
     }
@@ -273,6 +358,7 @@ export function runRemoteBoot(context: BootContext | null): void {
   document.addEventListener('visibilitychange', syncActivity)
   window.addEventListener('dsh-rc-wakelock-change', syncActivity)
   window.addEventListener('dsh-rc-push-change', sendHeartbeat)
+  window.addEventListener('dsh-rc-http-alerts-change', refreshHttpAlerts)
   runtime.api.subscribe(() => {
     syncWakeLock()
     if (runtime.api.getSnapshot().phase === 'blocked') stopHeartbeat()

@@ -151,6 +151,7 @@ export const pairingClientSchema = z
 export const claimPairingSchema = z
   .object({
     ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+    proof: z.string().max(512),
     client: pairingClientSchema,
   })
   .strict()

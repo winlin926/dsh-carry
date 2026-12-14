@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { BootContext } from './boot/types.js'
 import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
 
-export type { BootContext, BootDirect, LanFallback } from './boot/types.js'
+export type { BootContext, BootDirect } from './boot/types.js'
 
 let cachedBootBundle: string | undefined
 

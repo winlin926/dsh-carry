@@ -30,7 +30,12 @@ export interface GatewayOptions {
   pairing: PairingService
   upstreamOrigin: URL
   upstreamCookie: () => string
-  manage: (input: Record<string, unknown>, local: boolean, callerDeviceId?: string) => Promise<unknown>
+  manage: (
+    input: Record<string, unknown>,
+    local: boolean,
+    callerDeviceId?: string,
+    afterResponse?: (fn: () => void) => void,
+  ) => Promise<unknown>
   /** The Host's own index page, rendered by the Host so the phone always runs its current version. */
   index: () => Promise<string>
   /** The boot script the page loads from {@link BOOT_PATH}, built per request from the plugin settings. */
@@ -110,7 +115,12 @@ export class Gateway {
   constructor(private readonly options: GatewayOptions) {
     this.lanTls = options.lanTls
     this.auth = new GatewayAuth(options)
-    this.localRoutes = new GatewayRoutes(options, this.auth, () => !!this.lanTls)
+    this.localRoutes = new GatewayRoutes(
+      options,
+      this.auth,
+      () => !!this.lanTls,
+      (bucket, subject, limit) => this.rate(bucket, subject, limit),
+    )
     this.proxy = new GatewayProxy(
       options,
       this.auth,
@@ -295,12 +305,6 @@ export class Gateway {
         json(res, 403, { error: '需要同源 POST 请求。' })
         return
       }
-      const isClaim = url.pathname === '/rc/pair/claim'
-      const ip = req.socket.remoteAddress ?? 'unknown'
-      if (!this.rate(isClaim ? 'pair-claim' : 'pair-request', ip, isClaim ? 1000 : 120)) {
-        json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
-        return
-      }
       return this.localRoutes.pair(req, res, url, publicRequest)
     }
     // A boot that only fails on the phone would otherwise be undebuggable: accept one small
@@ -308,10 +312,6 @@ export class Gateway {
     if (url.pathname === '/rc/boot-report') {
       if (req.method !== 'POST' || !this.sameOrigin(req)) {
         json(res, 403, { error: '需要同源 POST 请求。' })
-        return
-      }
-      if (!this.rate('boot-report', req.socket.remoteAddress ?? 'unknown', 30)) {
-        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
       }
       return this.localRoutes.bootReport(req, res)

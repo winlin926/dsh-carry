@@ -1,6 +1,6 @@
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
-import type { LanFallback, SayFn } from './types.js'
+import type { SayFn } from './types.js'
 
 const RECONNECT_BANNER_DELAY_MS = 1800
 
@@ -146,12 +146,11 @@ export function installRecovery(options: {
   runtime: ReturnType<typeof createRemoteRuntime>
   originalFetch: typeof fetch
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-  lanFallback: LanFallback | undefined
   link: ReturnType<typeof remoteDirect> | undefined
   announceLan: boolean
   say: SayFn
 }): { probeAuthorization: () => void } {
-  const { runtime, originalFetch, routedFetch, lanFallback, link, say } = options
+  const { runtime, originalFetch, routedFetch, link, say } = options
   let announceLan = options.announceLan
 
   function retryConnection(status: HTMLElement, button?: HTMLButtonElement): void {
@@ -282,90 +281,11 @@ export function installRecovery(options: {
     if (!retry) setTimeout(() => bar.remove(), duration)
   }
 
-  let fallbackTried = false
-  let fallbackTimer: ReturnType<typeof setTimeout> | undefined
-  let fallbackCheck: AbortController | undefined
-
   const revoke = (relayDetected = false) => {
     if (runtime.api.getSnapshot().phase === 'blocked') return
     runtime.report('unpaired')
     document.getElementById('dsh-rc-disconnected')?.remove()
     disconnected(say('设备授权已失效', 'Device access expired'), false, relayDetected)
-  }
-
-  // Only navigate to the same Host, on the LAN origin embedded in this authenticated boot.
-  async function switchToLan(): Promise<void> {
-    if (!lanFallback || fallbackTried || runtime.api.getSnapshot().phase !== 'reconnecting') return
-    fallbackTried = true
-    const check = new AbortController()
-    fallbackCheck = check
-    const timeout = setTimeout(() => check.abort(), 6000)
-    try {
-      const response = await originalFetch('/rc/fallback', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-        signal: check.signal,
-      })
-      if (fallbackCheck !== check) return
-      if (await isUnpairedResponse(response)) {
-        if (fallbackCheck === check) revoke()
-        return
-      }
-      const data = (await response.json().catch(() => null)) as {
-        sameHost?: unknown
-        url?: unknown
-        node?: unknown
-        hostId?: unknown
-        fingerprint?: unknown
-        reason?: unknown
-      } | null
-      if (fallbackCheck !== check) return
-      if (!response.ok || (data?.sameHost !== true && data?.reason !== 'identity')) {
-        runtime.report('lan-unavailable')
-        return
-      }
-      const target = typeof data?.url === 'string' ? data.url : ''
-      const answerNode =
-        data?.node && typeof data.node === 'object' && !Array.isArray(data.node)
-          ? (data.node as Record<string, unknown>)
-          : null
-      const answer =
-        answerNode && typeof answerNode.id === 'string' && typeof answerNode.fingerprint === 'string'
-          ? { id: answerNode.id, fingerprint: answerNode.fingerprint }
-          : typeof data?.hostId === 'string' && typeof data?.fingerprint === 'string'
-            ? { id: data.hostId, fingerprint: data.fingerprint }
-            : null
-      const expected =
-        lanFallback.node ??
-        (lanFallback.hostId !== null && lanFallback.fingerprint !== null
-          ? { id: lanFallback.hostId, fingerprint: lanFallback.fingerprint }
-          : null)
-      const sameOrigin = (() => {
-        try {
-          return new URL(target).origin === new URL(lanFallback.url).origin
-        } catch {
-          return false
-        }
-      })()
-      if (
-        data?.sameHost === true &&
-        expected &&
-        answer?.id === expected.id &&
-        answer.fingerprint === expected.fingerprint &&
-        sameOrigin
-      ) {
-        location.replace(new URL('/?rc=lan', target).href)
-      } else {
-        runtime.report('identity-mismatch')
-        disconnected(say('局域网入口的主机身份不匹配', 'LAN entry belongs to a different host'), true)
-      }
-    } catch {
-      if (fallbackCheck === check) runtime.report('lan-unavailable')
-    } finally {
-      clearTimeout(timeout)
-      if (fallbackCheck === check) fallbackCheck = undefined
-    }
   }
 
   let lastRoute: 'lan' | 'public' | 'direct' | undefined
@@ -375,13 +295,7 @@ export function installRecovery(options: {
     const { phase, route, reason } = runtime.api.getSnapshot()
     if (phase === 'connected' || phase === 'blocked') {
       clearReconnectTimer()
-      clearTimeout(fallbackTimer)
-      fallbackTimer = undefined
-      const check = fallbackCheck
-      fallbackCheck = undefined
-      check?.abort()
       if (phase === 'connected') {
-        fallbackTried = false
         document.getElementById('dsh-rc-disconnected')?.remove()
         const changed = route && lastRoute && route !== lastRoute ? route : undefined
         let message = ''
@@ -445,19 +359,6 @@ export function installRecovery(options: {
     if (link) {
       link.invalidateUpstream()
       void link.probe()
-      return
-    }
-    if (
-      lanFallback &&
-      !fallbackTried &&
-      fallbackTimer === undefined &&
-      runtime.api.getSnapshot().phase === 'reconnecting'
-    ) {
-      // Give the Host's current reconnect attempt a chance to finish.
-      fallbackTimer = setTimeout(() => {
-        fallbackTimer = undefined
-        void switchToLan()
-      }, 1500)
     }
   })
 

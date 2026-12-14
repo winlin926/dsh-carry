@@ -13,12 +13,20 @@ import type { ServiceTunnelIo } from './forward-shared.js'
 
 /** Connection response headers that describe the Host<->node hop, never the response itself. */
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection'])
-const MAX_REQUEST_QUEUE = 16 * 1024 * 1024
+/** Ask the node to stop sending request body frames above this much queued upstream data. */
+const REQUEST_QUEUE_HIGH_WATER = 1024 * 1024
+/** Defensive ceiling: an upload that queues more than this is aborted. */
+const MAX_REQUEST_QUEUE = 64 * 1024 * 1024
 
 interface HttpCall {
   request: ClientRequest
   response?: IncomingMessage
+  /** Paused because the tunnel socket itself is congested. */
   paused: boolean
+  /** Paused because the node asked the Host to stop reading the response. */
+  flowPaused: boolean
+  requestPaused: boolean
+  drainListener?: () => void
   finished: boolean
 }
 
@@ -58,11 +66,12 @@ export class ServiceHttpForwarder {
       this.io.send({ t: 'http.error', id, code: 'UPSTREAM_FAILED', message: '本机 DSH 没有接受这个请求。' })
       return
     }
-    const call: HttpCall = { request, paused: false, finished: false }
+    const call: HttpCall = { request, paused: false, flowPaused: false, requestPaused: false, finished: false }
     this.calls.set(id, call)
     const fail = (): void => {
       if (call.finished) return
       call.finished = true
+      this.detachDrain(call)
       this.calls.delete(id)
       this.io.send({ t: 'http.error', id, code: 'UPSTREAM_FAILED', message: '本机 DSH 没有完成这个请求。' })
     }
@@ -96,6 +105,7 @@ export class ServiceHttpForwarder {
       response.on('end', () => {
         if (call.finished) return
         call.finished = true
+        this.detachDrain(call)
         this.calls.delete(id)
         this.io.send({ t: 'http.end', id })
       })
@@ -115,14 +125,41 @@ export class ServiceHttpForwarder {
     const call = this.calls.get(id)
     if (!call || call.finished || payload.length === 0) return
     if (call.request.writableLength + payload.length > MAX_REQUEST_QUEUE) {
-      call.finished = true
-      this.calls.delete(id)
-      call.response?.destroy()
-      call.request.destroy()
-      this.io.send({ t: 'http.error', id, code: 'REQUEST_TOO_LARGE', message: '上传缓冲区已满，请求已取消。' })
+      this.abortTooLarge(id, call)
       return
     }
     call.request.write(payload)
+    if (call.requestPaused || call.request.writableLength <= REQUEST_QUEUE_HIGH_WATER) return
+    call.requestPaused = true
+    const onDrain = (): void => {
+      call.request.removeListener('drain', onDrain)
+      call.request.removeListener('finish', onDrain)
+      call.drainListener = undefined
+      if (call.finished || !call.requestPaused) return
+      call.requestPaused = false
+      this.io.send({ t: 'http.request.resume', id })
+    }
+    call.drainListener = onDrain
+    call.request.once('drain', onDrain)
+    // A relay that already sent body.end has ended the request; it still needs the resume signal
+    // (and 'finish' is the only event Node emits once that remaining queue flushes).
+    call.request.once('finish', onDrain)
+    this.io.send({ t: 'http.request.pause', id })
+  }
+
+  /** Node asked the Host to pause reading this upstream response while the device link is congested. */
+  pauseResponse(id: string): void {
+    const call = this.calls.get(id)
+    if (!call || call.finished) return
+    call.flowPaused = true
+    call.response?.pause()
+  }
+
+  resumeResponse(id: string): void {
+    const call = this.calls.get(id)
+    if (!call || call.finished) return
+    call.flowPaused = false
+    if (!call.paused) call.response?.resume()
   }
 
   end(id: string): void {
@@ -135,6 +172,7 @@ export class ServiceHttpForwarder {
     const call = this.calls.get(id)
     if (!call) return
     call.finished = true
+    this.detachDrain(call)
     this.calls.delete(id)
     call.response?.destroy()
     call.request.destroy()
@@ -144,16 +182,34 @@ export class ServiceHttpForwarder {
     for (const call of this.calls.values()) {
       if (!call.paused) continue
       call.paused = false
-      call.response?.resume()
+      if (!call.flowPaused) call.response?.resume()
     }
   }
 
   failAll(): void {
     for (const [id, call] of this.calls) {
       call.finished = true
+      this.detachDrain(call)
       this.calls.delete(id)
       call.response?.destroy()
       call.request.destroy()
     }
+  }
+
+  private detachDrain(call: HttpCall): void {
+    if (!call.drainListener) return
+    call.request.removeListener('drain', call.drainListener)
+    call.request.removeListener('finish', call.drainListener)
+    call.drainListener = undefined
+    call.requestPaused = false
+  }
+
+  private abortTooLarge(id: string, call: HttpCall): void {
+    call.finished = true
+    this.detachDrain(call)
+    this.calls.delete(id)
+    call.response?.destroy()
+    call.request.destroy()
+    this.io.send({ t: 'http.error', id, code: 'REQUEST_TOO_LARGE', message: '上传缓冲区已满，请求已取消。' })
   }
 }

@@ -23,7 +23,16 @@ async function proxyFetch(
   if (!address) return fetch(input, init)
   const proxy = createOutboundProxy(address)
   try {
-    return await proxy.fetch(input, init)
+    const response = await proxy.fetch(input, init)
+    // The proxy is closed as soon as this returns, so the body must be drained while it is alive.
+    const body = await response.arrayBuffer()
+    const nullBody =
+      response.status === 101 || response.status === 204 || response.status === 205 || response.status === 304
+    return new Response(nullBody ? null : body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
   } finally {
     await proxy.close().catch(() => undefined)
   }
@@ -79,12 +88,18 @@ export async function readNodes(file: string): Promise<Record<string, StoredNode
   try {
     value = JSON.parse(text)
   } catch {
-    return {}
+    throw new ServiceNodeError(`服务节点凭据文件已损坏，请修复或恢复该文件：${file}。`)
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new ServiceNodeError(`服务节点凭据文件已损坏，请修复或恢复该文件：${file}。`)
+  }
   const row = value as Record<string, unknown>
-  if (row.version !== SERVICE_NODES_VERSION || !row.nodes || typeof row.nodes !== 'object' || Array.isArray(row.nodes))
-    return {}
+  if (row.version !== SERVICE_NODES_VERSION) {
+    throw new ServiceNodeError(`服务节点凭据文件版本不受支持，未改写该文件：${file}。`)
+  }
+  if (!row.nodes || typeof row.nodes !== 'object' || Array.isArray(row.nodes)) {
+    throw new ServiceNodeError(`服务节点凭据文件已损坏，请修复或恢复该文件：${file}。`)
+  }
   const nodes: Record<string, StoredNode> = {}
   for (const [origin, record] of Object.entries(row.nodes as Record<string, unknown>)) {
     const node = storedNodeOf(record)

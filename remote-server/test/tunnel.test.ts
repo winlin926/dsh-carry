@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { request as httpRequest, type IncomingHttpHeaders, type ServerResponse } from 'node:http'
+import { connect as netConnect } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { test } from 'node:test'
 import WebSocket from 'ws'
@@ -11,12 +12,14 @@ import {
   TUNNEL_FRAME_PAYLOAD_MAX,
   splitTunnelPayload,
   splitTunnelWsPayload,
+  encodeTunnelFrame,
   type TunnelFrame,
   type TunnelHeaders,
   type TunnelHttpRequestFrame,
 } from '../dist/src/remote/tunnel-protocol.js'
 import {
   api,
+  claimBodyFor,
   completePairing,
   delay,
   randomDeviceId,
@@ -149,11 +152,9 @@ test('host registration accepts a 43-character Base64URL device id', async () =>
     assert.equal(result.json.host.fingerprint, expected.fingerprint)
 
     // Pairing clients still require ULID/UUID device ids.
+    const client = { deviceId, name: '手机', platform: 'ios', identityKey: randomIdentityKey() }
     const rejected = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-      body: {
-        ticket: 'x'.repeat(32),
-        client: { deviceId, name: '手机', platform: 'ios', identityKey: randomIdentityKey() },
-      },
+      body: claimBodyFor(node, 'x'.repeat(32), client),
     })
     assert.equal(rejected.status, 400)
   } finally {
@@ -166,13 +167,15 @@ test('a paired device reaches the Host over the tunnel and receives a streamed l
   try {
     const { paired, host } = await pairAndConnect(node)
     const body = `tunnel-body:${'x'.repeat(120_000)}`
-    const pending = api(node.baseUrl, 'GET', '/api/hello', { cookie: paired.cookie })
+    const cookieHeader = `${paired.cookie.split(';')[0]}; theme=dark`
+    const pending = api(node.baseUrl, 'GET', '/api/hello', { cookie: cookieHeader })
 
     const entry = await host.nextOfType('http.request')
     const request = requestFrame(entry)
     assert.equal(request.method, 'GET')
     assert.equal(request.path, '/api/hello')
-    assert.match(String(request.headers.cookie), /dsh_session=/u)
+    assert.equal(request.headers.cookie, 'theme=dark', 'relay session cookies are stripped and other cookies kept')
+    assert.doesNotMatch(String(request.headers.cookie), /dsh_session/u)
 
     const frames = splitTunnelPayload(Buffer.from(body, 'utf8'))
     assert.ok(frames.length >= 3, `expected several chunk frames, got ${frames.length}`)
@@ -241,13 +244,13 @@ test('request bodies flow to the Host in multiple tunnel frames', async () => {
   }
 })
 
-test('cancels a stalled HTTP download without delaying a small approval on the same Host', async () => {
+test('HTTP response backpressure pauses the Host stream and resumes it after draining', async () => {
   const node = await startNode()
   try {
     const { paired, host } = await pairAndConnect(node)
     const serverResponse = Promise.withResolvers<ServerResponse>()
     node.app.server.prependOnceListener('request', (_req: unknown, res: ServerResponse) => serverResponse.resolve(res))
-    const req = httpRequest(`${node.baseUrl}/api/download`, { headers: { cookie: paired.cookie } })
+    const req = httpRequest(node.baseUrl + '/api/download', { headers: { cookie: paired.cookie.split(';')[0] } })
     const response = once(req, 'response', { signal: AbortSignal.timeout(5_000) })
     req.end()
     const download = requestFrame(await host.nextOfType('http.request'))
@@ -261,12 +264,10 @@ test('cancels a stalled HTTP download without delaying a small approval on the s
     host.send({ t: 'http.chunk', id: download.id }, Buffer.from('start'))
     const [phone] = await response
     phone.on('error', () => undefined)
-    const aborted = once(phone, 'aborted', { signal: AbortSignal.timeout(5_000) })
     phone.pause()
     const res = await serverResponse.promise
     const socket = res.socket
     assert.ok(socket)
-    // Keep the slow reader's write queue full regardless of the loopback TCP buffer size.
     socket.cork()
     const chunk = Buffer.alloc(TUNNEL_FRAME_PAYLOAD_MAX)
     const sendChunks = (bytes: number) => {
@@ -275,7 +276,9 @@ test('cancels a stalled HTTP download without delaying a small approval on the s
       }
     }
     sendChunks(2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
+    await host.next((frame) => frame.t === 'http.response.pause' && frame.id === download.id)
     await waitForQueuedBytes(res, 2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
+    assert.equal(res.destroyed, false, 'a multi-megabyte stream is paused, not aborted')
 
     const approved = api(node.baseUrl, 'POST', '/api/approval', {
       cookie: paired.cookie,
@@ -288,20 +291,16 @@ test('cancels a stalled HTTP download without delaying a small approval on the s
     sendJson(host, approval.id, 200, { approved: true })
     assert.deepEqual((await approved).json, { approved: true })
     assert.equal(res.destroyed, false)
-    assert.ok(res.writableLength >= 2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
 
-    sendChunks(3 * TUNNEL_BACKPRESSURE_HIGH_WATER)
-    await host.next((frame) => frame.t === 'http.cancel' && frame.id === download.id)
+    const ended = once(phone, 'end', { signal: AbortSignal.timeout(5_000) })
     phone.resume()
-    await aborted
-    assert.equal(phone.complete, false)
-    assert.equal(res.destroyed, true)
+    socket.uncork()
+    await host.next((frame) => frame.t === 'http.response.resume' && frame.id === download.id)
+    host.send({ t: 'http.end', id: download.id })
+    await ended
     assert.equal(node.app.services.tunnel.isHostOnline(host.hostId), true)
-    const after = api(node.baseUrl, 'GET', '/api/after-download', { cookie: paired.cookie })
-    const next = requestFrame(await host.nextOfType('http.request'))
-    assert.equal(next.path, '/api/after-download')
-    sendResponse(host, next.id, { body: 'still online' })
-    assert.equal((await after).text, 'still online')
+    const exchanges = (node.app.services.tunnelProxy as any).http.exchanges as Map<string, unknown>
+    assert.equal(exchanges.size, 0)
   } finally {
     await node.stop()
   }
@@ -484,7 +483,8 @@ test('WebSocket upgrades are proxied to the Host and frames echo back', async ()
   try {
     const { paired, host } = await pairAndConnect(node)
     const port = nodePort(node)
-    const client = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, { headers: { cookie: paired.cookie } })
+    const wsCookie = `${paired.cookie.split(';')[0]}; theme=dark`
+    const client = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, { headers: { cookie: wsCookie } })
     const messages: Buffer[] = []
     client.on('message', (data) => messages.push(Buffer.from(data as Buffer)))
     client.on('error', () => undefined)
@@ -492,7 +492,8 @@ test('WebSocket upgrades are proxied to the Host and frames echo back', async ()
     assert.equal(opened.frame.t, 'ws.open')
     const openFrame = opened.frame as Extract<TunnelFrame, { t: 'ws.open' }>
     assert.equal(openFrame.path, '/api/ws')
-    assert.match(String(openFrame.headers.cookie), /dsh_session=/u)
+    assert.equal(openFrame.headers.cookie, 'theme=dark', 'relay session cookies are stripped from ws upgrades too')
+    assert.doesNotMatch(String(openFrame.headers.cookie), /dsh_session/u)
     host.send({ t: 'ws.ack', id: openFrame.id, ok: true })
     await new Promise<void>((resolve, reject) => {
       client.once('open', () => resolve())
@@ -519,7 +520,7 @@ test('WebSocket upgrades are proxied to the Host and frames echo back', async ()
   }
 })
 
-test('closes a slow phone WebSocket without disturbing another socket on the same Host', async () => {
+test('pauses a slow phone WebSocket at the high-water mark and resumes it without disturbing another socket', async () => {
   const node = await startNode()
   const clients: WebSocket[] = []
   try {
@@ -538,16 +539,18 @@ test('closes a slow phone WebSocket without disturbing another socket on the sam
       host.send({ t: 'ws.frame', id: slow.id, binary: true }, chunk)
     }
 
-    const { frame } = await host.next((frame) => frame.t === 'ws.close' && frame.id === slow.id)
-    assert.deepEqual(frame, { t: 'ws.close', id: slow.id, code: 1013, reason: 'client send buffer full' })
+    const pause = await host.next((frame) => frame.t === 'ws.pause' && frame.id === slow.id)
+    assert.deepEqual(pause.frame, { t: 'ws.pause', id: slow.id })
+    assert.equal(slow.ws.readyState, WebSocket.OPEN, 'slow socket stays open under flow control')
+
     const fastMessage = once(fast.ws, 'message', { signal: AbortSignal.timeout(5_000) })
     host.send({ t: 'ws.frame', id: fast.id, binary: false }, Buffer.from('still connected'))
     assert.equal(String((await fastMessage)[0]), 'still connected')
 
-    const slowClosed = once(slow.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    const resume = host.next((frame) => frame.t === 'ws.resume' && frame.id === slow.id)
     socket.uncork()
     slow.ws.resume()
-    assert.equal((await slowClosed)[0], 1013)
+    assert.deepEqual((await resume).frame, { t: 'ws.resume', id: slow.id })
     fast.ws.send('still sending')
     const reply = await host.next((frame) => frame.t === 'ws.frame' && frame.id === fast.id)
     assert.equal(reply.payload.toString(), 'still sending')
@@ -1173,13 +1176,12 @@ test('Host -> Node pair.revoked deletes only that host relationship, rebinds cle
   }
 })
 
-test('SSE responses clear the fixed 120s timer and WS sanitizes reserved close code 1004', async () => {
+test('HTTP idle timers are re-armed by response frames and WS sanitizes reserved close code 1004', async () => {
   const node = await startNode()
   try {
     const { paired, host } = await pairAndConnect(node)
 
-    // Start an SSE stream and verify the HTTP proxy clears its per-request timeout timer once headers arrive.
-    const ssePromise = fetch(`${node.baseUrl}/api/reasoning-sse`, {
+    const ssePromise = fetch(node.baseUrl + '/api/reasoning-sse', {
       headers: { cookie: paired.cookie, accept: 'text/event-stream' },
     })
     const sseReq = requestFrame(await host.nextOfType('http.request'))
@@ -1193,20 +1195,298 @@ test('SSE responses clear the fixed 120s timer and WS sanitizes reserved close c
     assert.equal(sseRes.status, 200)
     const exchanges = (node.app.services.tunnelProxy as any).http.exchanges as Map<
       string,
-      { streaming: boolean; timer: unknown }
+      { timer: NodeJS.Timeout | null }
     >
     const exchange = exchanges.get(sseReq.id)
     assert.ok(exchange)
-    assert.equal(exchange.streaming, true)
-    assert.equal(exchange.timer, null, 'SSE exchange must clear fixed timeout timer so long silent thinking survives')
+    assert.ok(exchange.timer, 'response headers arm the idle timer')
+    const firstTimer = exchange.timer
+    host.send({ t: 'http.chunk', id: sseReq.id }, Buffer.from('data: one' + '\n\n'))
+    const deadline = Date.now() + 5_000
+    while (exchange.timer === firstTimer && Date.now() < deadline) await delay(5)
+    assert.ok(exchange.timer, 'chunk keeps the idle timer armed')
+    assert.notEqual(exchange.timer, firstTimer, 'each response frame re-arms the idle timer')
     host.send({ t: 'http.end', id: sseReq.id })
     await sseRes.text()
+    assert.equal(exchanges.has(sseReq.id), false)
 
-    // Reserved close code 1004 from Host must be sanitized to 1000 instead of throwing.
     const ws = await openDeviceSocket(node, host, paired.cookie, '/api/ws/close-code')
     const closed = once(ws.ws, 'close', { signal: AbortSignal.timeout(5_000) })
     host.send({ t: 'ws.close', id: ws.id, code: 1004, reason: 'reserved' })
     assert.equal((await closed)[0], 1000)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('a reset raw upgrade socket while waiting for ws.ack releases capacity without crashing', async () => {
+  const node = await startNode()
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const port = nodePort(node)
+    const raw = netConnect(port, '127.0.0.1')
+    await once(raw, 'connect')
+    raw.on('error', () => undefined)
+    raw.write(
+      [
+        'GET /api/ws/raw-reset HTTP/1.1',
+        'Host: 127.0.0.1:' + port,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version: 13',
+        'Cookie: ' + paired.cookie.split(';')[0],
+        '',
+        '',
+      ].join('\r\n'),
+    )
+    const opened = await host.nextOfType('ws.open')
+    assert.equal(opened.frame.t, 'ws.open')
+    raw.resetAndDestroy()
+    await delay(200)
+    const health = await api(node.baseUrl, 'GET', '/healthz')
+    assert.equal(health.status, 200)
+    await host.next((frame) => frame.t === 'ws.close' && frame.id === opened.frame.id)
+    const proxy = node.app.services.tunnelProxy as any
+    const deadline = Date.now() + 2_000
+    while (
+      (proxy.ws.exchanges.size > 0 || proxy.hostRequests.size > 0 || proxy.deviceRequests.size > 0) &&
+      Date.now() < deadline
+    )
+      await delay(10)
+    assert.equal(proxy.ws.exchanges.size, 0)
+    assert.equal(proxy.hostRequests.size, 0)
+    assert.equal(proxy.deviceRequests.size, 0)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('Host can pause and resume reading the client request body', async () => {
+  const node = await startNode()
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const port = nodePort(node)
+    const payloadA = Buffer.alloc(70_000, 0x61)
+    const payloadB = Buffer.alloc(100_000, 0x62)
+    let uploadReq: ReturnType<typeof httpRequest> | undefined
+    const responsePromise = new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/api/upload',
+          method: 'POST',
+          headers: {
+            host: '127.0.0.1:' + port,
+            cookie: paired.cookie.split(';')[0],
+            'content-type': 'application/octet-stream',
+            'transfer-encoding': 'chunked',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk) => chunks.push(Buffer.from(chunk)))
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }))
+        },
+      )
+      req.on('error', reject)
+      uploadReq = req
+    })
+    uploadReq!.write(payloadA)
+    const request = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(request.method, 'POST')
+    host.send({ t: 'http.request.pause', id: request.id })
+    await delay(100)
+    uploadReq!.write(payloadB)
+    uploadReq!.end()
+    await delay(100)
+    assert.equal(
+      host.received.some((entry) => entry.frame.t === 'http.body.end' && entry.frame.id === request.id),
+      false,
+      'request body end must wait while the Host has paused reading',
+    )
+    host.send({ t: 'http.request.resume', id: request.id })
+    const collected = await collectBody(host, request.id)
+    assert.ok(collected.body.equals(Buffer.concat([payloadA, payloadB])))
+    sendJson(host, request.id, 200, { received: collected.body.length })
+    const response = await responsePromise
+    assert.equal(response.status, 200)
+    assert.ok(response.body.includes(String(payloadA.length + payloadB.length)))
+  } finally {
+    await node.stop()
+  }
+})
+
+test('Host ws.pause stops browser frames and ws.resume delivers them', async () => {
+  const node = await startNode()
+  const clients: WebSocket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const socket = await openDeviceSocket(node, host, paired.cookie, '/api/ws/flow')
+    clients.push(socket.ws)
+    host.send({ t: 'ws.pause', id: socket.id })
+    await delay(80)
+    socket.ws.send('while-paused')
+    await delay(100)
+    assert.equal(
+      host.received.some((entry) => entry.frame.t === 'ws.frame' && entry.frame.id === socket.id),
+      false,
+      'browser frames must not be forwarded while paused',
+    )
+    host.send({ t: 'ws.resume', id: socket.id })
+    await delay(80)
+    socket.ws.send('after-resume')
+    const received: string[] = []
+    const deadline = Date.now() + 5_000
+    while (!received.includes('after-resume')) {
+      if (Date.now() > deadline) throw new Error('did not receive frames after ws.resume: ' + received.join(','))
+      const entry = await host.next(
+        (frame) => frame.t === 'ws.frame' && frame.id === socket.id,
+        Math.max(50, deadline - Date.now()),
+      )
+      received.push(entry.payload.toString('utf8'))
+    }
+  } finally {
+    for (const client of clients) client.terminate()
+    await node.stop()
+  }
+})
+
+test('a duplicate ws.ack does not disturb an open WebSocket', async () => {
+  const node = await startNode()
+  const clients: WebSocket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const socket = await openDeviceSocket(node, host, paired.cookie, '/api/ws/dup-ack')
+    clients.push(socket.ws)
+    host.send({ t: 'ws.ack', id: socket.id, ok: true, protocol: 'other' })
+    await delay(50)
+    assert.equal(socket.ws.readyState, WebSocket.OPEN)
+    const message = once(socket.ws, 'message', { signal: AbortSignal.timeout(5_000) })
+    host.send({ t: 'ws.frame', id: socket.id, binary: false }, Buffer.from('alive'))
+    assert.equal(String((await message)[0]), 'alive')
+    socket.ws.send('still-open')
+    const forwarded = await host.next((frame) => frame.t === 'ws.frame' && frame.id === socket.id)
+    assert.equal(forwarded.payload.toString('utf8'), 'still-open')
+  } finally {
+    for (const client of clients) client.terminate()
+    await node.stop()
+  }
+})
+
+test('a reset raw socket on a rejected upgrade never crashes the relay', async () => {
+  const node = await startNode()
+  try {
+    const port = nodePort(node)
+    const raw = netConnect(port, '127.0.0.1')
+    await once(raw, 'connect')
+    raw.on('error', () => undefined)
+    raw.write(
+      [
+        'GET /api/ws/rejected HTTP/1.1',
+        'Host: 127.0.0.1:' + port,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version: 13',
+        '',
+        '',
+      ].join('\r\n'),
+    )
+    raw.resetAndDestroy()
+    await delay(120)
+    assert.equal((await api(node.baseUrl, 'GET', '/healthz')).status, 200)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('WebSocket subprotocols are forwarded as a list and only an upstream-selected offer is returned', async () => {
+  const node = await startNode()
+  const sockets: net.Socket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const port = nodePort(node)
+    const open = async (protocols: string[], ackProtocol?: string) => {
+      const socket = netConnect(port, '127.0.0.1')
+      sockets.push(socket)
+      await once(socket, 'connect')
+      socket.on('error', () => undefined)
+      socket.write(
+        [
+          'GET /api/ws/protocol HTTP/1.1',
+          'Host: 127.0.0.1:' + port,
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          'Sec-WebSocket-Key: ' + randomBytes(16).toString('base64'),
+          'Sec-WebSocket-Version: 13',
+          'Sec-WebSocket-Protocol: ' + protocols.join(', '),
+          'Cookie: ' + paired.cookie.split(';')[0],
+          '',
+          '',
+        ].join('\r\n'),
+      )
+      const entry = await host.nextOfType('ws.open')
+      assert.equal(entry.frame.t, 'ws.open')
+      const openFrame = entry.frame as Extract<TunnelFrame, { t: 'ws.open' }>
+      assert.deepEqual(openFrame.protocols, protocols)
+      assert.equal((openFrame as any).protocol, undefined)
+      host.send({ t: 'ws.ack', id: openFrame.id, ok: true, ...(ackProtocol ? { protocol: ackProtocol } : {}) })
+      let response = ''
+      while (!response.includes('\r\n\r\n')) {
+        const [chunk] = await once(socket, 'data')
+        response += Buffer.from(chunk).toString('latin1')
+      }
+      const [statusLine, ...headerLines] = response.slice(0, response.indexOf('\r\n\r\n')).split('\r\n')
+      const headers: Record<string, string> = {}
+      for (const line of headerLines) {
+        const index = line.indexOf(':')
+        if (index > 0) headers[line.slice(0, index).trim().toLowerCase()] = line.slice(index + 1).trim()
+      }
+      assert.match(statusLine ?? '', /^HTTP\/1\.1 101/u)
+      return { socket, headers, id: openFrame.id }
+    }
+    const none = await open(['chat', 'superchat'])
+    assert.equal(none.headers['sec-websocket-protocol'], undefined)
+    none.socket.destroy()
+
+    const selected = await open(['chat', 'superchat'], 'superchat')
+    assert.equal(selected.headers['sec-websocket-protocol'], 'superchat')
+    selected.socket.destroy()
+
+    const unoffered = await open(['chat'], 'other')
+    assert.equal(unoffered.headers['sec-websocket-protocol'], undefined)
+    unoffered.socket.destroy()
+  } finally {
+    for (const socket of sockets) socket.destroy()
+    await node.stop()
+  }
+})
+
+test('a hello with an unsupported tunnel protocol is closed with 4002', async () => {
+  const node = await startNode()
+  try {
+    const host = await registerHost(node, hostRegistration())
+    const ws = new WebSocket(node.baseUrl.replace(/^http/u, 'ws') + '/v1/tunnel', {
+      headers: { authorization: 'Bearer ' + host.credential },
+    })
+    ws.on('error', () => undefined)
+    await once(ws, 'open')
+    const closed = once(ws, 'close')
+    ws.send(
+      encodeTunnelFrame({
+        t: 'hello',
+        hostId: host.host.hostId,
+        version: 'test',
+        tunnelProtocol: 1,
+        capabilities: ['http'],
+      } as Extract<TunnelFrame, { t: 'hello' }>),
+    )
+    const [code, reason] = await closed
+    assert.equal(code, 4002)
+    assert.equal(reason.toString(), 'tunnel protocol unsupported')
+    assert.equal(node.app.services.tunnel.isHostOnline(host.host.hostId), false)
   } finally {
     await node.stop()
   }

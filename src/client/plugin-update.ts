@@ -105,10 +105,30 @@ const t = (zh: string, en: string): LocalizedText => ({ zh, en })
 const EMPTY_TEXT = t('', '')
 const MANUAL_TEXT = t('请通过 DSH 插件管理器手动更新', 'Update manually through DSH Plugin Manager')
 const FALLBACK_MANUAL_TEXT = t('请通过 DSH 插件管理器手动更新。', 'Update manually through DSH Plugin Manager.')
+const RPC_TIMEOUT_TEXT = t('插件管理器响应超时，请稍后重试。', 'Plugin Manager timed out. Please try again.')
+export const UPDATE_RPC_TIMEOUT_MS = 20_000
 const AVAILABLE_DETAIL_TEXT = t(
   '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
   'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
 )
+
+class UpdateTimeoutError extends Error {}
+
+function withDeadline<T>(request: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new UpdateTimeoutError('timeout')), UPDATE_RPC_TIMEOUT_MS)
+    request.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (failure) => {
+        clearTimeout(timer)
+        reject(failure)
+      },
+    )
+  })
+}
 
 const STABLE = (item: UpdateVersion): boolean => item.bundle && !item.prerelease && item.incompatible == null
 /** The manager lists candidates newest first, so the first stable bundle is the one to offer. */
@@ -206,7 +226,7 @@ export class PluginUpdate {
 
   private async installedBundle(manager: PluginManagerFace): Promise<UpdateAnswer<UpdateBundle | undefined>> {
     const { packageName } = this.options
-    const answer = await manager.listBundles({ names: [packageName] })
+    const answer = await withDeadline(manager.listBundles({ names: [packageName] }))
     if (!answer.ok) return answer
     return { ok: true, value: answer.value.find((item) => item.name === packageName) }
   }
@@ -265,9 +285,11 @@ export class PluginUpdate {
     } catch (failure) {
       if (ticket === this.generation) {
         this.fail(
-          failure instanceof Error
-            ? explainFailureText(failure.message)
-            : t('无法连接插件管理器。', 'Could not connect to Plugin Manager.'),
+          failure instanceof UpdateTimeoutError
+            ? RPC_TIMEOUT_TEXT
+            : failure instanceof Error
+              ? explainFailureText(failure.message)
+              : t('无法连接插件管理器。', 'Could not connect to Plugin Manager.'),
         )
       }
       return this.state
@@ -307,7 +329,7 @@ export class PluginUpdate {
     }
     let list: UpdateVersionList
     try {
-      const answer = await manager.listVersions(this.options.packageName, {})
+      const answer = await withDeadline(manager.listVersions(this.options.packageName, {}))
       if (!answer.ok) {
         if (ticket === this.generation) {
           this.fail(
@@ -323,9 +345,11 @@ export class PluginUpdate {
     } catch (failure) {
       if (ticket === this.generation) {
         this.fail(
-          failure instanceof Error
-            ? explainFailureText(failure.message)
-            : t('无法读取可用版本。', 'Could not read available versions.'),
+          failure instanceof UpdateTimeoutError
+            ? RPC_TIMEOUT_TEXT
+            : failure instanceof Error
+              ? explainFailureText(failure.message)
+              : t('无法读取可用版本。', 'Could not read available versions.'),
         )
       }
       return this.state
@@ -440,12 +464,15 @@ export class PluginUpdate {
     })
     let answer: UpdateAnswer<UpdateResult>
     try {
-      answer = await manager.updateBundle(this.options.packageName, target, {
-        ...(this.registry ? { registry: this.registry } : {}),
-        requestId: this.requestId(),
-      })
-    } catch {
-      return this.settle(ticket, target)
+      answer = await withDeadline(
+        manager.updateBundle(this.options.packageName, target, {
+          ...(this.registry ? { registry: this.registry } : {}),
+          requestId: this.requestId(),
+        }),
+      )
+    } catch (failure) {
+      const timedOut = failure instanceof UpdateTimeoutError
+      return this.settle(ticket, target, timedOut ? RPC_TIMEOUT_TEXT : undefined, !timedOut)
     }
     if (ticket !== this.generation) return this.state
     if (!answer.ok) return this.settle(ticket, target, managerReason(answer.error))
@@ -506,8 +533,13 @@ export class PluginUpdate {
    * A transport failure leaves the outcome unknown. Ask the manager what is installed instead of
    * installing again: a second call could race the first one.
    */
-  private async settle(ticket: number, target: string, reason?: string): Promise<UpdateSnapshot> {
-    const manager = this.manager()
+  private async settle(
+    ticket: number,
+    target: string,
+    reason?: string | LocalizedText,
+    verify = true,
+  ): Promise<UpdateSnapshot> {
+    const manager = verify ? this.manager() : null
     if (manager) {
       try {
         const answer = await this.installedBundle(manager)
@@ -535,7 +567,8 @@ export class PluginUpdate {
       }
     }
     if (ticket === this.generation) {
-      const prefix = reason ? `${reason} ` : ''
+      const prefixZh = typeof reason === 'string' ? reason : (reason?.zh ?? '')
+      const prefixEn = typeof reason === 'string' ? reason : (reason?.en ?? '')
       this.patch({
         phase: 'error',
         statusCode: 'uncertain',
@@ -543,8 +576,8 @@ export class PluginUpdate {
         progress: null,
         messageText: t('更新结果不确定', 'Update status uncertain'),
         detailText: t(
-          `${prefix}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。`,
-          `${prefix}Open DSH Plugin Manager to check the installed version before retrying.`,
+          `${prefixZh ? `${prefixZh} ` : ''}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。`,
+          `${prefixEn ? `${prefixEn} ` : ''}Open DSH Plugin Manager to check the installed version before retrying.`,
         ),
         checkedAt: this.now(),
       })

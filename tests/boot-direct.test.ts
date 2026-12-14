@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelSocket, LineSelector, remoteDirect } from '../src/boot-direct.js'
 import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
 import { createDirectControl } from '../src/boot/direct-transport.js'
+import { DIRECT_PROTOCOL } from '../src/direct/protocol.js'
 
 /** One fake DataChannel: what the page sends, and a way to hand frames back. */
 function fakePeer() {
@@ -75,6 +76,8 @@ const TYPES = [
   'ping',
   'pong',
   'hello',
+  'pause',
+  'resume',
 ]
 const encode = (t: string, id: string, payload: Uint8Array) => {
   const out = new Uint8Array(3 + id.length + payload.length)
@@ -930,6 +933,148 @@ describe('cellular ICE retry pause & wake', () => {
     } finally {
       link.stop()
       vi.useRealTimers()
+    }
+  })
+})
+
+describe('phone direct flow control and protocol handshake', () => {
+  const phone = () => {
+    const peer = fakePeer()
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://phone.test/',
+      preference: () => 'lan',
+      fetch: async (_input, init) =>
+        init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : healthy(),
+      setTimeout: (fn, ms) => setTimeout(fn, ms) as never,
+      clearTimeout: (handle) => clearTimeout(handle),
+      setInterval: () => 0 as never,
+      clearInterval() {},
+    })
+    return { peer, link }
+  }
+
+  it('pauses the Host when the response stream fills and resumes as the reader catches up', async () => {
+    const { link, channel, frames, receive } = await connectedPhone()
+    try {
+      channel.bufferedAmount = 0
+      const pending = link.fetch('/big')
+      const id = readId(frames('open').at(-1)!)
+      receive('result', id, control({ status: 200, headers: { 'content-type': 'application/octet-stream' } }))
+      const response = await pending
+      const reader = response.body!.getReader()
+      const part = new Uint8Array(16 * 1024).fill(7)
+      for (let index = 0; index < 17; index++) receive('chunk', id, part)
+      expect(frames('pause').map(readId)).toEqual([id])
+      receive('chunk', id, part)
+      expect(frames('pause')).toHaveLength(1)
+
+      const chunks: Uint8Array[] = []
+      for (let index = 0; index < 3; index++) {
+        const { value } = await reader.read()
+        expect(value?.byteLength).toBe(part.byteLength)
+        chunks.push(value!)
+      }
+      await settle()
+      expect(frames('resume').map(readId)).toEqual([id])
+
+      const tail = new Uint8Array([1, 2, 3])
+      receive('chunk', id, tail)
+      receive('done', id)
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value!)
+      }
+      const body = Buffer.concat(chunks)
+      expect(body.length).toBe(18 * part.byteLength + tail.byteLength)
+      expect(body.subarray(0, 18 * part.byteLength).every((byte) => byte === 7)).toBe(true)
+      expect([...body.subarray(body.length - 3)]).toEqual([1, 2, 3])
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('stops reconnecting with a user-visible error when the Host rejects the handshake', async () => {
+    const peer = fakePeer()
+    const states: Array<{ ready: boolean; line: string; reason?: string }> = []
+    const tracked = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://phone.test/',
+      preference: () => 'lan',
+      onState: (state) => states.push(state),
+      fetch: async (_input, init) =>
+        init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : healthy(),
+      setTimeout: (fn, ms) => setTimeout(fn, ms) as never,
+      clearTimeout: (handle) => clearTimeout(handle),
+      setInterval: () => 0 as never,
+      clearInterval() {},
+    })
+    try {
+      await tracked.start()
+      peer.channel.readyState = 'open'
+      peer.channel.onopen?.()
+      const ping = peer.sent.find((frame) => readType(frame.payload) === 'ping')!
+      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+      peer.channel.onmessage?.({
+        data: encode(
+          'fail',
+          'hello',
+          control({ code: 'PROTOCOL_VERSION', message: '直连协议版本不兼容，请刷新页面。' }),
+        ).buffer as ArrayBuffer,
+      })
+      expect(tracked.line).toBe('upstream')
+      expect(tracked.ready).toBe(false)
+      expect(states.at(-1)?.reason).toContain('协议版本')
+      const peers = peer.peers.length
+      await tracked.start()
+      expect(peer.peers.length).toBe(peers)
+    } finally {
+      tracked.stop()
+    }
+  })
+
+  it('stops when the Host hello announces an incompatible protocol', async () => {
+    const { peer, link } = phone()
+    try {
+      await link.start()
+      peer.channel.readyState = 'open'
+      peer.channel.onopen?.()
+      peer.channel.onmessage?.({
+        data: encode('hello', 'hello', control({ protocol: DIRECT_PROTOCOL + 1 })).buffer as ArrayBuffer,
+      })
+      expect(link.line).toBe('upstream')
+      expect(link.ready).toBe(false)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('accepts a matching Host hello', async () => {
+    const { peer, link } = phone()
+    try {
+      await link.start()
+      peer.channel.readyState = 'open'
+      peer.channel.onopen?.()
+      peer.channel.onmessage?.({
+        data: encode('hello', 'hello', control({ protocol: DIRECT_PROTOCOL })).buffer as ArrayBuffer,
+      })
+      expect(link.ready).toBe(true)
+      expect(link.line).toBe('direct')
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('rejects a request when the Host answers with a fail frame', async () => {
+    const { link, frames, receive } = await connectedPhone()
+    try {
+      const pending = link.fetch('/missing')
+      const id = readId(frames('open').at(-1)!)
+      receive('fail', id, control({ code: 'HEADERS_TOO_LARGE', message: '响应头过大，无法通过直连发送。' }))
+      await expect(pending).rejects.toThrow('响应头过大')
+    } finally {
+      link.stop()
     }
   })
 })

@@ -72,7 +72,12 @@ export interface HostControllerOptions {
   upstreamOrigin: URL
   authentication?: HostUpstreamAuthentication
   logWarn?: (message: string) => void
-  onManage: (input: Record<string, unknown>, local: boolean, callerDeviceId?: string) => Promise<unknown>
+  onManage: (
+    input: Record<string, unknown>,
+    local: boolean,
+    callerDeviceId?: string,
+    afterResponse?: (fn: () => void) => void,
+  ) => Promise<unknown>
   pushBridge?: PushBridge
 }
 
@@ -101,6 +106,7 @@ export class HostController {
   private activePlan: LaunchPlan | undefined
   private preferredLanBase: string | undefined
   private generation = 0
+  private deferredDisconnect: string | undefined
   private qr: { token: string; expiresAt: number } | undefined
   private directHost: DirectHost | undefined
   private error: string | undefined
@@ -126,11 +132,8 @@ export class HostController {
     this.pairing = new PairingService({
       file: join(options.storage, 'devices.json'),
       onRevoke: (id, relayClientId, fromRelay) => {
-        this.gateway?.revoke(id)
-        this.pushBridge?.onDeviceRevoked(id)
-        if (!fromRelay && id.startsWith('relay-')) {
-          this.serviceCoordinator.notifyDeviceRevoked(id, relayClientId)
-        }
+        if (this.deferredDisconnect === id) return
+        this.disconnectRevoked(id, relayClientId, fromRelay)
       },
       onEphemeralCleared: (ids) => {
         this.pushBridge?.onEphemeralCleared(ids)
@@ -371,6 +374,14 @@ export class HostController {
       this.options.logWarn?.(`[${event}] ${JSON.stringify(fields)}`)
     } catch {
       /* logging must never break the tunnel */
+    }
+  }
+
+  private disconnectRevoked(id: string, relayClientId?: string, fromRelay = false): void {
+    this.gateway?.revoke(id)
+    this.pushBridge?.onDeviceRevoked(id)
+    if (!fromRelay && id.startsWith('relay-')) {
+      this.serviceCoordinator.notifyDeviceRevoked(id, relayClientId)
     }
   }
 
@@ -750,15 +761,18 @@ export class HostController {
     return { revoked: true }
   }
 
-  /** Used by `unpairSelf` so the HTTP response flushes before the caller's socket is cut. */
-  scheduleRevoke(id: string): { revoked: true } {
-    setTimeout(() => {
-      try {
-        this.pairing.revoke(id)
-      } catch {
-        this.error = '撤销失败，授权文件未能保存；请在本机重试。'
-      }
-    }, 50).unref?.()
+  /** Used by `unpairSelf`: persist the revocation now, cut the caller's socket only after the response flushes. */
+  scheduleRevoke(id: string, afterResponse?: (fn: () => void) => void): { revoked: true } {
+    const relayClientId = this.pairing.relayClientIdOf(id)
+    this.deferredDisconnect = id
+    try {
+      this.pairing.revoke(id)
+    } finally {
+      this.deferredDisconnect = undefined
+    }
+    const disconnect = () => this.disconnectRevoked(id, relayClientId)
+    if (afterResponse) afterResponse(disconnect)
+    else disconnect()
     return { revoked: true }
   }
 

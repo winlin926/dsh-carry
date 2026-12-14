@@ -18,6 +18,7 @@ import {
   TUNNEL_HELLO_TIMEOUT_MS,
   TUNNEL_MESSAGE_MAX,
   TUNNEL_PATH,
+  TUNNEL_PROTOCOL_VERSION,
   TunnelFrameError,
   decodeTunnelFrame,
   encodeTunnelFrame,
@@ -324,6 +325,15 @@ export class TunnelHub {
   }
 
   private onHello(connection: HostConnection, frame: TunnelHelloFrame): void {
+    if (frame.tunnelProtocol !== TUNNEL_PROTOCOL_VERSION) {
+      this.deps.logger.warn({
+        event: 'tunnel.hello.rejected',
+        hostId: connection.hostId,
+        reason: 'TUNNEL_PROTOCOL_UNSUPPORTED',
+      })
+      this.abort(connection, 4002, 'tunnel protocol unsupported')
+      return
+    }
     if (frame.hostId !== connection.hostId) {
       this.deps.logger.warn({ event: 'tunnel.hello.rejected', hostId: connection.hostId, reason: 'HOST_ID_MISMATCH' })
       this.abort(connection, 4001, 'host id mismatch')

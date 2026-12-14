@@ -89,6 +89,12 @@ export class TunnelProxy implements TunnelFrameHandler {
       case 'http.cancel':
         this.http.onCancel(hostId, frame)
         return true
+      case 'http.request.pause':
+        this.http.onRequestPause(hostId, frame.id)
+        return true
+      case 'http.request.resume':
+        this.http.onRequestResume(hostId, frame.id)
+        return true
       case 'ws.ack':
         this.ws.onAck(hostId, frame)
         return true
@@ -97,6 +103,12 @@ export class TunnelProxy implements TunnelFrameHandler {
         return true
       case 'ws.close':
         this.ws.onHostClose(hostId, frame)
+        return true
+      case 'ws.pause':
+        this.ws.onHostPause(hostId, frame.id)
+        return true
+      case 'ws.resume':
+        this.ws.onHostResume(hostId, frame.id)
         return true
       default:
         return false

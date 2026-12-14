@@ -13,6 +13,7 @@ import { Router } from './http/router.js'
 import { baseHeaders, sendError } from './http/util.js'
 import { createLogger, type Logger } from './logger.js'
 import { loadOrCreateNodeIdentity, type NodeIdentity } from './node-identity.js'
+import { loadOrCreatePairingKey } from './pairing-key.js'
 import { PairingService } from './pairing.js'
 import { RateLimiter } from './rate-limit.js'
 import { Repositories } from './repositories.js'
@@ -148,11 +149,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
   // A service node has its own identity from the first start: it exists before
   // (and independently of) any Host registration, and never changes afterwards.
   const nodeIdentity = loadOrCreateNodeIdentity(config.dataDir)
+  const pairingKey = loadOrCreatePairingKey(config.dataDir)
   const db = openDatabase(config.databasePath)
   const repos = new Repositories(db)
   const sessions = new SessionService(repos, config)
   const auth = new AuthService(repos, config, sessions)
-  const pairing = new PairingService(repos, config, sessions)
+  const pairing = new PairingService(repos, config, sessions, pairingKey)
   const limiter = new RateLimiter()
   const tunnel = new TunnelHub({ config, logger, repos, auth, pairing })
   const tunnelProxy = new TunnelProxy({ config, logger, auth, repos, limiter, hub: tunnel })
@@ -167,6 +169,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
     logger,
     db,
     nodeIdentity,
+    pairingKey,
     repos,
     sessions,
     auth,

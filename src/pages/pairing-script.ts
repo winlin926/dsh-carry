@@ -30,6 +30,7 @@ export function pairingScript(
     started = false,
     running = false,
     finished = false
+  const inFlight = new Set()
   function render() {
     const copy = words[language]
     if (state.textContent !== copy[status]) state.textContent = copy[status]
@@ -73,17 +74,27 @@ export function pairingScript(
     token = null
     claim = undefined
     clearTimeout(timer)
+    for (const controller of inFlight) controller.abort()
+    inFlight.clear()
     show(next)
     if (next === 'approved' && !document.hidden) location.replace('/')
   }
-  const post = (path, data) =>
-    fetch(path, {
+  const post = (path, data) => {
+    const Controller = globalThis.AbortController
+    const controller = Controller ? new Controller() : null
+    const timeout = setTimeout(() => controller?.abort(), 8000)
+    if (controller) inFlight.add(controller)
+    return fetch(path, {
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(data),
-      signal: AbortSignal.timeout?.(8000),
+      signal: controller?.signal ?? AbortSignal.timeout?.(8000),
+    }).finally(() => {
+      clearTimeout(timeout)
+      if (controller) inFlight.delete(controller)
     })
+  }
   function refused(data, submitting) {
     if (data?.code === 'fingerprint_mismatch') return finish('mismatch')
     if (data?.code === 'qr_invalid') return finish('qrInvalid')

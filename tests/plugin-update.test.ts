@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   PluginUpdate,
   UPDATE_CACHE_MS,
+  UPDATE_RPC_TIMEOUT_MS,
   explainFailure,
   pickUpdate,
   resolvePluginManager,
@@ -348,6 +349,71 @@ describe('update', () => {
     await update.check()
     await update.update()
     expect(calls.updates).toHaveLength(0)
+  })
+})
+
+describe('plugin manager RPC timeouts', () => {
+  it('fails a hung bundle query after the deadline and ignores a late answer', async () => {
+    vi.useFakeTimers()
+    try {
+      const hung = Promise.withResolvers<unknown>()
+      const { face } = manager({ bundles: () => hung.promise })
+      const { update } = store(face)
+      const pending = update.check()
+      await vi.advanceTimersByTimeAsync(UPDATE_RPC_TIMEOUT_MS)
+      const snapshot = await pending
+      expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'check-failed', busy: false })
+      expect(snapshot.detail).toBe('插件管理器响应超时，请稍后重试。')
+      expect(updateCard(snapshot).action).toBe('重新检查')
+      hung.resolve({ ok: true, value: [bundle()] })
+      await Promise.resolve()
+      expect(update.snapshot()).toBe(snapshot)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails a hung version lookup after the deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const hung = Promise.withResolvers<unknown>()
+      const { face } = manager({ versions: () => hung.promise })
+      const { update } = store(face)
+      const pending = update.check()
+      await vi.advanceTimersByTimeAsync(UPDATE_RPC_TIMEOUT_MS)
+      const snapshot = await pending
+      expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'check-failed', busy: false })
+      expect(snapshot.detail).toBe('插件管理器响应超时，请稍后重试。')
+      expect(updateCard(snapshot).action).toBe('重新检查')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('settles a hung update as uncertain without waiting for a second probe', async () => {
+    vi.useFakeTimers()
+    try {
+      const hung = Promise.withResolvers<unknown>()
+      const { face, calls } = manager({ update: () => hung.promise })
+      const { update } = store(face)
+      await update.check()
+      update.ask()
+      const pending = update.update()
+      await vi.advanceTimersByTimeAsync(UPDATE_RPC_TIMEOUT_MS)
+      const snapshot = await pending
+      expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'uncertain', busy: false })
+      expect(snapshot.detail).toContain('插件管理器响应超时，请稍后重试。')
+      expect(updateCard(snapshot).action).toBe('重新检查')
+      expect(calls.bundles).toBe(1)
+      hung.resolve({
+        ok: true,
+        value: { from: '0.6.0', to: '0.7.0', result: { changed: true, application: 'applied' } },
+      })
+      await Promise.resolve()
+      expect(update.snapshot()).toBe(snapshot)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

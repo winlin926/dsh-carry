@@ -21,12 +21,46 @@ function pageLanguage(req: IncomingMessage): PageLanguage {
   return preferred && !/^zh\b/i.test(preferred) ? 'en' : 'zh'
 }
 
+const PAIR_LIMITS = {
+  request: { ticket: 120, global: 1200 },
+  claim: { ticket: 1000, global: 6000 },
+} as const
+const BOOT_REPORT_IDENTITY_LIMIT = 30
+const BOOT_REPORT_GLOBAL_LIMIT = 600
+
 export class GatewayRoutes {
   constructor(
     private readonly options: GatewayOptions,
     private readonly auth: GatewayAuth,
     private readonly hasLanTls: () => boolean,
+    private readonly rate: (bucket: string, subject: string, limit: number) => boolean,
   ) {}
+
+  private digest(value: string): string {
+    return createHash('sha256').update(value).digest('base64url')
+  }
+
+  private allowPair(isClaim: boolean, credential: unknown, ip: string): boolean {
+    const limits = isClaim ? PAIR_LIMITS.claim : PAIR_LIMITS.request
+    const bucket = isClaim ? 'pair-claim' : 'pair-request'
+    if (typeof credential === 'string' && credential && credential.length <= 512) {
+      if (!this.rate(`${bucket}:ticket`, this.digest(credential), limits.ticket)) return false
+    }
+    return this.rate(bucket, `global:${ip}`, limits.global)
+  }
+
+  private allowBootReport(input: Record<string, unknown>, deviceId: string | undefined, ip: string): boolean {
+    const identity =
+      typeof input.hostId === 'string' && input.hostId
+        ? `host:${input.hostId}`
+        : deviceId
+          ? `device:${deviceId}`
+          : typeof input.origin === 'string' && input.origin
+            ? `origin:${input.origin}`
+            : undefined
+    if (identity && !this.rate('boot-report:identity', this.digest(identity), BOOT_REPORT_IDENTITY_LIMIT)) return false
+    return this.rate('boot-report', `global:${ip}`, BOOT_REPORT_GLOBAL_LIMIT)
+  }
 
   async acme(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
     const name = pathname.slice(ACME_CHALLENGE_PREFIX.length),
@@ -123,8 +157,26 @@ export class GatewayRoutes {
   }
 
   async pair(req: IncomingMessage, res: ServerResponse, url: URL, publicRequest: boolean): Promise<void> {
+    const isClaim = url.pathname.endsWith('/claim')
+    const ip = req.socket.remoteAddress ?? 'unknown'
+    let input: Record<string, unknown>
     try {
-      const input = await body(req)
+      input = await body(req)
+    } catch (error) {
+      if (!this.allowPair(isClaim, undefined, ip)) {
+        json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
+        return
+      }
+      const message = error instanceof Error ? error.message : '配对失败。'
+      this.options.pairing.reportFailure('', message)
+      json(res, 400, { error: message })
+      return
+    }
+    if (!this.allowPair(isClaim, isClaim ? input.id : input.token, ip)) {
+      json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
+      return
+    }
+    try {
       if (url.pathname.endsWith('/request')) {
         // The public page confirms this host's fingerprint before it asks for a ticket. A page that
         // cannot show the same fingerprint as this gateway (a proxy, a stale copy) is refused, and
@@ -172,12 +224,19 @@ export class GatewayRoutes {
   }
 
   async bootReport(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const reporter = this.auth.authenticate(req)?.device
+    let input: Record<string, unknown> = {}
     try {
-      const reporter = this.auth.authenticate(req)?.device
-      await this.options.onBootReport?.(
-        await body(req, 8192),
-        reporter ? { id: reporter.id, name: reporter.name } : undefined,
-      )
+      input = await body(req, 8192)
+    } catch {
+      /* a malformed report is dropped, never a reason to fail the page */
+    }
+    if (!this.allowBootReport(input, reporter?.id, req.socket.remoteAddress ?? 'unknown')) {
+      json(res, 429, { error: '请求过于频繁，请稍后再试。' })
+      return
+    }
+    try {
+      await this.options.onBootReport?.(input, reporter ? { id: reporter.id, name: reporter.name } : undefined)
     } catch {
       /* a malformed report is dropped, never a reason to fail the page */
     }
@@ -245,8 +304,21 @@ export class GatewayRoutes {
       json(res, 405, { error: 'POST only' })
       return
     }
+    const afterResponse = (fn: () => void): void => {
+      let done = false
+      const run = () => {
+        if (done) return
+        done = true
+        fn()
+      }
+      if (res.writableFinished) run()
+      else {
+        res.once('finish', run)
+        res.once('close', run)
+      }
+    }
     try {
-      json(res, 200, await this.options.manage(await body(req), false, callerDeviceId))
+      json(res, 200, await this.options.manage(await body(req), false, callerDeviceId, afterResponse))
     } catch (error) {
       if (error instanceof LocalizedManageError) {
         json(res, error.status, error.toPayload())

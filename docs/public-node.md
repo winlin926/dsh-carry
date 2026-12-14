@@ -275,14 +275,14 @@ v2 客户端的检测结果分三种：
 | `lastCheckOk` | boolean | 最近一次探测是否成功；从未探测为 `false` |
 | `lastCheckError` | string \| null | 最近一次失败的中文原因；成功或未探测为 null |
 | `pending` | boolean | `true` 表示尚未探测。迁移来的候选节点恒为 `true`，探测成功后写回 `false` |
-| `identityChange` | object \| null | `null` 或 `{ "from": { "id": "…", "fingerprint": "…" }, "to": { "id": "…", "fingerprint": "…" }, "detectedAt": <ms> }`。存在时该节点**不可设为当前、不参与连接**，直到用户确认 |
+| `identityChange` | object \| null | `null` 或 `{ "from": …, "to": …, "detectedAt": <ms> }`。v2 节点保存完整 `node` 身份，v1 节点保存 `{ "id", "fingerprint" }` 扁平身份；存在时该节点**不可设为当前、不参与连接**，直到用户确认 |
 
 迁移与状态规则：
 
 1. 读取 `version: 1` 文件：逐条转换，`node` 补 `null`，其余字段原样保留（`current`、`pending`、检测结果、`addedAt` 都不丢），内存中按 v2 使用，下一次写入时落盘为 `version: 2`。
 2. 首次遇到 v2 发现文档、而记录 `node` 为 `null`：**静默采纳**节点身份（写入 `node`、`protocol: 2`），不算「身份变化」，不需要用户确认——v1 记录此前没有节点身份可比。
-3. 记录已有 `node`，检测到不同的 `node.id`：不覆盖旧身份；写 `identityChange`，`lastCheckOk: false`、`lastCheckError` =「节点身份已变化，需要重新确认。」；若该记录是 `current`，保持 `current` 但禁止连接，面板显示待确认。
-4. 用户确认（`manage` 动作 `confirmPublicNodeIdentity{id}`）：采纳 `identityChange.to`，清空 `identityChange`，重新检测一次；不删除设备授权与服务凭据，也不要求手机重新配对。
+3. 记录已有节点身份（v2 的 `node.id`，或 v1 的 `hostId`/`fingerprint`），检测到不同的身份：不覆盖旧身份；写 `identityChange`，`lastCheckOk: false`、`lastCheckError` =「节点身份已变化，需要重新确认。」；若该记录是 `current`，保持 `current` 但禁止连接，面板显示待确认。
+4. 用户确认（`manage` 动作 `confirmPublicNodeIdentity{id}`）：采纳 `identityChange.to`（v1 节点更新 `hostId`/`fingerprint`），清空 `identityChange`，重新检测一次；不删除设备授权与服务凭据，也不要求手机重新配对。
 5. 已确认的 v2 记录若检测到 `protocol: 1`（节点降级）：不自动降级。保留 `node` 与 `protocol: 2`，置 `lastCheckOk: false`、`lastCheckError` =「节点已降级为旧版协议，需要重新检测。」，面板提示重新检测；不删除记录、不改 `current`。
 6. 删除节点：先尽力 `DELETE /v1/hosts/:hostId`，失败不阻断本地删除；随后删除本机节点记录和对应服务凭据。
 7. 切换节点：旧节点授权与缓存保留；新节点需扫码配对，不迁移设备授权（不变）。
@@ -299,6 +299,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 - 公网配对要求手机确认、电脑批准及指纹一致。局域网配对由电脑批准。请求被拒绝、票据过期或被重放时，均不得签发设备授权。
 - 局域网、一键公网和固定域名网关使用 `<origin>/pair#pair=<网关票据>`，手机连接的是插件网关。
 - 自托管中继使用 `https://<origin>/pair#v=1&ticket=<43 位票据>&key=<主机 SPKI DER 的 base64url>`，手机连接的是中继节点。`v` 表示页面票据格式版本，与节点协议版本独立。
+- 自托管中继从 1.1.0 起要求配对认领提供设备持有证明：`GET /v1/config` 额外发布 `pairingKey`（X25519 SPKI DER 的 base64url 公钥）；`POST /v1/pairings/claim` 的请求体必须包含 `proof`（规范 base64url，长度上限 512）。签名内容为 UTF-8 字节 `DSH-RELAY-PAIR-PROOF\0v=1\0<ticket>\0<deviceId>\0<identityKey>`：X25519 设备身份使用 ECDH 共享密钥计算 HMAC-SHA256，Ed25519 设备身份直接签名。中继在消费票据前校验，失败返回 401 `PAIRING_PROOF_INVALID`；非法身份公钥仍返回 400 `INVALID_IDENTITY_KEY`。
 - 通过 v2 网关配对与通过 v2 服务节点配对使用同一套双端确认；旧版节点仍按 v1 配对流程处理。
 - 两种配对页都在提交一次性票据前清除地址栏片段。提交前遇到网络错误，可留在原页面重试。等待批准时，网络恢复后可在原页面查询已有申请。若页面无法确认首次提交结果，先在电脑端检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。
 
@@ -335,10 +336,10 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 
 ## 10. 服务端实现清单（remote-server）
 
-1. 启动时读取 `<DATA_DIR>/node-identity.json`；不存在则生成（Ed25519、`0600`、临时文件 + `rename` 原子写），存在则只读。文件损坏 → 启动失败，不重建。
+1. 启动时读取 `<DATA_DIR>/node-identity.json`；不存在则生成（Ed25519、`0600`、临时文件 + `rename` 原子写），存在则只读。同时读取或生成 `<DATA_DIR>/pairing-key.json`（X25519 配对持有证明密钥对，`version: 1`、`0600`、原子写）；两个文件损坏或公私钥不匹配时均启动失败，不静默重建。
 2. 在认证、配对、会话逻辑**之前**注册精确路由 `GET|HEAD /.well-known/dsh-remote`；其他方法返回 `405`。
 3. 返回 v2 `kind: "service"` 文档：`protocol: 2`、`node` 三项齐全、**不带**扁平 `hostId`/`fingerprint`；`200`、`application/json; charset=utf-8`、`cache-control: no-store`、`content-length`；不允许 3xx。
-4. `/healthz` 返回 `200 {ok:true,version}`；`/v1/config` 返回公开配置（`protocol`、`kind`、`name`、`version`、`capabilities`），不含密钥。
+4. `/healthz` 返回 `200 {ok:true,version}`；`/v1/config` 返回公开配置（`protocol`、`kind`、`name`、`version`、`capabilities`）及 `pairingKey` 公钥，不含任何私钥。
 5. `POST /v1/hosts` 无令牌、默认开放；保留限流与 SPKI DER 校验；注册只产生该主机自己的凭据。
 6. `DELETE /v1/hosts/:hostId`（Host Bearer）注销自己并级联清理；`npm run admin:reset -- <hostId>` 保留为运维兜底。
 7. `web/index.html` 配对页不显示 8 位比较码；`pair.request` 帧仍可携带 `verificationCode` 作 v1 传输兼容，页面与新判定逻辑不读取。
@@ -346,6 +347,8 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 9. 该端点**不校验** Cookie、Authorization、Referer；不得写入 Cookie。
 10. 5 秒内必须响应；发现请求不跟随重定向，服务端也不要依赖重定向。
 11. 未配对设备访问发现路径必须成功；访问其他路径仍按原规则拒绝。
+12. 配对认领在消费票据、写库之前校验 `proof`；失败返回 401 `PAIRING_PROOF_INVALID`，不产生配对请求也不消耗票据。
+13. Host 隧道 `hello` 必须声明 `tunnelProtocol: 2`，版本不匹配以关闭码 `4002`（`tunnel protocol unsupported`）断开；HTTP/WS 支持 `http.response.pause/resume`、`http.request.pause/resume` 与 `ws.pause/resume` 流控帧，`ws.open` 转发完整 `protocols` 列表，`ws.ack.protocol` 仅回传上游实际协商到的协议。
 
 ## 11. 缓存边界
 

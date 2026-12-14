@@ -1,4 +1,14 @@
-import { randomBytes, randomUUID, createHash, generateKeyPairSync } from 'node:crypto'
+import {
+  randomBytes,
+  randomUUID,
+  createHash,
+  createHmac,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  sign as signBytes,
+  type KeyObject,
+} from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -102,9 +112,68 @@ export async function api(
  * A real Base64URL(SPKI DER) identity key. Hosts publish the Ed25519 SPKI DER
  * from `src/host-identity.ts`; OAuth-style raw 32-byte keys are never accepted.
  */
+const generatedPrivateKeys = new Map<string, KeyObject>()
+
 export function randomIdentityKey(): string {
   const pair = generateKeyPairSync('ed25519')
-  return pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+  const identityKey = pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+  generatedPrivateKeys.set(identityKey, pair.privateKey)
+  return identityKey
+}
+
+export interface ClientIdentity {
+  identityKey: string
+  privateKey: KeyObject
+}
+
+/** Generate a client identity keypair whose private half signs claim proofs. */
+export function keyPairIdentity(algorithm: 'ed25519' | 'x25519' = 'ed25519'): ClientIdentity {
+  const pair = generateKeyPairSync(algorithm)
+  const identityKey = pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+  generatedPrivateKeys.set(identityKey, pair.privateKey)
+  return { identityKey, privateKey: pair.privateKey }
+}
+
+export function privateKeyForIdentity(identityKey: string): KeyObject | undefined {
+  return generatedPrivateKeys.get(identityKey)
+}
+
+/** Compute the claim possession proof exactly as the clients do. */
+export function makeClaimProof(
+  ticket: string,
+  client: { deviceId: string; identityKey: string },
+  privateKey: KeyObject,
+  relayPublicKey: string,
+): string {
+  const transcript = Buffer.from(
+    `DSH-RELAY-PAIR-PROOF\0v=1\0${ticket}\0${client.deviceId}\0${client.identityKey}`,
+    'utf8',
+  )
+  if (privateKey.asymmetricKeyType === 'ed25519') {
+    return signBytes(null, transcript, privateKey).toString('base64url')
+  }
+  if (privateKey.asymmetricKeyType === 'x25519') {
+    const relayPublic = createPublicKey({
+      key: Buffer.from(relayPublicKey, 'base64url'),
+      format: 'der',
+      type: 'spki',
+    })
+    const shared = diffieHellman({ privateKey, publicKey: relayPublic })
+    return createHmac('sha256', shared).update(transcript).digest().toString('base64url')
+  }
+  throw new Error(`unsupported identity key type: ${privateKey.asymmetricKeyType}`)
+}
+
+/** Build a valid `POST /v1/pairings/claim` body for a client identity. */
+export function claimBodyFor(
+  node: TestNode,
+  ticket: string,
+  client: { deviceId: string; identityKey: string } & Record<string, unknown>,
+  privateKey = privateKeyForIdentity(client.identityKey),
+): { ticket: string; proof: string; client: Record<string, unknown> } {
+  if (!privateKey) throw new Error('claimBodyFor requires the client private key to sign the proof')
+  const proof = makeClaimProof(ticket, client, privateKey, node.app.services.pairingKey.publicKey)
+  return { ticket, proof, client }
 }
 
 /** Opaque 32-byte Base64URL bearer token (not a public key). */
@@ -270,6 +339,7 @@ export class TestHost {
       t: 'hello',
       hostId: host.host.hostId,
       version: 'test',
+      tunnelProtocol: 2,
       capabilities: direct ? ['http', 'ws', 'assets', 'direct'] : ['http', 'ws', 'assets'],
     }
     testHost.send(hello)
@@ -363,6 +433,7 @@ export interface PairedDevice {
   hostId: string
   hostDeviceId: string
   pairRequest: HostFrame
+  clientPrivateKey: KeyObject
 }
 
 /**
@@ -371,7 +442,7 @@ export interface PairedDevice {
  */
 export async function completePairing(
   node: TestNode,
-  options: { clientOverrides?: Record<string, unknown> } = {},
+  options: { clientOverrides?: Record<string, unknown>; identityType?: 'ed25519' | 'x25519' } = {},
 ): Promise<PairedDevice> {
   const host = await registerHost(node, hostRegistration())
   const hostClient = await TestHost.connect(node, host)
@@ -380,15 +451,25 @@ export async function completePairing(
   if (ticketResult.status !== 201)
     throw new Error(`ticket creation failed: ${ticketResult.status} ${ticketResult.text}`)
 
+  const overrides = { ...(options.clientOverrides ?? {}) }
+  const suppliedPrivateKey = overrides.privateKey as KeyObject | undefined
+  delete overrides.privateKey
+  let clientPrivateKey = suppliedPrivateKey
+  if (overrides.identityKey === undefined) {
+    const generated = keyPairIdentity(options.identityType ?? 'ed25519')
+    overrides.identityKey = generated.identityKey
+    clientPrivateKey = generated.privateKey
+  }
   const client = {
     deviceId: randomDeviceId(),
     name: '测试手机',
     platform: 'ios',
-    identityKey: randomIdentityKey(),
-    ...(options.clientOverrides ?? {}),
+    ...overrides,
   }
+  if (!clientPrivateKey) clientPrivateKey = privateKeyForIdentity(String(client.identityKey))
+  if (!clientPrivateKey) throw new Error('completePairing requires the client private key to sign the claim proof')
   const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
-    body: { ticket: ticketResult.json.ticket, client },
+    body: claimBodyFor(node, ticketResult.json.ticket, client, clientPrivateKey),
   })
   if (claim.status !== 201) throw new Error(`claim failed: ${claim.status} ${claim.text}`)
   const pairRequest = await hostClient.nextOfType('pair.request')
@@ -421,6 +502,7 @@ export async function completePairing(
     hostId: host.host.hostId,
     hostDeviceId: host.registration.deviceId,
     pairRequest,
+    clientPrivateKey,
   }
 }
 

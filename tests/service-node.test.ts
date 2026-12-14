@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { hostname, tmpdir } from 'node:os'
@@ -19,6 +20,8 @@ import { SERVICE_NODES_FILE, ServiceNode, unregisterServiceNode, type ServiceNod
 import {
   TUNNEL_FRAME_PAYLOAD_MAX,
   TUNNEL_PATH,
+  TUNNEL_PROTOCOL_VERSION,
+  TunnelFrameError,
   decodeTunnelFrame,
   encodeTunnelFrame,
   splitTunnelWsPayload,
@@ -386,6 +389,7 @@ describe('service node tunnel', () => {
       t: 'hello',
       hostId: fixture.identity.hostId,
       version: '9.9.9',
+      tunnelProtocol: TUNNEL_PROTOCOL_VERSION,
       capabilities: ['http', 'ws', 'assets'],
     })
 
@@ -1188,5 +1192,350 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     expect(internal.gateway).toBeUndefined()
     expect(internal.activePlan).toBeUndefined()
     expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId2)).toBe(false)
+  })
+})
+
+describe('tunnel protocol validation', () => {
+  const rawFrame = (header: unknown, payload?: Uint8Array): Buffer => {
+    const json = Buffer.from(JSON.stringify(header))
+    const out = Buffer.alloc(4 + json.length + (payload?.length ?? 0))
+    out.writeUInt32BE(json.length, 0)
+    json.copy(out, 4)
+    if (payload) out.set(payload, 4 + json.length)
+    return out
+  }
+  const expectInvalid = (header: unknown): void => {
+    try {
+      decodeTunnelFrame(rawFrame(header))
+      throw new Error('expected FRAME_INVALID')
+    } catch (failure) {
+      expect(failure).toBeInstanceOf(TunnelFrameError)
+      expect((failure as TunnelFrameError).code).toBe('FRAME_INVALID')
+    }
+  }
+
+  it('rejects unknown frame types and malformed required fields at decode time', () => {
+    expectInvalid({ t: 'no.such.frame', id: 'a' })
+    expectInvalid({ t: 'http.body', id: 'bad id!' })
+    expectInvalid({ t: 'http.body', id: 'x'.repeat(65) })
+    expectInvalid({ t: 'http.response', id: 'r', status: '200', headers: {} })
+    expectInvalid({ t: 'http.response', id: 'r', status: 200 })
+    expectInvalid({ t: 'http.response', id: 'r', status: 200, headers: [] })
+    expectInvalid({ t: 'http.error', id: 'r', code: 1, message: 'x' })
+    expectInvalid({ t: 'ws.frame', id: 'w', binary: 'yes' })
+    expectInvalid({ t: 'ws.open', id: 'w', path: '/', headers: {}, protocols: 'chat' })
+    expectInvalid({ t: 'ws.open', id: 'w', path: '/', headers: {}, protocols: ['ok', 2] })
+    expectInvalid({ t: 'ws.close', id: 'w', code: '1000' })
+    expectInvalid({ t: 'ws.close', id: 'w', reason: 5 })
+    expectInvalid({ t: 'hello', hostId: 'h', version: '1', capabilities: [] })
+    expectInvalid({ t: 'hello', hostId: 'h', version: '1', tunnelProtocol: '2', capabilities: [] })
+    expectInvalid({ t: 'ping', at: 'now' })
+
+    const { frame } = decodeTunnelFrame(
+      rawFrame({
+        t: 'http.request',
+        id: 'req-1',
+        method: 'GET',
+        path: '/',
+        headers: { accept: 'text/plain', broken: 3 },
+      }),
+    )
+    expect(frame).toMatchObject({ t: 'http.request', headers: { accept: 'text/plain' } })
+    expect((frame as { headers: Record<string, unknown> }).headers.broken).toBeUndefined()
+    const hello = decodeTunnelFrame(
+      rawFrame({ t: 'hello', hostId: 'h', version: '1', tunnelProtocol: 2, capabilities: ['http'] }),
+    )
+    expect(hello.frame).toMatchObject({ t: 'hello', tunnelProtocol: 2 })
+  })
+
+  it('drops a single FRAME_INVALID frame without terminating the tunnel', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port)
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    const tunnel = await fake.waitTunnel()
+    await tunnel.waitFrame('hello')
+
+    tunnel.send({ t: 'http.body', id: 'bad id!' })
+    tunnel.send({ t: 'ping', at: 123 })
+    const pong = await tunnel.waitFrame('pong')
+    expect(pong.frame.at).toBe(123)
+    expect(fixture.node.status().connected).toBe(true)
+    expect(fake.tunnels).toHaveLength(1)
+  })
+
+  it('still terminates the tunnel when a frame exceeds the payload limit', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port)
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    const tunnel = await fake.waitTunnel()
+    await tunnel.waitFrame('hello')
+
+    const header = Buffer.from(JSON.stringify({ t: 'ping', at: 1 }))
+    const oversized = Buffer.alloc(4 + header.length + TUNNEL_FRAME_PAYLOAD_MAX + 1)
+    oversized.writeUInt32BE(header.length, 0)
+    header.copy(oversized, 4)
+    tunnel.socket.send(oversized)
+
+    await fake.waitTunnel(2)
+    await waitFor(() => fixture.node.status().connected, '重连成功')
+    expect(fake.tunnels).toHaveLength(2)
+  })
+})
+
+describe('host forwarder flow control', () => {
+  it('pauses tunnel uploads above the request high-water mark and resumes after drain', async () => {
+    let received = 0
+    const release = Promise.withResolvers<void>()
+    const server = createServer((req, res) => {
+      if (req.url === '/upload') {
+        req.pause()
+        void release.promise.then(() => {
+          req.on('data', (chunk: Buffer) => {
+            received += chunk.length
+          })
+          req.on('end', () => {
+            res.writeHead(200)
+            res.end('ok')
+          })
+          req.resume()
+        })
+        return
+      }
+      req.resume()
+      req.on('end', () => {
+        res.writeHead(200)
+        res.end('ok')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    const port = (server.address() as AddressInfo).port
+    const sent: TunnelFrame[] = []
+    const forwarder = new ServiceHttpForwarder({
+      send: (frame) => sent.push(frame),
+      resolveTarget: () => ({ origin: loopbackOrigin(port), headers: { host: '127.0.0.1:' + port } }),
+      outboundBuffered: () => 0,
+      armDrain: () => {},
+    })
+    cleanups.push(() => forwarder.failAll())
+
+    forwarder.open('small', 'POST', '/small', {})
+    forwarder.write('small', new Uint8Array(1024))
+    forwarder.end('small')
+    await waitFor(() => sent.some((frame) => frame.t === 'http.end' && frame.id === 'small'), 'small http.end')
+    expect(sent.some((frame) => frame.t === 'http.request.pause')).toBe(false)
+
+    forwarder.open('up', 'POST', '/upload', {})
+    const chunk = new Uint8Array(64 * 1024)
+    for (let index = 0; index < 256; index++) forwarder.write('up', chunk)
+    forwarder.end('up')
+    await waitFor(
+      () => sent.some((frame) => frame.t === 'http.request.pause' && frame.id === 'up'),
+      'http.request.pause',
+    )
+    expect(sent.filter((frame) => frame.t === 'http.request.pause' && frame.id === 'up')).toHaveLength(1)
+    expect(sent.some((frame) => frame.t === 'http.request.resume')).toBe(false)
+    release.resolve()
+    await waitFor(
+      () => sent.some((frame) => frame.t === 'http.request.resume' && frame.id === 'up'),
+      'http.request.resume',
+    )
+    await waitFor(() => sent.some((frame) => frame.t === 'http.end' && frame.id === 'up'), 'http.end')
+    expect(received).toBe(256 * 64 * 1024)
+  })
+
+  it('pauses and resumes reading the upstream response on tunnel flow frames', async () => {
+    const parts: string[] = []
+    for (let index = 1; index <= 32; index++) parts.push('chunk-' + index + ';')
+    const expected = parts.join('')
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' })
+      let index = 0
+      const timer = setInterval(() => {
+        if (index >= parts.length) {
+          clearInterval(timer)
+          res.end()
+          return
+        }
+        res.write(parts[index++])
+      }, 10)
+      res.on('close', () => clearInterval(timer))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    const port = (server.address() as AddressInfo).port
+    const sent: TunnelFrame[] = []
+    const payloads: Buffer[] = []
+    const forwarder = new ServiceHttpForwarder({
+      send: (frame, payload) => {
+        sent.push(frame)
+        if (frame.t === 'http.chunk' && payload) payloads.push(Buffer.from(payload))
+      },
+      resolveTarget: () => ({ origin: loopbackOrigin(port), headers: { host: '127.0.0.1:' + port } }),
+      outboundBuffered: () => 0,
+      armDrain: () => {},
+    })
+    cleanups.push(() => forwarder.failAll())
+
+    forwarder.open('flow', 'GET', '/stream', {})
+    forwarder.end('flow')
+    await waitFor(() => sent.some((frame) => frame.t === 'http.chunk' && frame.id === 'flow'), 'first chunk')
+    forwarder.pauseResponse('flow')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const paused = sent.filter((frame) => frame.t === 'http.chunk' && frame.id === 'flow').length
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(sent.filter((frame) => frame.t === 'http.chunk' && frame.id === 'flow')).toHaveLength(paused)
+    forwarder.resumeResponse('flow')
+    await waitFor(() => sent.some((frame) => frame.t === 'http.end' && frame.id === 'flow'), 'http.end')
+    expect(Buffer.concat(payloads).toString()).toBe(expected)
+  })
+})
+
+describe('ws-forwarder negotiation and flow control', () => {
+  it('negotiates protocols and drives ws.pause/ws.resume from the local socket send queue', async () => {
+    class FakeSocket extends EventEmitter {
+      static readonly OPEN = 1
+      readonly OPEN = 1
+      readyState = 0
+      protocol = ''
+      bufferedAmount = 0
+      isPaused = false
+      sent: Array<{ data: unknown; options: unknown }> = []
+      closed: { code?: number; reason?: string } | undefined
+      constructor(
+        readonly url: string,
+        readonly protocols: string[],
+        readonly socketOptions: Record<string, unknown>,
+      ) {
+        super()
+        this.protocol = protocols.includes('chat.v2') ? 'chat.v2' : ''
+        queueMicrotask(() => {
+          this.readyState = 1
+          this.emit('open')
+        })
+      }
+      send(data: unknown, options?: unknown): void {
+        this.sent.push({ data, options })
+      }
+      pause(): void {
+        this.isPaused = true
+      }
+      resume(): void {
+        this.isPaused = false
+      }
+      close(code?: number, reason?: string): void {
+        this.closed = { code, reason }
+        this.readyState = 3
+        this.emit('close', code ?? 1000, Buffer.from(reason ?? ''))
+      }
+      terminate(): void {
+        this.readyState = 3
+      }
+    }
+    const sockets: FakeSocket[] = []
+    class FakeWebSocket extends FakeSocket {
+      constructor(url: string | URL, protocols?: string | string[], options?: Record<string, unknown>) {
+        super(String(url), Array.isArray(protocols) ? protocols : protocols ? [protocols] : [], options ?? {})
+        sockets.push(this)
+      }
+    }
+    const sent: TunnelFrame[] = []
+    const forwarder = new ServiceWsForwarder(
+      {
+        send: (frame) => sent.push(frame),
+        resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
+        outboundBuffered: () => 0,
+        armDrain: () => {},
+      },
+      async () => ({ WebSocket: FakeWebSocket }) as unknown as typeof import('ws'),
+    )
+    cleanups.push(() => forwarder.failAll())
+
+    await forwarder.open('w1', '/ws', {}, ['chat.v2', 'other'])
+    await waitFor(() => sent.some((frame) => frame.t === 'ws.ack' && frame.id === 'w1'), 'ws.ack')
+    expect(sockets[0]!.protocols).toEqual(['chat.v2', 'other'])
+    expect(sent.find((frame) => frame.t === 'ws.ack' && frame.id === 'w1')).toMatchObject({
+      ok: true,
+      protocol: 'chat.v2',
+    })
+
+    await forwarder.open('w2', '/ws', {}, ['unsupported'])
+    await waitFor(() => sent.some((frame) => frame.t === 'ws.ack' && frame.id === 'w2'), 'ws.ack w2')
+    expect(sockets[1]!.protocols).toEqual(['unsupported'])
+    expect(sent.find((frame) => frame.t === 'ws.ack' && frame.id === 'w2')).not.toHaveProperty('protocol')
+
+    const socket = sockets[0]!
+    socket.bufferedAmount = 2 * 1024 * 1024
+    forwarder.deliver('w1', false, true, Buffer.from('one'))
+    await waitFor(() => sent.some((frame) => frame.t === 'ws.pause' && frame.id === 'w1'), 'ws.pause')
+    forwarder.deliver('w1', false, true, Buffer.from('two'))
+    expect(sent.filter((frame) => frame.t === 'ws.pause' && frame.id === 'w1')).toHaveLength(1)
+
+    forwarder.pause('w1')
+    expect(socket.isPaused).toBe(true)
+    forwarder.resumeFromNode('w1')
+    expect(socket.isPaused).toBe(false)
+
+    socket.bufferedAmount = 100 * 1024
+    await waitFor(() => sent.some((frame) => frame.t === 'ws.resume' && frame.id === 'w1'), 'ws.resume')
+
+    socket.bufferedAmount = 33 * 1024 * 1024
+    forwarder.deliver('w1', false, true, Buffer.from('overflow'))
+    expect(sent.find((frame) => frame.t === 'ws.close' && frame.id === 'w1')).toMatchObject({ code: 1013 })
+    expect(socket.closed?.code).toBe(1013)
+  })
+})
+
+describe('tunnel flow frame routing', () => {
+  it('routes http.response.pause and resume from the node to the HTTP forwarder', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream({
+      handle: (req, res) => {
+        if (req.url !== '/flow') return false
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        let index = 0
+        const timer = setInterval(() => {
+          if (index >= 20) {
+            clearInterval(timer)
+            res.end()
+            return
+          }
+          res.write('part-' + index++ + ';')
+        }, 10)
+        res.on('close', () => clearInterval(timer))
+        return true
+      },
+    })
+    const fixture = serviceNode(fake.origin, storage, upstream.port)
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    const tunnel = await fake.waitTunnel()
+    await tunnel.waitFrame('hello')
+
+    tunnel.send({ t: 'http.request', id: 'flow', method: 'GET', path: '/flow', headers: {} })
+    tunnel.send({ t: 'http.body.end', id: 'flow' })
+    await tunnel.waitFrame('http.response')
+    await tunnel.waitFrame('http.chunk')
+    tunnel.send({ t: 'http.response.pause', id: 'flow' })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const paused = tunnel.framesOf('http.chunk').length
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(tunnel.framesOf('http.chunk').length).toBe(paused)
+    tunnel.send({ t: 'http.response.resume', id: 'flow' })
+    await tunnel.waitFrame('http.end')
+    expect(tunnel.framesOf('http.chunk').length).toBeGreaterThan(paused)
   })
 })

@@ -1,4 +1,8 @@
 export const layout = `
+[hidden] {
+  display: none !important;
+}
+
 .dsrc-card-head {
   display: flex;
   align-items: center;

@@ -1,6 +1,7 @@
 const THEME_STORAGE = 'dsh-hosts-theme'
 const LANG_STORAGE = 'dsh-rc-language'
 const POLL_INTERVAL_MS = 5_000
+const REQUEST_TIMEOUT_MS = 10_000
 
 const $ = (id) => document.getElementById(id)
 
@@ -95,6 +96,11 @@ let pendingRevokeId = null
 let toastTimer = null
 let pollTimer = null
 let lastSignature = ''
+let activeModal = null
+let modalTrigger = null
+let backgroundState = []
+const modalKeyHandlers = new WeakSet()
+const MODAL_BUTTONS = { addModal: ['btnCloseAdd'], revokeModal: ['btnCancelRevoke', 'btnConfirmRevoke'] }
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -181,16 +187,184 @@ function initTheme() {
 }
 
 async function apiJson(path, init = {}) {
-  const response = await fetch(path, {
-    credentials: 'same-origin',
-    ...init,
-    headers: {
-      accept: 'application/json',
-      ...(init.headers || {}),
-    },
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+  try {
+    const response = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      signal: controller.signal,
+      headers: {
+        accept: 'application/json',
+        ...(init.headers || {}),
+      },
+    })
+    const data = await response.json().catch(() => null)
+    return { status: response.status, ok: response.ok, data }
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function activeElementKey(element) {
+  if (!element || element === document.body) return null
+  if (typeof element.id === 'string' && element.id.length > 0) return `#${element.id}`
+  if (typeof element.closest !== 'function') return null
+  const row = element.closest('[data-row-id]')
+  const rowId = row?.getAttribute?.('data-row-id')
+  if (!rowId) return null
+  if (typeof element.matches === 'function' && element.matches('summary')) return `summary:${rowId}`
+  if (typeof element.hasAttribute === 'function' && element.hasAttribute('data-enter')) return `enter:${rowId}`
+  if (typeof element.hasAttribute === 'function' && element.hasAttribute('data-revoke')) return `revoke:${rowId}`
+  return `row:${rowId}`
+}
+
+function resolveActiveElement(key) {
+  if (!key) return null
+  if (key.startsWith('#')) return document.getElementById(key.slice(1))
+  const colon = key.indexOf(':')
+  const kind = key.slice(0, colon)
+  const rowId = key.slice(colon + 1).replace(/["\\]/g, '\\$&')
+  if (typeof document.querySelector !== 'function') return null
+  const row = document.querySelector(`#hostList [data-row-id="${rowId}"]`)
+  if (!row || typeof row.querySelector !== 'function') return row && kind === 'row' ? row : null
+  if (kind === 'summary') return row.querySelector('summary')
+  if (kind === 'enter') return row.querySelector('[data-enter]')
+  if (kind === 'revoke') return row.querySelector('[data-revoke]')
+  return kind === 'row' ? row : null
+}
+
+function captureHostListState() {
+  const list = $('hostList')
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  const inside = active && active !== document.body && (typeof list.contains !== 'function' || list.contains(active))
+  const focused = inside ? activeElementKey(active) : null
+  const open = []
+  if (typeof document.querySelectorAll === 'function') {
+    for (const details of document.querySelectorAll('#hostList details[open]')) {
+      const row = details.closest?.('[data-row-id]')
+      const hostId = row?.getAttribute?.('data-row-id')
+      if (hostId) open.push(hostId)
+    }
+  }
+  return { focused, open }
+}
+
+function restoreHostListState(state) {
+  if (!state) return
+  if (typeof document.querySelector === 'function') {
+    for (const hostId of state.open) {
+      const safe = String(hostId).replace(/["\\]/g, '\\$&')
+      const details = document.querySelector(`#hostList [data-row-id="${safe}"] details`)
+      if (details && typeof details.setAttribute === 'function') details.setAttribute('open', '')
+    }
+  }
+  const target = resolveActiveElement(state.focused)
+  if (target && typeof target.focus === 'function') target.focus()
+}
+
+function setBackgroundInert(inert) {
+  if (inert) {
+    if (backgroundState.length > 0) return
+    const elements =
+      typeof document.querySelectorAll === 'function' ? Array.from(document.querySelectorAll('.hub-shell, .toast')) : []
+    backgroundState = elements.map((element) => ({
+      element,
+      inert: Boolean(element.inert),
+      hadInert: typeof element.hasAttribute === 'function' && element.hasAttribute('inert'),
+      ariaHidden: typeof element.getAttribute === 'function' ? element.getAttribute('aria-hidden') : null,
+    }))
+    for (const entry of backgroundState) {
+      entry.element.inert = true
+      if (typeof entry.element.setAttribute === 'function') {
+        entry.element.setAttribute('inert', '')
+        entry.element.setAttribute('aria-hidden', 'true')
+      }
+    }
+    return
+  }
+  for (const entry of backgroundState) {
+    entry.element.inert = entry.inert
+    if (typeof entry.element.setAttribute === 'function' && typeof entry.element.removeAttribute === 'function') {
+      if (entry.hadInert) entry.element.setAttribute('inert', '')
+      else entry.element.removeAttribute('inert')
+      if (entry.ariaHidden === null) entry.element.removeAttribute('aria-hidden')
+      else entry.element.setAttribute('aria-hidden', entry.ariaHidden)
+    }
+  }
+  backgroundState = []
+}
+
+function modalFocusables(modal) {
+  if (!modal) return []
+  let nodes = []
+  if (typeof modal.querySelectorAll === 'function') {
+    nodes = Array.from(
+      modal.querySelectorAll(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    )
+  }
+  if (nodes.length === 0 && modal.id && MODAL_BUTTONS[modal.id]) {
+    nodes = MODAL_BUTTONS[modal.id].map((id) => $(id)).filter(Boolean)
+  }
+  return nodes
+}
+
+function bindModalKeys(modal) {
+  if (!modal || typeof modal.addEventListener !== 'function' || modalKeyHandlers.has(modal)) return
+  modalKeyHandlers.add(modal)
+  modal.addEventListener('keydown', (event) => {
+    if (activeModal !== modal) return
+    if (event.key === 'Escape') {
+      event.preventDefault?.()
+      event.stopPropagation?.()
+      closeModal(modal)
+      return
+    }
+    if (event.key !== 'Tab') return
+    const focusables = modalFocusables(modal)
+    if (focusables.length === 0) {
+      event.preventDefault?.()
+      return
+    }
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    const inside = focusables.includes(active)
+    if (event.shiftKey) {
+      if (!inside || active === first) {
+        event.preventDefault?.()
+        last.focus?.()
+      }
+    } else if (!inside || active === last) {
+      event.preventDefault?.()
+      first.focus?.()
+    }
   })
-  const data = await response.json().catch(() => null)
-  return { status: response.status, ok: response.ok, data }
+}
+
+function openModal(modal, trigger) {
+  if (!modal) return
+  if (activeModal && activeModal !== modal) closeModal(activeModal, false)
+  activeModal = modal
+  modalTrigger = trigger || (typeof document !== 'undefined' ? document.activeElement : null)
+  bindModalKeys(modal)
+  modal.classList.add('open')
+  setBackgroundInert(true)
+  const first = modalFocusables(modal)[0]
+  if (first && typeof first.focus === 'function') first.focus()
+}
+
+function closeModal(modal, restoreFocus = true) {
+  if (!modal) return
+  modal.classList.remove('open')
+  if (activeModal !== modal) return
+  activeModal = null
+  setBackgroundInert(false)
+  const trigger = modalTrigger
+  modalTrigger = null
+  if (restoreFocus && trigger && typeof trigger.focus === 'function') trigger.focus()
 }
 
 function renderUnpaired() {
@@ -231,6 +405,7 @@ function render() {
     renderError(lastErrorMessage)
     return
   }
+  const listState = captureHostListState()
 
   const onlineCount = hosts.filter((h) => h.online).length
   $('hostCount').textContent =
@@ -254,6 +429,7 @@ function render() {
     managing = false
     manageBtn.hidden = true
     $('hostList').innerHTML = `<li class="empty-state">${escapeHtml(t('emptyList'))}</li>`
+    restoreHostListState(listState)
     return
   }
 
@@ -298,6 +474,7 @@ function render() {
       `
     })
     .join('')
+  restoreHostListState(listState)
 }
 
 function hostsSignature(list, currentId) {
@@ -374,7 +551,7 @@ async function revokeHost(hostId) {
 
 async function loadHosts(options = {}) {
   const silent = Boolean(options.silent)
-  if (silent && (busy || document.hidden || pendingRevokeId !== null || unpairedState)) {
+  if (silent && (busy || document.hidden || pendingRevokeId !== null)) {
     schedulePolling()
     return
   }
@@ -389,6 +566,7 @@ async function loadHosts(options = {}) {
       schedulePolling()
       return
     }
+    const wasUnpaired = unpairedState
     unpairedState = false
     lastErrorMessage = null
     loadedOnce = true
@@ -399,7 +577,7 @@ async function loadHosts(options = {}) {
     hosts = nextHosts
     deviceId = nextDeviceId
     currentHostId = nextCurrentHostId
-    if (!silent || nextSig !== lastSignature) {
+    if (!silent || wasUnpaired || nextSig !== lastSignature) {
       lastSignature = nextSig
       render()
     }
@@ -433,7 +611,7 @@ function bindEvents() {
         language === 'zh-CN'
           ? `确定解除与「${target.name}」的配对？解除后仅影响这台电脑，其他已配对电脑不受影响。`
           : `Remove pairing with "${target.name}"? Other paired computers are not affected.`
-      $('revokeModal').classList.add('open')
+      openModal($('revokeModal'), revokeBtn)
       return
     }
 
@@ -457,30 +635,30 @@ function bindEvents() {
     render()
   })
 
-  $('btnAddHost').addEventListener('click', () => {
-    $('addModal').classList.add('open')
+  $('btnAddHost').addEventListener('click', (event) => {
+    openModal($('addModal'), event?.currentTarget || $('btnAddHost'))
   })
   $('btnCloseAdd').addEventListener('click', () => {
-    $('addModal').classList.remove('open')
+    closeModal($('addModal'))
   })
   $('addModal').addEventListener('click', (event) => {
-    if (event.target === $('addModal')) $('addModal').classList.remove('open')
+    if (event.target === $('addModal')) closeModal($('addModal'))
   })
 
   $('btnCancelRevoke').addEventListener('click', () => {
     pendingRevokeId = null
-    $('revokeModal').classList.remove('open')
+    closeModal($('revokeModal'))
   })
   $('revokeModal').addEventListener('click', (event) => {
     if (event.target === $('revokeModal')) {
       pendingRevokeId = null
-      $('revokeModal').classList.remove('open')
+      closeModal($('revokeModal'))
     }
   })
   $('btnConfirmRevoke').addEventListener('click', () => {
     const targetId = pendingRevokeId
     pendingRevokeId = null
-    $('revokeModal').classList.remove('open')
+    closeModal($('revokeModal'))
     if (targetId) void revokeHost(targetId)
   })
 
@@ -488,7 +666,7 @@ function bindEvents() {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         stopPolling()
-      } else if (!unpairedState) {
+      } else {
         void loadHosts({ silent: true })
       }
     })

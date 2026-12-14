@@ -533,6 +533,33 @@ describe('command', () => {
     )
     await expect(command({ action: 'preferences', autoStart: true })).rejects.toThrow('仅支持在本机修改此项设置。')
   })
+
+  it('turns non-JSON error and success responses into localized connection failures', async () => {
+    const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
+    transport.__DSH_TRANSPORT__ = {
+      fetch: async () =>
+        new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }),
+    }
+    await expect(command({ action: 'status' })).rejects.toThrow('连接失败（HTTP 502）')
+    await expect(command({ action: 'status' }, en)).rejects.toThrow('Connection failed (HTTP 502)')
+
+    transport.__DSH_TRANSPORT__ = {
+      fetch: async () => new Response('<html>ok</html>', { status: 200, headers: { 'content-type': 'text/html' } }),
+    }
+    await expect(command({ action: 'status' })).rejects.toThrow('连接失败：电脑返回了无法识别的响应。')
+    await expect(command({ action: 'status' }, en)).rejects.toThrow(
+      'Connection failed: the computer returned an unrecognized response.',
+    )
+  })
+
+  it('treats null and non-object JSON payloads as empty objects', async () => {
+    for (const body of ['null', 'false', '42', '"text"', '[]']) {
+      transport.__DSH_TRANSPORT__ = {
+        fetch: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }),
+      }
+      await expect(command({ action: 'status' })).resolves.toEqual({})
+    }
+  })
 })
 
 describe('panel UX regressions', () => {

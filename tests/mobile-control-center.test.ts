@@ -567,4 +567,93 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(nodes.some((el) => el.props['data-banner'] === 'local-notify-mode')).toBe(true)
     vi.unstubAllGlobals()
   })
+
+  it('persists the HTTP alert switch and notifies boot so the title badge updates immediately', () => {
+    const { storage, dispatchEvent } = stubBrowserEnv({ isSecureContext: false })
+    reactHookState.beginRender()
+    const tree = MobileControlCenter({
+      state: makeMobileStatus({ mode: 'lan', entry: 'lan' }),
+      remote: { phase: 'connected', route: 'lan' },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    })
+    const toggle = walk(tree).find(
+      (el) => el.type === 'input' && el.props.type === 'checkbox' && el.props['data-action'] === undefined,
+    )!
+    expect(toggle.props.checked).toBe(false)
+    toggle.props.onChange?.({ currentTarget: { checked: true } })
+    expect(storage.get('dsh-rc-http-alerts')).toBe('1')
+    expect(dispatchEvent.mock.calls.some((call) => call[0]?.type === 'dsh-rc-http-alerts-change')).toBe(true)
+  })
+
+  it('keeps the local push subscription when pushUnsubscribe fails and cleans up only after success', async () => {
+    const { storage } = stubBrowserEnv({})
+    const order: string[] = []
+    const unsubscribe = vi.fn(async () => {
+      order.push('unsubscribe')
+    })
+    ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
+      register: vi.fn(async () => {}),
+      ready: Promise.resolve({
+        pushManager: { getSubscription: vi.fn(async () => ({ unsubscribe })) },
+      }),
+    }
+    const act = vi.fn(async (action: string) => {
+      order.push(action)
+      return false
+    })
+    const props = {
+      state: makeMobileStatus({
+        push: {
+          supported: true,
+          secureContextRequired: true,
+          vapidPublicKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+          subscription: { enabled: true, approvals: true, taskComplete: true },
+        },
+      }),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+    }
+    const render = () => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter(props))
+    }
+
+    let toggle = render().find((el) => el.props['data-action'] === 'toggle-push')!
+    expect(toggle.props.checked).toBe(true)
+    toggle.props.onChange?.({ currentTarget: { checked: false } })
+    await vi.waitFor(() => expect(act).toHaveBeenCalledWith('pushUnsubscribe'))
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('关闭推送通知失败')
+    })
+    expect(order).toEqual(['pushUnsubscribe'])
+    expect(unsubscribe).not.toHaveBeenCalled()
+    expect(storage.get('dsh-rc-push-enabled')).not.toBe('0')
+    expect(storage.get('dsh-rc-local-notify')).not.toBe('0')
+
+    act.mockImplementation(async (action: string) => {
+      order.push(action)
+      return true
+    })
+    toggle = render().find((el) => el.props['data-action'] === 'toggle-push')!
+    toggle.props.onChange?.({ currentTarget: { checked: false } })
+    await vi.waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1))
+    expect(order).toEqual(['pushUnsubscribe', 'pushUnsubscribe', 'unsubscribe'])
+    expect(storage.get('dsh-rc-push-enabled')).toBe('0')
+    expect(storage.get('dsh-rc-local-notify')).toBe('0')
+  })
 })

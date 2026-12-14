@@ -55,4 +55,4 @@ Remove-Item -LiteralPath package-manifest.json
 
 推送源码分支会运行 CI。通过 Windows/Linux 检查后，创建并推送与包版本一致的 `v*` 标签。标签触发 `.github/workflows/publish.yml`，运行检查并将安装包附到 GitHub Release；**不会自动发布 npm**。需要发布 npm 时，应在 GitHub Actions 手动运行 `workflow_dispatch`，选择与包版本一致的 tag，并将 `publish_npm` 设为 `true`。
 
-已发布的版本号与标签不可复用；更正已发布版本时，发布新的修订版本并保留原有发行记录。
+已发布的版本号与标签原则上不可复用；更正已发布版本时，发布新的修订版本并保留原有发行记录。仅当版本尚未发布到 npm、且确认需要撤回时，才可删除对应的 GitHub Release 与标签，并以新的版本号重新打包发布；新版本仍需推送主分支、通过 CI 后重新创建与包版本一致的 `v*` 标签。

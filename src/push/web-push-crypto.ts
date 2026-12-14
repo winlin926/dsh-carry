@@ -11,6 +11,7 @@ import {
   sign,
   verify,
 } from 'node:crypto'
+import { lookup as lookupHost } from 'node:dns/promises'
 import { chmodSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { writeFileAtomicSync } from '../shared/atomic-file.js'
@@ -28,6 +29,8 @@ const DEFAULT_SEND_TIMEOUT_MS = 15_000
 export const MAX_PUSH_PAYLOAD_BYTES = 3072
 
 export type PushFetch = (input: string | URL, init?: RequestInit) => Promise<Response>
+/** Resolve a push endpoint hostname to every address it may connect to. */
+export type PushLookup = (hostname: string) => Promise<Array<{ address: string; family: number }>>
 
 export interface VapidKeys {
   /** 65-byte uncompressed P-256 public key encoded as base64url (`applicationServerKey`). */
@@ -71,6 +74,8 @@ export interface WebPushEngineOptions {
   vapid: VapidKeys
   subject?: string
   fetchImpl?: PushFetch
+  /** Overridable DNS resolver; defaults to `node:dns` lookup. */
+  lookup?: PushLookup
 }
 
 export interface DeterministicEncryptionParams {
@@ -82,6 +87,94 @@ const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+={0,2}$/
 const TOPIC_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
 const BLOCKED_HOSTNAMES = new Set(['localhost', 'ip6-localhost', 'ip6-loopback'])
 const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan', '.intranet']
+
+function ipv4Octets(address: string): number[] | undefined {
+  if (isIP(address) !== 4) return undefined
+  const parts = address.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return undefined
+  return parts
+}
+
+function isBlockedIpv4(octets: number[]): boolean {
+  const [a, b, c] = octets as [number, number, number, number]
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
+  if (a === 192 && b === 168) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a === 198 && b === 51 && c === 100) return true
+  if (a === 203 && b === 0 && c === 113) return true
+  return a >= 224
+}
+
+function ipv6Bytes(address: string): number[] | undefined {
+  let text = address.toLowerCase()
+  const zone = text.indexOf('%')
+  if (zone >= 0) text = text.slice(0, zone)
+  if (!text.includes(':')) return undefined
+  const lastColon = text.lastIndexOf(':')
+  const tail = text.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const v4 = ipv4Octets(tail)
+    if (!v4) return undefined
+    const hi = ((v4[0]! << 8) | v4[1]!).toString(16)
+    const lo = ((v4[2]! << 8) | v4[3]!).toString(16)
+    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = text.split('::')
+  if (halves.length > 2) return undefined
+  const left = halves[0] ? halves[0].split(':') : []
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
+  const missing = 8 - left.length - right.length
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return undefined
+  const groups = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right]
+  if (groups.length !== 8) return undefined
+  const bytes: number[] = []
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return undefined
+    const value = Number.parseInt(group, 16)
+    bytes.push(value >> 8, value & 0xff)
+  }
+  return bytes
+}
+
+function isBlockedIpv6(bytes: number[]): boolean {
+  if (bytes.every((value) => value === 0)) return true
+  if (bytes.slice(0, 15).every((value) => value === 0) && bytes[15] === 1) return true
+  const embedded = (start: number): number[] => bytes.slice(start, start + 4)
+  if (bytes.slice(0, 10).every((value) => value === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
+    return isBlockedIpv4(embedded(12))
+  }
+  if (bytes.slice(0, 12).every((value) => value === 0)) return isBlockedIpv4(embedded(12))
+  if (
+    bytes[0] === 0x00 &&
+    bytes[1] === 0x64 &&
+    bytes[2] === 0xff &&
+    bytes[3] === 0x9b &&
+    bytes.slice(4, 12).every((value) => value === 0)
+  ) {
+    return isBlockedIpv4(embedded(12))
+  }
+  if ((bytes[0]! & 0xfe) === 0xfc) return true
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0x80) return true
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0xc0) return true
+  if (bytes[0] === 0xff) return true
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) return true
+  if (bytes[0] === 0x01 && bytes[1] === 0x00 && bytes.slice(2, 8).every((value) => value === 0)) return true
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) return isBlockedIpv4(embedded(2))
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) return true
+  return false
+}
+
+function isBlockedPushAddress(address: string): boolean {
+  const v4 = ipv4Octets(address)
+  if (v4) return isBlockedIpv4(v4)
+  const v6 = ipv6Bytes(address)
+  if (v6) return isBlockedIpv6(v6)
+  return true
+}
 
 function decodeBase64UrlStrict(value: string, label: string): Buffer {
   if (typeof value !== 'string' || !value || !BASE64URL_PATTERN.test(value)) {
@@ -434,11 +527,13 @@ export class WebPushEngine {
   readonly vapid: VapidKeys
   private readonly subject: string
   private readonly fetchImpl: PushFetch
+  private readonly lookup: PushLookup
 
   constructor(options: WebPushEngineOptions) {
     this.vapid = options.vapid
     this.subject = options.subject ?? DEFAULT_VAPID_SUBJECT
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+    this.lookup = options.lookup ?? ((hostname) => lookupHost(hostname, { all: true }))
   }
 
   async send(target: WebPushTarget, payload: unknown, options: WebPushSendOptions = {}): Promise<WebPushSendResult> {
@@ -447,6 +542,7 @@ export class WebPushEngine {
     let authorization: string
     try {
       endpointUrl = validatePushEndpoint(target.endpoint)
+      await this.assertPublicHost(endpointUrl)
       const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
       encrypted = encryptWebPushPayload(serialized, target.keys.p256dh, target.keys.auth)
       authorization = createVapidAuthHeader(endpointUrl.href, this.subject, this.vapid)
@@ -478,6 +574,7 @@ export class WebPushEngine {
         headers,
         body: Uint8Array.from(encrypted),
         signal: AbortSignal.timeout(timeoutMs),
+        redirect: 'error',
       })
       if (response.status >= 200 && response.status < 300) {
         return { ok: true, gone: false, status: response.status }
@@ -502,6 +599,22 @@ export class WebPushEngine {
         ok: false,
         gone: false,
         error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }
+
+  private async assertPublicHost(url: URL): Promise<void> {
+    const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    let addresses: Array<{ address: string; family: number }>
+    try {
+      addresses = await this.lookup(host)
+    } catch {
+      throw new Error('Push endpoint hostname could not be resolved.')
+    }
+    if (!addresses.length) throw new Error('Push endpoint hostname did not resolve to any address.')
+    for (const entry of addresses) {
+      if (typeof entry.address !== 'string' || isBlockedPushAddress(entry.address)) {
+        throw new Error('Push endpoint resolves to a non-public address.')
       }
     }
   }

@@ -261,6 +261,7 @@ test('two registered Hosts are isolated from each other', async () => {
         t: 'hello',
         hostId: b.hostId,
         version: 'test',
+        tunnelProtocol: 2,
         capabilities: ['http', 'ws', 'assets'],
       } as TunnelHelloFrame),
     )
@@ -433,6 +434,7 @@ test('unregistering a host disconnects its active tunnel and keeps the device se
         t: 'hello',
         hostId: a.hostId,
         version: '1.0.0',
+        tunnelProtocol: 2,
         capabilities: ['http', 'ws', 'direct'],
       }
       ws.send(encodeTunnelFrame(hello))
@@ -526,6 +528,7 @@ test('GET /v1/hosts reports live online/current flags, currentHostId and node me
         t: 'hello',
         hostId: a.hostId,
         version: '1.0.0',
+        tunnelProtocol: 2,
         capabilities: ['http', 'ws', 'direct'],
       }
       wsA.send(encodeTunnelFrame(hello))
@@ -748,6 +751,7 @@ test('hosts.js tolerates blocked localStorage, unlocks revoke buttons, and keeps
     },
     location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
     fetch: fetchMock,
+    AbortController,
     setTimeout,
     clearTimeout,
   }
@@ -791,4 +795,390 @@ test('hosts.js tolerates blocked localStorage, unlocks revoke buttons, and keeps
     elements.get('hostList')!.innerHTML.includes('当前浏览器尚未配对电脑'),
     '401 selectHost must preserve unpaired guidance',
   )
+})
+
+function hostsPageSource(): string {
+  const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../web/hosts.js'), 'utf8')
+  return (
+    source +
+    '\n;globalThis.__hostsTest = { apiJson, openModal, closeModal, loadHosts, getState: () => ({ busy, unpairedState, polling: pollTimer !== null, activeModalId: activeModal ? activeModal.id : null }) }'
+  )
+}
+
+function hostsPageElement(id = '') {
+  const listeners = new Map<string, Array<(ev: any) => void>>()
+  const classes = new Set<string>()
+  return {
+    id,
+    textContent: '',
+    innerHTML: '',
+    hidden: false,
+    className: '',
+    lang: '',
+    value: '',
+    dataset: {},
+    classList: {
+      add: (c: string) => classes.add(c),
+      remove: (c: string) => classes.delete(c),
+      contains: (c: string) => classes.has(c),
+    },
+    addEventListener: (type: string, fn: (ev: any) => void) => {
+      const list = listeners.get(type) ?? []
+      list.push(fn)
+      listeners.set(type, list)
+    },
+    dispatch: (type: string, ev: any = {}) => {
+      for (const fn of listeners.get(type) ?? []) fn(ev)
+    },
+  }
+}
+
+function hostsPageDocument(get: (id: string) => any, extra: Record<string, unknown> = {}) {
+  const attrs = new Map<string, string>()
+  return {
+    documentElement: {
+      lang: '',
+      getAttribute: (key: string) => attrs.get(key) ?? null,
+      setAttribute: (key: string, value: string) => {
+        attrs.set(key, value)
+      },
+    },
+    hidden: false,
+    getElementById: get,
+    querySelectorAll: () => [],
+    ...extra,
+  }
+}
+
+function flushMicrotasks(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+test('hosts.js apiJson aborts a stalled request after 10s and loadHosts reschedules polling', async () => {
+  const source = hostsPageSource()
+  const timers = new Map<number, { fn: () => void; ms: number }>()
+  let timerId = 0
+  const fakeSetTimeout = (fn: () => void, ms: number) => {
+    const id = ++timerId
+    timers.set(id, { fn, ms })
+    return id
+  }
+  const fakeClearTimeout = (id: number) => {
+    timers.delete(id)
+  }
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, hostsPageElement(id))
+    return elements.get(id)!
+  }
+  let calls = 0
+  let stalledSignal: AbortSignal | undefined
+  const fetchMock = async (_path: string, init: any = {}) => {
+    calls += 1
+    if (calls === 1) {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ deviceId: 'dev-1', currentHostId: null, hosts: [] }),
+      }
+    }
+    stalledSignal = init.signal
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('aborted')))
+    })
+  }
+  const sandbox: any = {
+    document: hostsPageDocument(get),
+    window: { matchMedia: () => ({ matches: false }) },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
+    navigator: { language: 'zh-CN' },
+    fetch: fetchMock,
+    AbortController,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+  }
+  vm.runInNewContext(source, sandbox)
+  await flushMicrotasks()
+  assert.equal(calls, 1)
+
+  const loading = sandbox.__hostsTest.loadHosts()
+  await flushMicrotasks()
+  assert.equal(calls, 2)
+  const stalledTimer = [...timers.entries()].find(([, timer]) => timer.ms === 10_000)
+  assert.ok(stalledTimer, 'apiJson must install a 10s timeout')
+  stalledTimer[1].fn()
+  await loading
+  await flushMicrotasks()
+  assert.equal(stalledSignal?.aborted, true)
+  assert.match(get('hostList').innerHTML, /无法连接到中继节点|Unable to reach the relay/u)
+  assert.equal(
+    [...timers.values()].some((timer) => timer.ms === 5_000),
+    true,
+    'a failed load must reschedule polling',
+  )
+})
+
+test('hosts.js probes the relay on visibilitychange even after entering the unpaired state', async () => {
+  const source = hostsPageSource()
+  let hostsStatus = 401
+  let hostFetches = 0
+  const fetchMock = async (path: string) => {
+    if (path === '/v1/hosts') {
+      hostFetches += 1
+      if (hostsStatus === 401)
+        return { status: 401, ok: false, json: async () => ({ error: { code: 'AUTH_REQUIRED' } }) }
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          deviceId: 'dev-1',
+          currentHostId: 'host-a',
+          hosts: [{ hostId: 'host-a', name: 'Home PC', fingerprint: '1111222233334444', online: true, current: true }],
+        }),
+      }
+    }
+    return { status: 404, ok: false, json: async () => ({}) }
+  }
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, hostsPageElement(id))
+    return elements.get(id)!
+  }
+  const document = Object.assign(new EventTarget(), hostsPageDocument(get))
+  const sandbox: any = {
+    document,
+    window: { matchMedia: () => ({ matches: false }) },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
+    navigator: { language: 'zh-CN' },
+    fetch: fetchMock,
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  }
+  vm.runInNewContext(source, sandbox)
+  await flushMicrotasks()
+  assert.equal(sandbox.__hostsTest.getState().unpairedState, true)
+  assert.equal(sandbox.__hostsTest.getState().polling, false)
+
+  hostsStatus = 200
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushMicrotasks()
+  await flushMicrotasks()
+  const state = sandbox.__hostsTest.getState()
+  assert.equal(state.unpairedState, false, 'a successful probe must leave the unpaired state')
+  assert.equal(state.polling, true, 'polling must resume after the browser pairs in another tab')
+  assert.ok(hostFetches >= 2)
+  assert.match(get('hostList').innerHTML, /Home PC/u)
+})
+
+test('hosts.js restores open details and keyboard focus after a polling re-render', async () => {
+  const source = hostsPageSource()
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, hostsPageElement(id))
+    return elements.get(id)!
+  }
+  const hostList = get('hostList')
+  hostList.contains = () => true
+  let online = true
+  const fetchMock = async () => ({
+    status: 200,
+    ok: true,
+    json: async () => ({
+      deviceId: 'dev-1',
+      currentHostId: 'host-a',
+      hosts: [{ hostId: 'host-a', name: 'Home PC', fingerprint: '1111222233334444', online, current: true }],
+    }),
+  })
+  const detailsOpenCalls: string[] = []
+  const detailsEl = {
+    setAttribute: (name: string, value: string) => {
+      detailsOpenCalls.push(name + '=' + value)
+    },
+  }
+  let summaryFocused = false
+  const summaryEl = {
+    focus: () => {
+      summaryFocused = true
+    },
+  }
+  const rowEl = { querySelector: (selector: string) => (selector === 'summary' ? summaryEl : null) }
+  const openDetails = {
+    closest: (selector: string) => (selector === '[data-row-id]' ? { getAttribute: () => 'host-a' } : null),
+  }
+  const activeSummary = {
+    id: '',
+    closest: (selector: string) => (selector === '[data-row-id]' ? { getAttribute: () => 'host-a' } : null),
+    matches: (selector: string) => selector === 'summary',
+  }
+  const document: any = hostsPageDocument(get, {
+    body: {},
+    activeElement: activeSummary,
+    querySelectorAll: (selector: string) => (selector === '#hostList details[open]' ? [openDetails] : []),
+    querySelector: (selector: string) => {
+      if (selector.endsWith(' details')) return detailsEl
+      if (selector === '#hostList [data-row-id="host-a"]') return rowEl
+      return null
+    },
+  })
+  const sandbox: any = {
+    document,
+    window: { matchMedia: () => ({ matches: false }) },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
+    navigator: { language: 'zh-CN' },
+    fetch: fetchMock,
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  }
+  vm.runInNewContext(source, sandbox)
+  await flushMicrotasks()
+  detailsOpenCalls.length = 0
+  summaryFocused = false
+
+  online = false
+  await sandbox.__hostsTest.loadHosts()
+  assert.match(hostList.innerHTML, /Home PC/u)
+  assert.deepEqual(detailsOpenCalls, ['open='], 'open details must be restored by host id')
+  assert.equal(summaryFocused, true, 'keyboard focus must return to the same row summary')
+})
+
+test('hosts.js modals trap Tab, close on Escape, restore focus and mark the background inert', async () => {
+  const source = hostsPageSource()
+  let active: any = null
+  const makeButton = (id: string) => {
+    const button: any = {
+      id,
+      focused: false,
+      focus: () => {
+        button.focused = true
+        active = button
+      },
+      addEventListener: () => {},
+    }
+    return button
+  }
+  const btnCloseAdd = makeButton('btnCloseAdd')
+  const btnCancel = makeButton('btnCancelRevoke')
+  const btnConfirm = makeButton('btnConfirmRevoke')
+  const trigger = makeButton('btnManage')
+  const makeModal = (id: string, buttons: any[]) => {
+    const classes = new Set<string>()
+    const listeners = new Map<string, (event: any) => void>()
+    return {
+      id,
+      classList: {
+        add: (c: string) => classes.add(c),
+        remove: (c: string) => classes.delete(c),
+        contains: (c: string) => classes.has(c),
+      },
+      addEventListener: (type: string, fn: (event: any) => void) => {
+        listeners.set(type, fn)
+      },
+      querySelectorAll: () => buttons,
+      dispatch: (type: string, event: any) => listeners.get(type)?.(event),
+    }
+  }
+  const addModal = makeModal('addModal', [btnCloseAdd])
+  const revokeModal = makeModal('revokeModal', [btnCancel, btnConfirm])
+  const makeBackground = () => {
+    const attrs = new Map<string, string>()
+    return {
+      inert: false,
+      attrs,
+      setAttribute: (key: string, value: string) => attrs.set(key, value),
+      removeAttribute: (key: string) => attrs.delete(key),
+      hasAttribute: (key: string) => attrs.has(key),
+      getAttribute: (key: string) => attrs.get(key) ?? null,
+    }
+  }
+  const mainShell = makeBackground()
+  const toast = makeBackground()
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (id === 'addModal') return addModal
+    if (id === 'revokeModal') return revokeModal
+    if (id === 'btnCloseAdd') return btnCloseAdd
+    if (id === 'btnCancelRevoke') return btnCancel
+    if (id === 'btnConfirmRevoke') return btnConfirm
+    if (id === 'btnManage') return trigger
+    if (!elements.has(id)) elements.set(id, hostsPageElement(id))
+    return elements.get(id)!
+  }
+  const document: any = hostsPageDocument(get, {
+    body: {},
+    querySelectorAll: (selector: string) => (selector === '.hub-shell, .toast' ? [mainShell, toast] : []),
+  })
+  Object.defineProperty(document, 'activeElement', {
+    get: () => active,
+    set: (value: any) => {
+      active = value
+    },
+  })
+  const sandbox: any = {
+    document,
+    window: { matchMedia: () => ({ matches: false }) },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
+    navigator: { language: 'zh-CN' },
+    fetch: async () => ({ status: 401, ok: false, json: async () => ({}) }),
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  }
+  vm.runInNewContext(source, sandbox)
+  await flushMicrotasks()
+
+  sandbox.__hostsTest.openModal(revokeModal, trigger)
+  assert.equal(active, btnCancel, 'opening a modal focuses its first button')
+  assert.equal(revokeModal.classList.contains('open'), true)
+  assert.equal(mainShell.inert, true)
+  assert.equal(mainShell.getAttribute('inert'), '')
+  assert.equal(mainShell.getAttribute('aria-hidden'), 'true')
+  assert.equal(toast.getAttribute('aria-hidden'), 'true')
+
+  let prevented = 0
+  active = btnConfirm
+  revokeModal.dispatch('keydown', {
+    key: 'Tab',
+    shiftKey: false,
+    preventDefault: () => {
+      prevented += 1
+    },
+  })
+  assert.equal(active, btnCancel, 'Tab on the last button wraps to the first')
+  assert.equal(prevented, 1)
+
+  active = btnCancel
+  revokeModal.dispatch('keydown', {
+    key: 'Tab',
+    shiftKey: true,
+    preventDefault: () => {
+      prevented += 1
+    },
+  })
+  assert.equal(active, btnConfirm, 'Shift+Tab on the first button wraps to the last')
+  assert.equal(prevented, 2)
+
+  revokeModal.dispatch('keydown', { key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} })
+  assert.equal(revokeModal.classList.contains('open'), false, 'Escape closes the modal')
+  assert.equal(trigger.focused, true, 'closing restores focus to the trigger')
+  assert.equal(mainShell.inert, false)
+  assert.equal(mainShell.hasAttribute('inert'), false)
+  assert.equal(mainShell.hasAttribute('aria-hidden'), false)
+  assert.equal(toast.hasAttribute('aria-hidden'), false)
+  assert.equal(sandbox.__hostsTest.getState().activeModalId, null)
+
+  sandbox.__hostsTest.openModal(addModal, trigger)
+  assert.equal(active, btnCloseAdd)
+  sandbox.__hostsTest.closeModal(addModal)
+  assert.equal(trigger.focused, true)
+})
+
+test('hosts.css makes the hidden attribute win over inline-flex buttons', () => {
+  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../web/hosts.css'), 'utf8')
+  assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/u)
 })

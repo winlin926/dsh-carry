@@ -7,7 +7,13 @@ import type {
 } from '../shared/manage-contract.js'
 import { type CordisLikeContext, SessionPushObserver } from './session-observer.js'
 import { SubscriptionStore } from './subscription-store.js'
-import { loadOrCreateVapidKeys, type PushFetch, type VapidKeys, WebPushEngine } from './web-push-crypto.js'
+import {
+  loadOrCreateVapidKeys,
+  type PushFetch,
+  type PushLookup,
+  type VapidKeys,
+  WebPushEngine,
+} from './web-push-crypto.js'
 
 export const VAPID_KEYS_FILE = 'vapid.json'
 export const PUSH_SUBSCRIPTIONS_FILE = 'push-subscriptions.json'
@@ -32,6 +38,7 @@ export interface WebPushServiceOptions {
   storageDir: string
   subject?: string
   fetchImpl?: PushFetch
+  lookup?: PushLookup
   approvalDelayMs?: number
   longTaskThresholdMs?: number
   foregroundGraceMs?: number
@@ -54,6 +61,7 @@ export class WebPushService implements PushBridge {
       vapid: this.vapid,
       subject: options.subject,
       fetchImpl: options.fetchImpl,
+      lookup: options.lookup,
     })
     this.observer = new SessionPushObserver({
       store: this.store,
@@ -130,6 +138,7 @@ export {
   WebPushEngine,
   type DeterministicEncryptionParams,
   type PushFetch,
+  type PushLookup,
   type VapidKeys,
   type WebPushEngineOptions,
   type WebPushSendOptions,

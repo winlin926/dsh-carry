@@ -47,10 +47,6 @@ export async function readJsonBody(req: IncomingMessage, limit = MAX_JSON_BODY_B
   }
 }
 
-export async function readRawBody(req: IncomingMessage, limit: number): Promise<Uint8Array> {
-  return readBody(req, limit)
-}
-
 export interface ResponseOptions {
   head?: boolean
   cacheControl?: string

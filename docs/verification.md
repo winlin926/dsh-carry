@@ -2,7 +2,7 @@
 
 ## 插件
 
-DSH `0.2.x` 从 `0.2.2-rc.1` 起支持，Node.js 需满足 `>=24.9.0`。DSH `0.3.x`（含 `0.3.0-rc.1`）要求 Node.js `^24.22.3 || >=26.13.1`。仓库开发依赖固定为 `0.3.0-rc.1`，构建和测试使用该版本要求的 Node.js 和 `packageManager` 指定的 pnpm。
+DSH `0.2.x` 从 `0.2.2-rc.1` 起支持，Node.js 需满足 `>=24.9.0`。DSH `0.3.x`（含 `0.3.0-rc.1` 与 `0.3.0-rc.2`）要求 Node.js `^24.22.3 || >=26.13.1`。仓库开发依赖固定为 `0.3.0-rc.2`，构建和测试使用该版本要求的 Node.js 和 `packageManager` 指定的 pnpm。
 
 ```powershell
 pnpm install --frozen-lockfile --ignore-scripts
@@ -31,7 +31,7 @@ pnpm exec vitest run tests/remote-panel.test.ts tests/main-connection-card.test.
 
 先构建插件，确保启动页测试读取本次生成的 `lib/boot.js`。两个版本的 CLI 各用独立的 `DSH_HOME` 和 `web` profile，加载同一个插件构建，避免写入日用配置。分别使用 `--host 127.0.0.1` 和 `--host ::1`，端口选 `--port 0`。每个地址再加 `--tls-cert` 和 `--tls-key` 重测一次。证书必须包含对应的 IP，私有测试 CA 仅在测试进程中通过 `NODE_EXTRA_CA_CERTS` 信任。
 
-- 在 `0.2.2-rc.1` 和 `0.3.0-rc.1` 中分别启动、配对、打开手机首页，确认 `/api/remote.mux` 可以连接，HTTPS 宿主使用 WSS。
+- 在 `0.2.2-rc.1` 和 `0.3.0-rc.2` 中分别启动、配对、打开手机首页，确认 `/api/remote.mux` 可以连接，HTTPS 宿主使用 WSS。
 - 用模拟工具状态和节点发现响应测试测速。维护页、重定向、错误身份及边缘估算不得成为最快线路。删除、复测或切换入口后核对排名和当前域名的延迟。
 - 手机本地通知先读取历史状态，转后台后验证首次完成、失败和阻断各提醒一次。电脑页面在已授权时每 10 秒查询一次配对请求，回到前台立即刷新。分别记录真机锁屏、蜂窝网络切换和系统推送结果。
 - 用两种宿主错误格式模拟插件更新失败，核对面板显示的诊断信息、旧版消息和错误码。

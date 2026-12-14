@@ -280,6 +280,37 @@ describe('public node detection', () => {
   it('refuses any redirect, including a same-origin one', async () => {
     expect(await codeOf('https://node.example.com', responds('', 302))).toBe('redirect')
   })
+  it('cancels the response body on redirects and non-200 answers', async () => {
+    for (const [status, code] of [
+      [302, 'redirect'],
+      [404, 'bad-response'],
+    ] as const) {
+      let cancels = 0
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1]))
+        },
+        cancel() {
+          cancels += 1
+        },
+      })
+      const result = await detectPublicNode('https://node.example.com', {
+        fetch: async () => new Response(stream, { status }),
+      })
+      expect(result).toMatchObject({ ok: false, code })
+      expect(cancels).toBe(1)
+    }
+    const opaque = {
+      status: 0,
+      type: 'opaqueredirect',
+      body: null,
+      json: async () => ({}),
+    } as unknown as Response
+    expect(await detectPublicNode('https://node.example.com', { fetch: async () => opaque })).toMatchObject({
+      ok: false,
+      code: 'redirect',
+    })
+  })
   it('reports a timeout instead of hanging', async () => {
     const fetcher: PublicNodeFetch = (_url, init) =>
       new Promise<Response>((_resolve, reject) => {
@@ -549,6 +580,53 @@ describe('public node config', () => {
     expect(config.blocked(record.id)).toBe(false)
     expect(store(file).list()[0]!.node).toEqual(OTHER_IDENTITY)
   })
+  it('records, blocks, persists and confirms a changed protocol-1 flat identity', () => {
+    const file = join(folder(), PUBLIC_NODES_FILE)
+    const config = store(file)
+    const record = config.add({
+      url: 'https://old.example.com',
+      kind: 'gateway',
+      name: 'Old',
+      version: '0.5.1',
+      protocol: 1,
+      capabilities: ['pairing'],
+      hostId: HOST_ID,
+      fingerprint: FINGERPRINT,
+    })
+    expect(config.blocked(record.id)).toBe(false)
+    expect(() => config.markIdentityChange(record.id, { id: HOST_ID, fingerprint: FINGERPRINT })).toThrow(/没有变化/)
+    const next = { id: 'B'.repeat(43), fingerprint: 'b'.repeat(32) }
+    const changed = config.markIdentityChange(record.id, next)
+    expect(changed).toMatchObject({ hostId: HOST_ID, fingerprint: FINGERPRINT })
+    expect(changed.identityChange).toMatchObject({
+      from: { id: HOST_ID, fingerprint: FINGERPRINT },
+      to: next,
+      detectedAt: NOW,
+    })
+    expect(config.blocked(record.id)).toBe(true)
+    const reopened = store(file)
+    expect(reopened.list()[0]).toMatchObject({
+      protocol: 1,
+      hostId: HOST_ID,
+      fingerprint: FINGERPRINT,
+      identityChange: { from: { id: HOST_ID, fingerprint: FINGERPRINT }, to: next },
+    })
+    expect(reopened.blocked(record.id)).toBe(true)
+    const confirmed = reopened.confirmIdentity(record.id)
+    expect(confirmed).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: next.id,
+      fingerprint: next.fingerprint,
+      identityChange: null,
+    })
+    expect(reopened.blocked(record.id)).toBe(false)
+    expect(store(file).list()[0]).toMatchObject({
+      hostId: next.id,
+      fingerprint: next.fingerprint,
+      identityChange: null,
+    })
+  })
   it('refuses identity changes that cannot be compared', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
@@ -562,7 +640,7 @@ describe('public node config', () => {
       hostId: HOST_ID,
       fingerprint: FINGERPRINT,
     })
-    expect(() => config.markIdentityChange(v1.id, NODE_IDENTITY)).toThrow(/还没有节点身份/)
+    expect(() => config.markIdentityChange(v1.id, NODE_IDENTITY)).toThrow(/协议 1/)
     expect(() => config.confirmIdentity(v1.id)).toThrow(/没有待确认/)
     const v2 = config.add({
       url: 'https://node.example.com',

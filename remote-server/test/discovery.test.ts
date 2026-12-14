@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -158,7 +158,10 @@ test('healthz and /v1/config expose the v2 service identity and no Host fields',
     assert.equal(config.status, 200)
     assert.equal(config.json.protocol, 2)
     assert.equal(config.json.kind, 'service')
-    assert.equal(Object.keys(config.json).sort().join(','), 'capabilities,kind,name,node,protocol,version')
+    assert.equal(Object.keys(config.json).sort().join(','), 'capabilities,kind,name,node,pairingKey,protocol,version')
+    assert.equal(wellKnown.json.pairingKey, undefined, 'well-known descriptor keeps its strict shape')
+    const pairingFile = JSON.parse(await readFile(join(node.dataDir, 'pairing-key.json'), 'utf8'))
+    assert.equal(config.json.pairingKey, pairingFile.publicKey)
     assert.deepEqual(
       config.json.node,
       wellKnown.json.node,
@@ -169,6 +172,48 @@ test('healthz and /v1/config expose the v2 service identity and no Host fields',
     assert.equal(config.headers.get('cache-control'), 'no-store')
   } finally {
     await node.stop()
+  }
+})
+
+test('pairing key is persisted once, survives restart, and corruption fails fast', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'dsh-pairing-key-'))
+  const file = join(dataDir, 'pairing-key.json')
+  let first: TestNode | null = null
+  let second: TestNode | null = null
+  try {
+    first = await startNode({ DATA_DIR: dataDir })
+    const config = await api(first.baseUrl, 'GET', '/v1/config')
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    assert.deepEqual(Object.keys(raw).sort(), ['privateKey', 'publicKey', 'version'])
+    assert.equal(raw.version, 1)
+    const publicKey = createPublicKey({ key: Buffer.from(raw.publicKey, 'base64url'), format: 'der', type: 'spki' })
+    assert.equal(publicKey.asymmetricKeyType, 'x25519')
+    const privateKey = createPrivateKey({ key: Buffer.from(raw.privateKey, 'base64url'), format: 'der', type: 'pkcs8' })
+    assert.equal(privateKey.asymmetricKeyType, 'x25519')
+    assert.equal(config.json.pairingKey, raw.publicKey)
+    assert.equal(config.text.includes(raw.privateKey), false, 'the private key never leaves the process')
+    if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600)
+    const before = await readFile(file, 'utf8')
+    await first.app.close()
+    first = null
+
+    second = await startNode({ DATA_DIR: dataDir })
+    assert.equal(await readFile(file, 'utf8'), before, 'the pairing key document must not be rewritten on restart')
+    assert.equal((await api(second.baseUrl, 'GET', '/v1/config')).json.pairingKey, raw.publicKey)
+    await second.app.close()
+    second = null
+
+    const corrupted = '{"version":1,"privateKey":"@@@","publicKey":"@@@"}\n'
+    await writeFile(file, corrupted, 'utf8')
+    await assert.rejects(
+      () => startNode({ DATA_DIR: dataDir }),
+      (error: any) => /配对密钥文件已损坏/u.test(error?.message ?? ''),
+    )
+    assert.equal(await readFile(file, 'utf8'), corrupted, 'the corrupted pairing key must stay untouched')
+  } finally {
+    if (first) await first.app.close().catch(() => {})
+    if (second) await second.app.close().catch(() => {})
+    await rm(dataDir, { recursive: true, force: true })
   }
 })
 

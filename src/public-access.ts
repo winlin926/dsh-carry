@@ -27,6 +27,7 @@ export type PublicUrlFailure = 'unreachable' | 'identity' | 'tls'
 export const PUBLIC_UNREACHABLE_MESSAGE = '公网节点不可达，请确认隧道客户端正在运行，或检查域名配置。'
 export const PUBLIC_IDENTITY_MESSAGE = '公网入口不是本机：节点指纹与这台电脑不一致，请检查域名或隧道是否指向这台电脑。'
 export const PUBLIC_TLS_MESSAGE = '公网入口的证书或域名错误，请检查 HTTPS 证书和域名解析。'
+const OUTBOUND_RETIRE_MS = 60_000
 
 export interface PublicUrlCheck {
   at: number
@@ -239,14 +240,22 @@ export class PublicAccess {
     if (!this.outbound || this.outbound.address !== address) {
       const previous = this.outbound
       this.outbound = { address, client: createOutboundProxy(address) }
-      await previous?.client.close()
+      if (previous) this.retire(previous.client)
     }
     return this.outbound.client.fetch(input, init)
+  }
+
+  private retire(client: OutboundProxy): void {
+    const timer = setTimeout(() => {
+      void client.close().catch(() => undefined)
+    }, OUTBOUND_RETIRE_MS)
+    timer.unref?.()
   }
 
   async resetOutbound(): Promise<void> {
     const previous = this.outbound
     this.outbound = undefined
-    await previous?.client.close()
+    this.resetChecks()
+    if (previous) this.retire(previous.client)
   }
 }

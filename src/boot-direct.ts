@@ -36,6 +36,7 @@ export interface RemoteDirectOptions {
 
 const UPLOAD_HIGH_WATER = 128 * 1024
 const UPLOAD_LOW_WATER = 32 * 1024
+const DOWNLOAD_HIGH_WATER = 256 * 1024
 const MAX_CELLULAR_ICE_FAILURES = 3
 
 export function remoteDirect(options: RemoteDirectOptions) {
@@ -54,7 +55,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
   let failures = 0
   let opened = false
   let sequence = 0
-  let probeId: string | undefined
   let probeStarted = 0
   let publicProbe: Promise<void> | undefined
   let probeGeneration = 0
@@ -73,6 +73,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     cleanup?: () => void
     stopUpload?: () => void
     controller?: ReadableStreamDefaultController<Uint8Array>
+    flowPaused?: boolean
   }
 
   const calls = new Map<string, Call>()
@@ -214,13 +215,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (closed || options.visible?.() === false || !channel || channel.readyState !== 'open') return
     void probeUpstream()
     if (probing) return
+    // A congested send queue is not a dead line: skip this round and let the next tick retry.
+    if (channel.bufferedAmount > UPLOAD_HIGH_WATER) return
     const id = newId()
-    probeId = id
     probeStarted = Date.now()
     probing = options.setTimeout(() => {
       probing = undefined
-      probeId = undefined
       if (options.visible?.() === false) return
+      if (channel && channel.bufferedAmount > UPLOAD_HIGH_WATER) return
       failures++
       if (failures >= 2) reset('直连线路超时。')
     }, 2_000)
@@ -231,11 +233,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
     }
   }
 
-  function notePong(id: string): void {
-    if (id !== probeId) return
+  function noteActivity(): void {
+    if (probing === undefined) return
     options.clearTimeout(probing)
     probing = undefined
-    probeId = undefined
     failures = 0
     consecutiveIceFailures = 0
     icePaused = false
@@ -247,6 +248,17 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (initial || selector.line === previousLine) report()
   }
 
+  function failProtocol(reason: string): void {
+    if (closed) return
+    closed = true
+    if (retry !== undefined) {
+      options.clearTimeout(retry)
+      retry = undefined
+    }
+    options.log?.(reason)
+    reset(reason)
+  }
+
   function onFrame(bytes: Uint8Array): void {
     let frame: DirectFrame
     try {
@@ -254,6 +266,25 @@ export function remoteDirect(options: RemoteDirectOptions) {
     } catch {
       return
     }
+    if (frame.t === 'hello') {
+      const hello = readControl(frame)
+      if (hello.protocol !== DIRECT_PROTOCOL) {
+        failProtocol('直连协议版本不兼容，请刷新页面后重试。')
+        return
+      }
+      noteActivity()
+      return
+    }
+    if (frame.t === 'fail' && frame.id === 'hello') {
+      const failure = readControl(frame)
+      failProtocol(
+        typeof failure.message === 'string' && failure.message
+          ? failure.message
+          : '直连协议版本不兼容，请刷新页面后重试。',
+      )
+      return
+    }
+    noteActivity()
     if (frame.t === 'ping') {
       try {
         send('pong', frame.id, frame.payload)
@@ -263,7 +294,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return
     }
     if (frame.t === 'pong') {
-      notePong(frame.id)
       return
     }
     const pending = sockets.get(frame.id)
@@ -340,14 +370,26 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const noBody = call.head || [204, 205, 304].includes(status)
       const stream = noBody
         ? null
-        : new ReadableStream<Uint8Array>({
-            start(next) {
-              controller = next
+        : new ReadableStream<Uint8Array>(
+            {
+              start(next) {
+                controller = next
+              },
+              pull() {
+                if (!call.flowPaused) return
+                call.flowPaused = false
+                try {
+                  send('resume', frame.id, new Uint8Array())
+                } catch {
+                  /* the channel is closing */
+                }
+              },
+              cancel() {
+                cancelCall(frame.id)
+              },
             },
-            cancel() {
-              cancelCall(frame.id)
-            },
-          })
+            { highWaterMark: DOWNLOAD_HIGH_WATER, size: (chunk) => chunk.byteLength },
+          )
       if (call.stopUpload) {
         call.stopUpload()
         call.stopUpload = undefined
@@ -375,6 +417,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
         try {
           call.controller.enqueue(frame.payload.slice())
           call.progressed = Date.now()
+          if (call.controller.desiredSize !== null && call.controller.desiredSize <= 0 && !call.flowPaused) {
+            call.flowPaused = true
+            try {
+              send('pause', frame.id, new Uint8Array())
+            } catch {
+              /* the channel is closing */
+            }
+          }
         } catch {
           /* the reader went away */
         }
@@ -431,7 +481,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (ticker !== undefined) options.clearInterval(ticker)
     if (probing !== undefined) options.clearTimeout(probing)
     if (connectTimer !== undefined) options.clearTimeout(connectTimer)
-    ticker = probing = probeId = connectTimer = undefined
+    ticker = probing = connectTimer = undefined
     selectLine(reason)
     for (const id of calls.keys()) settle(id, new Error(reason))
     const previousSockets = [...sockets.values()]

@@ -1,3 +1,4 @@
+import { createHmac, createPublicKey, diffieHellman, timingSafeEqual, verify as verifySignature } from 'node:crypto'
 import type { Config } from './config.js'
 import { ApiError } from './errors.js'
 import {
@@ -9,6 +10,7 @@ import {
   pairingVerificationCode,
 } from './identity.js'
 import { constantTimeStringEqual } from './identity.js'
+import type { PairingKey } from './pairing-key.js'
 import type { TunnelFrame } from '../../src/remote/tunnel-protocol.js'
 import type { HostRow, PairingRequestRow, Repositories } from './repositories.js'
 import type { SessionService } from './sessions.js'
@@ -61,6 +63,7 @@ export class PairingService {
     private readonly repos: Repositories,
     private readonly config: Config,
     private readonly sessions: SessionService,
+    private readonly pairingKey: PairingKey,
     private readonly clock: () => number = Date.now,
   ) {}
 
@@ -102,6 +105,7 @@ export class PairingService {
 
   claim(input: {
     ticket: string
+    proof: string
     client: { deviceId: string; name: string; platform: string; identityKey: string }
   }): ClaimResult {
     const now = this.clock()
@@ -110,6 +114,9 @@ export class PairingService {
         'INVALID_IDENTITY_KEY',
         'client.identityKey must be a Base64URL-encoded SPKI DER public key.',
       )
+    }
+    if (!verifyPairingProof(this.pairingKey, input)) {
+      throw ApiError.unauthorized('PAIRING_PROOF_INVALID', 'The pairing proof is not valid.')
     }
     const ticketHash = hashToken(input.ticket)
     const ticket = this.repos.findTicket(ticketHash)
@@ -332,4 +339,46 @@ export class PairingService {
   sweep(): number {
     return this.repos.sweepPairing(this.clock())
   }
+}
+
+/**
+ * Verify the client's possession proof over the pairing transcript. X25519
+ * clients sign with HMAC-SHA256 keyed by the ECDH shared secret; Ed25519 clients
+ * sign the transcript directly. Any malformed input fails closed.
+ */
+function verifyPairingProof(
+  pairingKey: PairingKey,
+  input: {
+    ticket: string
+    proof: string
+    client: { deviceId: string; identityKey: string }
+  },
+): boolean {
+  if (typeof input.proof !== 'string' || input.proof.length === 0 || input.proof.length > 512) return false
+  const proof = decodeCanonicalBase64Url(input.proof)
+  const identityDer = decodeIdentityKey(input.client.identityKey)
+  if (proof === null || identityDer === null) return false
+  let clientKey: ReturnType<typeof createPublicKey>
+  try {
+    clientKey = createPublicKey({ key: identityDer, format: 'der', type: 'spki' })
+  } catch {
+    return false
+  }
+  const transcript = Buffer.from(
+    `DSH-RELAY-PAIR-PROOF\0v=1\0${input.ticket}\0${input.client.deviceId}\0${input.client.identityKey}`,
+    'utf8',
+  )
+  try {
+    if (clientKey.asymmetricKeyType === 'x25519') {
+      const shared = diffieHellman({ privateKey: pairingKey.privateKey, publicKey: clientKey })
+      const expected = createHmac('sha256', shared).update(transcript).digest()
+      return proof.byteLength === expected.byteLength && timingSafeEqual(proof, expected)
+    }
+    if (clientKey.asymmetricKeyType === 'ed25519') {
+      return verifySignature(null, transcript, clientKey, proof)
+    }
+  } catch {
+    return false
+  }
+  return false
 }

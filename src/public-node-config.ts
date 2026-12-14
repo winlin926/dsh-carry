@@ -13,6 +13,7 @@ import {
   parsePublicNodeIdentity,
   type PublicNodeCapability,
   type PublicNodeIdentity,
+  type PublicNodeIdentityFields,
   type PublicNodeKind,
   type PublicNodeProtocol,
 } from './public-node.js'
@@ -30,8 +31,8 @@ const PUBLIC_NODES_VERSION_V1 = 1
  * panel must show both and the user must confirm before the node can be used again.
  */
 export interface PublicNodeIdentityChange {
-  from: PublicNodeIdentity
-  to: PublicNodeIdentity
+  from: PublicNodeIdentity | PublicNodeIdentityFields
+  to: PublicNodeIdentity | PublicNodeIdentityFields
   detectedAt: number
 }
 
@@ -126,11 +127,22 @@ function identityChangeOf(value: unknown): PublicNodeIdentityChange | null | und
   if (value === null || value === undefined) return null
   if (typeof value !== 'object' || Array.isArray(value)) return undefined
   const row = value as Record<string, unknown>
-  const from = storedIdentity(row.from),
-    to = storedIdentity(row.to)
+  const from = storedIdentityOf(row.from),
+    to = storedIdentityOf(row.to)
   if (from === undefined || to === undefined || from === null || to === null) return undefined
   if (typeof row.detectedAt !== 'number' || !Number.isFinite(row.detectedAt)) return undefined
   return { from, to, detectedAt: row.detectedAt }
+}
+
+/** A protocol-2 identity must prove itself; a protocol-1 one is the two flat fields. */
+function storedIdentityOf(value: unknown): PublicNodeIdentity | PublicNodeIdentityFields | null | undefined {
+  if (value === null || value === undefined) return null
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  if ('publicKey' in row) return storedIdentity(value)
+  if (typeof row.id !== 'string' || !HOST_ID_PATTERN.test(row.id)) return undefined
+  if (typeof row.fingerprint !== 'string' || !FINGERPRINT_PATTERN.test(row.fingerprint)) return undefined
+  return { id: row.id, fingerprint: row.fingerprint }
 }
 
 /** Validates and normalizes one record; null means the shape is not a node record at all. */
@@ -195,13 +207,20 @@ function recordOf(value: unknown): PublicNodeRecord | null {
   if (protocol === null) {
     if (node !== null || hostId !== null || fingerprint !== null || identityChange !== null) return null
   } else if (protocol === 1) {
-    if (node !== null || hostId === null || fingerprint === null || identityChange !== null) return null
+    if (node !== null || hostId === null || fingerprint === null) return null
+    if (identityChange !== null) {
+      const { from, to } = identityChange
+      if ('publicKey' in from || 'publicKey' in to) return null
+      if (from.id !== hostId || from.fingerprint !== fingerprint) return null
+      if (to.id === from.id && to.fingerprint === from.fingerprint) return null
+    }
   } else {
     if (node === null || hostId !== null || fingerprint !== null) return null
-  }
-  if (identityChange !== null) {
-    if (node === null || identityChange.from.id !== node.id || identityChange.to.id === identityChange.from.id)
-      return null
+    if (identityChange !== null) {
+      const { from, to } = identityChange
+      if (!('publicKey' in from) || !('publicKey' in to)) return null
+      if (from.id !== node.id || to.id === from.id) return null
+    }
   }
   if (typeof row.addedAt !== 'number' || !Number.isFinite(row.addedAt)) return null
   const lastCheckAt: number | null | undefined =
@@ -417,11 +436,36 @@ export class PublicNodeConfig {
     return merged
   }
   /** Records a different identity the node now presents while keeping the old one for comparison. */
-  markIdentityChange(id: string, to: PublicNodeIdentity): PublicNodeRecord {
+  markIdentityChange(id: string, to: PublicNodeIdentity | PublicNodeIdentityFields): PublicNodeRecord {
     const index = this.state.nodes.findIndex((record) => record.id === id)
     if (index < 0) throw new Error('公网节点不存在。')
     const record = this.state.nodes[index]!
+    if (record.protocol === 1) {
+      if (record.hostId === null || record.fingerprint === null)
+        throw new Error('该节点还没有节点身份，无法标记身份变化。')
+      if ('publicKey' in to) throw new Error('节点身份无效：协议 1 节点只记录 hostId 与 fingerprint。')
+      if (
+        typeof to.id !== 'string' ||
+        !HOST_ID_PATTERN.test(to.id) ||
+        typeof to.fingerprint !== 'string' ||
+        !FINGERPRINT_PATTERN.test(to.fingerprint)
+      )
+        throw new Error('节点身份无效：请检查 hostId 与 fingerprint。')
+      if (record.hostId === to.id && record.fingerprint === to.fingerprint) throw new Error('节点身份没有变化。')
+      const merged = recordOf({
+        ...record,
+        identityChange: {
+          from: { id: record.hostId, fingerprint: record.fingerprint },
+          to: { id: to.id, fingerprint: to.fingerprint },
+          detectedAt: this.now(),
+        },
+      })
+      if (!merged) throw new Error(INVALID_RECORD)
+      this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
+      return merged
+    }
     if (record.node === null) throw new Error('该节点还没有节点身份，无法标记身份变化。')
+    if (!('publicKey' in to)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
     if (record.node.id === to.id) throw new Error('节点身份没有变化。')
     if (!parsePublicNodeIdentity(to)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
     const merged = recordOf({ ...record, identityChange: { from: record.node, to, detectedAt: this.now() } })
@@ -435,10 +479,23 @@ export class PublicNodeConfig {
     if (index < 0) throw new Error('公网节点不存在。')
     const record = this.state.nodes[index]!
     if (record.identityChange === null) throw new Error('该节点没有待确认的身份变化。')
+    const target = record.identityChange.to
+    if (record.protocol === 1) {
+      if ('publicKey' in target) throw new Error('节点身份无效：协议 1 节点只记录 hostId 与 fingerprint。')
+      const merged = recordOf({
+        ...record,
+        hostId: target.id,
+        fingerprint: target.fingerprint,
+        identityChange: null,
+      })
+      if (!merged) throw new Error(INVALID_RECORD)
+      this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
+      return merged
+    }
     const merged = recordOf({
       ...record,
       protocol: 2,
-      node: record.identityChange.to,
+      node: target,
       hostId: null,
       fingerprint: null,
       identityChange: null,

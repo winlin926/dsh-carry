@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { api, hostRegistration, rawRequest, registerHost, startNode } from './helpers.ts'
+import {
+  api,
+  hostRegistration,
+  makeClaimProof,
+  privateKeyForIdentity,
+  rawRequest,
+  registerHost,
+  startNode,
+} from './helpers.ts'
 
 test('cross-origin writes are rejected and same-origin writes pass', async () => {
   const node = await startNode()
@@ -60,7 +68,13 @@ test('PUBLIC_ORIGIN pins the canonical origin and the device cookie origin', asy
     const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
     assert.equal(ticket.status, 201)
     const PairingService = (await import('../dist/remote-server/src/pairing.js')).PairingService
-    const service = new PairingService(node.app.services.repos, node.app.config, node.app.services.sessions, Date.now)
+    const service = new PairingService(
+      node.app.services.repos,
+      node.app.config,
+      node.app.services.sessions,
+      node.app.services.pairingKey,
+      Date.now,
+    )
     service.attach({
       isHostOnline: () => true,
       sendToHost: () => true,
@@ -72,7 +86,16 @@ test('PUBLIC_ORIGIN pins the canonical origin and the device cookie origin', asy
       platform: 'ios',
       identityKey: hostRegistration().identityKey as string,
     }
-    const claim = service.claim({ ticket: ticket.json.ticket, client })
+    const claim = service.claim({
+      ticket: ticket.json.ticket,
+      proof: makeClaimProof(
+        ticket.json.ticket,
+        client,
+        privateKeyForIdentity(client.identityKey)!,
+        node.app.services.pairingKey.publicKey,
+      ),
+      client,
+    })
     service.clientConfirm(claim.requestId, claim.pairingToken, publicOrigin)
     service.hostDecision(hostRow, claim.requestId, true)
     const poll = service.poll(claim.requestId, claim.pairingToken, publicOrigin)
@@ -173,6 +196,40 @@ test('damaged cookies and hostile headers never produce 500s', async () => {
     assert.equal(landing.status, 200)
     assert.match(String(landing.headers.get('content-security-policy')), /default-src 'none'/u)
     assert.match(String(landing.headers.get('content-security-policy')), /script-src 'unsafe-inline'/u)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('RateLimiter enforces a hard entry cap and sweeps stale buckets by time', async () => {
+  const { RateLimiter } = await import('../dist/remote-server/src/rate-limit.js')
+  const limiter = new RateLimiter()
+  const rule = { ratePerSecond: 0, burst: 1 }
+  const now = 1_700_000_000_000
+  for (let index = 0; index < 20_001; index += 1) limiter.take('bucket', 'key-' + index, rule, now)
+  const buckets = (limiter as any).buckets as Map<string, unknown>
+  assert.ok(buckets.size <= 20_000, 'bucket map must stay within the hard entry cap')
+  assert.equal(buckets.has('bucket\0key-0'), false, 'the oldest bucket is evicted at the cap')
+  assert.equal(buckets.has('bucket\0key-20000'), true)
+
+  const timed = new RateLimiter()
+  timed.take('bucket', 'old', rule, now)
+  timed.take('bucket', 'fresh', rule, now + 10 * 60_000 + 1)
+  const timedBuckets = (timed as any).buckets as Map<string, unknown>
+  assert.equal(timedBuckets.has('bucket\0old'), false, 'stale entries are swept without waiting for the cap')
+  assert.equal(timedBuckets.has('bucket\0fresh'), true)
+})
+
+test('clientIp uses the rightmost X-Forwarded-For entry and rejects invalid input', async () => {
+  const node = await startNode({ TRUST_PROXY: '1' })
+  try {
+    const { clientIp } = await import('../dist/remote-server/src/security.js')
+    const makeReq = (forwarded: string) => ({
+      headers: { 'x-forwarded-for': forwarded },
+      socket: { remoteAddress: '127.0.0.1' },
+    })
+    assert.equal(clientIp(makeReq('203.0.113.9, 198.51.100.7') as any, node.app.config), '198.51.100.7')
+    assert.equal(clientIp(makeReq('203.0.113.9, not-an-ip') as any, node.app.config), '127.0.0.1')
   } finally {
     await node.stop()
   }

@@ -135,7 +135,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       if (!cachedPushProxy || cachedPushProxy.url !== proxyUrl) {
         const previous = cachedPushProxy?.client
         cachedPushProxy = { url: proxyUrl, client: createOutboundProxy(proxyUrl) }
-        if (previous) void previous.close().catch(() => undefined)
+        if (previous) {
+          const timer = setTimeout(() => void previous.close().catch(() => undefined), 60_000)
+          timer.unref?.()
+        }
       }
       return cachedPushProxy.client.fetch(url, init)
     }

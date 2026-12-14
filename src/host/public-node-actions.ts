@@ -74,6 +74,23 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
       store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: DOWNGRADE_CHECK })
       return { ok: false, message: DOWNGRADE_CHECK }
     }
+    if (record.identityChange !== null) {
+      store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
+      return { ok: false, message: IDENTITY_CHANGE_ERROR }
+    }
+    const flat =
+      found.hostId !== null && found.fingerprint !== null ? { id: found.hostId, fingerprint: found.fingerprint } : null
+    if (!flat) return { ok: false, message: '节点身份无效：协议 1 的发现文档缺少 hostId 或 fingerprint。' }
+    // A recorded flat identity is never overwritten by a different one: record the change and block.
+    if (
+      (record.hostId !== null && record.hostId !== flat.id) ||
+      (record.fingerprint !== null && record.fingerprint !== flat.fingerprint)
+    ) {
+      store.markIdentityChange(id, flat)
+      store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
+      await deps.reconcile()
+      return { ok: false, message: IDENTITY_CHANGE_CHECK }
+    }
     return {
       ok: true,
       node: store.update(id, {
@@ -83,8 +100,8 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
         version: found.version,
         protocol: 1,
         capabilities: found.capabilities,
-        hostId: found.hostId,
-        fingerprint: found.fingerprint,
+        hostId: flat.id,
+        fingerprint: flat.fingerprint,
         lastCheckAt: checkedAt,
         lastCheckOk: true,
         lastCheckError: null,
@@ -146,6 +163,43 @@ export async function handleConfirmPublicNodeIdentity(
   }
   const found = detected.node
   if (found.protocol !== PUBLIC_NODE_PROTOCOL_V2) {
+    if (confirmed.node === null) {
+      const flat =
+        found.hostId !== null && found.fingerprint !== null
+          ? { id: found.hostId, fingerprint: found.fingerprint }
+          : null
+      if (!flat || confirmed.hostId !== flat.id || confirmed.fingerprint !== flat.fingerprint) {
+        if (flat) {
+          store.markIdentityChange(id, flat)
+          await deps.reconcile()
+        }
+        return {
+          ok: true,
+          node: store.update(id, {
+            lastCheckAt: checkedAt,
+            lastCheckOk: false,
+            lastCheckError: IDENTITY_CHANGE_CHECK,
+          }),
+        }
+      }
+      return {
+        ok: true,
+        node: store.update(id, {
+          url: found.url,
+          kind: found.kind,
+          name: found.name,
+          version: found.version,
+          protocol: 1,
+          capabilities: found.capabilities,
+          hostId: flat.id,
+          fingerprint: flat.fingerprint,
+          lastCheckAt: checkedAt,
+          lastCheckOk: true,
+          lastCheckError: null,
+          pending: false,
+        }),
+      }
+    }
     return {
       ok: true,
       node: store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: DOWNGRADE_CHECK }),

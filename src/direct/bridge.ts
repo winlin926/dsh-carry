@@ -75,6 +75,7 @@ interface HttpCall {
   res?: IncomingMessage
   timer?: ReturnType<typeof setTimeout>
   ended?: boolean
+  flowPaused?: boolean
   pump?: () => void
 }
 interface SocketMessage {
@@ -104,12 +105,32 @@ export class DirectBridge {
   attach(transport: DirectTransport): { handle: (data: Uint8Array) => void; dispose: () => void } {
     const send = (frame: DirectFrame): void => {
       if (this.disposed) return
+      let bytes: Uint8Array
       try {
-        const bytes = encodeDirectFrame(frame)
+        bytes = encodeDirectFrame(frame)
+      } catch (failure) {
+        this.options.log?.('直连帧编码失败：' + describe(failure))
+        if (frame.t === 'result') {
+          this.cancel(frame.id)
+          try {
+            const tiny = encodeDirectFrame({
+              t: 'fail',
+              id: frame.id,
+              payload: controlPayload({ code: 'HEADERS_TOO_LARGE', message: '响应头过大，无法通过直连发送。' }),
+            })
+            this.stats.sent += tiny.length
+            transport.send(tiny)
+          } catch {
+            /* the channel is gone too */
+          }
+        }
+        return
+      }
+      try {
         this.stats.sent += bytes.length
         transport.send(bytes)
       } catch (failure) {
-        this.options.log?.('直连帧编码失败：' + describe(failure))
+        this.options.log?.('直连帧发送失败：' + describe(failure))
       }
     }
     const reply = (t: DirectFrame['t'], id: string, value: unknown): void =>
@@ -154,6 +175,12 @@ export class DirectBridge {
               return
             case 'cancel':
               this.cancel(frame.id)
+              return
+            case 'pause':
+              this.pauseResponse(frame.id)
+              return
+            case 'resume':
+              this.resumeResponse(frame.id)
               return
             case 'ws.open':
               this.openSocket(frame.id, readControl(frame), reply, send, transport)
@@ -233,7 +260,16 @@ export class DirectBridge {
       return
     }
     this.stats.requests += 1
-    const req = httpRequest({ host: '127.0.0.1', port, method, path, headers: this.headers(input, port) })
+    // The loopback gateway is trusted; accept large response headers here so a header set that
+    // cannot fit in one control frame is answered with HEADERS_TOO_LARGE instead of a parser abort.
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      method,
+      path,
+      headers: this.headers(input, port),
+      maxHeaderSize: 128 * 1024,
+    })
     const call: HttpCall = { req }
     this.calls.set(id, call)
     const active = () => this.calls.get(id) === call
@@ -273,7 +309,7 @@ export class DirectBridge {
       // Pull at most one frame past the high watermark across all responses. Control frames can
       // still use the channel while Node backpressures the upstream sockets in readable mode.
       const pump = () => {
-        if (!active()) return
+        if (!active() || call.flowPaused) return
         while (res.readableLength > 0 && canSendBody()) {
           const chunk: Buffer | null = res.read(Math.min(DIRECT_MAX_FRAME, res.readableLength))
           if (!chunk) break
@@ -333,6 +369,19 @@ export class DirectBridge {
     }
     call.req.write(Buffer.from(payload))
     call.timer?.refresh()
+  }
+
+  /** The phone's response stream is full; stop reading the upstream response until it resumes. */
+  private pauseResponse(id: string): void {
+    const call = this.calls.get(id)
+    if (call) call.flowPaused = true
+  }
+
+  private resumeResponse(id: string): void {
+    const call = this.calls.get(id)
+    if (!call?.flowPaused) return
+    call.flowPaused = false
+    call.pump?.()
   }
 
   private cancel(id: string): void {

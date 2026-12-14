@@ -1,5 +1,5 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
-import { generateKeyPairSync } from 'node:crypto'
+import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
@@ -211,11 +211,24 @@ async function pairPhoneOverRelay(fixture: RelayFixture, deviceName = 'iPhone 16
   const clientIdentityKey = phoneKeyPair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
   const clientDeviceId = '01J7A2E3E4H5N6E70000000001'
 
+  const configRes = await fetch(`${fixture.origin}/v1/config`, { headers: { origin: fixture.origin } })
+  expect(configRes.status).toBe(200)
+  const relayConfig = (await configRes.json()) as { pairingKey: string }
+  const relayPublicKey = createPublicKey({
+    key: Buffer.from(relayConfig.pairingKey, 'base64url'),
+    format: 'der',
+    type: 'spki',
+  })
+  const shared = diffieHellman({ privateKey: phoneKeyPair.privateKey, publicKey: relayPublicKey })
+  const transcript = `DSH-RELAY-PAIR-PROOF\0v=1\0${ticket}\0${clientDeviceId}\0${clientIdentityKey}`
+  const proof = createHmac('sha256', shared).update(transcript, 'utf8').digest('base64url')
+
   const claimRes = await fetch(`${fixture.origin}/v1/pairings/claim`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: fixture.origin },
     body: JSON.stringify({
       ticket,
+      proof,
       client: { deviceId: clientDeviceId, name: deviceName, platform: 'web', identityKey: clientIdentityKey },
     }),
   })

@@ -479,6 +479,57 @@ it('does not accept a protocol-1 answer for a node that already proved protocol 
     })
   }))
 
+it('blocks a protocol-1 node whose flat identity changed and keeps the old identity until confirmed', () =>
+  withHost(async ({ command }) => {
+    stubDiscovery(() => legacyDiscovery({ version: '0.5.1' }))
+    const added = await command('addPublicNode', { url: 'https://old.example.com' })
+    expect(added).toMatchObject({ status: 200, ok: true })
+    stubDiscovery(() => legacyDiscovery({ version: '0.5.2' }))
+    const same = await command('checkPublicNode', { id: added.node.id })
+    expect(same).toMatchObject({ status: 200, ok: true })
+    expect(same.node).toMatchObject({
+      protocol: 1,
+      hostId: 'A'.repeat(43),
+      fingerprint: 'a'.repeat(32),
+      version: '0.5.2',
+      lastCheckOk: true,
+      identityChange: null,
+    })
+    stubDiscovery(() => legacyDiscovery({ hostId: 'B'.repeat(43), fingerprint: 'b'.repeat(32) }))
+    const changed = await command('checkPublicNode', { id: added.node.id })
+    expect(changed).toMatchObject({ status: 200, ok: false, message: '节点身份已变化，需要重新确认。' })
+    const listed = (await command('status')).publicNodes.list[0]
+    expect(listed).toMatchObject({
+      protocol: 1,
+      hostId: 'A'.repeat(43),
+      fingerprint: 'a'.repeat(32),
+      lastCheckOk: false,
+      lastCheckError: '节点身份已变化，需要重新确认。',
+      identityChange: {
+        from: { id: 'A'.repeat(43), fingerprint: 'a'.repeat(32) },
+        to: { id: 'B'.repeat(43), fingerprint: 'b'.repeat(32) },
+      },
+    })
+    expect((await command('checkPublicNode', { id: added.node.id })).message).toBe(
+      '公网节点的身份已变化，请先在面板确认。',
+    )
+    expect((await command('setCurrentPublicNode', { id: added.node.id })).status).toBe(400)
+    expect((await command('confirmPublicNodeIdentity', { id: added.node.id })).node).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: 'B'.repeat(43),
+      fingerprint: 'b'.repeat(32),
+      identityChange: null,
+      lastCheckOk: true,
+      lastCheckError: null,
+    })
+    expect((await command('status')).publicNodes.list[0]).toMatchObject({
+      hostId: 'B'.repeat(43),
+      fingerprint: 'b'.repeat(32),
+      identityChange: null,
+    })
+  }))
+
 it('switches the current gateway node and keeps PublicAccess on the same domain', () =>
   withHost(async ({ command, storage }) => {
     stubDiscovery(() => discovery({ kind: 'gateway' }))
@@ -922,7 +973,10 @@ it('surfaces pending service-node pairings in the requests polling endpoint', as
         fake.sendFrame({
           t: 'pair.request',
           requestId: 'svc-req-1',
+          clientDeviceId: 'svc-client-1',
           clientName: 'Pixel Phone',
+          clientIdentityKey: 'svc-identity-key-1',
+          verificationCode: '123456',
           expiresAt: Date.now() + 60_000,
         })
         await vi.waitFor(async () => {

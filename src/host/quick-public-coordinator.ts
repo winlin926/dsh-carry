@@ -54,20 +54,20 @@ export class QuickPublicCoordinator {
   }
 
   /** Ends the tunnel and drops memory-only authorizations. */
-  async closeTunnel(): Promise<string | undefined> {
+  async closeTunnel(): Promise<void> {
     const tunnel = this.tunnel
     const { provider } = this._state
     this.tunnel = undefined
     this._state = { phase: 'idle', provider: null }
     this.deps.clearEphemeral()
+    if (!tunnel) return
     try {
-      await tunnel?.stop()
-      return undefined
+      await tunnel.stop()
     } catch (failure) {
       const reason = failure instanceof Error ? failure.message : '公网隧道关闭失败，请重试。'
       this.tunnel = tunnel
       this._state = { phase: 'error', provider, reason }
-      return reason
+      throw failure instanceof Error ? failure : new QuickPublicError(reason)
     }
   }
 
@@ -127,8 +127,14 @@ export class QuickPublicCoordinator {
         failure === QUICK_CANCEL || failure === QUICK_STOP
           ? []
           : [failure instanceof Error ? failure.message : '一键开启公网失败。']
-      const cleanup = await this.closeTunnel()
-      if (cleanup && !problems.includes(cleanup)) problems.push(cleanup)
+      let cleaned = true
+      try {
+        await this.closeTunnel()
+      } catch (cleanup) {
+        cleaned = false
+        const message = cleanup instanceof Error ? cleanup.message : '公网隧道关闭失败，请重试。'
+        if (!problems.includes(message)) problems.push(message)
+      }
       if (opening?.provider === 'tailscale' && this.deps.access.savedDomain !== previousDomain) {
         try {
           await this.deps.access.saveDomain(previousDomain ?? '')
@@ -136,7 +142,12 @@ export class QuickPublicCoordinator {
           problems.push('原公网域名恢复失败，请在面板重新保存。')
         }
       }
-      if (!this.deps.isDisposed() && signal.reason !== QUICK_STOP && this.deps.currentGateway() !== previousGateway) {
+      if (
+        cleaned &&
+        !this.deps.isDisposed() &&
+        signal.reason !== QUICK_STOP &&
+        this.deps.currentGateway() !== previousGateway
+      ) {
         try {
           if (previousPlan) await this.deps.launch(previousPlan)
           else await this.deps.stopGateway()
@@ -156,11 +167,14 @@ export class QuickPublicCoordinator {
       }
     }
 
-    try {
-      if (this.tunnel) {
-        const cleanup = await this.closeTunnel()
-        if (cleanup) return
+    if (this.tunnel) {
+      try {
+        await this.closeTunnel()
+      } catch {
+        return
       }
+    }
+    try {
       signal.throwIfAborted()
       this._state = { phase: 'probing', provider: preferredProvider ?? null }
       opening = await openQuickPublic({

@@ -4,13 +4,21 @@ import type { Config } from './config.js'
 /** Best-effort client address; forwarded headers are only trusted with TRUST_PROXY=1. */
 export function clientIp(req: IncomingMessage, config: Config): string {
   if (config.trustProxy) {
-    const forwarded = firstHeaderValue(req.headers['x-forwarded-for'])
+    const forwarded = lastForwardedFor(req.headers['x-forwarded-for'])
     if (forwarded) {
-      const candidate = forwarded.split(',')[0]?.trim() ?? ''
+      const candidate = forwarded
       if (/^[0-9a-fA-F:.]{3,45}$/u.test(candidate)) return candidate
     }
   }
   return req.socket.remoteAddress ?? 'unknown'
+}
+
+/** Rightmost X-Forwarded-For entry: the address appended by the trusted proxy nearest to us. */
+function lastForwardedFor(value: string | string[] | undefined): string | null {
+  if (value === undefined) return null
+  const raw = Array.isArray(value) ? value.join(',') : value
+  const parts = raw.split(',')
+  return parts[parts.length - 1]?.trim() ?? ''
 }
 
 function firstHeaderValue(value: string | string[] | undefined): string | null {

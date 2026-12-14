@@ -95,6 +95,10 @@ const copy = {
     '双方已确认，但浏览器未取得这台电脑的访问权限。请在电脑上生成新二维码后扫描。',
     'Both devices approved pairing, but this browser could not access the computer. Generate a new QR code on your computer and scan it.',
   ],
+  proofInvalid: [
+    '无法验证此浏览器的配对身份。请刷新页面重试，仍失败时在电脑上重新生成二维码后扫描。',
+    'This browser could not prove its pairing identity. Refresh and try again; if it still fails, generate a new QR code on your computer and scan it.',
+  ],
 }
 
 function readStorage(key) {
@@ -250,7 +254,13 @@ async function loadIdentity() {
   if (stored) {
     try {
       const parsed = JSON.parse(stored)
-      if (typeof parsed.deviceId === 'string' && typeof parsed.identityKey === 'string') return parsed
+      if (
+        typeof parsed.deviceId === 'string' &&
+        typeof parsed.identityKey === 'string' &&
+        typeof parsed.privateKey === 'string' &&
+        parsed.privateKey.length > 0
+      )
+        return parsed
     } catch {
       // Regenerate below.
     }
@@ -258,9 +268,41 @@ async function loadIdentity() {
   if (!crypto.subtle) throw new Error('当前浏览器不支持 WebCrypto，无法完成配对。')
   const keys = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])
   const spki = await crypto.subtle.exportKey('spki', keys.publicKey)
-  const identity = { deviceId: ulid(), identityKey: b64url(new Uint8Array(spki)) }
+  const pkcs8 = await crypto.subtle.exportKey('pkcs8', keys.privateKey)
+  const identity = {
+    deviceId: ulid(),
+    identityKey: b64url(new Uint8Array(spki)),
+    privateKey: b64url(new Uint8Array(pkcs8)),
+  }
   localStorage.setItem(IDENTITY_STORAGE, JSON.stringify(identity))
   return identity
+}
+
+function isBase64Url(value) {
+  if (typeof value !== 'string' || value.length === 0 || !/^[A-Za-z0-9_-]+$/.test(value)) return false
+  try {
+    return b64url(fromB64url(value)) === value
+  } catch {
+    return false
+  }
+}
+
+async function createPairingProof(identity, ticket) {
+  const ownPrivate = await crypto.subtle.importKey(
+    'pkcs8',
+    fromB64url(identity.privateKey),
+    { name: 'X25519' },
+    false,
+    ['deriveBits'],
+  )
+  const serverPublic = await crypto.subtle.importKey('spki', fromB64url(node.pairingKey), { name: 'X25519' }, false, [])
+  const shared = await crypto.subtle.deriveBits({ name: 'X25519', public: serverPublic }, ownPrivate, 256)
+  const hmacKey = await crypto.subtle.importKey('raw', shared, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const transcript = new TextEncoder().encode(
+    `DSH-RELAY-PAIR-PROOF\0v=1\0${ticket}\0${identity.deviceId}\0${identity.identityKey}`,
+  )
+  const signature = await crypto.subtle.sign('HMAC', hmacKey, transcript)
+  return b64url(new Uint8Array(signature))
 }
 
 function parseTicket() {
@@ -313,6 +355,7 @@ const resultMessages = {
   HOST_OFFLINE: 'hostOffline',
   DEVICE_IDENTITY_MISMATCH: 'deviceMismatch',
   INVALID_IDENTITY_KEY: 'identityUnavailable',
+  PAIRING_PROOF_INVALID: 'proofInvalid',
 }
 
 function resultMessage(error) {
@@ -465,7 +508,8 @@ async function connect(context) {
   setStatus('connecting')
   try {
     node = await json('/v1/config')
-    if (!node || typeof node.name !== 'string') throw new Error('Invalid relay configuration')
+    if (!node || typeof node.name !== 'string' || !isBase64Url(node.pairingKey))
+      throw new Error('Invalid relay configuration')
     setDot('ok')
     renderLanguage()
   } catch {
@@ -496,6 +540,14 @@ async function connect(context) {
   if (confirmDevice) confirmDevice.textContent = deviceName
   setStatus('requesting')
 
+  let proof
+  try {
+    proof = await createPairingProof(identity, context.ticket)
+  } catch {
+    showFailure('identityUnavailable')
+    return
+  }
+
   let claim
   // Once the claim is sent, a reload must not submit the one-use ticket again.
   history.replaceState(null, '', location.pathname + location.search)
@@ -505,6 +557,7 @@ async function connect(context) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         ticket: context.ticket,
+        proof,
         client: { deviceId: identity.deviceId, name: deviceName, platform: 'web', identityKey: identity.identityKey },
       }),
     })

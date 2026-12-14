@@ -1,5 +1,6 @@
 import { ApiError } from '../errors.js'
 import type { SessionContext } from '../sessions.js'
+import type { TunnelHeaders } from '../../../src/remote/tunnel-protocol.js'
 
 export const HOST_OFFLINE_MESSAGE = '公网节点已连接，但本机没有响应。请确认 DSH 正在运行。'
 export const TUNNEL_CLOSED_MESSAGE = '隧道已断开，请重试。'
@@ -23,4 +24,27 @@ export function hostOfflineError(): ApiError {
 
 export function tooManyTunnelRequestsError(): ApiError {
   return new ApiError(429, 'TOO_MANY_REQUESTS', TOO_MANY_TUNNEL_REQUESTS_MESSAGE, 1_000)
+}
+
+/** Remove the relay's own session cookie before forwarding a request to the Host. */
+export function stripSessionCookie(headers: TunnelHeaders): TunnelHeaders {
+  const cookie = headers.cookie
+  if (cookie === undefined) return headers
+  const remaining = (value: string): string[] =>
+    value
+      .split(';')
+      .map((part) => part.trim())
+      .filter((part) => {
+        if (part.length === 0) return false
+        const index = part.indexOf('=')
+        const name = index < 0 ? part : part.slice(0, index).trim()
+        return name !== 'dsh_session'
+      })
+  const parts = Array.isArray(cookie) ? cookie.flatMap(remaining) : remaining(cookie)
+  if (parts.length === 0) {
+    const rest = { ...headers }
+    delete rest.cookie
+    return rest
+  }
+  return { ...headers, cookie: parts.join('; ') }
 }

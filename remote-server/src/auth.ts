@@ -40,33 +40,4 @@ export class AuthService {
     if (!context) throw ApiError.unauthorized('AUTH_REQUIRED', 'A device session cookie is required.')
     return context
   }
-
-  /** Resolve a browser cookie value during a WSS upgrade. */
-  sessionFromCookieValue(cookieHeader: string | undefined, origin: string): SessionContext | null {
-    if (!cookieHeader) return null
-    const cookies: Record<string, string> = {}
-    for (const part of cookieHeader.split(';')) {
-      const index = part.indexOf('=')
-      if (index <= 0) continue
-      const name = part.slice(0, index).trim()
-      try {
-        cookies[name] = decodeURIComponent(part.slice(index + 1).trim())
-      } catch {
-        cookies[name] = part.slice(index + 1).trim()
-      }
-    }
-    return this.sessions.resolve(cookies['dsh_session'] ?? null, origin)
-  }
-
-  sessionFromToken(token: string, origin: string): SessionContext | null {
-    return this.sessions.resolve(token, origin)
-  }
-
-  findHost(hostId: string): HostRow | undefined {
-    return this.repos.findHostById(hostId)
-  }
-
-  findHostByDeviceId(deviceId: string): HostRow | undefined {
-    return this.repos.findHostByDeviceId(deviceId)
-  }
 }

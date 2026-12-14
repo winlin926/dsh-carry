@@ -10,7 +10,7 @@ import { sendJson } from '../util.js'
  * changes when Hosts register, unregister or are deleted.
  */
 export function registerDiscoveryRoutes(router: Router, services: AppServices): void {
-  const { config, nodeIdentity } = services
+  const { config, nodeIdentity, pairingKey } = services
   const node = {
     id: nodeIdentity.nodeId,
     fingerprint: nodeIdentity.fingerprint,
@@ -44,6 +44,7 @@ export function registerDiscoveryRoutes(router: Router, services: AppServices): 
         version: config.nodeVersion,
         capabilities: config.capabilities,
         node,
+        pairingKey: pairingKey.publicKey,
       },
       { head: ctx.head, cacheControl: 'no-store' },
     )

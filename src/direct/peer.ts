@@ -11,6 +11,9 @@ import {
   type DirectFrame,
 } from './protocol.js'
 
+/** Keepalive probes are not counted against the peer while the shared send queue is this full. */
+const KEEPALIVE_CONGESTION_WATER = 1024 * 1024
+
 /** What the panel and the acceptance tests read back about one live direct line. */
 export interface DirectChannelState {
   sessionId: string
@@ -188,7 +191,22 @@ export class DirectHost {
           return
         }
         const hello = readControl(frame)
-        if (hello.sessionId !== session.sessionId || hello.protocol !== DIRECT_PROTOCOL) {
+        if (hello.protocol !== DIRECT_PROTOCOL) {
+          try {
+            channel.send(
+              encodeDirectFrame({
+                t: 'fail',
+                id: 'hello',
+                payload: controlPayload({ code: 'PROTOCOL_VERSION', message: '直连协议版本不兼容，请刷新页面。' }),
+              }),
+            )
+          } catch {
+            /* the frame is advisory */
+          }
+          this.drop(session.sessionId, 'hello-mismatch')
+          return
+        }
+        if (hello.sessionId !== session.sessionId) {
           this.drop(session.sessionId, 'hello-mismatch')
           return
         }
@@ -208,8 +226,10 @@ export class DirectHost {
         this.startKeepAlive(session)
         return
       }
+      // The channel is ordered, so a data frame proves the peer is alive even when its keepalive pong
+      // is stuck behind queued bytes.
+      session.missed = 0
       if (frame.t === 'pong' && frame.id === 'ka') {
-        session.missed = 0
         if (session.pingSentAt !== undefined) {
           let matched = true
           if (frame.payload.length) {
@@ -242,6 +262,7 @@ export class DirectHost {
         this.drop(session.sessionId, 'idle')
         return
       }
+      if ((session.channel?.bufferedAmount ?? 0) > KEEPALIVE_CONGESTION_WATER) return
       session.missed += 1
       const sentAt = Date.now()
       session.pingSentAt = sentAt

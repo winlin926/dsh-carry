@@ -14,6 +14,8 @@ import { Buffer } from 'node:buffer'
 
 /** The single upgrade path the node accepts Host tunnels on. */
 export const TUNNEL_PATH = '/v1/tunnel'
+/** Version of the tunnel frame contract; both ends must agree in the first hello frame. */
+export const TUNNEL_PROTOCOL_VERSION = 2
 
 /** Upper bound for the JSON header (defensive: real headers are a few hundred bytes). */
 export const TUNNEL_FRAME_HEADER_MAX = 16 * 1024
@@ -56,6 +58,7 @@ export interface TunnelHelloFrame {
   t: 'hello'
   hostId: string
   version: string
+  tunnelProtocol: number
   capabilities: TunnelCapability[]
 }
 
@@ -107,6 +110,26 @@ export interface TunnelHttpCancelFrame {
   t: 'http.cancel'
   id: string
 }
+/** Node → Host: the device link is congested; stop reading the upstream response. */
+export interface TunnelHttpResponsePauseFrame {
+  t: 'http.response.pause'
+  id: string
+}
+/** Node → Host: the device link drained; resume the upstream response. */
+export interface TunnelHttpResponseResumeFrame {
+  t: 'http.response.resume'
+  id: string
+}
+/** Host → Node: the upstream request buffer is full; stop sending request body frames. */
+export interface TunnelHttpRequestPauseFrame {
+  t: 'http.request.pause'
+  id: string
+}
+/** Host → Node: the upstream request drained; resume request body frames. */
+export interface TunnelHttpRequestResumeFrame {
+  t: 'http.request.resume'
+  id: string
+}
 
 /** Node → Host: upgrade one incoming WebSocket request. */
 export interface TunnelWsOpenFrame {
@@ -115,7 +138,7 @@ export interface TunnelWsOpenFrame {
   path: string
   headers: TunnelHeaders
   relayDevice?: TunnelRelayDevice
-  protocol?: string
+  protocols?: string[]
 }
 /** Host → node: the upstream WebSocket opened (or failed). */
 export interface TunnelWsAckFrame {
@@ -124,6 +147,7 @@ export interface TunnelWsAckFrame {
   ok: boolean
   status?: number
   headers?: TunnelHeaders
+  /** Only the protocol the upstream socket actually negotiated; absent when none was negotiated. */
   protocol?: string
   message?: string
 }
@@ -140,6 +164,16 @@ export interface TunnelWsCloseFrame {
   id: string
   code?: number
   reason?: string
+}
+/** Either side: the peer's WebSocket send queue is congested; stop sending ws.frame data. */
+export interface TunnelWsPauseFrame {
+  t: 'ws.pause'
+  id: string
+}
+/** Either side: the peer's WebSocket send queue drained; resume ws.frame data. */
+export interface TunnelWsResumeFrame {
+  t: 'ws.resume'
+  id: string
 }
 
 /** Either side: liveness. */
@@ -196,10 +230,16 @@ export type TunnelFrame =
   | TunnelHttpEndFrame
   | TunnelHttpErrorFrame
   | TunnelHttpCancelFrame
+  | TunnelHttpResponsePauseFrame
+  | TunnelHttpResponseResumeFrame
+  | TunnelHttpRequestPauseFrame
+  | TunnelHttpRequestResumeFrame
   | TunnelWsOpenFrame
   | TunnelWsAckFrame
   | TunnelWsFrameFrame
   | TunnelWsCloseFrame
+  | TunnelWsPauseFrame
+  | TunnelWsResumeFrame
   | TunnelPingFrame
   | TunnelPongFrame
   | TunnelPairRequestFrame
@@ -218,9 +258,13 @@ export const HOST_TO_NODE_FRAME_TYPES: ReadonlySet<TunnelFrameType> = new Set([
   'http.end',
   'http.error',
   'http.cancel',
+  'http.request.pause',
+  'http.request.resume',
   'ws.ack',
   'ws.frame',
   'ws.close',
+  'ws.pause',
+  'ws.resume',
   'ping',
   'pong',
   'pair.approve',
@@ -247,6 +291,190 @@ export interface DecodedTunnelFrame {
 }
 
 const EMPTY = new Uint8Array(0)
+
+const KNOWN_FRAME_TYPES: ReadonlySet<string> = new Set<TunnelFrameType>([
+  'hello',
+  'http.request',
+  'http.body',
+  'http.body.end',
+  'http.response',
+  'http.chunk',
+  'http.end',
+  'http.error',
+  'http.cancel',
+  'http.response.pause',
+  'http.response.resume',
+  'http.request.pause',
+  'http.request.resume',
+  'ws.open',
+  'ws.ack',
+  'ws.frame',
+  'ws.close',
+  'ws.pause',
+  'ws.resume',
+  'ping',
+  'pong',
+  'pair.request',
+  'pair.approve',
+  'pair.reject',
+  'pair.complete',
+  'pair.revoked',
+])
+const TUNNEL_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+
+function invalidFrame(message: string): never {
+  throw new TunnelFrameError('FRAME_INVALID', message)
+}
+
+function isFrameRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function requireFrameId(row: Record<string, unknown>): void {
+  if (typeof row.id !== 'string' || !TUNNEL_ID_PATTERN.test(row.id)) invalidFrame('隧道帧的 id 不合法。')
+}
+
+function requireFrameString(row: Record<string, unknown>, field: string): void {
+  if (typeof row[field] !== 'string') invalidFrame(`隧道帧的 ${field} 不合法。`)
+}
+
+function requireFrameNumber(row: Record<string, unknown>, field: string): void {
+  if (typeof row[field] !== 'number' || !Number.isFinite(row[field])) invalidFrame(`隧道帧的 ${field} 不合法。`)
+}
+
+function optionalFrameNumber(row: Record<string, unknown>, field: string): void {
+  if (row[field] !== undefined) requireFrameNumber(row, field)
+}
+
+function optionalFrameString(row: Record<string, unknown>, field: string): void {
+  if (row[field] !== undefined) requireFrameString(row, field)
+}
+
+function requireFrameHeaders(row: Record<string, unknown>): TunnelHeaders {
+  if (!isFrameRecord(row.headers)) invalidFrame('隧道帧的 headers 不合法。')
+  return asTunnelHeaders(row.headers)
+}
+
+function requireFrameProtocols(row: Record<string, unknown>): void {
+  const protocols = row.protocols
+  if (protocols === undefined) return
+  if (!Array.isArray(protocols) || !protocols.every((item) => typeof item === 'string'))
+    invalidFrame('隧道帧的 protocols 不合法。')
+}
+
+function requireFrameRelayDevice(row: Record<string, unknown>): void {
+  const device = row.relayDevice
+  if (device === undefined) return
+  if (!isFrameRecord(device) || typeof device.id !== 'string' || typeof device.name !== 'string')
+    invalidFrame('隧道帧的 relayDevice 不合法。')
+}
+
+function validateTunnelFrame(row: Record<string, unknown>, type: string): TunnelFrame {
+  switch (type) {
+    case 'hello': {
+      requireFrameString(row, 'hostId')
+      requireFrameString(row, 'version')
+      requireFrameNumber(row, 'tunnelProtocol')
+      if (!Array.isArray(row.capabilities) || !row.capabilities.every((item) => typeof item === 'string'))
+        invalidFrame('隧道帧的 capabilities 不合法。')
+      return row as unknown as TunnelFrame
+    }
+    case 'http.request': {
+      requireFrameId(row)
+      requireFrameString(row, 'method')
+      requireFrameString(row, 'path')
+      row.headers = requireFrameHeaders(row)
+      requireFrameRelayDevice(row)
+      return row as unknown as TunnelFrame
+    }
+    case 'http.response': {
+      requireFrameId(row)
+      requireFrameNumber(row, 'status')
+      row.headers = requireFrameHeaders(row)
+      return row as unknown as TunnelFrame
+    }
+    case 'http.error': {
+      requireFrameId(row)
+      requireFrameString(row, 'code')
+      requireFrameString(row, 'message')
+      return row as unknown as TunnelFrame
+    }
+    case 'http.body':
+    case 'http.body.end':
+    case 'http.chunk':
+    case 'http.end':
+    case 'http.cancel':
+    case 'http.response.pause':
+    case 'http.response.resume':
+    case 'http.request.pause':
+    case 'http.request.resume':
+    case 'ws.pause':
+    case 'ws.resume': {
+      requireFrameId(row)
+      return row as unknown as TunnelFrame
+    }
+    case 'ws.open': {
+      requireFrameId(row)
+      requireFrameString(row, 'path')
+      row.headers = requireFrameHeaders(row)
+      requireFrameProtocols(row)
+      requireFrameRelayDevice(row)
+      return row as unknown as TunnelFrame
+    }
+    case 'ws.ack': {
+      requireFrameId(row)
+      if (typeof row.ok !== 'boolean') invalidFrame('隧道帧的 ok 不合法。')
+      optionalFrameNumber(row, 'status')
+      optionalFrameString(row, 'protocol')
+      optionalFrameString(row, 'message')
+      if (row.headers !== undefined) row.headers = requireFrameHeaders(row)
+      return row as unknown as TunnelFrame
+    }
+    case 'ws.frame': {
+      requireFrameId(row)
+      if (typeof row.binary !== 'boolean') invalidFrame('隧道帧的 binary 不合法。')
+      if (row.fin !== undefined && typeof row.fin !== 'boolean') invalidFrame('隧道帧的 fin 不合法。')
+      return row as unknown as TunnelFrame
+    }
+    case 'ws.close': {
+      requireFrameId(row)
+      optionalFrameNumber(row, 'code')
+      optionalFrameString(row, 'reason')
+      return row as unknown as TunnelFrame
+    }
+    case 'ping':
+    case 'pong': {
+      requireFrameNumber(row, 'at')
+      return row as unknown as TunnelFrame
+    }
+    case 'pair.request': {
+      requireFrameString(row, 'requestId')
+      requireFrameString(row, 'clientDeviceId')
+      requireFrameString(row, 'clientName')
+      requireFrameString(row, 'clientIdentityKey')
+      requireFrameString(row, 'verificationCode')
+      requireFrameNumber(row, 'expiresAt')
+      return row as unknown as TunnelFrame
+    }
+    case 'pair.approve':
+    case 'pair.reject': {
+      requireFrameString(row, 'requestId')
+      return row as unknown as TunnelFrame
+    }
+    case 'pair.complete': {
+      requireFrameString(row, 'requestId')
+      requireFrameString(row, 'clientDeviceId')
+      requireFrameString(row, 'clientIdentityKey')
+      return row as unknown as TunnelFrame
+    }
+    case 'pair.revoked': {
+      requireFrameString(row, 'clientDeviceId')
+      return row as unknown as TunnelFrame
+    }
+    default:
+      return invalidFrame('未知的隧道帧类型。')
+  }
+}
 
 /** Encode one frame. Oversized headers or payloads are rejected, never truncated. */
 export function encodeTunnelFrame(frame: TunnelFrame, payload: Uint8Array = EMPTY): Buffer {
@@ -286,7 +514,9 @@ export function decodeTunnelFrame(data: Uint8Array): DecodedTunnelFrame {
   }
   const type = (parsed as { t?: unknown }).t
   if (typeof type !== 'string' || type.length === 0) throw new TunnelFrameError('FRAME_INVALID', '隧道帧缺少类型。')
-  return { frame: parsed as TunnelFrame, payload: payload as Uint8Array }
+  if (!KNOWN_FRAME_TYPES.has(type)) throw new TunnelFrameError('FRAME_INVALID', '未知的隧道帧类型。')
+  const frame = validateTunnelFrame(parsed as Record<string, unknown>, type)
+  return { frame, payload: payload as Uint8Array }
 }
 
 /** Split a body chunk into frame-sized payload slices; an empty chunk produces no frames. */

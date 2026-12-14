@@ -1,5 +1,5 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,7 +9,15 @@ import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DirectBridge } from '../src/direct/bridge.js'
-import { controlPayload, decodeDirectFrame, encodeDirectFrame, type DirectFrame } from '../src/direct/protocol.js'
+import { DirectHost } from '../src/direct/peer.js'
+import {
+  DIRECT_PROTOCOL,
+  controlPayload,
+  decodeDirectFrame,
+  encodeDirectFrame,
+  readControl,
+  type DirectFrame,
+} from '../src/direct/protocol.js'
 
 const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
@@ -80,6 +88,9 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number) {
   pairing.approve(claim.id)
   const credential = pairing.claim(claim.id, claim.key).credential!
   const deviceId = pairing.list()[0]!.id
+  const bigData = Buffer.allocUnsafe(4 * 1024 * 1024)
+  for (let index = 0; index < bigData.length; index++) bigData[index] = (index * 13 + (index >>> 10)) & 0xff
+  let bigPushed = 0
   const upstream = createServer((req, res) => {
     let size = 0
     req.on('data', (chunk) => {
@@ -87,6 +98,24 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number) {
     })
     req.on('end', () => {
       seen.push({ path: req.url ?? '', cookie: req.headers.cookie, body: size })
+      if (req.url === '/api/big') {
+        res.writeHead(200, { 'content-type': 'application/octet-stream' })
+        let offset = 0
+        const push = () => {
+          while (offset < bigData.length) {
+            const part = bigData.subarray(offset, offset + 64 * 1024)
+            offset += part.length
+            bigPushed = offset
+            if (!res.write(part)) {
+              res.once('drain', push)
+              return
+            }
+          }
+          res.end()
+        }
+        push()
+        return
+      }
       if (req.url === '/api/stream') {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.write('id: 1\ndata: 第一条\n\n')
@@ -126,7 +155,19 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number) {
   const session = bridge.attach(wire.transport)
   cleanup.push(session.dispose)
   wire.wire(session)
-  return { upstream, gateway, bridge, wire, session, deviceId, credential, seen, folder }
+  return {
+    upstream,
+    gateway,
+    bridge,
+    wire,
+    session,
+    deviceId,
+    credential,
+    seen,
+    folder,
+    bigData,
+    bigPushed: () => bigPushed,
+  }
 }
 
 const open = (
@@ -306,5 +347,147 @@ describe('direct bridge', () => {
     )!
     expect(answer.t).toBe('result')
     expect(JSON.parse(Buffer.from(answer.payload).toString()).status).toBe(403)
+  })
+
+  it('stops reading an upstream response after pause and resumes with the complete body', async () => {
+    const f = await fixture()
+    open(f.wire, 'big', 'GET', '/api/big')
+    f.wire.send({ t: 'pause', id: 'big', payload: new Uint8Array() })
+    await f.wire.until((frames) => frames.some((frame) => frame.id === 'big' && frame.t === 'result'))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(f.wire.out.filter((frame) => frame.id === 'big' && frame.t === 'chunk')).toHaveLength(0)
+    expect(f.bigPushed()).toBeLessThan(f.bigData.length)
+    f.wire.send({ t: 'resume', id: 'big', payload: new Uint8Array() })
+    await f.wire.until((frames) => frames.some((frame) => frame.id === 'big' && frame.t === 'done'))
+    const body = Buffer.concat(
+      f.wire.out
+        .filter((frame) => frame.id === 'big' && frame.t === 'chunk')
+        .map((frame) => Buffer.from(frame.payload)),
+    )
+    expect(body.equals(f.bigData)).toBe(true)
+  }, 20_000)
+
+  it('delivers a result above 16 KiB and below 64 KiB, and fails oversized headers with HEADERS_TOO_LARGE', async () => {
+    const upstream = createServer((req, res) => {
+      res.setHeader('x-quote', '"'.repeat(req.url === '/big' ? 9_000 : 40_000))
+      res.end('headers')
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      upstream.closeAllConnections()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    })
+    const port = (upstream.address() as { port: number }).port
+    const bridge = new DirectBridge({ port: () => port, mark: () => 'mark-1' })
+    const wire = channel()
+    const session = bridge.attach(wire.transport)
+    cleanup.push(session.dispose)
+    wire.wire(session)
+
+    open(wire, 'big-headers', 'GET', '/big')
+    const frames = await wire.until((list) => list.some((frame) => frame.id === 'big-headers' && frame.t === 'done'))
+    const result = frames.find((frame) => frame.id === 'big-headers' && frame.t === 'result')!
+    expect(result.payload.length).toBeGreaterThan(16 * 1024)
+    expect(result.payload.length).toBeLessThan(64 * 1024)
+    const parsed = JSON.parse(Buffer.from(result.payload).toString()) as { headers: Record<string, string> }
+    expect(parsed.headers['x-quote']).toBe('"'.repeat(9_000))
+
+    open(wire, 'huge-headers', 'GET', '/huge')
+    const failed = await wire.until((list) => list.some((frame) => frame.id === 'huge-headers' && frame.t === 'fail'))
+    const failure = failed.find((frame) => frame.id === 'huge-headers' && frame.t === 'fail')!
+    expect(JSON.parse(Buffer.from(failure.payload).toString())).toMatchObject({ code: 'HEADERS_TOO_LARGE' })
+    expect(wire.out.some((frame) => frame.id === 'huge-headers' && frame.t === 'result')).toBe(false)
+    expect(bridge.snapshot().requests).toBe(2)
+
+    open(wire, 'after', 'GET', '/big')
+    await wire.until((list) => list.some((frame) => frame.id === 'after' && frame.t === 'done'))
+  })
+})
+
+function hostChannel() {
+  const sent: Uint8Array[] = []
+  let onMessage: ((data: Uint8Array) => void) | undefined
+  const channel = {
+    label: 'rc-direct',
+    bufferedAmount: 0,
+    bufferedAmountLowThreshold: 0,
+    bufferedAmountLow: { subscribe: () => ({ unSubscribe: () => {} }) },
+    send: (data: Uint8Array) => {
+      sent.push(data)
+    },
+    close: () => {},
+    onMessage: {
+      subscribe: (fn: (data: Uint8Array) => void) => {
+        onMessage = fn
+        return { unSubscribe: () => {} }
+      },
+    },
+  }
+  return { sent, channel, emit: (data: Uint8Array) => onMessage?.(data) }
+}
+
+function hostSession() {
+  return {
+    sessionId: 'sess-1',
+    deviceId: 'dev-1',
+    mark: 'mark-1',
+    createdAt: Date.now(),
+    peer: { close: () => {} },
+    missed: 0,
+    connected: false,
+  }
+}
+
+describe('direct host handshake and liveness', () => {
+  it('answers a mismatched hello with fail PROTOCOL_VERSION and drops the session', async () => {
+    const host = new DirectHost({ port: () => 0 })
+    const { sent, channel, emit } = hostChannel()
+    const session = hostSession()
+    try {
+      ;(host as unknown as { sessions: Map<string, unknown> }).sessions.set('sess-1', session)
+      ;(host as unknown as { bindChannel: (s: unknown, c: unknown) => void }).bindChannel(session, channel)
+      emit(
+        encodeDirectFrame({
+          t: 'hello',
+          id: 'hello',
+          payload: controlPayload({ protocol: DIRECT_PROTOCOL + 1, sessionId: 'sess-1' }),
+        }),
+      )
+      const fail = sent.map(decodeDirectFrame).find((frame) => frame.t === 'fail' && frame.id === 'hello')
+      expect(fail).toBeDefined()
+      expect(readControl(fail!)).toMatchObject({ code: 'PROTOCOL_VERSION' })
+      expect(host.state()).toHaveLength(0)
+    } finally {
+      await host.close()
+    }
+  })
+
+  it('clears missed keepalives on any inbound frame', async () => {
+    vi.useFakeTimers()
+    const host = new DirectHost({ port: () => 0, keepAliveMs: 10_000 })
+    const { channel, emit } = hostChannel()
+    const session = hostSession()
+    try {
+      ;(host as unknown as { sessions: Map<string, unknown> }).sessions.set('sess-1', session)
+      ;(host as unknown as { bindChannel: (s: unknown, c: unknown) => void }).bindChannel(session, channel)
+      emit(
+        encodeDirectFrame({
+          t: 'hello',
+          id: 'hello',
+          payload: controlPayload({ protocol: DIRECT_PROTOCOL, sessionId: 'sess-1' }),
+        }),
+      )
+      expect(host.state()[0]?.connected).toBe(true)
+      vi.advanceTimersByTime(10_000)
+      emit(encodeDirectFrame({ t: 'ping', id: 'ka', payload: new Uint8Array() }))
+      vi.advanceTimersByTime(10_000)
+      vi.advanceTimersByTime(10_000)
+      expect(host.state()).toHaveLength(1)
+      vi.advanceTimersByTime(10_000)
+      expect(host.state()).toHaveLength(0)
+    } finally {
+      await host.close()
+      vi.useRealTimers()
+    }
   })
 })

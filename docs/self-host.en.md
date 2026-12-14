@@ -64,7 +64,7 @@ curl -fsS https://relay.example.com/.well-known/dsh-remote
 
 - `/healthz` returns `{"ok":true,"version":"..."}`.
 - `/.well-known/dsh-remote` returns the v2 discovery document containing `"protocol": 2`, `"kind": "service"`, and `node` (`id`, 32-char lowercase hex `fingerprint`, and base64url `publicKey`).
-- `/v1/config` returns the same public metadata without any secrets.
+- `/v1/config` returns the same public metadata plus the public `pairingKey` used for pairing proofs; no private keys are exposed.
 
 > Repository CI runs HTTP smoke checks inside an isolated local container; always run the three `https://` checks above against your live domain after initial setup or domain changes.
 
@@ -86,7 +86,7 @@ In a phone browser that supports this feature, open the relay page and choose **
 
 ## 5. Backup & Restore
 
-The Docker `data` volume holds `node-identity.json` and `remote-server.sqlite`. Stop `remote-server` cleanly before backing up SQLite so WAL files stay consistent:
+The Docker `data` volume holds `node-identity.json`, `pairing-key.json` (the relay's X25519 pairing-proof keypair, including its private key), and `remote-server.sqlite`. Losing or replacing `pairing-key.json` invalidates in-progress pairing claims, and every backup must treat the volume as private data. Stop `remote-server` cleanly before backing up SQLite so WAL files stay consistent:
 
 ```sh
 docker compose stop remote-server
@@ -106,6 +106,8 @@ docker compose up -d --build
 
 Your existing `data` volume (`node-identity.json` and SQLite database) and `caddy_data` certificates are preserved, so **upgrading does not change your node fingerprint**. Database migrations run automatically and idempotently on startup.
 
+**Upgrading to 1.1.0:** the relay tunnel protocol is now v2 and pairing claims require a device possession proof. Upgrade the `dsh-carry` plugin and `remote-server` to `1.1.0` together and rebuild the container; old plugins or old relays are not interoperable (connections fail or report an unsupported protocol). Existing `node-identity.json`, `pairing-key.json`, and `remote-server.sqlite` stay in the data volume, so node fingerprints, pairings, and settings are preserved.
+
 ## 7. Revoking Devices & Unregistering
 
 - **Revoke a phone**: Removing the host on the phone (`DELETE /v1/hosts/:hostId/devices/:deviceId`) drops its relay session and closes active tunneled connections immediately (close code `4004`). Revoking in DSH's desktop panel terminates that device locally as well.
@@ -117,7 +119,7 @@ Your existing `data` volume (`node-identity.json` and SQLite database) and `cadd
 
 ## 8. Security Summary
 
-- The relay terminates TLS and forwards HTTP/SSE/WebSocket frames (with automatic fragmentation/reassembly for large bodies and oversized WebSocket messages); do not treat the relay operator as blind to forwarded content.
-- Credentials, pairing tickets, and session cookies are stored only as SHA-256 hashes; private keys stay solely on your devices and computer.
-- Device cookies are `Secure; HttpOnly; SameSite=Strict` and bound to `PUBLIC_ORIGIN`; write routes enforce `Origin` validation and per-route rate limits; `X-Forwarded-*` headers are trusted only when `TRUST_PROXY=1`.
+- The relay terminates TLS and forwards HTTP/SSE/WebSocket frames (with automatic fragmentation/reassembly for large bodies and oversized WebSocket messages); tunnel protocol v2 adds high/low-water flow control for HTTP requests, responses, and WebSockets (with a 64 MiB defensive HTTP ceiling). Do not treat the relay operator as blind to forwarded content.
+- Credentials, pairing tickets, and session cookies are stored only as SHA-256 hashes. Host and phone private keys stay solely on your devices; the relay keeps its own X25519 pairing-proof keypair in `pairing-key.json` (mode `0600`, atomic write, startup fails on corruption without rebuilding) solely to verify pairing claims.
+- Device cookies are `Secure; HttpOnly; SameSite=Lax` and bound to `PUBLIC_ORIGIN`; write routes enforce `Origin` validation and per-route rate limits; `X-Forwarded-*` headers are trusted only when `TRUST_PROXY=1`.
 - `remote-server` strictly handles public `/v1/tunnel` relaying and static asset caching; LAN WebRTC direct connections are negotiated directly between your phone browser and desktop gateway.

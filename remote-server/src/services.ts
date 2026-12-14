@@ -3,6 +3,7 @@ import type { Config } from './config.js'
 import type { Database } from './db.js'
 import type { Logger } from './logger.js'
 import type { NodeIdentity } from './node-identity.js'
+import type { PairingKey } from './pairing-key.js'
 import type { PairingService } from './pairing.js'
 import type { RateLimiter } from './rate-limit.js'
 import type { Repositories } from './repositories.js'
@@ -17,6 +18,8 @@ export interface AppServices {
   db: Database
   /** Stable node identity, loaded or created once in `app.ts`. */
   nodeIdentity: NodeIdentity
+  /** Relay-side X25519 keypair used to verify pairing proofs. */
+  pairingKey: PairingKey
   repos: Repositories
   sessions: SessionService
   auth: AuthService

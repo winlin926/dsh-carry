@@ -441,14 +441,26 @@ it('reports failed Funnel cleanup and retries it before opening a new tunnel', a
     await command('quickPublicStart')
     await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
     tunnel.stopFailure = true
-    expect(await command('quickPublicStop')).toMatchObject({
+    const failed = await command('quickPublicStop')
+    expect(failed.status).toBe(400)
+    expect(failed.error).toBe('Tailscale Funnel 未能关闭。')
+    expect(await command('status')).toMatchObject({
       enabled: false,
       quickPublic: { phase: 'error', provider: 'tailscale', reason: 'Tailscale Funnel 未能关闭。' },
     })
+    // A new tunnel must not start while the previous one is not confirmed closed.
+    expect((await command('quickPublicStart')).status).toBe(200)
+    await vi.waitFor(async () =>
+      expect(await command('status')).toMatchObject({
+        busy: false,
+        quickPublic: { phase: 'error', reason: 'Tailscale Funnel 未能关闭。' },
+      }),
+    )
+    expect(tunnel.stopped).toBe(2)
     tunnel.stopFailure = false
     await command('quickPublicStart')
     await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
-    expect(tunnel.stopped).toBe(2)
+    expect(tunnel.stopped).toBe(3)
   })
 })
 

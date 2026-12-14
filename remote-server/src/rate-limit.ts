@@ -31,8 +31,11 @@ export class RateLimiter {
     this.sweep(now)
     const id = `${bucket}\0${key}`
     const state = this.buckets.get(id) ?? { tokens: rule.burst, updatedAt: now }
+    if (!this.buckets.has(id)) this.evictOldest()
     const elapsedSeconds = Math.max(0, now - state.updatedAt) / 1_000
     const tokens = Math.min(rule.burst, state.tokens + elapsedSeconds * rule.ratePerSecond)
+    // Re-insert so Map insertion order tracks the most recent update.
+    this.buckets.delete(id)
     if (tokens < 1) {
       const deficit = 1 - tokens
       const retryAfterMs = Math.max(1, Math.ceil((deficit / rule.ratePerSecond) * 1_000))
@@ -44,10 +47,18 @@ export class RateLimiter {
   }
 
   private sweep(now: number): void {
-    if (this.buckets.size < MAX_ENTRIES || now - this.lastSweep < STALE_MS) return
+    if (now - this.lastSweep < STALE_MS) return
     this.lastSweep = now
     for (const [id, state] of this.buckets) {
       if (now - state.updatedAt > STALE_MS) this.buckets.delete(id)
+    }
+  }
+
+  private evictOldest(): void {
+    while (this.buckets.size >= MAX_ENTRIES) {
+      const oldest = this.buckets.keys().next().value as string | undefined
+      if (oldest === undefined) return
+      this.buckets.delete(oldest)
     }
   }
 }

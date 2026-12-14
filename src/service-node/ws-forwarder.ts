@@ -17,6 +17,13 @@ import { bytesOf, type ServiceTunnelIo } from './forward-shared.js'
 const HANDSHAKE_TIMEOUT_MS = 15_000
 /** WebSocket close reasons are capped at 123 bytes of UTF-8. */
 const CLOSE_REASON_MAX = 123
+/** Pause the node when the local socket's send queue grows past this. */
+const WS_SEND_HIGH_WATER = 1024 * 1024
+/** Resume the node once the send queue drains below this. */
+const WS_SEND_LOW_WATER = 256 * 1024
+/** Defensive ceiling; a socket whose queue never drains is closed with 1013. */
+const WS_SEND_HARD_LIMIT = 32 * 1024 * 1024
+const FLOW_POLL_MS = 25
 
 interface WsCall {
   socket: TunnelSocket
@@ -24,6 +31,12 @@ interface WsCall {
   /** Suppresses the close notification when the node itself asked for the close. */
   remoteClosed: boolean
   pendingMessage?: TunnelWsMessageAssembly
+  /** Paused because the tunnel socket is congested. */
+  pausedByTunnel: boolean
+  /** Paused because the node asked the Host to stop reading the local socket. */
+  pausedByNode: boolean
+  flowPaused: boolean
+  flowTimer?: ReturnType<typeof setInterval>
 }
 
 export function closeReason(reason: unknown): string | undefined {
@@ -61,7 +74,7 @@ export class ServiceWsForwarder {
     id: string,
     path: string,
     headers: TunnelHeaders,
-    protocol?: string,
+    protocols?: string[],
     device?: TunnelRelayDevice,
   ): Promise<void> {
     if (this.calls.has(id) || this.opening.has(id)) {
@@ -89,7 +102,7 @@ export class ServiceWsForwarder {
         return
       }
       delete target.headers['sec-websocket-protocol']
-      socket = new ws.WebSocket(upstreamWebSocket(target.origin, path), protocol ? [protocol] : [], {
+      socket = new ws.WebSocket(upstreamWebSocket(target.origin, path), protocols ?? [], {
         headers: target.headers,
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
         maxPayload: TUNNEL_WS_MESSAGE_MAX,
@@ -98,11 +111,11 @@ export class ServiceWsForwarder {
       this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 服务没有接受连接。' })
       return
     }
-    const call: WsCall = { socket, remoteClosed: false }
+    const call: WsCall = { socket, remoteClosed: false, pausedByTunnel: false, pausedByNode: false, flowPaused: false }
     this.calls.set(id, call)
     this.touch(id, call)
     socket.on('open', () => {
-      const negotiated = socket.protocol || protocol
+      const negotiated = socket.protocol
       this.io.send({ t: 'ws.ack', id, ok: true, ...(negotiated ? { protocol: negotiated } : {}) })
     })
     socket.on('message', (data: RawData, isBinary: boolean) => {
@@ -111,7 +124,8 @@ export class ServiceWsForwarder {
       for (const slice of splitTunnelWsPayload(bytesOf(data))) {
         this.io.send({ t: 'ws.frame', id, binary: isBinary, ...(slice.fin ? {} : { fin: false }) }, slice.payload)
       }
-      if (this.io.outboundBuffered() > TUNNEL_BACKPRESSURE_HIGH_WATER) {
+      if (!call.pausedByTunnel && this.io.outboundBuffered() > TUNNEL_BACKPRESSURE_HIGH_WATER) {
+        call.pausedByTunnel = true
         socket.pause()
         this.io.armDrain()
       }
@@ -120,6 +134,7 @@ export class ServiceWsForwarder {
       if (this.calls.get(id) !== call) return
       this.calls.delete(id)
       clearTimeout(call.timer)
+      this.stopFlowTimer(call)
       if (call.remoteClosed) return
       const text = closeReason(reason)
       this.io.send({ t: 'ws.close', id, code: code || 1005, ...(text ? { reason: text } : {}) })
@@ -130,6 +145,7 @@ export class ServiceWsForwarder {
       if (socket.readyState !== socket.OPEN) {
         this.calls.delete(id)
         clearTimeout(call.timer)
+        this.stopFlowTimer(call)
         this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 服务没有接受连接。' })
         try {
           socket.terminate()
@@ -146,6 +162,7 @@ export class ServiceWsForwarder {
     call.timer = setTimeout(() => {
       if (this.calls.get(id) !== call) return
       this.calls.delete(id)
+      this.stopFlowTimer(call)
       this.io.send({ t: 'ws.close', id, code: 1000, reason: '空闲超时。' })
       try {
         call.socket.close(1000, '空闲超时。')
@@ -164,6 +181,7 @@ export class ServiceWsForwarder {
     if (assembled.status === 'error') {
       this.calls.delete(id)
       clearTimeout(call.timer)
+      this.stopFlowTimer(call)
       this.io.send({ t: 'ws.close', id, code: assembled.code, reason: assembled.reason })
       try {
         call.socket.close(assembled.code, assembled.reason)
@@ -176,6 +194,7 @@ export class ServiceWsForwarder {
     if (assembled.status !== 'message') return
     if (call.socket.readyState !== call.socket.OPEN) return
     call.socket.send(assembled.data, { binary: assembled.binary })
+    this.checkSendFlow(id, call)
   }
 
   close(id: string, code?: number, reason?: string): void {
@@ -185,6 +204,7 @@ export class ServiceWsForwarder {
     call.remoteClosed = true
     this.calls.delete(id)
     clearTimeout(call.timer)
+    this.stopFlowTimer(call)
     try {
       call.socket.close(closeCode(code ?? 1000), closeReason(reason))
     } catch {
@@ -196,9 +216,27 @@ export class ServiceWsForwarder {
     }
   }
 
+  /** Node asked the Host to stop reading this local socket while its device link is congested. */
+  pause(id: string): void {
+    const call = this.calls.get(id)
+    if (!call) return
+    call.pausedByNode = true
+    call.socket.pause()
+  }
+
+  resumeFromNode(id: string): void {
+    const call = this.calls.get(id)
+    if (!call?.pausedByNode) return
+    call.pausedByNode = false
+    if (!call.pausedByTunnel) call.socket.resume()
+  }
+
+  /** Tunnel socket drained: resume local sockets paused by tunnel-side backpressure. */
   resume(): void {
     for (const call of this.calls.values()) {
-      if (call.socket.isPaused) call.socket.resume()
+      if (!call.pausedByTunnel) continue
+      call.pausedByTunnel = false
+      if (!call.pausedByNode) call.socket.resume()
     }
   }
 
@@ -208,11 +246,52 @@ export class ServiceWsForwarder {
     for (const [id, call] of this.calls) {
       this.calls.delete(id)
       clearTimeout(call.timer)
+      this.stopFlowTimer(call)
       try {
         call.socket.terminate()
       } catch {
         /* already gone */
       }
     }
+  }
+
+  private stopFlowTimer(call: WsCall): void {
+    if (!call.flowTimer) return
+    clearInterval(call.flowTimer)
+    call.flowTimer = undefined
+  }
+
+  private checkSendFlow(id: string, call: WsCall): void {
+    if (this.calls.get(id) !== call) return
+    const buffered = call.socket.bufferedAmount
+    if (buffered > WS_SEND_HARD_LIMIT) {
+      call.remoteClosed = true
+      this.calls.delete(id)
+      clearTimeout(call.timer)
+      this.stopFlowTimer(call)
+      this.io.send({ t: 'ws.close', id, code: 1013, reason: 'WebSocket 发送队列已满。' })
+      try {
+        call.socket.close(1013, 'send queue full')
+      } catch {
+        try {
+          call.socket.terminate()
+        } catch {
+          /* already gone */
+        }
+      }
+      return
+    }
+    if (!call.flowPaused) {
+      if (buffered <= WS_SEND_HIGH_WATER) return
+      call.flowPaused = true
+      this.io.send({ t: 'ws.pause', id })
+      call.flowTimer = setInterval(() => this.checkSendFlow(id, call), FLOW_POLL_MS)
+      call.flowTimer.unref?.()
+      return
+    }
+    if (buffered > WS_SEND_LOW_WATER) return
+    call.flowPaused = false
+    this.stopFlowTimer(call)
+    this.io.send({ t: 'ws.resume', id })
   }
 }

@@ -317,12 +317,8 @@ it('confirms the public node on both ends before issuing a device cookie', async
     expect(claim.cookie).toContain('; Secure')
     expect((await command('status')).devices).toHaveLength(1)
     const cookie = claim.cookie.split(';')[0]!
-    // The boot script handed to the paired browser carries this host's LAN fallback, so an offline
-    // public connection can switch to the LAN entry without asking the user to rescan.
     const opened = await send('/rc/boot.js', undefined, { cookie }, 'GET')
     expect(opened.status).toBe(200)
-    expect(opened.text).toContain('rc=lan')
-    expect(opened.text).toContain('lanFallback')
     // Workspace-file links from messages: served to the paired device, refused to an unpaired one.
     const raw = (path: string, headers: Record<string, string>) =>
       new Promise<{ status: number; body: string; location: string }>((resolve, reject) => {

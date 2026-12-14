@@ -16,6 +16,7 @@ import {
   TUNNEL_HEARTBEAT_INTERVAL_MS,
   TUNNEL_HEARTBEAT_TIMEOUT_MS,
   TUNNEL_PATH,
+  TUNNEL_PROTOCOL_VERSION,
   TunnelFrameError,
   decodeTunnelFrame,
   encodeTunnelFrame,
@@ -133,6 +134,7 @@ export class ServiceNode {
   private active = false
   private connected = false
   private lastError: string | undefined
+  private credentialsError: string | undefined
   private wsModule?: typeof import('ws')
   private socket?: TunnelSocket
   private attempts = 0
@@ -174,9 +176,14 @@ export class ServiceNode {
     this.lastError = undefined
     try {
       this.nodes = await readNodes(this.file)
+      this.credentialsError = undefined
     } catch (failure) {
       this.lastError = failure instanceof Error ? failure.message : '服务节点凭据读取失败。'
+      this.credentialsError = this.lastError
       this.nodes = {}
+      this.active = false
+      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
+      return
     }
     try {
       await this.connect()
@@ -347,6 +354,7 @@ export class ServiceNode {
           t: 'hello',
           hostId: this.hostId,
           version: this.clientVersion,
+          tunnelProtocol: TUNNEL_PROTOCOL_VERSION,
           capabilities: this.options.relayTarget ? ['http', 'ws', 'assets', 'direct'] : ['http', 'ws', 'assets'],
         })
         this.log('service-node-connect', { origin: this.origin, hostId: this.hostId })
@@ -452,6 +460,7 @@ export class ServiceNode {
   }
 
   private async ensureCredential(): Promise<string> {
+    if (this.credentialsError) throw new ServiceNodeError(this.credentialsError)
     const stored = this.nodes[this.origin]
     // A credential belongs to the identity that registered it; a changed host identity must register again.
     if (stored && stored.hostId === this.hostId) return stored.credential
@@ -525,19 +534,41 @@ export class ServiceNode {
   private receive(socket: TunnelSocket, data: RawData, isBinary: boolean): void {
     if (socket !== this.socket) return
     this.lastFrameAt = this.now()
+    let decoded: ReturnType<typeof decodeTunnelFrame>
     try {
       if (!isBinary) throw new TunnelFrameError('FRAME_INVALID', '节点发送了非二进制帧。')
-      const { frame, payload } = decodeTunnelFrame(bytesOf(data))
-      this.handle(frame, payload)
+      decoded = decodeTunnelFrame(bytesOf(data))
     } catch (failure) {
-      const message = failure instanceof Error ? failure.message : '无法解析节点的数据。'
-      this.lastError = '与节点的通信格式不正确，正在重新连接。'
-      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message })
-      try {
-        socket.terminate()
-      } catch {
-        /* the close handler reconnects */
+      if (failure instanceof TunnelFrameError && failure.code === 'FRAME_INVALID') {
+        this.discardFrame(failure.message)
+        return
       }
+      this.abortTunnel(socket, failure)
+      return
+    }
+    try {
+      this.handle(decoded.frame, decoded.payload)
+    } catch (failure) {
+      this.discardFrame(failure instanceof Error ? failure.message : '无法处理节点的隧道帧。')
+    }
+  }
+
+  private discardFrame(message: string): void {
+    this.log('service-node-error', {
+      origin: this.origin,
+      hostId: this.hostId,
+      message: `已丢弃非法隧道帧：${message}`,
+    })
+  }
+
+  private abortTunnel(socket: TunnelSocket, failure: unknown): void {
+    const message = failure instanceof Error ? failure.message : '无法解析节点的数据。'
+    this.lastError = '与节点的通信格式不正确，正在重新连接。'
+    this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message })
+    try {
+      socket.terminate()
+    } catch {
+      /* the close handler reconnects */
     }
   }
 
@@ -560,8 +591,20 @@ export class ServiceNode {
       case 'http.cancel':
         this.http.cancel(frame.id)
         break
+      case 'http.response.pause':
+        this.http.pauseResponse(frame.id)
+        break
+      case 'http.response.resume':
+        this.http.resumeResponse(frame.id)
+        break
+      case 'ws.pause':
+        this.ws.pause(frame.id)
+        break
+      case 'ws.resume':
+        this.ws.resumeFromNode(frame.id)
+        break
       case 'ws.open':
-        void this.ws.open(frame.id, frame.path, frame.headers, frame.protocol, frame.relayDevice)
+        void this.ws.open(frame.id, frame.path, frame.headers, frame.protocols, frame.relayDevice)
         break
       case 'ws.frame':
         this.ws.deliver(frame.id, frame.binary, frame.fin, payload)

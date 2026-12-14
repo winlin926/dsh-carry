@@ -10,7 +10,8 @@
  *   bytes 3..   id (ASCII)
  *   rest        payload: UTF-8 JSON for control frames, raw bytes for body frames
  *
- * 16 KiB is the largest payload this side ever sends, so no peer has to fragment SCTP.
+ * Data frames stay within 16 KiB so no peer has to fragment SCTP; control frames may use
+ * up to 64 KiB so a large response header set still fits in one frame.
  */
 
 export const DIRECT_PROTOCOL = 2
@@ -21,6 +22,8 @@ export const DIRECT_MARK = 'x-dsh-direct'
 export const RELAY_MARK = 'x-dsh-relay'
 /** Largest payload carried by one frame. */
 export const DIRECT_MAX_FRAME = 16 * 1024
+/** Largest payload carried by one control (JSON) frame. */
+export const DIRECT_MAX_CONTROL_FRAME = 64 * 1024
 export const DIRECT_MAX_SOCKET_MESSAGE = 32 * 1024 * 1024
 /** A request that the phone stops reading may not hold the channel forever. */
 export const DIRECT_REQUEST_TIMEOUT_MS = 120_000
@@ -46,8 +49,17 @@ const FRAME_TYPES = [
   'ping',
   'pong',
   'hello',
+  'pause',
+  'resume',
 ] as const
 export type DirectFrameType = (typeof FRAME_TYPES)[number]
+
+/** Frames that carry raw body or WebSocket bytes and must stay inside one SCTP packet. */
+const DATA_FRAME_TYPES: ReadonlySet<DirectFrameType> = new Set(['body', 'chunk', 'ws.text', 'ws.bin', 'ws.cont'])
+
+function maxPayloadFor(t: DirectFrameType): number {
+  return DATA_FRAME_TYPES.has(t) ? DIRECT_MAX_FRAME : DIRECT_MAX_CONTROL_FRAME
+}
 
 export interface DirectFrame {
   t: DirectFrameType
@@ -74,7 +86,8 @@ export function encodeDirectFrame(frame: DirectFrame): Uint8Array<ArrayBuffer> {
   const code = FRAME_TYPES.indexOf(frame.t) + 1
   if (!code) throw new DirectFrameError('UNKNOWN_TYPE', '未知的直连帧类型。')
   if (!ID.test(frame.id)) throw new DirectFrameError('BAD_ID', '直连帧的 id 不合法。')
-  if (frame.payload.length > DIRECT_MAX_FRAME) throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
+  if (frame.payload.length > maxPayloadFor(frame.t))
+    throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
   const id = encoder.encode(frame.id)
   const out = new Uint8Array(3 + id.length + frame.payload.length)
   out[0] = code
@@ -94,7 +107,7 @@ export function decodeDirectFrame(bytes: Uint8Array): DirectFrame {
   const id = String.fromCharCode(...bytes.subarray(3, 3 + length))
   if (!ID.test(id)) throw new DirectFrameError('BAD_ID', '直连帧的 id 不合法。')
   const payload = bytes.subarray(3 + length)
-  if (payload.length > DIRECT_MAX_FRAME) throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
+  if (payload.length > maxPayloadFor(t)) throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
   return { t, id, payload }
 }
 

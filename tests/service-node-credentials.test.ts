@@ -1,0 +1,186 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer, request as httpRequest, type Server } from 'node:http'
+import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { identityOfPublicKey } from '../src/host-identity.js'
+import { ServiceNode } from '../src/service-node.js'
+import {
+  SERVICE_NODES_FILE,
+  ServiceNodeError,
+  readNodes,
+  registerHostOnNode,
+  type ResolveOutboundProxy,
+} from '../src/service-node/credentials.js'
+
+const cleanups: Array<() => Promise<unknown> | undefined> = []
+afterEach(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn()
+})
+
+async function listen(server: Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  cleanups.push(async () => {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+  return (server.address() as { port: number }).port
+}
+
+function hostIdentity() {
+  const { publicKey } = generateKeyPairSync('ed25519')
+  const der = publicKey.export({ format: 'der', type: 'spki' })
+  return { identityKey: Buffer.from(der).toString('base64url'), hostId: identityOfPublicKey(Buffer.from(der)).hostId }
+}
+
+/** Local HTTP proxy: tunnels CONNECT upgrades and forwards absolute-form requests. */
+async function startProxy(): Promise<string> {
+  const server = createServer((req, res) => {
+    let target: URL
+    try {
+      target = new URL(req.url ?? '/')
+    } catch {
+      res.writeHead(400)
+      res.end()
+      return
+    }
+    const upstream = httpRequest(
+      {
+        host: target.hostname,
+        port: target.port ? Number(target.port) : 80,
+        method: req.method,
+        path: target.pathname + target.search,
+        headers: req.headers,
+      },
+      (response) => {
+        res.writeHead(response.statusCode ?? 502, response.headers)
+        response.pipe(res)
+      },
+    )
+    upstream.on('error', () => {
+      res.writeHead(502)
+      res.end()
+    })
+    req.pipe(upstream)
+  })
+  server.on('connect', (req, clientSocket, head) => {
+    const target = new URL('http://' + (req.url ?? ''))
+    const upstream = connect(Number(target.port || 80), target.hostname, () => {
+      clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+      if (head.length) upstream.write(head)
+      upstream.pipe(clientSocket)
+      clientSocket.pipe(upstream)
+    })
+    const destroy = () => {
+      upstream.destroy()
+      clientSocket.destroy()
+    }
+    upstream.on('error', destroy)
+    clientSocket.on('error', destroy)
+  })
+  const port = await listen(server)
+  return `http://127.0.0.1:${port}`
+}
+
+async function startTarget() {
+  const registrations: Array<Record<string, unknown>> = []
+  const server = createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/hosts') {
+      const chunks: Buffer[] = []
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>
+        registrations.push(body)
+        res.writeHead(201, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ credential: 'credential-via-proxy', host: { hostId: body.deviceId } }))
+      })
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const port = await listen(server)
+  return { origin: `http://127.0.0.1:${port}`, registrations }
+}
+
+async function storageFolder(): Promise<string> {
+  const storage = await mkdtemp(join(tmpdir(), 'dsh-rc-credentials-'))
+  cleanups.push(() => rm(storage, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
+  return storage
+}
+
+describe('service-node credentials', () => {
+  it('reads the registration response body through an outbound HTTP proxy', async () => {
+    const target = await startTarget()
+    const proxy = await startProxy()
+    const identity = hostIdentity()
+    const resolveProxy: ResolveOutboundProxy = async () => proxy
+    const credential = await registerHostOnNode({
+      origin: target.origin,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      clientVersion: '1.0.0',
+      resolveProxy,
+    })
+    expect(credential).toBe('credential-via-proxy')
+    expect(target.registrations).toHaveLength(1)
+  })
+
+  it('keeps the non-proxy registration path working', async () => {
+    const target = await startTarget()
+    const identity = hostIdentity()
+    const credential = await registerHostOnNode({
+      origin: target.origin,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      clientVersion: '1.0.0',
+    })
+    expect(credential).toBe('credential-via-proxy')
+    expect(target.registrations).toHaveLength(1)
+  })
+
+  it('rejects a corrupt or unsupported credential file instead of returning empty credentials', async () => {
+    const storage = await storageFolder()
+    const file = join(storage, SERVICE_NODES_FILE)
+    expect(await readNodes(file)).toEqual({})
+
+    const corrupt = '{"version":1,"nodes":{"https://node.example":'
+    await writeFile(file, corrupt)
+    await expect(readNodes(file)).rejects.toBeInstanceOf(ServiceNodeError)
+    expect(await readFile(file, 'utf8')).toBe(corrupt)
+
+    const future = JSON.stringify({ version: 2, nodes: {} })
+    await writeFile(file, future)
+    await expect(readNodes(file)).rejects.toThrow(/版本/)
+    expect(await readFile(file, 'utf8')).toBe(future)
+  })
+
+  it('does not register or overwrite a corrupt credential file on start', async () => {
+    const storage = await storageFolder()
+    const file = join(storage, SERVICE_NODES_FILE)
+    const corrupt = '{"version":1,"nodes":{"https://node.example":'
+    await writeFile(file, corrupt)
+    const target = await startTarget()
+    const identity = hostIdentity()
+    const node = new ServiceNode({
+      origin: target.origin,
+      storage,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      clientVersion: '1.0.0',
+      upstreamOrigin: new URL('http://127.0.0.1:1'),
+      upstreamCookie: () => '',
+      reconnect: { baseDelayMs: 10, maxDelayMs: 20, jitter: () => 0 },
+    })
+    cleanups.push(() => node.stop())
+    await node.start()
+    expect(target.registrations).toHaveLength(0)
+    expect(node.status().connected).toBe(false)
+    expect(node.status().lastError).toMatch(/凭据/)
+    await expect(node.issueTicket()).rejects.toBeInstanceOf(ServiceNodeError)
+    expect(target.registrations).toHaveLength(0)
+    expect(await readFile(file, 'utf8')).toBe(corrupt)
+  })
+})

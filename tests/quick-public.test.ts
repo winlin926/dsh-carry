@@ -38,11 +38,20 @@ interface CommandCall {
 }
 
 /** A command double: Tailscale answers like a logged-in node, cloudflared is absent by default. */
-function fakeCommand(options: { tailscale?: boolean; funnel?: boolean } = {}): {
+function fakeCommand(options: { tailscale?: boolean; funnel?: boolean; funnelTarget?: string } = {}): {
   command: QuickPublicCommand
   calls: CommandCall[]
 } {
   const calls: CommandCall[] = []
+  let funnelTarget = options.funnelTarget
+  const funnelStatus = () =>
+    funnelTarget
+      ? {
+          TCP: { '443': { HTTPS: true } },
+          Web: { [`${TS_DOMAIN}:443`]: { Handlers: { '/': { Proxy: funnelTarget } } } },
+          AllowFunnel: { [`${TS_DOMAIN}:443`]: true },
+        }
+      : {}
   const command: QuickPublicCommand = async (file, args) => {
     calls.push({ file, args })
     const tailscale = options.tailscale !== false
@@ -63,12 +72,20 @@ function fakeCommand(options: { tailscale?: boolean; funnel?: boolean } = {}): {
             stderr: 'funnel is not allowed: access denied by tailnet ACL',
             missing: false,
           }
+        funnelTarget = args.at(-1)
         return {
           ok: true,
           stdout: `Available on the internet:\n\nhttps://${TS_DOMAIN}/\n`,
           stderr: '',
           missing: false,
         }
+      }
+      if (args[0] === 'funnel' && args[1] === 'status') {
+        return { ok: true, stdout: JSON.stringify(funnelStatus()), stderr: '', missing: false }
+      }
+      if (args[0] === 'funnel' && args[1] === '--https=443' && args[2] === 'off') {
+        funnelTarget = undefined
+        return { ok: true, stdout: '', stderr: '', missing: false }
       }
       return { ok: true, stdout: '', stderr: '', missing: false }
     }
@@ -214,7 +231,15 @@ describe('one-click provider selection', () => {
       if (args.includes('--bg')) {
         started.resolve()
         await new Promise<void>((_resolve, reject) => {
-          signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+          signal!.addEventListener(
+            'abort',
+            () => {
+              // The daemon may have applied the mapping before the CLI was interrupted.
+              void base.command(file, args, timeout)
+              reject(signal!.reason)
+            },
+            { once: true },
+          )
         })
       }
       return base.command(file, args, timeout, signal)
@@ -225,6 +250,79 @@ describe('one-click provider selection', () => {
     abort.abort('cancel')
     await canceled
     expect(base.calls.at(-1)?.args).toEqual(['funnel', '--https=443', 'off'])
+  })
+
+  it('leaves a pre-existing funnel for another service untouched when startup is canceled', async () => {
+    const base = fakeCommand({ funnelTarget: 'http://127.0.0.1:9999' })
+    const started = Promise.withResolvers<void>()
+    const abort = new AbortController()
+    const command: QuickPublicCommand = async (file, args, timeout, signal) => {
+      if (args.includes('--bg')) {
+        started.resolve()
+        await new Promise<void>((_resolve, reject) => {
+          signal!.addEventListener('abort', () => reject(signal!.reason), { once: true })
+        })
+      }
+      return base.command(file, args, timeout, signal)
+    }
+    const opening = openQuickPublic(quickOptions({ command, signal: abort.signal, preferredProvider: 'tailscale' }))
+    const canceled = expect(opening).rejects.toBe('cancel')
+    await started.promise
+    abort.abort('cancel')
+    await canceled
+    expect(base.calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
+    expect(base.calls.some((call) => call.args.join(' ') === 'funnel status --json')).toBe(true)
+  })
+
+  it('refuses to turn off a funnel that was repointed after startup', async () => {
+    let target: string | undefined
+    const calls: CommandCall[] = []
+    const command: QuickPublicCommand = async (file, args) => {
+      if (file.includes('cloudflared')) return { ok: true, stdout: '', stderr: '', missing: false }
+      calls.push({ file, args })
+      if (args[0] === 'version') return { ok: true, stdout: '1.80.0\n', stderr: '', missing: false }
+      if (args[0] === 'status')
+        return {
+          ok: true,
+          stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${TS_DOMAIN}.` } }),
+          stderr: '',
+          missing: false,
+        }
+      if (args[0] === 'funnel' && args[1] === 'status')
+        return {
+          ok: true,
+          stdout: JSON.stringify(
+            target
+              ? {
+                  Web: { [`${TS_DOMAIN}:443`]: { Handlers: { '/': { Proxy: target } } } },
+                  AllowFunnel: { [`${TS_DOMAIN}:443`]: true },
+                }
+              : {},
+          ),
+          stderr: '',
+          missing: false,
+        }
+      if (args[0] === 'funnel' && args[1] === '--bg') {
+        target = args.at(-1)
+        return { ok: true, stdout: `Available on the internet:\n\nhttps://${TS_DOMAIN}/\n`, stderr: '', missing: false }
+      }
+      if (args[0] === 'funnel' && args[1] === '--https=443' && args[2] === 'off') {
+        target = undefined
+        return { ok: true, stdout: '', stderr: '', missing: false }
+      }
+      return { ok: true, stdout: '', stderr: '', missing: false }
+    }
+    const opening = await openQuickPublic(quickOptions({ command, preferredProvider: 'tailscale' }))
+    target = 'http://127.0.0.1:9999'
+    await opening.tunnel.stop()
+    expect(calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
+  })
+
+  it('keeps a funnel that already pointed at this plugin port before startup', async () => {
+    const { command, calls } = fakeCommand({ funnelTarget: 'http://127.0.0.1:43128' })
+    const opening = await openQuickPublic(quickOptions({ command }))
+    await opening.tunnel.stop()
+    expect(calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
   })
 
   it('reports copyable install commands when neither provider exists', async () => {
