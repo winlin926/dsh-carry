@@ -25,10 +25,7 @@
 - **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-dark.png" />
-    <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
-  </picture>
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
 </p>
 <p align="center"><em>连接与设备 · 图中二维码与设备信息均为演示数据</em></p>
 
