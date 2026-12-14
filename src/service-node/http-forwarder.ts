@@ -1,4 +1,5 @@
-import { request as httpRequest, type ClientRequest, type IncomingMessage } from 'node:http'
+import { rewriteLocation, upstreamRequest } from '../upstream-http.js'
+import type { ClientRequest, IncomingMessage } from 'node:http'
 import { safePath } from '../gateway.js'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
@@ -36,6 +37,7 @@ export class ServiceHttpForwarder {
       this.io.send({ t: 'http.error', id, code: 'TOO_MANY_REQUESTS', message: '同时进行的远程请求过多，请稍后再试。' })
       return
     }
+    let origin: URL
     let request: ClientRequest
     try {
       const target = safePath(path) ? this.io.resolveTarget(headers, device) : undefined
@@ -50,7 +52,8 @@ export class ServiceHttpForwarder {
         this.io.send({ t: 'http.end', id })
         return
       }
-      request = httpRequest({ hostname: '127.0.0.1', port: target.port, path, method, headers: target.headers })
+      origin = target.origin
+      request = upstreamRequest(origin, { path, method, headers: target.headers })
     } catch {
       this.io.send({ t: 'http.error', id, code: 'UPSTREAM_FAILED', message: '本机 DSH 没有接受这个请求。' })
       return
@@ -72,6 +75,7 @@ export class ServiceHttpForwarder {
       }
       call.response = response
       if (response.headers['content-type']?.toLowerCase().includes('text/event-stream')) request.setTimeout(0)
+      rewriteLocation(response.headers, origin)
       const outgoing: TunnelHeaders = {}
       for (const [name, value] of Object.entries(response.headers)) {
         if (value === undefined || HOP_BY_HOP.has(name)) continue

@@ -242,12 +242,14 @@ if (typeof taskSpace !== 'function') {
           .map((channel) => channel / 255)
           .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
           .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0)
-      const foreground = style ? luminance(style.color) : 0,
-        background = style ? luminance(style.backgroundColor) : 0
+      const foreground = style ? luminance(style.color) : 0
+      const background = panel ? luminance(getComputedStyle(panel).backgroundColor) : 0
+      const body = panel?.querySelector('.dsrc-desktop-body') ?? panel
       return {
         closeContrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
         width: innerWidth,
-        overflow: document.documentElement.scrollWidth > innerWidth + 1,
+        overflow:
+          document.documentElement.scrollWidth > innerWidth + 1 || (body && body.scrollWidth > body.clientWidth + 1),
         inside: !!box && box.x >= -1 && box.right <= innerWidth + 1,
         entries: document.querySelectorAll('.dsrc-entry').length,
       }
@@ -314,9 +316,10 @@ if (typeof taskSpace !== 'function') {
       )
     }
     await desktop.click('loc=role:button[name="远程控制"]', { label: '打开远程连接面板' })
-    await desktop.waitForSelector('loc=role:button[name="开启远程连接"]', { state: 'visible' })
-    await desktop.click('loc=role:button[name="开启远程连接"]', { label: '开启隔离局域网连接' })
-    await desktop.waitForSelector('loc=role:button[name="关闭远程连接"]', { state: 'visible' })
+    await desktop.waitForSelector('.dsrc-host[data-state="off"] .dsrc-power', { state: 'visible' })
+    await desktop.click('.dsrc-power', { label: '开启隔离局域网连接' })
+    await desktop.waitForSelector('.dsrc-host[data-state="ready"]', { state: 'visible' })
+    await desktop.waitForSelector('.dsrc-qr-code img', { state: 'visible' })
     const started = await manage('status')
     const gatewayOrigin = new URL(started.links[0].url).origin
     managedOrigins.add(gatewayOrigin)
@@ -361,9 +364,12 @@ if (typeof taskSpace !== 'function') {
       undefined,
       { timeout: 10000 },
     )
-    await desktop.waitForSelector('.dsrc-prompt[open]', { state: 'visible', timeout: 10000 })
-    await desktop.click('.dsrc-prompt[open] button.dsrc-primary', { label: '批准隔离手机配对' })
+    await desktop.cdp('Page.bringToFront')
+    const requests = '[data-section="requests"] button.dsrc-primary'
+    await desktop.waitForSelector(requests, { state: 'visible', timeout: 10000 })
+    await desktop.click(requests, { label: '在已打开的面板中批准隔离手机配对' })
     const firstReadyStartedAt = Date.now()
+    await phone.cdp('Page.bringToFront')
     await phone.waitForURL((url) => new URL(url).pathname === '/', { timeout: 15000 })
     const firstReadyMs = await applicationReadyMs(phone, firstReadyStartedAt)
     await dismissOnboarding(phone)
@@ -438,25 +444,35 @@ if (typeof taskSpace !== 'function') {
     await desktop.press('.dsrc-rename', 'Enter')
     await desktop.waitForFunction(
       () =>
-        [...document.querySelectorAll('.dsrc-device-name')].some((node) => node.textContent.includes('中文测试设备')),
+        [...document.querySelectorAll('.dsrc-device-info strong')].some((node) =>
+          node.textContent.includes('中文测试设备'),
+        ),
       undefined,
       { timeout: 10000 },
     )
     results.push('composition Enter ignored; ordinary Enter saves')
     await manage('preferences', { publicUrl: 'https://smoke.example.com' })
-    await desktop.click('#dsrc-tab-public', { label: '切换到网络与公网页签' })
-    await desktop.waitForSelector('.dsrc-domain-field input', { state: 'visible' })
-    if (!(await desktop.evaluate(() => document.querySelector('.dsrc-preferences')?.open)))
-      await desktop.click('.dsrc-preferences > summary', { label: '展开高级网络设置' })
+    await desktop.click('.dsrc-fp-toggle', { label: '展开安全指纹' })
+    await desktop.waitForSelector('.dsrc-fp-inline code', { state: 'visible' })
     assert.equal(
-      await desktop.evaluate(() =>
-        [...document.querySelectorAll('.dsrc-status-label')].some((node) => node.textContent.includes('主机指纹')),
-      ),
-      true,
-      'panel shows the host fingerprint',
+      await desktop.evaluate(() => document.querySelector('.dsrc-fp-inline code').textContent),
+      started.node.fingerprintGroups,
     )
+    await desktop.click('.dsrc-fp-toggle', { label: '收起安全指纹' })
+    await desktop.click('.dsrc-host-name', { label: '编辑电脑名称' })
+    await desktop.waitForSelector('.dsrc-host-input:focus', { state: 'visible' })
+    await desktop.press('.dsrc-host-input', 'Escape')
+    await desktop.waitForSelector('.dsrc-host-name:focus', { state: 'visible' })
+    await desktop.press('#dsrc-tab-connect', 'ArrowRight')
+    await desktop.waitForSelector('#dsrc-tab-public[aria-selected="true"]:focus', { state: 'visible' })
+    await desktop.click('[data-net-method="domain"]', { label: '展开自定义域名' })
+    await desktop.waitForSelector('[data-net-row="domain"] input[type="url"]', { state: 'visible' })
+    await desktop.click('.dsrc-port-chip', { label: '编辑本机转发端口' })
+    await desktop.waitForSelector('.dsrc-port-input:focus', { state: 'visible' })
+    await desktop.press('.dsrc-port-input', 'Escape')
+    await desktop.waitForSelector('.dsrc-port-chip:focus', { state: 'visible' })
     await desktop.click('#dsrc-tab-connect', { label: '切回连接与设备页签' })
-    await desktop.waitForSelector('.dsrc-url-bar button', { state: 'visible' })
+    await desktop.waitForSelector('.dsrc-copy-link', { state: 'visible' })
     await desktop.evaluate(() => {
       if (navigator.clipboard)
         Object.defineProperty(navigator.clipboard, 'writeText', {
@@ -467,7 +483,7 @@ if (typeof taskSpace !== 'function') {
         })
       document.execCommand = () => false
     })
-    await desktop.click('.dsrc-url-bar button', { label: '验证链接复制失败反馈' })
+    await desktop.click('.dsrc-copy-link', { label: '验证链接复制失败反馈' })
     assert.equal(
       await desktop.evaluate(() => document.querySelector('.dsrc-copy-fallback')?.value),
       started.links[0].url,
@@ -542,7 +558,7 @@ if (typeof taskSpace !== 'function') {
       }
     }
     assert.equal(
-      await phone.evaluate(() => !!document.querySelector('[data-section="host"], .dsrc-update-status, .dsrc-update')),
+      await phone.evaluate(() => !!document.querySelector('[data-section="host"], .dsrc-version, .dsrc-power')),
       false,
       'phone remote panel must not render update controls',
     )
@@ -564,55 +580,49 @@ if (typeof taskSpace !== 'function') {
     results.push('revocation blocks management and preview immediately')
     await manage('stop')
     await manage('preferences', { mode: 'public', publicUrl: 'https://smoke.example.com' })
-    await desktop.click('#dsrc-tab-public', { label: '切换到网络与公网页签' })
-    await desktop.evaluate(() => {
-      const details = document.querySelector('.dsrc-preferences')
-      if (details) details.open = false
-      document.dispatchEvent(new Event('visibilitychange'))
+    await desktop.click('#dsrc-tab-public', { label: '切换到外网访问页签' })
+    await desktop.click('[data-net-method="relay"]', { label: '展开自建服务器' })
+    const relayDrawer = '[data-net-row="relay"] .dsrc-net-drawer'
+    const relayInput = `${relayDrawer} input[type="url"]`
+    const addServer = `${relayDrawer} button[type="submit"]`
+    await desktop.waitForSelector(relayInput, { state: 'visible', timeout: 20000 })
+    const nodesUi = await desktop.evaluate(() => {
+      const row = document.querySelector('[data-net-row="relay"]')
+      return {
+        heading: row.querySelector('.dsrc-net-row-title span')?.textContent,
+        count: row.querySelectorAll('.dsrc-slim-node-wrap').length,
+        addLabel: row.querySelector('input[type="url"]')?.getAttribute('aria-label'),
+        trust: row.querySelector('.dsrc-drawer-trust')?.textContent,
+      }
     })
-    await desktop.click('.dsrc-public-toolbar .dsrc-mode-switch button:nth-of-type(2)', {
-      label: '切换到自托管中继',
-    })
-    try {
-      await desktop.waitForSelector('.dsrc-nodes', { state: 'visible', timeout: 20000 })
-    } catch (error) {
-      console.error(
-        'NODES-DEBUG',
-        await desktop.evaluate(() => document.querySelector('.dsrc-dialog[open]')?.innerText.slice(0, 600)),
-      )
-      throw error
-    }
-    const nodesUi = await desktop.evaluate(() => ({
-      heading: document.querySelector('.dsrc-nodes h3')?.textContent ?? '',
-      empty: document.querySelector('.dsrc-nodes .dsrc-empty')?.textContent ?? '',
-      count: document.querySelectorAll('.dsrc-node').length,
-      addLabel: document.querySelector('.dsrc-node-add .dsrc-field-label')?.textContent ?? '',
-    }))
-    assert.equal(nodesUi.heading, '公网节点', 'node section heading')
-    assert.equal(nodesUi.addLabel, '添加节点', 'node add field label')
+    assert.equal(nodesUi.heading, '自建服务器', 'server section heading')
+    assert.equal(nodesUi.addLabel, '自建服务器地址', 'server address label')
     assert.equal(nodesUi.count, 0, 'isolated run must start without public nodes')
-    assert.match(nodesUi.empty, /还没有公网节点/, 'empty node list hint')
-    await desktop.fill('#dsrc-node-url', 'http://127.0.0.1:1')
-    await desktop.click('.dsrc-node-add button[type="submit"]', { label: '添加非 https 节点' })
-    await desktop.waitForSelector('.dsrc-node-add .dsrc-error', { state: 'visible', timeout: 5000 })
+    assert.match(nodesUi.trust, /请只添加你信任的节点/, 'empty server list trust notice')
+    await desktop.fill(relayInput, 'http://127.0.0.1:1')
+    await desktop.click(addServer, { label: '添加非 https 节点' })
+    await desktop.waitForSelector(`${relayDrawer} .dsrc-error`, { state: 'visible', timeout: 5000 })
     assert.equal(
-      await desktop.evaluate(() => document.querySelector('.dsrc-node-add .dsrc-error')?.textContent),
+      await desktop.evaluate(() => document.querySelector('[data-net-row="relay"] .dsrc-error')?.textContent),
       '公网节点必须使用 https:// 地址。',
     )
-    await desktop.fill('#dsrc-node-url', 'https://127.0.0.1:1')
-    await desktop.click('.dsrc-node-add button[type="submit"]', { label: '添加不可达节点' })
+    await desktop.fill(relayInput, 'https://127.0.0.1:1')
+    await desktop.click(addServer, { label: '添加不可达节点' })
     await desktop.waitForFunction(
-      () => /无法连接公网节点|探测超时/.test(document.querySelector('.dsrc-panel-message')?.textContent ?? ''),
+      () =>
+        /无法连接公网节点|探测超时/.test(
+          document.querySelector('.dsrc-inline-notice[data-tone="danger"]')?.textContent ?? '',
+        ),
       undefined,
       { timeout: 25000 },
     )
     assert.equal(
-      await desktop.evaluate(() => document.querySelectorAll('.dsrc-node').length),
+      await desktop.evaluate(() => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length),
       0,
       'failed detection must not save a node',
     )
     await desktop.cdp('Page.bringToFront')
-    await reveal(desktop, '.dsrc-nodes')
+    await reveal(desktop, relayDrawer)
     await layout(desktop, 'desktop-nodes')
     results.push('public node section rejects non-https and unreachable nodes without saving')
     // v2 契约：向 status 响应注入一组 v2、一组 v1 节点，验证节点指纹扩展、信任文案与协议标签。
@@ -704,12 +714,16 @@ if (typeof taskSpace !== 'function') {
         )
       })
     await desktop
-      .waitForFunction(() => document.querySelectorAll('.dsrc-nodes .dsrc-node').length >= 2, undefined, {
-        timeout: 10000,
-      })
+      .waitForFunction(
+        () => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length >= 2,
+        undefined,
+        {
+          timeout: 10000,
+        },
+      )
       .catch(async () => {
         const section = await desktop.evaluate(
-          () => document.querySelector('.dsrc-nodes')?.innerText?.slice(0, 600) ?? '',
+          () => document.querySelector('[data-net-row="relay"] .dsrc-net-drawer')?.innerText?.slice(0, 600) ?? '',
         )
         throw new Error(
           'v2 断言需要 A 的面板 v2 实现：注入合成节点后公网节点行数仍不足 2。当前节点段：' + JSON.stringify(section),
@@ -717,9 +731,11 @@ if (typeof taskSpace !== 'function') {
       })
     {
       const nodesV2 = await desktop.evaluate(() => ({
-        rows: [...document.querySelectorAll('.dsrc-nodes .dsrc-node')].map((node) => node.innerText),
+        rows: [...document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap')].map(
+          (node) => node.innerText,
+        ),
         panel: document.querySelector('.dsrc-dialog[open]')?.innerText ?? '',
-        section: document.querySelector('.dsrc-nodes')?.innerText ?? '',
+        section: document.querySelector('[data-net-row="relay"] .dsrc-net-drawer')?.innerText ?? '',
       }))
       const v2Row = nodesV2.rows.find((row) => row.includes('合成节点甲'))
       const v1Row = nodesV2.rows.find((row) => row.includes('合成节点乙'))
@@ -748,48 +764,28 @@ if (typeof taskSpace !== 'function') {
         document.dispatchEvent(new Event('visibilitychange'))
       })
       await desktop
-        .waitForFunction(() => document.querySelectorAll('.dsrc-nodes .dsrc-node').length === 0, undefined, {
-          timeout: 10000,
-        })
+        .waitForFunction(
+          () => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length === 0,
+          undefined,
+          {
+            timeout: 10000,
+          },
+        )
         .catch(() => {})
       results.push('public node panel shows v2 fingerprint groups, trust copy and v1/v2 protocol labels')
     }
-    // 插件更新卡片（合并于「本机与版本」Bento 卡片）：先走真实管理器，再用模拟管理器验证四个状态。
     await desktop.click('#dsrc-tab-connect', { label: '切回连接与设备页签' })
-    await desktop.waitForSelector('[data-section="host"]', { state: 'visible', timeout: 15000 })
-    await desktop.waitForFunction(
-      () =>
-        /请通过 DSH 插件管理器手动更新/.test(
-          document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
-        ),
-      undefined,
-      { timeout: 15000 },
-    )
-    const updateReal = await desktop.evaluate(() => ({
-      version: document.querySelector('[data-section="host"] .dsrc-bento-head .dsrc-tag')?.textContent ?? '',
-      status: document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
-      detail: document.querySelector('[data-section="host"] .dsrc-muted')?.textContent ?? '',
-      actions: [...document.querySelectorAll('[data-section="host"] .dsrc-bento-head button')].map((button) =>
-        button.textContent.trim(),
-      ),
-    }))
-    assert.match(
-      updateReal.version,
-      /^v\d+\.\d+\.\d+$/,
-      'update card must show the running version: ' + JSON.stringify(updateReal),
-    )
-    assert.equal(updateReal.status, '请通过 DSH 插件管理器手动更新')
-    assert.match(
-      updateReal.detail,
-      /本地链接或 Git 固定提交/,
-      'update card must reach the real plugin manager; "没有连到 DSH 插件管理器" means the Client remote namespace lookup failed: ' +
-        JSON.stringify(updateReal),
-    )
-    assert.deepEqual(
-      updateReal.actions,
-      ['检查更新'],
-      'update card offers a manual re-check: ' + JSON.stringify(updateReal),
-    )
+    const versionButton = '.dsrc-desktop-head .dsrc-version'
+    await desktop.waitForSelector(`${versionButton}[data-phase="unsupported"]:enabled`, {
+      state: 'visible',
+      timeout: 15000,
+    })
+    const installed = await desktop.evaluate(() => {
+      const button = document.querySelector('.dsrc-version')
+      return { version: button.textContent.trim(), detail: button.title }
+    })
+    assert.equal(installed.version, `v${started.version}`, 'the header shows the installed version')
+    assert.match(installed.detail, /本地链接或 Git 固定提交/, 'query must reach the real plugin manager')
     await desktop.evaluate(() => {
       window.__qaUpdateCalls = []
       window.__DSH_RC_UPDATE_FIXTURE__ = {
@@ -819,79 +815,52 @@ if (typeof taskSpace !== 'function') {
         },
       }
     })
-    await clickButton(desktop, '检查更新')
-    await desktop.waitForFunction(
-      () =>
-        /可更新到 0\.9\.9/.test(document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? ''),
-      undefined,
-      { timeout: 10000 },
-    )
-    const offered = await desktop.evaluate(() =>
-      [...document.querySelectorAll('[data-section="host"] .dsrc-bento-head button')].map((button) =>
-        button.textContent.trim(),
+    await desktop.click(versionButton, { label: '检查更新' })
+    const available = `${versionButton}[data-phase="available"]`
+    await desktop.waitForSelector(available, { state: 'visible', timeout: 10000 })
+    assert.deepEqual(
+      await desktop.evaluate(() =>
+        [...document.querySelectorAll('.dsrc-version-full')].map((node) => node.textContent),
       ),
+      ['更新到 v0.9.9'],
+    )
+    await desktop.click(available, { label: '查看更新确认' })
+    const confirmation = '.dsrc-confirm-dialog[open]'
+    await desktop.waitForSelector(confirmation, { state: 'visible', timeout: 5000 })
+    assert.match(
+      await desktop.evaluate(() => document.querySelector('.dsrc-confirm-title').textContent),
+      /确认更新到 0[.]9[.]9/,
     )
     assert.deepEqual(
-      offered,
-      ['更新到 0.9.9'],
-      'available update offers one install button: ' + JSON.stringify(offered),
-    )
-    await clickButton(desktop, '更新到 0.9.9')
-    await desktop.waitForFunction(
-      () =>
-        /确认更新到 0\.9\.9/.test(
-          document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
-        ),
-      undefined,
-      { timeout: 5000 },
-    )
-    const confirmRow = await desktop.evaluate(() =>
-      [...document.querySelectorAll('[data-section="host"] .dsrc-bento-head button')].map((button) =>
-        button.textContent.trim(),
+      await desktop.evaluate(() =>
+        [...document.querySelectorAll('.dsrc-confirm-actions button')].map((node) => node.textContent.trim()),
       ),
-    )
-    assert.deepEqual(
-      confirmRow,
       ['取消', '确认更新'],
-      'confirmation row offers cancel and confirm: ' + JSON.stringify(confirmRow),
     )
-    await clickButton(desktop, '取消')
-    await desktop.waitForFunction(
-      () =>
-        /可更新到 0\.9\.9/.test(document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? ''),
-      undefined,
-      { timeout: 5000 },
-    )
+    await desktop.press(`${confirmation} button:focus`, 'Escape')
+    await desktop.waitForSelector(`${available}:focus`, { state: 'visible', timeout: 5000 })
     assert.equal(await desktop.evaluate(() => window.__qaUpdateCalls.length), 0, 'cancel must not install anything')
-    await clickButton(desktop, '更新到 0.9.9')
+    await desktop.click(available, { label: '重新打开更新确认' })
+    await desktop.waitForSelector(confirmation, { state: 'visible' })
     await clickButton(desktop, '确认更新')
-    await desktop.waitForFunction(
-      () =>
-        /已更新到 0\.9\.9，重启 DSH 后生效/.test(
-          document.querySelector('[data-section="host"] .dsrc-update-status')?.textContent ?? '',
-        ),
-      undefined,
-      { timeout: 10000 },
-    )
+    await desktop.waitForSelector(`${versionButton}[data-phase="installed"]`, { state: 'visible', timeout: 10000 })
     const updateCalls = await desktop.evaluate(() => window.__qaUpdateCalls)
     assert.deepEqual(
       updateCalls,
       [{ name: '@winlin926/dsh-carry', version: '0.9.9' }],
-      'confirm installs exactly once through the manager: ' + JSON.stringify(updateCalls),
+      'confirm installs exactly once through the manager',
     )
-    assert.equal(
-      await desktop.evaluate(
-        () => document.querySelector('[data-section="host"] .dsrc-bento-head .dsrc-tag')?.textContent,
-      ),
-      'v0.9.9',
-      'update card must show the installed version after a successful update',
+    assert.match(
+      await desktop.evaluate(() => document.querySelector('.dsrc-version').getAttribute('aria-label')),
+      /已更新到 0[.]9[.]9，重启 DSH 后生效/,
+      'the restart reminder includes the installed version',
     )
     await desktop.evaluate(() => {
       delete window.__DSH_RC_UPDATE_FIXTURE__
     })
     await reveal(desktop, '[data-section="host"]')
     await layout(desktop, 'desktop-update')
-    results.push('plugin update card: real manager manual hint, confirm and cancel, restart hint')
+    results.push('plugin version button: real manager manual hint, confirm and cancel, restart hint')
     passed = true
     console.log(
       JSON.stringify(

@@ -42,6 +42,7 @@ vi.mock('../src/host/quick-public.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/host/quick-public.js')>()
   return {
     ...actual,
+    detectQuickPublicTools: async () => ({}),
     openQuickPublic: async (options: QuickPublicOptions): Promise<QuickPublicOpening> => {
       await tunnel.prepare?.(options)
       const opening = tunnel.opening
@@ -484,6 +485,8 @@ it('supports provider-targeted quickPublicStart, activatePublicDomain, disablePu
     expect(tunnel.stopped).toBe(1)
 
     // 4. Probe routes returns structured latency results & bestId
+    const valid = await ownDocument(switched.gatewayPort)
+    answering(valid)
     const probed = await command('probeRoutes')
     expect(probed.status).toBe(200)
     expect(probed.routeProbes).toMatchObject({
@@ -495,8 +498,18 @@ it('supports provider-targeted quickPublicStart, activatePublicDomain, disablePu
       },
     })
 
-    // 5. disablePublicAccess turns off public access while keeping LAN Remote Control enabled
+    await command('removeCustomDomain', { publicUrl: TS_ORIGIN })
+    answering('<html>Maintenance</html>')
+    const failed = await command('checkPublicUrl', { publicUrl: customDomain })
+    expect(failed.routeProbes).toMatchObject({ bestId: null, bestDomain: null, results: { domain: { ok: false } } })
+    answering(valid)
+    const recovered = await command('checkPublicUrl', { publicUrl: customDomain })
+    expect(recovered.routeProbes).toMatchObject({ bestId: 'domain', bestDomain: customDomain })
+
     const lan = await command('disablePublicAccess')
+    const removed = await command('removeCustomDomain', { publicUrl: customDomain })
+    expect(removed.routeProbes.bestId).toBeNull()
+    expect(removed.routeProbes.results.domain).toBeUndefined()
     expect(lan).toMatchObject({
       status: 200,
       enabled: true,

@@ -3,6 +3,7 @@ node_modules/
 *.tgz
 playwright-report/
 test-results/
+output/
 package-manifest.json
 .mnemon/
 .agents/

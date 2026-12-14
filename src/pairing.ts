@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFileAtomicSync } from './shared/atomic-file.js'
+import { DEVICE_NAME_MAX_LENGTH } from './shared/manage-contract.js'
 
 const random = () => randomBytes(32).toString('base64url')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
@@ -106,7 +107,7 @@ export function deviceName(userAgent: string, reported?: string): string {
     [/Safari/, 'Safari'],
   ]
   const browser = browsers.find(([pattern]) => pattern.test(userAgent))?.[1]
-  const device = model && model !== 'K' && model.length <= 40 ? model : system
+  const device = model && model !== 'K' && model.length <= DEVICE_NAME_MAX_LENGTH ? model : system
   return browser ? `${device} · ${browser}` : device
 }
 export interface PairingOptions {
@@ -270,7 +271,11 @@ export class PairingService {
   }
   /** Records a refused confirmation so the panel can say why, instead of failing silently. */
   reportFailure(name: string, reason: string): void {
-    this.failureState = { at: this.now(), name: name.trim().slice(0, 40), reason: reason.slice(0, 200) }
+    this.failureState = {
+      at: this.now(),
+      name: name.trim().slice(0, DEVICE_NAME_MAX_LENGTH),
+      reason: reason.slice(0, 200),
+    }
   }
   failure(): PairingFailure | undefined {
     return this.failureState
@@ -477,7 +482,7 @@ export class PairingService {
   }
   rename(id: string, name: string): void {
     const device = this.devices.get(id),
-      next = name.trim().slice(0, 40)
+      next = name.trim().slice(0, DEVICE_NAME_MAX_LENGTH)
     if (!device) throw new Error('设备不存在或已撤销。')
     if (!next) throw new Error('设备名称不能为空。')
     const previous = device.name

@@ -1,4 +1,5 @@
 /** Runs before the remote app and the Host's client modules. No device or Host credential is embedded. */
+import type { PushPendingAttention } from '../shared/manage-contract.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installFileLinkInterceptor } from './file-links.js'
@@ -101,12 +102,12 @@ export function runRemoteBoot(context: BootContext | null): void {
   }).probeAuthorization
 
   // Lightweight foreground visibility heartbeat for Web Push suppression, local notifications & Wake Lock sync.
-  let heartbeatTimer: ReturnType<typeof setInterval> | undefined
-  let lastHeartbeatAt = 0
-  let lastHeartbeatVisible: boolean | undefined
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
+  let heartbeat: AbortController | undefined
   let lastPendingCount: number | undefined
   let lastNotifiedTurnEnd: number | undefined
-  const shouldLocalNotify = (): boolean => readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY)
+  const shouldLocalNotify = (): boolean =>
+    readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) && !readStorageFlag(PUSH_STORAGE_KEY)
   const shouldHeartbeat = (): boolean =>
     readStorageFlag(PUSH_STORAGE_KEY) || shouldLocalNotify() || readStorageFlag(WAKELOCK_STORAGE_KEY)
 
@@ -141,7 +142,7 @@ export function runRemoteBoot(context: BootContext | null): void {
       .catch(() => {})
   }
 
-  const handlePendingAttention = (pending?: { approvals?: number; questions?: number; lastTurnEndedAt?: number }) => {
+  const handlePendingAttention = (pending?: PushPendingAttention) => {
     if (!pending || !shouldLocalNotify()) return
     const count = (pending.approvals ?? 0) + (pending.questions ?? 0)
     const turnEnd = pending.lastTurnEndedAt
@@ -159,56 +160,61 @@ export function runRemoteBoot(context: BootContext | null): void {
     } else if (count === 0 && lastPendingCount > 0) {
       dismissLocalNotification('dsh-approval')
     }
-    if (typeof turnEnd === 'number' && turnEnd !== lastNotifiedTurnEnd) {
-      if (document.hidden && lastNotifiedTurnEnd !== undefined) {
-        showLocalNotification(
-          say('DSH 任务已完成', 'DSH task finished'),
-          say('电脑端长任务已结束，点击查看结果', 'Your task has finished. Tap to view the result.'),
-          'dsh-task',
-        )
+    if (typeof turnEnd === 'number' && (lastNotifiedTurnEnd === undefined || turnEnd > lastNotifiedTurnEnd)) {
+      if (document.hidden) {
+        const kind = pending.lastTurnEndKind
+        const title =
+          kind === 'error'
+            ? say('DSH 任务执行失败', 'DSH task failed')
+            : kind === 'blocked'
+              ? say('DSH 任务被阻断', 'DSH task blocked')
+              : say('DSH 任务已完成', 'DSH task finished')
+        showLocalNotification(title, say('点击查看任务详情', 'Tap to view task details.'), 'dsh-task')
       }
       lastNotifiedTurnEnd = turnEnd
     }
     lastPendingCount = count
   }
 
-  const sendHeartbeat = (force = false): void => {
-    if (!shouldHeartbeat()) return
-    if (runtime.api.getSnapshot().phase === 'blocked') return
-    const visible = !document.hidden
-    const now = Date.now()
-    if (!force && lastHeartbeatVisible === visible && now - lastHeartbeatAt < 3_000) return
-    lastHeartbeatVisible = visible
-    lastHeartbeatAt = now
-    void originalFetch('/api/dsh-remote-connect/manage', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'pushHeartbeat', visible }),
-      keepalive: true,
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (data: { pendingAttention?: { approvals?: number; questions?: number; lastTurnEndedAt?: number } } | null) => {
-          if (data?.pendingAttention) handlePendingAttention(data.pendingAttention)
-        },
-      )
-      .catch(() => {
-        /* heartbeat must never disturb the page */
-      })
+  const stopHeartbeat = () => {
+    clearTimeout(heartbeatTimer)
+    heartbeat?.abort()
+    heartbeat = undefined
   }
 
-  const syncHeartbeatTimer = (): void => {
-    if (heartbeatTimer !== undefined) {
-      clearInterval(heartbeatTimer)
-      heartbeatTimer = undefined
+  const sendHeartbeat = async () => {
+    stopHeartbeat()
+    if (!shouldLocalNotify()) {
+      lastPendingCount = undefined
+      lastNotifiedTurnEnd = undefined
     }
-    const localNotify = shouldLocalNotify()
-    if (!shouldHeartbeat() || (!localNotify && document.hidden)) return
-    const interval = localNotify ? LOCAL_NOTIFY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS
-    heartbeatTimer = setInterval(() => {
-      if (shouldHeartbeat() && (shouldLocalNotify() || !document.hidden)) sendHeartbeat(true)
-    }, interval)
+    if (!shouldHeartbeat() || runtime.api.getSnapshot().phase === 'blocked') return
+    const request = new AbortController()
+    heartbeat = request
+    const timeout = setTimeout(() => request.abort(), 15_000)
+    try {
+      const res = await originalFetch('/api/dsh-remote-connect/manage', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'pushHeartbeat', visible: !document.hidden }),
+        keepalive: true,
+        signal: request.signal,
+      })
+      const data = res.ok ? await res.json() : null
+      if (!request.signal.aborted) handlePendingAttention(data?.pendingAttention)
+    } catch {
+      /* A failed heartbeat is retried on the next tick. */
+    } finally {
+      clearTimeout(timeout)
+      if (heartbeat === request) {
+        heartbeat = undefined
+        const local = shouldLocalNotify()
+        if (shouldHeartbeat() && (local || !document.hidden)) {
+          heartbeatTimer = setTimeout(sendHeartbeat, local ? LOCAL_NOTIFY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS)
+        }
+      }
+    }
   }
 
   // Screen Wake Lock manager synced with localStorage['dsh-rc-wakelock'].
@@ -260,34 +266,19 @@ export function runRemoteBoot(context: BootContext | null): void {
       })
   }
 
-  document.addEventListener('visibilitychange', () => {
-    sendHeartbeat(true)
-    syncHeartbeatTimer()
+  const syncActivity = () => {
+    void sendHeartbeat()
     syncWakeLock()
-  })
-  window.addEventListener('dsh-rc-wakelock-change', () => {
-    syncWakeLock()
-    syncHeartbeatTimer()
-    if (shouldHeartbeat()) sendHeartbeat(true)
-  })
-  window.addEventListener('dsh-rc-push-change', () => {
-    syncHeartbeatTimer()
-    if (shouldHeartbeat()) sendHeartbeat(true)
-  })
+  }
+  document.addEventListener('visibilitychange', syncActivity)
+  window.addEventListener('dsh-rc-wakelock-change', syncActivity)
+  window.addEventListener('dsh-rc-push-change', sendHeartbeat)
   runtime.api.subscribe(() => {
     syncWakeLock()
-    if (runtime.api.getSnapshot().phase === 'blocked') {
-      if (heartbeatTimer !== undefined) {
-        clearInterval(heartbeatTimer)
-        heartbeatTimer = undefined
-      }
-    }
+    if (runtime.api.getSnapshot().phase === 'blocked') stopHeartbeat()
   })
 
-  if (shouldHeartbeat()) {
-    sendHeartbeat(false)
-    syncHeartbeatTimer()
-  }
+  void sendHeartbeat()
   if (readStorageFlag(WAKELOCK_STORAGE_KEY)) {
     syncWakeLock()
   }

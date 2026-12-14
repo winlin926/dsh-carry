@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -13,6 +14,11 @@ import type { PushBridge } from '../src/host/types.js'
 import { PUBLIC_PORT } from '../src/public-access.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2 } from '../src/public-node.js'
 import { LocalizedManageError, type PushSubscriptionPayload } from '../src/shared/manage-contract.js'
+
+vi.mock('../src/host/quick-public.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/host/quick-public.js')>()),
+  detectQuickPublicTools: async () => ({}),
+}))
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => {
@@ -65,7 +71,7 @@ async function createTestHarness() {
       createPeer: () => ({ principal: { kind: 'owner' }, dispose: () => {} }),
     } as never,
     authentication: { register: () => () => {} },
-    upstreamPort,
+    upstreamOrigin: loopbackOrigin(upstreamPort),
     onManage: manage,
   })
   await controller.init()
@@ -375,14 +381,24 @@ describe('manage action permission matrix (local vs remote)', () => {
     expect(resetStatus.customPublicPort).toBeNull()
 
     // Parallel route probing tests every saved custom domain and picks the fastest reachable one.
+    const identity = { id: 'a'.repeat(43), fingerprint: 'b'.repeat(32) }
     const snapshot = await probePublicRoutes({
+      identity,
       quickProvider: null,
       savedDomains: ['https://slow.example.com', 'https://fast.example.com', 'https://down.example.com'],
       fetch: async (url) => {
         if (url.includes('down.example.com')) throw new Error('ECONNREFUSED')
         if (url.includes('slow.example.com')) await new Promise((r) => setTimeout(r, 40))
         if (url.includes('1.1.1.1')) return new Response('ok', { status: 200 })
-        return new Response('{}', { status: 200 })
+        return Response.json({
+          protocol: 1,
+          kind: 'gateway',
+          name: 'PC',
+          version: '1',
+          capabilities: ['pairing'],
+          hostId: identity.id,
+          fingerprint: identity.fingerprint,
+        })
       },
     })
     expect(snapshot.domainResults?.['https://fast.example.com']?.ok).toBe(true)

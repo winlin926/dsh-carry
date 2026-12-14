@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { isValidCustomPublicPort, MIN_PUBLIC_PORT, MAX_PUBLIC_PORT } from '../../shared/manage-contract.js'
 import {
   checkedAtLabel,
   nodeCheckStatus,
@@ -7,6 +8,7 @@ import {
   parsePublicNodeAddress,
   publicNodeFingerprint,
   publicNodeProtocolLabel,
+  quickPublicFailure,
   sortPublicNodes,
   when,
   type ClientLocale,
@@ -15,6 +17,7 @@ import {
   type QuickPublicPhase,
   type Status,
 } from '../model.js'
+import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import { ConfirmDialog, useText } from './Primitives.js'
 
 const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download'
@@ -99,8 +102,8 @@ export function QuickTunnelDrawer({
   const qp = state.quickPublic
   const hint = findInstallHint(state, provider)
   const missingHint = qp?.phase === 'error' && Boolean(qp.installHints?.some((item) => item.provider === provider))
-  const providerError =
-    qp?.phase === 'error' && qp.reason && (qp.provider === provider || qp.provider === null) ? qp.reason : ''
+  const failure = quickPublicFailure(qp, locale)
+  const providerError = failure?.provider === provider ? failure.reason : ''
 
   if (isBusy && qp) {
     return (
@@ -270,7 +273,8 @@ export function CustomDomainDrawer({
   const activeUrl = isActive ? (state.publicUrl ?? state.savedPublicUrl ?? '') : ''
   const [draft, setDraft] = React.useState('')
   const [confirmRemove, setConfirmRemove] = React.useState<string | null>(null)
-  const [editingPort, setEditingPort] = React.useState(false)
+  const portEditor = useInlineEdit()
+  const portErrorId = React.useId()
   const [portDraft, setPortDraft] = React.useState('')
   const [portError, setPortError] = React.useState('')
 
@@ -304,30 +308,31 @@ export function CustomDomainDrawer({
     if (disabled) return
     setPortDraft(String(port))
     setPortError('')
-    setEditingPort(true)
+    portEditor.begin()
   }
 
-  const commitPort = () => {
-    const raw = portDraft.trim()
-    if (!raw) {
-      setEditingPort(false)
-      setPortError('')
-      return
-    }
-    const parsed = Number(raw)
-    if (!/^\d+$/.test(raw) || !Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
-      setPortError(text('端口需为 1024–65535 之间的整数', 'Port must be an integer between 1024 and 65535'))
-      return
-    }
-    if (parsed === port) {
-      setEditingPort(false)
-      setPortError('')
-      return
-    }
+  const cancelPort = () => {
     setPortError('')
-    void act('preferences', { publicPort: parsed }).then((ok) => {
-      if (ok) setEditingPort(false)
-    })
+    portEditor.finish()
+  }
+
+  const commitPort = async () => {
+    if (disabled) return
+    const raw = portDraft.trim()
+    if (!raw) return cancelPort()
+    const parsed = Number(raw)
+    if (!/^[0-9]+$/.test(raw) || !isValidCustomPublicPort(parsed)) {
+      setPortError(
+        text(
+          `端口需为 ${MIN_PUBLIC_PORT}–${MAX_PUBLIC_PORT} 之间的整数`,
+          `Port must be an integer between ${MIN_PUBLIC_PORT} and ${MAX_PUBLIC_PORT}`,
+        ),
+      )
+      portEditor.input.current?.focus()
+      return
+    }
+    if (parsed === port || (await act('preferences', { publicPort: parsed }))) cancelPort()
+    else portEditor.input.current?.focus()
   }
 
   return (
@@ -435,51 +440,43 @@ export function CustomDomainDrawer({
       ) : null}
 
       <div className="dsrc-drawer-line">
-        <span className="dsrc-drawer-meta">
+        <div className="dsrc-drawer-meta">
           <span>{text('转发至', 'Forward to')}</span>
-          {editingPort ? (
-            <span className="dsrc-port-editor">
+          {portEditor.editing ? (
+            <fieldset
+              className="dsrc-port-editor"
+              aria-label={text('编辑转发端口', 'Edit forwarding port')}
+              onKeyDown={(event) => handleEditKey(event, disabled, commitPort, cancelPort)}
+            >
               <code>127.0.0.1:</code>
               <input
                 type="text"
                 inputMode="numeric"
                 className="dsrc-port-input"
+                ref={portEditor.input}
+                aria-invalid={!!portError}
+                aria-describedby={portError ? portErrorId : undefined}
                 value={portDraft}
                 aria-label={text('本机转发端口', 'Local forwarding port')}
-                disabled={disabled}
+                readOnly={disabled}
                 onChange={(event) => {
                   setPortDraft(event.currentTarget.value)
                   if (portError) setPortError('')
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    commitPort()
-                  } else if (event.key === 'Escape') {
-                    setEditingPort(false)
-                    setPortError('')
-                  }
-                }}
               />
-              <button type="button" className="dsrc-ghost-sm" disabled={disabled} onClick={commitPort}>
+              <button type="button" className="dsrc-ghost-sm" disabled={disabled} onClick={() => void commitPort()}>
                 {text('保存', 'Save')}
               </button>
-              <button
-                type="button"
-                className="dsrc-ghost-sm"
-                onClick={() => {
-                  setEditingPort(false)
-                  setPortError('')
-                }}
-              >
+              <button type="button" className="dsrc-ghost-sm" disabled={disabled} onClick={cancelPort}>
                 {text('取消', 'Cancel')}
               </button>
-            </span>
+            </fieldset>
           ) : (
             <>
               <button
                 type="button"
                 className="dsrc-port-chip"
+                ref={portEditor.trigger}
                 disabled={disabled}
                 data-hint={text(
                   '点击修改本机转发端口（按当前配置独立保存，避免桌面版与 dsh web 双开冲突）',
@@ -503,7 +500,7 @@ export function CustomDomainDrawer({
               ) : null}
             </>
           )}
-        </span>
+        </div>
         <div className="dsrc-actions">
           <span
             className="dsrc-muted"
@@ -531,7 +528,11 @@ export function CustomDomainDrawer({
           ) : null}
         </div>
       </div>
-      {portError ? <p className="dsrc-error dsrc-drawer-error">{portError}</p> : null}
+      {portError ? (
+        <p id={portErrorId} role="alert" className="dsrc-error dsrc-drawer-error">
+          {portError}
+        </p>
+      ) : null}
 
       <ConfirmDialog
         open={!!confirmRemove}

@@ -1,15 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { writeFileAtomicSync } from '../shared/atomic-file.js'
+import {
+  HOST_ALIAS_MAX_LENGTH,
+  isValidCustomPublicPort,
+  MAX_PUBLIC_PORT,
+  MIN_PUBLIC_PORT,
+} from '../shared/manage-contract.js'
 import type { Preferences, ProxyMode } from './types.js'
-
-export const HOST_ALIAS_MAX_LENGTH = 64
-export const MIN_PUBLIC_PORT = 1024
-export const MAX_PUBLIC_PORT = 65535
-
-export function isValidCustomPublicPort(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= MIN_PUBLIC_PORT && value <= MAX_PUBLIC_PORT
-}
 
 export function parseCustomPublicPort(value: unknown): number | undefined {
   if (value === null || value === '' || value === 0) return undefined

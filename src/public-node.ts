@@ -189,6 +189,20 @@ export function nodeIdentityOf(document: unknown): PublicNodeIdentityFields | nu
   return null
 }
 
+export function matchesPublicNode(
+  node: DetectedPublicNode,
+  kind: PublicNodeKind,
+  expected: PublicNodeIdentityFields | null,
+): boolean {
+  const identity = nodeIdentityOf(node)
+  return (
+    node.kind === kind &&
+    identity !== null &&
+    identity.id === expected?.id &&
+    identity.fingerprint === expected.fingerprint
+  )
+}
+
 type AddressResult = { ok: true; origin: string } | PublicNodeFailure
 /** The address is an origin and nothing else: a path, query, fragment or userinfo would name a different resource. */
 function parseAddress(input: string | URL): AddressResult {

@@ -28,7 +28,7 @@ type SessionRoute = 'lan' | 'public' | 'direct'
 
 export interface GatewayOptions {
   pairing: PairingService
-  upstreamPort: number
+  upstreamOrigin: URL
   upstreamCookie: () => string
   manage: (input: Record<string, unknown>, local: boolean, callerDeviceId?: string) => Promise<unknown>
   /** The Host's own index page, rendered by the Host so the phone always runs its current version. */

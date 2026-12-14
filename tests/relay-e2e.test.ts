@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { generateKeyPairSync } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -141,7 +142,7 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     nodeVersion: '0.11.1',
     connection: ctx.connection,
     authentication: ctx.get('connection.authentication') as never,
-    upstreamPort,
+    upstreamOrigin: loopbackOrigin(upstreamPort),
     onManage: manageHandler,
     pushBridge: pushService,
   })

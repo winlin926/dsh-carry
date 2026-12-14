@@ -19,6 +19,7 @@ import { FRPC_CERTIFICATE_DIR } from './public-access.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery } from './public-node.js'
 import { WebPushService, type PushFetch } from './push/index.js'
 import { LocalizedManageError } from './shared/manage-contract.js'
+import { webServerOrigin } from './upstream-http.js'
 
 export { hostCookie, lanAddresses }
 
@@ -118,8 +119,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   )
 
   ctx.inject(['webServer'], async (ready) => {
-    const upstreamPort = ready.webServer.port
-    if (!upstreamPort) throw new Error('DSH WebServer 尚未就绪。')
+    const upstreamOrigin = webServerOrigin(ready.webServer)
     const authentication = readService<HostUpstreamAuthentication>(
       ready,
       ready.connection,
@@ -159,7 +159,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       discovery,
       nodeVersion: NODE_VERSION,
       connection: ready.connection,
-      upstreamPort,
+      upstreamOrigin,
       authentication,
       logWarn: (message) => ready.logger?.warn?.(message),
       onManage: manage,

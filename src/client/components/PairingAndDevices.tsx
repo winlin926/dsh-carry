@@ -1,20 +1,26 @@
 import * as React from 'react'
 import {
   activeAtLabel,
+  latencyTone,
+  quickPublicFailure,
   resolveActivePublicChannel,
   shortRouteName,
   when,
   type ClientLocale,
   type PublicNode,
+  type QuickPublicProvider,
   type Status,
 } from '../model.js'
+import { NameEditor, useInlineEdit } from './InlineEdit.js'
 import {
   ConfirmDialog,
-  DeviceIcon,
   GlobeIcon,
   InlineNotice,
+  MoreIcon,
+  PencilIcon,
   PhoneGlyphIcon,
   ShieldIcon,
+  TrashIcon,
   useText,
 } from './Primitives.js'
 
@@ -25,7 +31,6 @@ interface SharedSectionProps {
   locale?: ClientLocale
 }
 
-/** Top recessed bar in the right zone of the unified home sheet: shows remote access state and 1-click enable/manage CTA. */
 export function QuickPublicBar({
   state,
   currentNode,
@@ -39,12 +44,13 @@ export function QuickPublicBar({
   currentNode: PublicNode | null
   disabled: boolean
   workingAction?: string
-  onOpenPublic: () => void
+  onOpenPublic: (provider?: QuickPublicProvider) => void
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
 }): React.ReactElement {
   const text = useText(locale)
   const chosen = resolveActivePublicChannel(state, currentNode, locale)
+  const failure = quickPublicFailure(state.quickPublic, locale)
   const qpPhase = state.quickPublic?.phase
   const busy = qpPhase === 'probing' || qpPhase === 'starting' || qpPhase === 'verifying'
   const canceling = workingAction === 'quickPublicStop'
@@ -55,7 +61,20 @@ export function QuickPublicBar({
       ? chosen.ms !== undefined
         ? `${chosen.name} · ${chosen.ms} ms`
         : chosen.name
-      : text('当前仅局域网可用', 'LAN only')
+      : state.enabled
+        ? text('当前仅局域网可用', 'LAN only')
+        : text('在其他网络上使用手机连接', 'Connect from another network')
+
+  if (failure) {
+    return (
+      <InlineNotice
+        tone="warn"
+        action={{ label: text('检查外网', 'Review'), onClick: () => onOpenPublic(failure.provider) }}
+      >
+        {failure.reason}
+      </InlineNotice>
+    )
+  }
 
   return (
     <div className="dsrc-right-public-bar" data-section="summary">
@@ -80,8 +99,8 @@ export function QuickPublicBar({
           {canceling ? text('取消中…', 'Canceling…') : text('取消', 'Cancel')}
         </button>
       ) : chosen ? (
-        <button type="button" className="dsrc-button" onClick={onOpenPublic}>
-          {text('管理 →', 'Manage →')}
+        <button type="button" className="dsrc-button" onClick={() => onOpenPublic()}>
+          {text('管理', 'Manage')}
         </button>
       ) : (
         <button
@@ -240,7 +259,6 @@ export function ServicePairingsSection({
   )
 }
 
-/** Authorized devices section with inline collapsible security fingerprint and clean monochrome phone rows. */
 export function AuthorizedDevicesSection({
   state,
   disabled,
@@ -253,6 +271,30 @@ export function AuthorizedDevicesSection({
   const text = useText(locale)
   const [confirmRevokeAll, setConfirmRevokeAll] = React.useState(false)
   const [showFingerprint, setShowFingerprint] = React.useState(false)
+  const [menuOpen, setMenuOpen] = React.useState(false)
+  const menuRef = React.useRef<HTMLDivElement>(null)
+  const hasMenu = Boolean(state.node.fingerprintGroups || state.devices.length)
+
+  React.useEffect(() => {
+    if (!menuOpen) return
+    const onOutsideClick = (event: MouseEvent) => {
+      if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) return
+      setMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setMenuOpen(false)
+      menuRef.current?.querySelector('button')?.focus()
+    }
+    document.addEventListener('click', onOutsideClick, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('click', onOutsideClick, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [menuOpen])
 
   return (
     <section className="dsrc-device-card" data-section="devices">
@@ -260,30 +302,61 @@ export function AuthorizedDevicesSection({
         <h3>{text('已授权设备', 'Authorized devices')}</h3>
         {state.devices.length ? <span className="dsrc-count-quiet">{String(state.devices.length)}</span> : null}
         <span className="dsrc-spacer" aria-hidden="true" />
-        {state.node.fingerprintGroups ? (
-          <button
-            type="button"
-            className="dsrc-ghost-sm dsrc-fp-toggle"
-            aria-expanded={showFingerprint}
-            data-hint={text(
-              '首次外网扫码配对时，用于核对手机页面显示的是同一台电脑',
-              'Verify this computer during initial public QR pairing',
-            )}
-            onClick={() => setShowFingerprint((open) => !open)}
-          >
-            <ShieldIcon className="dsrc-inline-icon" />
-            <span>{showFingerprint ? text('收起指纹', 'Hide ID') : text('安全指纹', 'Fingerprint')}</span>
-          </button>
-        ) : null}
-        {state.devices.length ? (
-          <button
-            type="button"
-            className="dsrc-ghost-sm dsrc-danger"
-            disabled={disabled}
-            onClick={() => setConfirmRevokeAll(true)}
-          >
-            {text('撤销全部', 'Revoke all')}
-          </button>
+        {hasMenu ? (
+          <div className="dsrc-menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="dsrc-icon-btn dsrc-devices-menu-btn"
+              aria-label={text('更多操作', 'More actions')}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title={text('更多操作', 'More actions')}
+              onClick={(event) => {
+                event.stopPropagation()
+                setMenuOpen((open) => !open)
+              }}
+            >
+              <MoreIcon />
+            </button>
+            {menuOpen ? (
+              <div className="dsrc-menu-pop" role="menu">
+                {state.node.fingerprintGroups ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dsrc-menu-item dsrc-fp-toggle"
+                    aria-expanded={showFingerprint}
+                    onClick={() => {
+                      setShowFingerprint((open) => !open)
+                      setMenuOpen(false)
+                    }}
+                  >
+                    <ShieldIcon />
+                    <span>
+                      {showFingerprint
+                        ? text('收起安全指纹', 'Hide fingerprint')
+                        : text('查看安全指纹', 'View fingerprint')}
+                    </span>
+                  </button>
+                ) : null}
+                {state.devices.length ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="dsrc-menu-item is-danger dsrc-revoke"
+                    disabled={disabled}
+                    onClick={() => {
+                      setMenuOpen(false)
+                      setConfirmRevokeAll(true)
+                    }}
+                  >
+                    <TrashIcon />
+                    <span>{text('撤销全部', 'Revoke all')}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -313,11 +386,11 @@ export function AuthorizedDevicesSection({
       ) : (
         <div className="dsrc-empty-centered">
           <span className="dsrc-empty-icon">
-            <DeviceIcon />
+            <PhoneGlyphIcon />
           </span>
-          <span>{text('暂无已授权设备', 'No authorized devices')}</span>
+          <span>{text('尚未配对手机', 'No phones paired')}</span>
           <span className="dsrc-note">
-            {text('手机扫码确认后会显示在这里。', 'Paired devices appear here after approval.')}
+            {text('在电脑上确认配对后，可在这里管理设备。', 'Approve a pairing request to manage devices here.')}
           </span>
         </div>
       )}
@@ -360,44 +433,26 @@ export function DeviceRow({
 }: {
   device: Status['devices'][number]
   disabled: boolean
-  act: (action: string, fields?: Record<string, unknown>) => Promise<unknown>
+  act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
 }): React.ReactElement {
   const text = useText(locale)
   const route = shortRouteName(device.route, locale)
   const hasLatency =
     device.online && typeof device.latencyMs === 'number' && Number.isFinite(device.latencyMs) && device.latencyMs > 0
-  const [name, setName] = React.useState<string | null>(null)
+  const editor = useInlineEdit()
   const [confirmRevoke, setConfirmRevoke] = React.useState(false)
-  const renameInput = React.useRef<HTMLInputElement>(null)
-  const finished = React.useRef(false)
 
-  React.useEffect(() => {
-    if (name !== null) renameInput.current?.focus()
-  }, [name])
-
-  const finish = (save: boolean) => {
-    if (finished.current) return
-    finished.current = true
-    const next = save ? name?.trim() : ''
-    setName(null)
-    if (next && next !== device.name) void act('rename', { id: device.id, name: next })
-  }
-
-  const subtitle = device.online
-    ? [
-        text('在线', 'Online'),
-        route
-          ? hasLatency
-            ? `${route} ${Math.round(device.latencyMs!)} ms`
-            : route
-          : hasLatency
-            ? `${Math.round(device.latencyMs!)} ms`
-            : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : activeAtLabel(device.lastSeenAt, Date.now(), locale)
+  const ms = hasLatency ? Math.round(device.latencyMs!) : null
+  const onlineLabel = route
+    ? ms !== null
+      ? `${route} · ${ms} ms`
+      : route
+    : ms !== null
+      ? `${ms} ms`
+      : text('在线', 'Online')
+  const pillTone = latencyTone(ms ?? undefined)
+  const pairedTitle = text(`配对于 ${when(device.createdAt, locale)}`, `Paired ${when(device.createdAt, locale)}`)
 
   return (
     <div className="dsrc-device-row">
@@ -407,7 +462,7 @@ export function DeviceRow({
           {device.online ? <span className="dsrc-dev-glyph-dot" /> : null}
         </span>
         <div className="dsrc-device-info">
-          {name === null ? (
+          {!editor.editing ? (
             <>
               <strong>{device.name}</strong>
               {device.requiresRepair ? (
@@ -416,52 +471,50 @@ export function DeviceRow({
               {device.ephemeral ? <span className="dsrc-tag">{text('临时', 'Temporary')}</span> : null}
             </>
           ) : (
-            <input
-              ref={renameInput}
-              className="dsrc-rename"
-              aria-label={text(`重命名 ${device.name}`, `Rename ${device.name}`)}
-              maxLength={40}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => finish(true)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing || event.keyCode === 229) return
-                if (event.key === 'Enter' || event.key === 'Escape') {
-                  event.preventDefault()
-                  if (event.key === 'Escape') event.stopPropagation()
-                  finish(event.key === 'Enter')
-                }
-              }}
+            <NameEditor
+              kind="device"
+              name={device.name}
+              disabled={disabled}
+              editor={editor}
+              locale={locale}
+              onSave={(name) => act('rename', { id: device.id, name })}
             />
           )}
-          <span
-            className="dsrc-device-time"
-            title={text(`配对于 ${when(device.createdAt, locale)}`, `Paired ${when(device.createdAt, locale)}`)}
-          >
-            {subtitle}
-          </span>
         </div>
       </div>
-      <div className="dsrc-device-ops">
-        <button
-          type="button"
-          className="dsrc-ghost-sm"
-          disabled={disabled}
-          onClick={() => {
-            finished.current = false
-            setName(device.name)
-          }}
-        >
-          {text('重命名', 'Rename')}
-        </button>
-        <button
-          type="button"
-          className="dsrc-ghost-sm dsrc-danger"
-          disabled={disabled}
-          onClick={() => setConfirmRevoke(true)}
-        >
-          {text('撤销', 'Revoke')}
-        </button>
+      <div className="dsrc-device-right" hidden={editor.editing}>
+        {device.online ? (
+          <span className="dsrc-device-pill" data-tone={pillTone} title={pairedTitle}>
+            {onlineLabel}
+          </span>
+        ) : (
+          <span className="dsrc-device-meta-right dsrc-device-time" title={pairedTitle}>
+            {activeAtLabel(device.lastSeenAt, Date.now(), locale)}
+          </span>
+        )}
+        <div className="dsrc-icon-ops">
+          <button
+            type="button"
+            className="dsrc-icon-btn"
+            title={text('重命名', 'Rename')}
+            aria-label={text('重命名 ', 'Rename ') + device.name}
+            disabled={disabled}
+            ref={editor.trigger}
+            onClick={editor.begin}
+          >
+            <PencilIcon />
+          </button>
+          <button
+            type="button"
+            className="dsrc-icon-btn is-danger dsrc-revoke"
+            title={text('撤销授权', 'Revoke')}
+            aria-label={text('撤销授权 ', 'Revoke access for ') + device.name}
+            disabled={disabled}
+            onClick={() => setConfirmRevoke(true)}
+          >
+            <TrashIcon />
+          </button>
+        </div>
       </div>
       <ConfirmDialog
         open={confirmRevoke}

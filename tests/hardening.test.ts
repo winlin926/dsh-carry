@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
@@ -134,7 +135,7 @@ it('admits the addresses the computer has now, and marks what it forwards as rem
   let addresses = ['192.168.1.23']
   const gateway = new Gateway({
     pairing,
-    upstreamPort: (upstream.address() as { port: number }).port,
+    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
     upstreamCookie: () => 'host=1',
     manage: async () => ({}),
     addresses: () => addresses,

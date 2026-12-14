@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -794,7 +795,7 @@ describe('gateway discovery endpoint', () => {
     const pairing = new PairingService({ file: join(dir, 'devices.json'), onRevoke: (id) => gateway?.revoke(id) })
     gateway = new Gateway({
       pairing,
-      upstreamPort,
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({ ok: true }),
       index: async () => '<!doctype html><html><body></body></html>',

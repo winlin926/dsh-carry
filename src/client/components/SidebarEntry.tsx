@@ -11,21 +11,33 @@ interface Waiting {
   servicePairings?: ServicePairing[]
 }
 
-/** Pairing approvals belong to the Host page; pauses while the desktop panel itself is mounted and polling. */
+function canCheckPairings(): boolean {
+  return document.hidden
+    ? typeof Notification !== 'undefined' && Notification.permission === 'granted'
+    : !isRemotePanelMounted()
+}
+
+/** The panel polls only in the foreground. Hidden pages need just the lightweight requests endpoint. */
 export function watchLocalPairings(check: () => void): (() => void) | undefined {
   if ((globalThis as { __DSH_REMOTE_CONTROL__?: boolean }).__DSH_REMOTE_CONTROL__ === true) return
-  const poll = () => {
-    if (!document.hidden && !isRemotePanelMounted()) check()
+  let timer: ReturnType<typeof setInterval> | undefined
+  const sync = () => {
+    clearInterval(timer)
+    if (!canCheckPairings()) return
+    if (!document.hidden) check()
+    timer = setInterval(
+      () => {
+        if (canCheckPairings()) check()
+      },
+      document.hidden ? 10_000 : 2500,
+    )
   }
-  poll()
-  const timer = setInterval(poll, 2500)
-  document.addEventListener('visibilitychange', poll)
-  const unsubscribePanel = subscribeRemotePanelMounted(() => {
-    if (!isRemotePanelMounted()) poll()
-  })
+  sync()
+  document.addEventListener('visibilitychange', sync)
+  const unsubscribePanel = subscribeRemotePanelMounted(sync)
   return () => {
     clearInterval(timer)
-    document.removeEventListener('visibilitychange', poll)
+    document.removeEventListener('visibilitychange', sync)
     unsubscribePanel()
   }
 }
@@ -236,24 +248,30 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
     }
   }, [open])
 
-  const checking = React.useRef(false)
+  const checking = React.useRef<{ hidden: boolean } | null>(null)
   const notifiedIds = React.useRef(new Set<string>())
   const check = React.useCallback(async () => {
-    // A slow tunnel answers later than the next tick; one probe in flight at a time keeps an older
-    // answer from overwriting a newer one, and when the desktop panel is open it handles polling.
-    if (checking.current || isRemotePanelMounted()) return
-    checking.current = true
+    if (!canCheckPairings() || checking.current?.hidden === document.hidden) return
+    const request = { hidden: document.hidden }
+    checking.current = request
     try {
       const next = (await command({ action: 'requests' }, locale)) as unknown as Waiting
+      if (checking.current !== request || request.hidden !== document.hidden) return
       notifyPendingPairings(next, notifiedIds.current, locale)
-      setWaiting(next)
+      if (!document.hidden && !isRemotePanelMounted()) setWaiting(next)
     } catch {
       /* the Host is restarting: ask again on the next tick */
     } finally {
-      checking.current = false
+      if (checking.current === request) checking.current = null
     }
   }, [locale])
-  React.useEffect(() => watchLocalPairings(check), [check])
+  React.useEffect(() => {
+    const stop = watchLocalPairings(check)
+    return () => {
+      checking.current = null
+      stop?.()
+    }
+  }, [check])
 
   const label = text('远程控制', 'Remote Control')
   const pending = waiting.requests.length > 0 || (waiting.servicePairings?.length ?? 0) > 0
@@ -274,8 +292,12 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
         className="dsrc-dialog"
         ref={dialog}
         aria-label={label}
-        onClose={() => setOpen(false)}
-        onCancel={() => setOpen(false)}
+        onClose={(event) => {
+          if (event.target === event.currentTarget) setOpen(false)
+        }}
+        onCancel={(event) => {
+          if (event.target === event.currentTarget) setOpen(false)
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             if (event.defaultPrevented || event.nativeEvent.isComposing) return
@@ -302,7 +324,18 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
           aria-label={text('关闭远程控制面板', 'Close Remote Control panel')}
           onClick={() => setOpen(false)}
         >
-          ×
+          <svg
+            viewBox="0 0 20 20"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="m5 5 10 10M5 15 15 5" />
+          </svg>
         </button>
         {open ? <RemoteControlPanel manager={manager} locale={locale} /> : null}
       </dialog>

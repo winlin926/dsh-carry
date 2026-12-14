@@ -8,6 +8,7 @@ import {
 } from '../src/client/components/MobileControlCenter.js'
 import type { ClientLocale, RemoteSnapshot, Status } from '../src/client/model.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
+import * as reactHookState from './fixtures/panel-hooks.js'
 
 const panelMock = vi.hoisted(() => ({
   value: null as Record<string, any> | null,
@@ -17,33 +18,9 @@ vi.mock('../src/client/useRemotePanel.js', () => ({
   useRemotePanel: () => panelMock.value,
 }))
 
-// Lightweight interactive state harness for direct functional component invocation in node tests.
-const reactHookState = vi.hoisted(() => ({
-  values: [] as unknown[],
-  index: 0,
-  reset() {
-    this.values = []
-    this.index = 0
-  },
-  beginRender() {
-    this.index = 0
-  },
-}))
-
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
-  useState: (initial: unknown) => {
-    const slot = reactHookState.index++
-    if (!(slot in reactHookState.values)) {
-      reactHookState.values[slot] = typeof initial === 'function' ? (initial as () => unknown)() : initial
-    }
-    const setValue = (next: unknown) => {
-      reactHookState.values[slot] =
-        typeof next === 'function' ? (next as (prev: unknown) => unknown)(reactHookState.values[slot]) : next
-    }
-    return [reactHookState.values[slot], setValue]
-  },
-  useRef: (initial: unknown) => ({ current: initial }),
+  ...(await import('./fixtures/panel-hooks.js')),
   useEffect: () => {},
   useCallback: (cb: unknown) => cb,
   useId: () => 'id-test',
@@ -56,6 +33,7 @@ interface AnyProps {
   type?: string
   href?: string
   value?: string
+  maxLength?: number
   checked?: boolean
   disabled?: boolean
   open?: boolean
@@ -231,7 +209,6 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
       remote: { phase: 'connected', route: 'direct', directLatencyMs: 9 } as RemoteSnapshot,
       statusError: '',
       error: '',
-      notice: '',
       toast: '',
       showToast: vi.fn(),
       copyFallback: null,
@@ -241,8 +218,6 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
       activeTab: 'connect',
       setActiveTab: vi.fn(),
       domainInput: { current: null },
-      connectPill: { text: '公网', tone: 'ok' },
-      publicPill: { text: '已配置', tone: 'ok' },
       update: null,
       expired: false,
       domainBlocked: false,
@@ -253,8 +228,6 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
       refreshCode: vi.fn(),
       start: vi.fn(),
       stopConnection: vi.fn(),
-      openPublic: vi.fn(),
-      setPublicEnabled: vi.fn(),
       copy,
       act,
     }
@@ -271,7 +244,12 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
     expect(fullText).toContain('本设备')
     // Strict self-only boundary: never show other devices, stop remote service, or revokeAll.
     expect(fullText).not.toContain('iPad · Other User')
-    expect(fullText).not.toContain('关闭远程连接')
+    for (const section of ['connection', 'host', 'public-access', 'devices']) {
+      expect(nodes.some((el) => el.props['data-section'] === section)).toBe(false)
+    }
+    expect(fullText).not.toContain('复制配对链接')
+    expect(fullText).not.toContain('随 DSH 启动')
+    expect(fullText).not.toContain('关闭连接')
     expect(fullText).not.toContain('撤销全部')
   })
 })
@@ -307,7 +285,18 @@ describe('MobileControlCenter interactions & smart states', () => {
 
     nodes = render()
     const input = nodes.find((el) => el.type === 'input' && el.props.type === 'text')!
-    input.props.onChange?.({ currentTarget: { value: '我的 iPhone 16' } })
+    expect(input.props.maxLength).toBe(40)
+    input.props.onChange?.({ currentTarget: { value: '草稿' } })
+    render()
+      .find((el) => el.type === 'button' && textOf(el) === '取消')!
+      .props.onClick?.()
+    expect(act).not.toHaveBeenCalled()
+    render()
+      .find((el) => el.props['data-action'] === 'rename-self')!
+      .props.onClick?.()
+    const next = render().find((el) => el.type === 'input' && el.props.type === 'text')!
+    expect(next.props.value).toBe('iPhone · Safari')
+    next.props.onChange?.({ currentTarget: { value: ' 我的 iPhone 16 ' } })
 
     nodes = render()
     const saveBtn = nodes.find((el) => el.type === 'button' && textOf(el) === '保存')!

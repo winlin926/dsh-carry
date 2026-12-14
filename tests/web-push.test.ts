@@ -432,7 +432,11 @@ describe('SessionPushObserver & WebPushService', () => {
     await service.observer.flush()
     expect(deliveries).toHaveLength(3)
     expect(deliveries[2]!.payload.kind).toBe('task-error')
-    expect(deliveries[2]!.payload.title).toBe('DSH 任务中断或出错')
+    expect(deliveries[2]!.payload.title).toBe('DSH 任务执行失败')
+    expect(service.observer.getPendingAttention()).toMatchObject({
+      lastTurnEndedAt: Date.now(),
+      lastTurnEndKind: 'error',
+    })
     expect(deliveries[2]!.payload.body).toBe('Upstream 502')
 
     // 5. Aborted / interrupted / forked -> NO push
@@ -487,6 +491,7 @@ describe('SessionPushObserver & WebPushService', () => {
     )
     await service.observer.flush()
 
+    expect(service.observer.getPendingAttention().lastTurnEndKind).toBe('blocked')
     expect(service.store.get('phone-1')).toBeUndefined()
     // Verify persisted deletion across store reload
     const reloaded = new SubscriptionStore(join(tempDir, 'push-subscriptions.json'))

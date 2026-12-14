@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
@@ -207,7 +208,7 @@ describe('fixed-domain gateway admission', () => {
     }
     const gateway = new Gateway({
       pairing,
-      upstreamPort,
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host=1',
       manage: async () => ({}),
       public: () => value,

@@ -126,6 +126,53 @@ export function RefreshIcon({ className }: { className?: string }): React.ReactE
   )
 }
 
+export function MoreIcon({ className }: { className?: string }): React.ReactElement {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx={5} cy={12} r={1.8} />
+      <circle cx={12} cy={12} r={1.8} />
+      <circle cx={19} cy={12} r={1.8} />
+    </svg>
+  )
+}
+
+export function PencilIcon({ className }: { className?: string }): React.ReactElement {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  )
+}
+
+export function TrashIcon({ className }: { className?: string }): React.ReactElement {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+    </svg>
+  )
+}
+
 export function InlineNotice({
   tone = 'info',
   children,
@@ -248,16 +295,14 @@ export function ConfirmDialog({
 
   React.useEffect(() => {
     const el = dialogRef.current
-    if (!el) return
-    if (open) {
-      if (!el.open) {
-        if (typeof el.showModal === 'function') el.showModal()
-        else el.setAttribute('open', '')
-      }
-      cancelRef.current?.focus()
-    } else if (el.open) {
-      if (typeof el.close === 'function') el.close()
-      else el.removeAttribute('open')
+    if (!open || !el) return
+    const opener = document.activeElement
+    if (typeof el.showModal === 'function') el.showModal()
+    else el.setAttribute('open', '')
+    cancelRef.current?.focus()
+    return () => {
+      if (el.open) el.close?.()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
     }
   }, [open])
 
@@ -271,16 +316,17 @@ export function ConfirmDialog({
       aria-describedby={description ? descId : undefined}
       onCancel={(event) => {
         event.preventDefault()
+        event.stopPropagation()
         if (!busy) onCancel()
       }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !busy && !event.defaultPrevented) {
-          event.preventDefault()
-          onCancel()
-        }
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!busy) onCancel()
       }}
       onClick={(event) => {
-        if (busy) return
+        if (busy || event.target !== event.currentTarget) return
         const el = dialogRef.current
         if (!el) return
         const rect = el.getBoundingClientRect()
@@ -307,7 +353,7 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            className={danger ? 'dsrc-button dsrc-button-danger' : 'dsrc-button dsrc-button-primary'}
+            className={danger ? 'dsrc-button dsrc-button-danger' : 'dsrc-button dsrc-primary'}
             disabled={busy}
             onClick={onConfirm}
           >

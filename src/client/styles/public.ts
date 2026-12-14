@@ -1,11 +1,10 @@
 export const publicToolbar = `
-/* Tab 2: Clean iOS Settings-Style Network List (外网访问) */
 .dsrc-net-panel {
   margin-top: 16px;
   border: 0;
-  border-radius: 20px;
+  border-radius: 17px;
   background: var(--rc-paper);
-  box-shadow: var(--rc-sheet-shadow);
+  box-shadow: 0 0 0 1px var(--rc-dialog-border),var(--rc-sheet-shadow);
   overflow: visible;
 }
 
@@ -16,7 +15,7 @@ export const publicToolbar = `
   gap: 16px;
   flex-wrap: wrap;
   padding: 15px 18px;
-  border-radius: 20px 20px 0 0;
+  border-radius: 17px 17px 0 0;
   background: linear-gradient(135deg,color-mix(in srgb,var(--rc-accent) 5%,var(--rc-paper)),color-mix(in srgb,var(--rc-teal) 3%,var(--rc-paper)));
 }
 
@@ -135,6 +134,8 @@ export const publicSettings = `
   display: flex;
   align-items: center;
   gap: 7px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .dsrc-net-row-right {
@@ -163,7 +164,9 @@ export const publicSettings = `
 }
 
 .dsrc-net-chev {
-  font-size: 15px;
+  width: 14px;
+  text-align: center;
+  font-size: 17px;
   line-height: 1;
   color: color-mix(in srgb,var(--rc-muted) 75%,transparent);
   transition: transform .18s ease;
@@ -212,7 +215,7 @@ export const publicSettings = `
 }
 
 .dsrc-net-panel>[data-net-row]:last-child>.dsrc-net-row-bar {
-  border-radius: 0 0 20px 20px;
+  border-radius: 0 0 17px 17px;
 }
 
 .dsrc-net-panel>[data-net-row]:last-child>.dsrc-net-row-bar.is-open {
@@ -300,6 +303,10 @@ export const publicSettings = `
 }
 
 .dsrc-port-editor {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   gap: 5px;

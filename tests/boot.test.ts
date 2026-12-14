@@ -205,7 +205,7 @@ function bootPage(
 ) {
   StandInSocket.all = []
   const requests: Array<{ url: string; body?: string; method?: string; signal?: AbortSignal | null }> = []
-  const waiting: Array<{ resolve: (response: Response) => void; reject: (error: Error) => void }> = []
+  const waiting: Array<{ body?: string; resolve: (response: Response) => void; reject: (error: Error) => void }> = []
   const clock = { now: 0 }
   const frames: Array<() => void> = []
   const timers: Array<{ delay: number; due: number; run: () => void; cancelled: boolean }> = []
@@ -224,7 +224,7 @@ function bootPage(
   const window: Record<string, any> = {
     fetch: (input: unknown, init?: { body?: string; method?: string; signal?: AbortSignal | null }) => {
       requests.push({ url: String(input), body: init?.body, method: init?.method, signal: init?.signal })
-      return new Promise<Response>((resolve, reject) => waiting.push({ resolve, reject }))
+      return new Promise<Response>((resolve, reject) => waiting.push({ body: init?.body, resolve, reject }))
     },
     addEventListener: (type: string, listener: (event: unknown) => void) => {
       listeners.set(type, [...(listeners.get(type) ?? []), listener])
@@ -396,6 +396,11 @@ function bootPage(
     },
     answer: () =>
       waiting.shift()?.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })),
+    heartbeatAnswer: (pendingAttention: object) => {
+      const index = waiting.findIndex((request) => request.body?.includes('pushHeartbeat'))
+      if (index < 0) throw new Error('No outstanding heartbeat')
+      waiting.splice(index, 1)[0]!.resolve(Response.json({ pendingAttention }))
+    },
     answerWith: (status: number, body: string) =>
       waiting.shift()?.resolve(new Response(body, { status, headers: { 'content-type': 'application/json' } })),
     elements,
@@ -1419,4 +1424,65 @@ it('injects PWA manifest and mobile web app tags after the boot script without d
   const injected = injectBoot(custom)
   expect(injected.match(/rel="manifest"/g)).toHaveLength(1)
   expect(injected).toContain('/custom.webmanifest')
+})
+
+it('notifies the first background task once, with distinct failure and blocked titles', async () => {
+  const titles: string[] = []
+  vi.stubGlobal(
+    'Notification',
+    class {
+      static permission = 'granted'
+      constructor(title: string) {
+        titles.push(title)
+      }
+    },
+  )
+  try {
+    const f = bootPage(undefined, {}, { store: storage(new Map([['dsh-rc-local-notify', '1']])) })
+    async function answer(lastTurnEndedAt?: number, lastTurnEndKind?: string) {
+      f.heartbeatAnswer({ approvals: 0, questions: 0, lastTurnEndedAt, lastTurnEndKind })
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    await answer()
+    f.document.hidden = true
+    f.fire('visibilitychange', {})
+    await answer(1)
+    expect(titles).toEqual(['DSH 任务已完成'])
+    for (const [at, kind] of [
+      [1, 'completed'],
+      [2, 'error'],
+      [3, 'blocked'],
+      [2, 'error'],
+    ] as const) {
+      f.advance(6000)
+      await answer(at, kind)
+    }
+    expect(titles).toEqual(['DSH 任务已完成', 'DSH 任务执行失败', 'DSH 任务被阻断'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
+it('keeps one heartbeat in flight, ignores superseded responses and seeds historical state silently', async () => {
+  const notify = vi.fn()
+  vi.stubGlobal('Notification', Object.assign(notify, { permission: 'granted' }))
+  try {
+    const f = bootPage(undefined, {}, { store: storage(new Map([['dsh-rc-local-notify', '1']])) })
+    const beats = () => f.requests.filter((r) => r.body?.includes('pushHeartbeat'))
+    f.advance(12_000)
+    expect(beats()).toHaveLength(1)
+    f.document.hidden = true
+    f.fire('visibilitychange', {})
+    expect(beats()).toHaveLength(2)
+    expect(beats()[0]?.signal?.aborted).toBe(true)
+    for (const lastTurnEndedAt of [1, 2]) {
+      f.heartbeatAnswer({ approvals: 0, questions: 0, lastTurnEndedAt })
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(notify).not.toHaveBeenCalled()
+    f.advance(6000)
+    expect(beats()).toHaveLength(3)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

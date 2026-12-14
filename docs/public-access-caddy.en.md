@@ -11,7 +11,7 @@ If you have a cloud VPS with a public IP and a domain (`A`/`AAAA` DNS pointing t
 | **Option A (Recommended): `Caddy + remote-server`** | Built-in Docker Compose relay + Caddy; your desktop connects outbound over WSS | **No** | Multi-host sharing, clean Compose workflow |
 | **Option B: Plain Caddy reverse proxy** | Caddy on the VPS proxies to your computer's port `43128` via `SSH -R`, WireGuard, or self-hosted `frp` | Yes (bring your own tunnel) | Users who already run WireGuard or an SSH tunnel |
 
-> **Do not click "Request certificate" in DSH.** Caddy on your VPS handles all TLS certificates automatically.
+> **Do not click "Renew" in DSH.** Caddy on your VPS handles all TLS certificates automatically.
 
 ---
 
@@ -70,10 +70,10 @@ sudo systemctl reload caddy
 
 ### 3. Configure DSH and Pair Your Phone
 
-1. Open **Remote Control → Network & Public** in DSH. Enter `https://dsh.example.com` under **Fixed public domain**, without a path, and save.
-2. Turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
-3. Click **Check connectivity** to confirm `GET https://dsh.example.com/.well-known/dsh-remote` returns your computer's fingerprint.
-4. In **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, confirm on your phone, then click **Allow connection** on your computer.
+1. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh.example.com` without a path.
+2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
+3. Click **Check** to confirm `GET https://dsh.example.com/.well-known/dsh-remote` returns your computer's fingerprint.
+4. In **Connection & Devices**, scan the code marked **Scan from any network**. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, confirm on your phone, then click **Allow** on your computer.
 
 ## Security Boundary
 

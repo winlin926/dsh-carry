@@ -10,12 +10,7 @@ import { PUBLIC_PORT, PublicAccess } from '../public-access.js'
 import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.js'
 import type { PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
-import {
-  LocalizedManageError,
-  type PublicChannelId,
-  type PushSubscriptionPayload,
-  type RouteProbesSnapshot,
-} from '../shared/manage-contract.js'
+import { LocalizedManageError, type PublicChannelId, type PushSubscriptionPayload } from '../shared/manage-contract.js'
 import { detectSystemProxy, type SystemProxy } from '../system-proxy.js'
 import { appendBootReport } from './boot-report.js'
 import {
@@ -37,7 +32,7 @@ import {
 import { handleSetCurrentPublicNode, type PublicNodeDeps } from './public-node-actions.js'
 import { QuickPublicCoordinator } from './quick-public-coordinator.js'
 import { installHints, type QuickPublicProvider } from './quick-public.js'
-import { probePublicRoutes } from './route-probe.js'
+import { RouteProbes } from './route-probe.js'
 import { ServiceNodeCoordinator } from './service-node-coordinator.js'
 import { pairingEntryStatus } from './status.js'
 import {
@@ -74,7 +69,7 @@ export interface HostControllerOptions {
   discovery: PublicNodeDiscovery
   nodeVersion: string
   connection: Context['connection']
-  upstreamPort: number
+  upstreamOrigin: URL
   authentication?: HostUpstreamAuthentication
   logWarn?: (message: string) => void
   onManage: (input: Record<string, unknown>, local: boolean, callerDeviceId?: string) => Promise<unknown>
@@ -109,7 +104,7 @@ export class HostController {
   private qr: { token: string; expiresAt: number } | undefined
   private directHost: DirectHost | undefined
   private error: string | undefined
-  private lastRouteProbes: RouteProbesSnapshot | undefined
+  private readonly routeProbes = new RouteProbes(() => this.routeTargets())
 
   constructor(private readonly options: HostControllerOptions) {
     this.pushBridge = options.pushBridge
@@ -144,7 +139,7 @@ export class HostController {
     })
     this.pairing.prune((device) => !!device.host && /(?:\.trycloudflare\.com|\.lhr\.life)$/i.test(device.host))
 
-    this.upstreamAuth = createHostUpstreamAuth(options.connection, options.upstreamPort, options.authentication)
+    this.upstreamAuth = createHostUpstreamAuth(options.connection, options.upstreamOrigin, options.authentication)
     this.credentialTimer = setInterval(() => {
       try {
         this.upstreamAuth.refresh()
@@ -174,7 +169,7 @@ export class HostController {
       storage: options.storage,
       hostIdentity: options.hostIdentity,
       nodeVersion: options.nodeVersion,
-      upstreamPort: options.upstreamPort,
+      upstreamOrigin: options.upstreamOrigin,
       upstreamCookie: () => this.upstreamAuth.cookie(),
       pairing: this.pairing,
       hostAlias: () => resolveHostAlias(this.preferences.hostAlias),
@@ -319,10 +314,10 @@ export class HostController {
 
   private async renderIndex(): Promise<string> {
     try {
-      return await fetchUpstreamIndex(this.options.upstreamPort, this.upstreamAuth.cookie())
+      return await fetchUpstreamIndex(this.options.upstreamOrigin, this.upstreamAuth.cookie())
     } catch (failure) {
       if ((failure as { status?: number }).status !== 401) throw failure
-      return fetchUpstreamIndex(this.options.upstreamPort, this.upstreamAuth.refresh())
+      return fetchUpstreamIndex(this.options.upstreamOrigin, this.upstreamAuth.refresh())
     }
   }
 
@@ -496,7 +491,7 @@ export class HostController {
         const create = () =>
           new Gateway({
             pairing: this.pairing,
-            upstreamPort: this.options.upstreamPort,
+            upstreamOrigin: this.options.upstreamOrigin,
             upstreamCookie: () => this.upstreamAuth.cookie(),
             manage: this.options.onManage,
             index: () => this.renderIndex(),
@@ -613,12 +608,6 @@ export class HostController {
     if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
     const wasActive = this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin
     await this.access.removeDomain(origin)
-    if (this.lastRouteProbes?.domainResults) {
-      delete this.lastRouteProbes.domainResults[origin]
-      if (this.lastRouteProbes.bestDomain === origin) {
-        this.lastRouteProbes.bestDomain = null
-      }
-    }
     if (wasActive) {
       this.preferences = { ...this.preferences, mode: 'lan' }
       savePreferencesFile(this.prefsFile, this.preferences)
@@ -669,23 +658,25 @@ export class HostController {
     }
   }
 
-  /** Probe latency across configured public channels and Cloudflare edge using the Host outbound proxy. */
-  async probeRoutes(): Promise<RouteProbesSnapshot> {
+  private routeTargets() {
     const quick = this.quickCoordinator.state
     const nodes = this.publicNodes?.list() ?? []
-    const current = this.currentNode()
-    const relayNode =
+    const current = nodes.find((node) => node.id === this.publicNodes?.current)
+    const relay =
       current?.kind === 'service' ? current : nodes.find((item) => item.kind === 'service' && !item.identityChange)
-    const snapshot = await probePublicRoutes({
+    const { hostId, fingerprint } = this.options.hostIdentity
+    return {
+      identity: { id: hostId, fingerprint },
       quickProvider: quick.phase === 'ready' ? quick.provider : null,
       quickReadyUrl: quick.phase === 'ready' ? quick.url : undefined,
       savedDomain: this.access.savedDomain,
       savedDomains: this.access.savedDomains,
-      relayOrigin: relayNode?.url ?? null,
-      proxyUrl: await this.resolveProxy(),
-    })
-    this.lastRouteProbes = snapshot
-    return snapshot
+      relay: relay?.identityChange ? undefined : relay,
+    }
+  }
+
+  probeRoutes(): Promise<void> {
+    return this.routeProbes.probe(() => this.resolveProxy())
   }
 
   async reloadLanCertificate(): Promise<void> {
@@ -913,33 +904,8 @@ export class HostController {
     const target =
       rawUrl !== undefined ? normalizePublicUrl(rawUrl) : (this.publicGatewayPlan?.origin ?? this.access.savedDomain)
     if (rawUrl !== undefined && !target) throw new Error('请输入不带路径的 https:// 域名。')
-    const started = performance.now()
-    const check = await this.access.checkDomain(undefined, target)
-    if (target) {
-      const ms = Math.max(1, Math.round(performance.now() - started))
-      const entry = check.reachable
-        ? { ok: true, ms, kind: 'real' as const }
-        : { ok: false, error: check.error ?? 'unreachable', kind: 'real' as const }
-      const existing = this.lastRouteProbes
-      if (existing) {
-        const domainResults = { ...existing.domainResults, [target]: entry }
-        let bestDomain: string | null = null
-        let bestMs = Number.POSITIVE_INFINITY
-        for (const [origin, res] of Object.entries(domainResults)) {
-          if (res.ok && typeof res.ms === 'number' && res.ms < bestMs) {
-            bestMs = res.ms
-            bestDomain = origin
-          }
-        }
-        this.lastRouteProbes = {
-          ...existing,
-          domainResults,
-          bestDomain,
-          results: bestDomain ? { ...existing.results, domain: domainResults[bestDomain] } : existing.results,
-        }
-      }
-    }
-    return check
+    if (!target) throw new Error('尚未配置公网域名。')
+    return this.routeProbes.check(target, () => this.access.checkDomain(undefined, target))
   }
 
   requestCertificate(): void {
@@ -1094,7 +1060,7 @@ export class HostController {
       manualProxy: local ? this.preferences.proxy : undefined,
       quickPublic: local ? quick : undefined,
       installHints: local ? installHints() : undefined,
-      routeProbes: local ? this.lastRouteProbes : undefined,
+      routeProbes: local ? this.routeProbes.value : undefined,
       systemProxy: local && this.preferences.proxyMode === 'system' ? await this.systemProxy() : undefined,
       publicUrl: domain,
       savedPublicUrl: local ? this.access.savedDomain : undefined,

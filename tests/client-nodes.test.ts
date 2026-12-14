@@ -351,6 +351,39 @@ describe('sidebar pairing approvals', () => {
     }
   })
 
+  it('polls hidden desktops every ten seconds with permission, including while the full panel sleeps', () => {
+    vi.useFakeTimers()
+    const page = Object.assign(new EventTarget(), { hidden: true })
+    const notifications = { permission: 'default' }
+    vi.stubGlobal('document', page)
+    vi.stubGlobal('Notification', notifications)
+    const check = vi.fn()
+    const stop = watchLocalPairings(check)!
+    try {
+      vi.advanceTimersByTime(20_000)
+      expect(check).not.toHaveBeenCalled()
+      notifications.permission = 'granted'
+      setRemotePanelMounted(true)
+      vi.advanceTimersByTime(9999)
+      expect(check).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(check).toHaveBeenCalledTimes(1)
+      setRemotePanelMounted(false)
+      vi.advanceTimersByTime(10_000)
+      expect(check).toHaveBeenCalledTimes(2)
+      page.hidden = false
+      page.dispatchEvent(new Event('visibilitychange'))
+      expect(check).toHaveBeenCalledTimes(3)
+      vi.advanceTimersByTime(2500)
+      expect(check).toHaveBeenCalledTimes(4)
+    } finally {
+      stop()
+      setRemotePanelMounted(false)
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('pauses sidebar polling while the desktop panel is mounted and notifies once when hidden', () => {
     vi.useFakeTimers()
     const page = Object.assign(new EventTarget(), { hidden: false })
@@ -503,13 +536,6 @@ describe('command', () => {
 })
 
 describe('panel UX regressions', () => {
-  it('keeps QR, pairing links, public nodes, and writable settings strictly on the local host panel', () => {
-    expect(SOURCE).toContain('{state.local ? (')
-    expect(SOURCE).toContain('<RelayNodesDrawer')
-    expect(SOURCE).toContain('data-section="mobile-control-center"')
-    expect(SOURCE).not.toContain("{state.local || shown === 'public' ? (")
-  })
-
   it('wires settings-style public access rows, route latency probing, and seamless channel switching', () => {
     expect(SOURCE).toContain('const port = state.publicPort')
     expect(SOURCE).toContain('probeRoutes')
@@ -539,15 +565,12 @@ describe('panel UX regressions', () => {
     expect(SOURCE).toContain("decision === 'approve' ? 'approveServicePairing' : 'rejectServicePairing'")
   })
 
-  it('marks ephemeral devices, keeps temporary tunnel domains out of fixed-domain inputs, and guards one-click UI state', () => {
+  it('marks ephemeral devices and keeps temporary tunnel domains out of fixed-domain inputs', () => {
     expect(SOURCE).toContain('ephemeral?: boolean')
     expect(SOURCE).toContain(
       "device.ephemeral ? <span className=\"dsrc-tag\">{text('临时', 'Temporary')}</span> : null",
     )
-    expect(SOURCE).toContain("updateState.phase === 'checking'")
     expect(SOURCE).toContain('savedPublicUrl?: string | null')
-    expect(SOURCE).toContain('quickNotice.current')
-    expect(SOURCE).toContain('onClose={() => setOpen(false)}')
   })
 })
 

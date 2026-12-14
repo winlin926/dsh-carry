@@ -46,9 +46,7 @@ const HANDSHAKE_TIMEOUT_MS = 15_000
 const DEFAULT_RECONNECT_BASE_MS = 1_000
 const DEFAULT_RECONNECT_MAX_MS = 60_000
 
-export interface ServiceNodeLogger {
-  (event: string, fields: Record<string, unknown>): void
-}
+export type ServiceNodeLogger = (event: string, fields: Record<string, unknown>) => void
 
 export interface ServiceNodeReconnect {
   /** First retry delay; every failed attempt doubles it. */
@@ -68,8 +66,7 @@ export interface ServiceNodeOptions {
   identityKey: string
   /** Version shown to the node, from package.json. */
   clientVersion: string
-  /** The Host WebServer's loopback port. */
-  upstreamPort: number
+  upstreamOrigin: URL
   /** The Host session cookie used to speak to its own loopback WebServer. */
   upstreamCookie: () => string
   /** Plugin storage directory; the credential file lives directly inside it. */
@@ -118,8 +115,6 @@ export class ServiceNode {
   private readonly hostId: string
   private readonly identityKey: string
   private readonly clientVersion: string
-  private readonly upstreamPort: number
-  private readonly upstreamCookie: () => string
   private readonly storage: string
   private readonly file: string
   private readonly log: ServiceNodeLogger
@@ -153,8 +148,6 @@ export class ServiceNode {
     this.hostId = options.hostId
     this.identityKey = options.identityKey
     this.clientVersion = options.clientVersion
-    this.upstreamPort = options.upstreamPort
-    this.upstreamCookie = options.upstreamCookie
     this.storage = options.storage
     this.file = join(options.storage, SERVICE_NODES_FILE)
     this.log = options.log ?? (() => {})
@@ -166,16 +159,7 @@ export class ServiceNode {
 
     const io: ServiceTunnelIo = {
       send: (frame, payload) => this.send(frame, payload),
-      resolveTarget: (headers, device) =>
-        resolveForwardTarget(
-          {
-            upstreamPort: this.upstreamPort,
-            upstreamCookie: this.upstreamCookie,
-            relayTarget: this.options.relayTarget,
-          },
-          headers,
-          device,
-        ),
+      resolveTarget: (headers, device) => resolveForwardTarget(this.options, headers, device),
       outboundBuffered: () => this.socket?.bufferedAmount ?? 0,
       armDrain: () => this.armDrain(),
     }

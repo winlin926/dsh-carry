@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -63,7 +64,7 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
   let gateway: Gateway
   gateway = new Gateway({
     pairing,
-    upstreamPort: (upstream.address() as { port: number }).port,
+    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () => '<!doctype html><title>Host</title>',

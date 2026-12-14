@@ -23,18 +23,21 @@
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-v1-6ms.jpg" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-dark.png" />
+    <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
+  </picture>
 </p>
-<p align="center"><em>Desktop — Connection &amp; Devices: QR pairing · authorized devices · remote access summary · security fingerprint</em></p>
+<p align="center"><em>Connection &amp; Devices · The QR code and device names are examples.</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public-v1.png" width="760" alt="Desktop Remote Control panel Remote Access tab" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="Desktop Remote Control panel Remote Access tab" />
 </p>
-<p align="center"><em>Desktop — Remote Access: parallel latency test · Tailscale / Cloudflare / multi-domain manager with per-profile editable port · self-hosted relay</em></p>
+<p align="center"><em>Remote Access · Test latency, manage domains, and choose a relay.</em></p>
 
 ## 📦 Install and pair your phone
 
-> Requirements: Node.js `>= 24.9.0` and DSH `>= 0.2.2-rc.1` (`< 0.3.0`, compatible with `0.2.2` and `0.2.3`).
+> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, requires Node.js `^24.22.3 || >=26.13.1`.
 
 ### Option 1: Let your local AI set it up (recommended)
 
@@ -59,9 +62,13 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 Pair in three steps:
 
-1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click the address under the QR code to switch).
+1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click **Switch address** under the QR code).
 2. For access outside your Wi‑Fi, click **Enable remote** or open **Remote Access** to configure Tailscale, Cloudflare, custom domains, or a self-hosted relay.
 3. Scan the QR code from your phone and click **Allow** on your computer (confirm matching fingerprints on both screens for first-time public pairing). Use your browser menu's **Add to Home Screen** for instant full-screen access.
+
+Click the computer name to rename it. **Start with DSH** turns on Remote Control the next time DSH starts. **Enable** and **Turn off** control the current connection. Turning it off keeps your saved device authorizations.
+
+Click the version next to the title to check for updates. Confirm an update to install it, then restart DSH when prompted.
 
 ## 📱 What you can do from your phone
 
@@ -102,7 +109,7 @@ Pair in three steps:
 
 ## 🌐 Connecting from another network
 
-No router port forwarding needed. Configure one or more options under **Remote Access**, run **Test latency**, and switch to the fastest route with one click:
+Choose a connection under **Remote Access** and click **Test latency**. Only verified gateways and relays are ranked. When the Cloudflare tunnel is off, its edge estimate is shown for reference only.
 
 | Option | Best for | Details & Guides |
 | --- | --- | --- |

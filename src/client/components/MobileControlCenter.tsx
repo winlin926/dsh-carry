@@ -8,6 +8,8 @@ import {
   type RemoteSnapshot,
   type Status,
 } from '../model.js'
+import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
+import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import { ActionFeedback, ConfirmDialog, InlineNotice, avatarTone, useText } from './Primitives.js'
 
 const WAKELOCK_KEY = 'dsh-rc-wakelock'
@@ -170,7 +172,7 @@ export function MobileControlCenter({
         ?.__DSH_RC_INSTALL_PROMPT__ ?? null,
   )
 
-  const [editingName, setEditingName] = React.useState(false)
+  const nameEditor = useInlineEdit()
   const [draftName, setDraftName] = React.useState('')
   const [unpairOpen, setUnpairOpen] = React.useState(false)
 
@@ -489,9 +491,9 @@ export function MobileControlCenter({
 
   const handleSaveName = async () => {
     const trimmed = draftName.trim()
-    if (!trimmed) return
-    const ok = await act('renameSelf', { name: trimmed })
-    if (ok) setEditingName(false)
+    if (disabled || !trimmed) return
+    if (trimmed === selfDevice?.name || (await act('renameSelf', { name: trimmed }))) nameEditor.finish()
+    else nameEditor.input.current?.focus()
   }
 
   const handleConfirmUnpair = async () => {
@@ -806,20 +808,22 @@ export function MobileControlCenter({
           </div>
         </div>
 
-        {editingName ? (
-          <div className="dsrc-mobile-rename-form">
+        {nameEditor.editing ? (
+          <fieldset
+            className="dsrc-mobile-rename-form"
+            aria-label={text('修改本手机名称', 'Rename this phone')}
+            onKeyDown={(event) => handleEditKey(event, disabled, handleSaveName, nameEditor.finish)}
+          >
             <input
               type="text"
               className="dsrc-rename dsrc-mobile-rename-input"
               value={draftName}
-              maxLength={48}
+              ref={nameEditor.input}
+              readOnly={disabled}
+              maxLength={DEVICE_NAME_MAX_LENGTH}
               aria-label={text('本手机名称', 'Phone name')}
               placeholder={text('输入新的设备名称', 'Enter a new device name')}
               onChange={(event) => setDraftName(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') void handleSaveName()
-                if (event.key === 'Escape') setEditingName(false)
-              }}
             />
             <div className="dsrc-mobile-rename-actions">
               <button
@@ -834,22 +838,23 @@ export function MobileControlCenter({
                 type="button"
                 className="dsrc-button dsrc-mobile-touch"
                 disabled={disabled}
-                onClick={() => setEditingName(false)}
+                onClick={nameEditor.finish}
               >
                 {text('取消', 'Cancel')}
               </button>
             </div>
-          </div>
+          </fieldset>
         ) : (
           <div className="dsrc-mobile-device-actions">
             <button
               type="button"
               className="dsrc-button dsrc-mobile-touch"
               data-action="rename-self"
+              ref={nameEditor.trigger}
               disabled={disabled}
               onClick={() => {
                 setDraftName(selfDevice?.name ?? '')
-                setEditingName(true)
+                nameEditor.begin()
               }}
             >
               {text('修改本手机名称', 'Rename this phone')}
