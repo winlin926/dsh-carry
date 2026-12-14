@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -61,7 +62,7 @@ async function tlsFixture() {
   const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: (id) => gateway.revoke(id) })
   gateway = new Gateway({
     pairing,
-    upstreamPort: (upstream.address() as { port: number }).port,
+    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () =>

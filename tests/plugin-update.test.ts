@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   PluginUpdate,
   UPDATE_CACHE_MS,
@@ -285,6 +285,19 @@ describe('update', () => {
     expect(await update.update()).toMatchObject({ phase: 'error', message: '更新失败', detail: '权限不足' })
   })
 
+  it.each([
+    [{ code: 'operation-error', diagnostic: 'test diagnostic' }, 'test diagnostic'],
+    [{ code: 'unsupported-platform' }, 'unsupported-platform'],
+    [{ code: 'operation-error', diagnostic: '  ', message: '旧版错误' }, '旧版错误'],
+  ])('shows the manager installation reason from %o', async (error, detail) => {
+    const { face } = manager({
+      update: async () => ({ ok: true, value: { result: { changed: false, application: 'failed', error } } }),
+    })
+    const { update } = store(face)
+    await update.check()
+    expect(await update.update()).toMatchObject({ phase: 'error', detail })
+  })
+
   it('returns to the offer when the user cancels inside the manager', async () => {
     const { face } = manager({
       update: async () => ({ ok: true, value: { result: { changed: false, application: 'cancelled' } } }),
@@ -339,6 +352,38 @@ describe('update', () => {
 })
 
 describe('resolvePluginManager', () => {
+  it.each([0, 1])('honors %i listBundles parameters on discovery and after an interrupted install', async (arity) => {
+    let version = '0.6.0'
+    const { face, calls } = manager({
+      bundles: async () => ({ ok: true, value: [bundle({ version })] }),
+      update: async () => {
+        version = '0.7.0'
+        throw new Error('connection closed')
+      },
+    })
+    const list = vi.spyOn(face, 'listBundles')
+    const get = vi.fn(() => ({ parameters: Array.from({ length: arity }) }))
+    const { update } = store(resolvePluginManager({ manager: face, typert: { remotes: { get } } }))
+    expect(get).toHaveBeenCalledWith('pluginManager/listBundles')
+    expect(await update.check()).toMatchObject({ phase: 'available', installed: '0.6.0' })
+    update.ask()
+    expect(await update.update()).toMatchObject({ phase: 'installed', installed: '0.7.0' })
+    const args = arity ? [{ names: [NAME] }] : []
+    expect(list.mock.calls).toEqual([args, args])
+    expect(calls.updates).toHaveLength(1)
+  })
+
+  it('does not retry a failed bundle query with another signature', async () => {
+    const { face, calls } = manager({
+      bundles: async () => {
+        throw new Error('unavailable')
+      },
+    })
+    const { update } = store(resolvePluginManager({ manager: face }))
+    expect(await update.check()).toMatchObject({ phase: 'error', detail: 'unavailable' })
+    expect(calls).toEqual({ bundles: 1, versions: 0, updates: [] })
+  })
+
   it('uses the injected manager and tolerates its absence', () => {
     const { face } = manager()
     expect(resolvePluginManager({ manager: face })).toBe(face)

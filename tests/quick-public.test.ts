@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, existsSync, rmSync, readFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
@@ -348,7 +349,7 @@ describe('temporary authorizations', () => {
     }
     const gateway = new Gateway({
       pairing,
-      upstreamPort,
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host=1',
       manage: async () => ({}),
       index: async () => '',

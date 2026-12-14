@@ -1,5 +1,4 @@
 export const responsive = `
-/* Sidebar entry & Apple borderless dialog frame */
 .dsrc-entry {
   display: inline-flex;
   align-items: center;
@@ -44,7 +43,9 @@ export const responsive = `
   background: var(--rc-frame-bg,#f5f5f7);
   color: var(--rc-ink);
   border-radius: 18px;
-  padding: 22px 24px 24px;
+  --rc-top: 22px;
+  --rc-inset: 24px;
+  padding: var(--rc-top) var(--rc-inset) var(--rc-inset);
   width: min(780px,calc(100vw - 32px));
   max-height: calc(100dvh - 40px);
   overflow: auto;
@@ -58,9 +59,9 @@ export const responsive = `
 }
 
 .dsrc-close {
-  position: sticky;
-  top: 0;
-  float: right;
+  position: absolute;
+  top: 24px;
+  right: 21px;
   z-index: 2;
   width: 30px;
   height: 30px;
@@ -73,7 +74,12 @@ export const responsive = `
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
-  margin: -4px -6px 0 8px;
+  padding: 0;
+}
+
+.dsrc-close:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: 1px;
 }
 
 .dsrc-close:hover {
@@ -109,14 +115,41 @@ export const responsive = `
   }
 }
 
-@container (max-width:640px) {
-  .dsrc-unified-home {
-    grid-template-columns: 1fr;
+@container (max-width:712px) {
+  .dsrc-tab { padding-inline: 10px; }
+  .dsrc-unified-home { grid-template-columns: 232px minmax(0,1fr); }
+  .dsrc-unified-left { padding: 18px 14px; }
+  .dsrc-unified-right, .dsrc-host { padding: 16px; }
+  .dsrc-host-actions { gap: 14px; }
+}
+
+@container (max-width:654px) {
+  .dsrc-version-full { display: none; }
+  .dsrc-version-short { display: inline; }
+}
+
+@container (max-width:610px) {
+  .dsrc-desktop-head {
+    grid-template-columns: minmax(0,1fr) auto;
+    gap: 14px 8px;
   }
 
-  .dsrc-unified-left {
-    border-radius: 22px 22px 0 0;
-  }
+  .dsrc-tabs { grid-row: 2; grid-column: 1 / -1; }
+  .dsrc-tab { flex: 1 1 auto; padding-inline: 8px; }
+  .dsrc-unified-home { grid-template-columns: minmax(0,1fr); margin-top: 14px; }
+  .dsrc-unified-left { padding: 20px; }
+  .dsrc-unified-right { padding: 18px 20px; }
+  .dsrc-host { padding: 16px 20px; }
+}
+
+@container (max-width:540px) {
+  .dsrc-host { flex-direction: column; align-items: stretch; gap: 12px; }
+  .dsrc-host-actions { justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .dsrc-host-actions .dsrc-switch-label { gap: 7px; }
+  .dsrc-host-actions .dsrc-power { min-width: 0; padding-inline: 9px; }
+  .dsrc-host-identity { gap: 10px; }
+  .dsrc-qr-code { width: min(172px,100%); }
+  .dsrc-qr-cta-single { width: min(172px,100%); }
 }
 
 @container (max-width:480px) {
@@ -125,6 +158,7 @@ export const responsive = `
     flex-wrap: wrap;
   }
 
+  .dsrc-host,
   .dsrc-unified-left,
   .dsrc-unified-right {
     padding: 16px;
@@ -134,17 +168,14 @@ export const responsive = `
     flex-wrap: wrap;
   }
 
-  .dsrc-device-row,
   .dsrc-device {
     flex-wrap: wrap;
   }
 
-  .dsrc-device-left,
   .dsrc-device-main {
     flex-basis: 100%;
   }
 
-  .dsrc-device-ops,
   .dsrc-device>.dsrc-actions {
     justify-content: flex-end;
     width: 100%;
@@ -174,6 +205,8 @@ export const responsive = `
     min-width: 0;
   }
 
+  .dsrc-net-row { padding: 12px 13px; gap: 8px; }
+  .dsrc-net-row-right { gap: 4px; max-width: 48%; text-align: end; }
   .dsrc-net-drawer {
     padding-left: 24px;
   }
@@ -183,9 +216,38 @@ export const responsive = `
   }
 }
 
+@container (max-width:380px) {
+  .dsrc-desktop-head h2 { font-size: 17px; }
+  .dsrc-tab { font-size: 13px; padding-inline: 5px; }
+  .dsrc-unified-right, .dsrc-host { padding: 14px; }
+  .dsrc-device-row { flex-wrap: wrap; gap: 6px; }
+  .dsrc-device-left { flex-basis: 100%; }
+  .dsrc-device-right { margin-inline-start: 44px; flex-wrap: wrap; }
+  .dsrc-device-ops { margin-inline-start: 36px; }
+  .dsrc-device-card .dsrc-card-head { column-gap: 2px; }
+  .dsrc-device-card .dsrc-card-head h3 { flex-shrink: 0; }
+  .dsrc-right-public-bar { padding: 12px; gap: 10px; }
+  .dsrc-right-public-bar>button { flex: auto; justify-content: center; }
+  .dsrc-host-actions .dsrc-power svg { display: none; }
+}
+
+@container (max-width:306px) {
+  .dsrc-desktop-head { gap: 10px 5px; }
+  .dsrc-desktop-head h2 { font-size: 16px; }
+  .dsrc-host-actions .dsrc-switch-label { font-size: 12px; gap: 5px; }
+  .dsrc-host-actions .dsrc-power, .dsrc-qr-actions .dsrc-button { font-size: 13px; padding-inline: 7px; }
+  .dsrc-host-identity { gap: 8px; }
+  .dsrc-host-icon { width: 34px; height: 34px; }
+  .dsrc-host-icon svg { width: 21px; }
+  .dsrc-tab { font-size: 12px; padding-inline: 4px; }
+  .dsrc-qr-actions .dsrc-refresh-qr { width: 44px; }
+  .dsrc-device-card .dsrc-card-head { row-gap: 0; }
+}
+
 @media (max-width:560px),(pointer:coarse) {
   .dsrc-dialog {
-    padding: 16px;
+    --rc-top: 16px;
+    --rc-inset: 16px;
   }
 
   .dsrc-dialog .dsrc-head {
@@ -195,14 +257,18 @@ export const responsive = `
   .dsrc-close {
     width: 44px;
     height: 44px;
-    margin: -8px -8px 0 8px;
-    font-size: 24px;
+    top: 9px;
+    right: 8px;
   }
 
   .dsrc-entry {
     min-width: 44px;
     min-height: 44px;
   }
+
+  .dsrc-name-edit button { height: 38px; width: 38px; }
+  .dsrc-host-info .dsrc-name-edit { margin-block: 0; }
+  .dsrc-host-input { height: 38px; }
 
   .dsrc-rename {
     height: 44px;
@@ -215,6 +281,19 @@ export const responsive = `
     overscroll-behavior: auto;
   }
 
+  .dsrc-icon-ops:not([hidden]) {
+    opacity: 1;
+  }
+
+  .dsrc-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .dsrc-qr-sublink {
+    min-height: 36px;
+  }
+
   .dsrc {
     font-size: 15px;
   }
@@ -225,13 +304,16 @@ export const responsive = `
 
   .dsrc-tab,
   .dsrc-button,
+  .dsrc-host-actions .dsrc-switch-label,
+  .dsrc-qr-actions .dsrc-button,
+  .dsrc-device-card .dsrc-ghost-sm,
+  .dsrc-summary-cta,
   .dsrc .dsrc-stop,
   .dsrc-switch-label {
     min-height: 44px;
   }
 
   .dsrc-button,
-  .dsrc-tab,
   .dsrc-input input {
     font-size: 15px;
   }
@@ -562,6 +644,10 @@ export const responsive = `
 }
 
 .dsrc-mobile-rename-form {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;

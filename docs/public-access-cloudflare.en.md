@@ -10,11 +10,11 @@ Even behind carrier-grade NAT (CGNAT) with no public IPv4 address or router port
 Phone Browser ──HTTPS/WSS──▶ Cloudflare Edge ──Tunnel (QUIC/HTTP2:7844)──▶ Desktop cloudflared ──HTTP──▶ 127.0.0.1:43128
 ```
 
-> **Prefer not to buy a domain and still want a free stable address?** Start with the [3-minute Tailscale beginner guide](public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access) and One-click public access.
+> **Prefer not to buy a domain and still want a free stable address?** Start with the [3-minute Tailscale beginner guide](public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access) and Enable remote access.
 >
 > **`*.trycloudflare.com` quick tunnels are for temporary trials only.** The panel's one-click public entry opens one when Tailscale is not installed, but its address changes on every start, its pairings live in memory only (cookie lifetime at most 24 hours), and it must be paired again after closing Remote Control or restarting DSH. For a long-lived entry, create a **Named Tunnel** attached to your own domain as described below.
 >
-> **Do not click "Request certificate" in DSH.** Cloudflare handles TLS automatically at its edge and forwards HTTP to `127.0.0.1:43128`. In DSH, simply save your `https://` origin and click **Check connectivity**.
+> **Do not click "Renew" in DSH.** Cloudflare handles TLS automatically at its edge and forwards HTTP to `127.0.0.1:43128`. In DSH, simply save your `https://` origin and click **Check**.
 
 ## Prerequisites
 
@@ -75,10 +75,10 @@ ingress:
 
 ## Step 2: Configure DSH and Pair Your Phone
 
-1. Open **Remote Control → Network & Public** in DSH. Enter `https://dsh.example.com` under **Fixed public domain**, without a path, and save.
-2. Turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
-3. Click **Check connectivity**. `dsh-carry` probes `https://dsh.example.com/.well-known/dsh-remote` and confirms the responding host fingerprint matches your computer.
-4. In **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow connection** on your computer.
+1. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh.example.com` without a path.
+2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
+3. Click **Check**. `dsh-carry` probes `https://dsh.example.com/.well-known/dsh-remote` and confirms the responding host fingerprint matches your computer.
+4. In **Connection & Devices**, scan the code marked **Scan from any network**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow** on your computer.
 
 ## Troubleshooting & Network Notes
 

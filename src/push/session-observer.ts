@@ -125,7 +125,7 @@ export class SessionPushObserver {
 
   private pendingApprovals = 0
   private pendingQuestions = 0
-  private lastTurnEndedAt: number | undefined
+  private lastTurn: Pick<PushPendingAttention, 'lastTurnEndedAt' | 'lastTurnEndKind'> = {}
   private seq = 0
   private disposed = false
 
@@ -143,7 +143,7 @@ export class SessionPushObserver {
     return {
       approvals: this.pendingApprovals,
       questions: this.pendingQuestions,
-      ...(this.lastTurnEndedAt !== undefined ? { lastTurnEndedAt: this.lastTurnEndedAt } : {}),
+      ...this.lastTurn,
     }
   }
 
@@ -362,45 +362,33 @@ export class SessionPushObserver {
       const reason = event.data?.reason
       const kind = typeof reason?.kind === 'string' ? reason.kind : ''
 
-      if (kind === 'completed' || kind === 'max-tokens') {
-        const now = this.now()
-        this.lastTurnEndedAt = now
-        const awayTargets = this.store.listTargets('taskComplete', now, this.foregroundGraceMs)
-        const eligible = awayTargets.filter(
-          (target) => elapsedMs >= this.longTaskThresholdMs || target.explicitlyBackgrounded,
-        )
-        if (eligible.length === 0) return
-        const body = kind === 'max-tokens' ? '已达到输出上限，请打开查看结果' : '可以打开手机查看执行结果'
-        this.track(
-          this.deliverToTargets(
-            eligible,
-            { kind: 'task-complete', tag: `dsh-turn:${sessionId}`, title: 'DSH 任务已完成', body, url: '/' },
-            { ttl: 3600, urgency: 'high' },
-          ),
-        )
-        return
+      if (kind !== 'completed' && kind !== 'max-tokens' && kind !== 'error' && kind !== 'blocked') return
+      const now = this.now()
+      const failed = kind === 'error' || kind === 'blocked'
+      this.lastTurn = {
+        lastTurnEndedAt: Math.max(now, (this.lastTurn.lastTurnEndedAt ?? -1) + 1),
+        lastTurnEndKind: failed ? kind : 'completed',
       }
-
-      if (kind === 'error' || kind === 'blocked') {
-        const now = this.now()
-        this.lastTurnEndedAt = now
-        const awayTargets = this.store.listTargets('taskComplete', now, this.foregroundGraceMs)
-        if (awayTargets.length === 0) return
-        const rawErr = typeof reason?.error?.message === 'string' ? reason.error.message.trim() : ''
-        const body = rawErr
+      const eligible = this.store
+        .listTargets('taskComplete', now, this.foregroundGraceMs)
+        .filter((target) => failed || elapsedMs >= this.longTaskThresholdMs || target.explicitlyBackgrounded)
+      if (!eligible.length) return
+      const rawErr = typeof reason?.error?.message === 'string' ? reason.error.message.trim() : ''
+      const title = kind === 'blocked' ? 'DSH 任务被阻断' : failed ? 'DSH 任务执行失败' : 'DSH 任务已完成'
+      const body = failed
+        ? rawErr
           ? truncateText(rawErr)
-          : kind === 'blocked'
-            ? '任务被阻断，请打开查看详情'
-            : '执行过程中发生错误，请打开查看详情'
-        this.track(
-          this.deliverToTargets(
-            awayTargets,
-            { kind: 'task-error', tag: `dsh-turn:${sessionId}`, title: 'DSH 任务中断或出错', body, url: '/' },
-            { ttl: 3600, urgency: 'high' },
-          ),
-        )
-      }
-      // aborted / interrupted / forked -> intentionally no push
+          : '请打开查看详情'
+        : kind === 'max-tokens'
+          ? '已达到输出上限，请打开查看结果'
+          : '可以打开手机查看执行结果'
+      this.track(
+        this.deliverToTargets(
+          eligible,
+          { kind: failed ? 'task-error' : 'task-complete', tag: `dsh-turn:${sessionId}`, title, body, url: '/' },
+          { ttl: 3600, urgency: 'high' },
+        ),
+      )
     } catch (error) {
       this.reportError(error)
     }

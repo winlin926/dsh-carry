@@ -1,7 +1,12 @@
 import * as React from 'react'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
+import { beginRender, reset } from './fixtures/panel-hooks.js'
+import { handleEditKey, NameEditor, useInlineEdit } from '../src/client/components/InlineEdit.js'
 import { AuthorizedDevicesSection, DeviceRow, QuickPublicBar } from '../src/client/components/PairingAndDevices.js'
-import { PanelHeader } from '../src/client/components/PanelHeader.js'
+import { HostControls } from '../src/client/components/HostControls.js'
+import { ConfirmDialog, InlineNotice } from '../src/client/components/Primitives.js'
+import { PluginUpdate } from '../src/client/plugin-update.js'
+import { PanelHeader, VersionButton } from '../src/client/components/PanelHeader.js'
 import { CustomDomainDrawer, QuickTunnelDrawer } from '../src/client/components/PublicChannelDrawers.js'
 import { PublicTab } from '../src/client/components/PublicTab.js'
 import { activeAtLabel, resolveActivePublicChannel, type PublicNode, type Status } from '../src/client/model.js'
@@ -15,13 +20,18 @@ import {
 
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
-  useState: (initial: unknown) => [typeof initial === 'function' ? (initial as () => unknown)() : initial, () => {}],
-  useEffect: () => {},
-  useRef: (initial: unknown) => ({ current: initial }),
+  ...(await import('./fixtures/panel-hooks.js')),
+  useEffect: vi.fn(),
   useId: () => 'test-id',
   useCallback: (callback: unknown) => callback,
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
 }))
+
+afterEach(() => {
+  reset()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
 
 function findElements(
   node: React.ReactNode,
@@ -262,29 +272,259 @@ it('formats relative device activity times in Chinese and English', () => {
   expect(activeAtLabel(now - 3 * 86400_000, now, enLocale)).toBe('Used 3d ago')
 })
 
-it('renders refined PanelHeader, QuickPublicBar, AuthorizedDevicesSection, and DeviceRow', () => {
-  // PanelHeader: version pill, inline alias input, clickable route badge.
-  const openPublic = vi.fn()
-  const header = PanelHeader({
-    state: status,
-    currentNode: null,
-    store: null,
-    connectionState: 'ready',
-    workingAction: '',
-    disabled: false,
-    onOpenPublic: openPublic,
-    act: async () => true,
-    showToast: () => {},
-  })
-  expect(findElements(header, (el) => el.props.className === 'dsrc-ver-pill')).toHaveLength(1)
-  expect(findElements(header, (el) => el.props.className === 'dsrc-head-alias')).toHaveLength(1)
-  const badge = findElements(header, (el) => el.props.className === 'dsrc-badge')[0]!
-  expect(textOf(badge)).toContain('已开启')
-  expect(textOf(badge)).toContain('局域网')
-  ;(badge.props.onClick as () => void)()
-  expect(openPublic).toHaveBeenCalledTimes(1)
+it.each(['zh', 'en'] as const)(
+  'groups computer identity, connection controls and startup preference in %s',
+  (language) => {
+    const start = vi.fn(),
+      stopConnection = vi.fn(),
+      onOpenPublic = vi.fn(),
+      act = vi.fn(async () => true)
+    const locale = {
+      resolveText: (text: { zh: string; en: string }) => text[language],
+      getSnapshot: () => ({ revision: 0 }),
+      subscribe: () => () => {},
+    }
+    const render = (enabled: boolean, disabled = false) =>
+      HostControls({
+        state: { ...status, enabled, autoStart: true },
+        currentNode: null,
+        disabled,
+        workingAction: '',
+        domainBlocked: false,
+        connectionState: enabled ? 'ready' : 'off',
+        start,
+        stopConnection,
+        onOpenPublic,
+        act,
+        locale,
+      })
+    const header = PanelHeader({ store: null, showToast: () => {}, locale })
+    expect(textOf(header)).toBe(language === 'zh' ? '远程控制' : 'Remote Control')
+    expect(findElements(header, (el) => el.type === 'input')).toHaveLength(0)
+    const tree = render(true)
+    const byClass = (root: React.ReactElement, value: string) =>
+      findElements(root, (el) => String(el.props.className).split(' ').includes(value))[0]!
+    expect(textOf(byClass(tree, 'dsrc-host-name'))).toBe(status.hostAlias)
+    const route = byClass(tree, 'dsrc-host-status')
+    expect(textOf(route)).toBe(language === 'zh' ? '局域网已开启' : 'LAN enabled')
+    ;(route.props.onClick as () => void)()
+    expect(onOpenPublic).toHaveBeenCalledOnce()
+    const toggle = findElements(tree, (el) => el.props.role === 'switch')[0]!
+    expect(toggle.props.checked).toBe(true)
+    ;(toggle.props.onChange as (event: unknown) => void)({ target: { checked: false } })
+    expect(act).toHaveBeenCalledWith('preferences', { autoStart: false })
+    ;(byClass(tree, 'dsrc-power').props.onClick as () => void)()
+    expect(stopConnection).toHaveBeenCalledOnce()
+    const off = render(false)
+    expect(textOf(off)).toContain(language === 'zh' ? '连接已关闭' : 'Connection off')
+    ;(byClass(off, 'dsrc-power').props.onClick as () => void)()
+    expect(start).toHaveBeenCalledOnce()
+    expect(byClass(render(false, true), 'dsrc-power').props.disabled).toBe(true)
+  },
+)
 
-  // QuickPublicBar: LAN-only CTA vs active public channel.
+it.each([
+  ['host', '电脑名称', 64],
+  ['device', '设备名称', 40],
+] as const)('validates the %s name, preserves failed edits and skips unchanged saves', async (kind, label, limit) => {
+  const input = { value: '   ', setCustomValidity: vi.fn(), reportValidity: vi.fn(), focus: vi.fn() }
+  const editor = { ...useInlineEdit(), finish: vi.fn() }
+  editor.input.current = input as unknown as HTMLInputElement
+  const onSave = vi.fn(async () => true).mockResolvedValueOnce(false)
+  const tree = NameEditor({ kind, name: '原名', editor, disabled: false, onSave })
+  const field = findElements(tree, (el) => el.type === 'input')[0]!
+  expect(field.props).toMatchObject({ 'aria-label': label, defaultValue: '原名', maxLength: limit })
+  expect(field.props.onBlur).toBeUndefined()
+  const buttons = findElements(tree, (el) => el.type === 'button')
+  const save = buttons[0]!.props.onClick as () => void
+  const cancel = buttons[1]!.props.onClick as () => void
+  save()
+  expect(input.setCustomValidity).toHaveBeenCalledWith(`请输入${label}`)
+  expect(input.reportValidity).toHaveBeenCalledOnce()
+  expect(editor.finish).not.toHaveBeenCalled()
+  input.value = ' 原名 '
+  ;(field.props.onInput as (e: unknown) => void)({ currentTarget: input })
+  expect(input.setCustomValidity).toHaveBeenLastCalledWith('')
+  save()
+  expect(onSave).not.toHaveBeenCalled()
+  expect(editor.finish).toHaveBeenCalledOnce()
+  editor.finish.mockClear()
+  input.value = ' 书房 '
+  save()
+  await Promise.resolve()
+  expect(onSave).toHaveBeenCalledWith('书房')
+  expect(editor.finish).not.toHaveBeenCalled()
+  expect(input.value).toBe(' 书房 ')
+  expect(input.focus).toHaveBeenCalledOnce()
+  save()
+  await Promise.resolve()
+  expect(editor.finish).toHaveBeenCalledOnce()
+  cancel()
+  expect(editor.finish).toHaveBeenCalledTimes(2)
+  expect(onSave).toHaveBeenCalledTimes(2)
+})
+
+it('keeps composition, native button activation and busy edits separate from save and cancel', () => {
+  class Input {}
+  vi.stubGlobal('HTMLInputElement', Input)
+  const save = vi.fn()
+  const cancel = vi.fn()
+  const press = (
+    key: string,
+    opts: { composing?: boolean; keyCode?: number; button?: boolean; busy?: boolean } = {},
+  ) => {
+    const event = {
+      key,
+      target: opts.button ? {} : new Input(),
+      keyCode: opts.keyCode,
+      nativeEvent: { isComposing: !!opts.composing },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    }
+    handleEditKey(event as unknown as React.KeyboardEvent, !!opts.busy, save, cancel)
+    return event
+  }
+  expect(press('Enter', { composing: true }).preventDefault).not.toHaveBeenCalled()
+  expect(press('Enter', { keyCode: 229 }).preventDefault).not.toHaveBeenCalled()
+  expect(press('Escape', { composing: true }).stopPropagation).toHaveBeenCalledOnce()
+  expect(press('Enter', { button: true }).preventDefault).not.toHaveBeenCalled()
+  expect(press('Tab').stopPropagation).not.toHaveBeenCalled()
+  for (const key of ['Enter', 'Escape']) expect(press(key, { busy: true }).preventDefault).toHaveBeenCalledOnce()
+  expect(save).not.toHaveBeenCalled()
+  expect(cancel).not.toHaveBeenCalled()
+  expect(press('Enter').preventDefault).toHaveBeenCalledOnce()
+  expect(save).toHaveBeenCalledOnce()
+  const escapeEvent = press('Escape', { button: true })
+  expect(escapeEvent.preventDefault).toHaveBeenCalledOnce()
+  expect(escapeEvent.stopPropagation).toHaveBeenCalledOnce()
+  expect(cancel).toHaveBeenCalledOnce()
+})
+
+it('selects the forwarding port, keeps invalid or failed edits and restores trigger focus', async () => {
+  const act = vi.fn(async () => true).mockResolvedValueOnce(false)
+  const trigger = { focus: vi.fn() }
+  const input = { focus: vi.fn(), select: vi.fn() }
+  const render = () => {
+    beginRender()
+    const tree = CustomDomainDrawer({
+      state: status,
+      isActive: false,
+      workingAction: '',
+      disabled: false,
+      domainInput: { current: null },
+      act,
+    })
+    const byClass = (name: string) => findElements(tree, (el) => el.props.className === name)[0]?.props
+    const chip = byClass('dsrc-port-chip')
+    const field = byClass('dsrc-port-input')
+    if (field) (field.ref as React.RefObject<typeof input>).current = input
+    if (chip) (chip.ref as React.RefObject<typeof trigger>).current = trigger
+    vi.mocked(React.useEffect).mock.calls.at(-1)![0]()
+    const button = (title: string) => findElements(tree, (el) => el.type === 'button' && textOf(el) === title)[0]!
+    return {
+      chip,
+      field,
+      error: findElements(tree, (el) => el.props.role === 'alert')[0],
+      change: (value: string) => (field!.onChange as (e: unknown) => void)({ currentTarget: { value } }),
+      save: () => (button('保存').props.onClick as () => void)(),
+    }
+  }
+  const closed = render()
+  expect(trigger.focus).not.toHaveBeenCalled()
+  ;(closed.chip!.onClick as () => void)()
+  const opened = render()
+  expect(opened.field?.value).toBe('43128')
+  expect(input.focus).toHaveBeenCalledOnce()
+  expect(input.select).toHaveBeenCalledOnce()
+  for (const value of ['1023', '65536', '1e4', '5.0']) {
+    render().change(value)
+    render().save()
+    const invalid = render()
+    expect(invalid.field?.value).toBe(value)
+    expect(invalid.field?.['aria-invalid']).toBe(true)
+    expect(textOf(invalid.error)).toContain('1024–65535')
+    expect(invalid.field?.['aria-describedby']).toBe(invalid.error?.props.id)
+  }
+  expect(act).not.toHaveBeenCalled()
+  render().change(' 65535 ')
+  const valid = render()
+  expect(valid.error).toBeUndefined()
+  valid.save()
+  await Promise.resolve()
+  expect(act).toHaveBeenCalledWith('preferences', { publicPort: 65535 })
+  expect(render().field?.value).toBe(' 65535 ')
+  render().save()
+  await Promise.resolve()
+  expect(render().field).toBeUndefined()
+  expect(trigger.focus).toHaveBeenCalledWith({ preventScroll: true })
+})
+
+it('links a failed one-click tunnel to its setup and clears the warning on recovery', () => {
+  const onOpenPublic = vi.fn()
+  const state: Status = { ...status, quickPublic: { phase: 'error', provider: 'cloudflared', reason: '工具未安装' } }
+  const render = () => QuickPublicBar({ state, currentNode: null, disabled: false, onOpenPublic, act: vi.fn() })
+  const notice = render()
+  expect(notice.type).toBe(InlineNotice)
+  expect(textOf(notice)).toContain('工具未安装')
+  ;(notice.props as React.ComponentProps<typeof InlineNotice>).action!.onClick()
+  expect(onOpenPublic).toHaveBeenCalledWith('cloudflared')
+  const tab = PublicTab({
+    state,
+    currentNode: null,
+    disabled: false,
+    workingAction: '',
+    workingNode: '',
+    act: vi.fn(),
+    copy: vi.fn(),
+    domainInput: { current: null },
+  })
+  expect(findElements(tab, (el) => el.props['data-net-method'] === 'cloudflared')[0]!.props['aria-expanded']).toBe(true)
+  state.quickPublic = { phase: 'idle', provider: null }
+  expect(textOf(render())).toContain('一键开启外网')
+})
+
+it('requires a separate confirmation before installing a plugin update and keeps the restart reminder', async () => {
+  const updateBundle = vi.fn(async () => ({
+    ok: true as const,
+    value: { result: { changed: true, application: 'restart-required' as const } },
+  }))
+  const store = new PluginUpdate({
+    packageName: 'carry',
+    manager: () => ({
+      listBundles: async () => ({
+        ok: true,
+        value: [{ name: 'carry', installed: true, version: '1.0.1', update: 'registry' }],
+      }),
+      listVersions: async () => ({
+        ok: true,
+        value: { status: 'listed', versions: [{ version: '1.1.0', bundle: true, prerelease: false }] },
+      }),
+      updateBundle,
+    }),
+  })
+  const checking = store.check()
+  const showToast = vi.fn()
+  const render = () => VersionButton({ store, showToast })
+  const button = () => findElements(render(), (el) => el.type === 'button')[0]!
+  const dialog = () => findElements(render(), (el) => el.type === ConfirmDialog)[0]!
+  expect(button().props.disabled).toBe(true)
+  expect(button().props['data-phase']).toBe('checking')
+  await checking
+  expect(button().props['aria-label']).toBe('更新到 v1.1.0 · 当前版本 v1.0.1')
+  ;(button().props.onClick as () => void)()
+  expect(dialog().props.open).toBe(true)
+  ;(dialog().props.onCancel as () => void)()
+  expect(dialog().props.open).toBe(false)
+  expect(updateBundle).not.toHaveBeenCalled()
+  ;(button().props.onClick as () => void)()
+  ;(dialog().props.onConfirm as () => void)()
+  expect(button().props.disabled).toBe(true)
+  await vi.waitFor(() => expect(button().props['aria-label']).toContain('重启 DSH 后生效'))
+  expect(updateBundle).toHaveBeenCalledOnce()
+  expect(showToast).toHaveBeenCalledWith(expect.stringContaining('1.1.0'), expect.any(Number))
+})
+
+it('offers remote access and shows the active route, device controls and pairing date', () => {
   const lanBar = QuickPublicBar({
     state: status,
     currentNode: null,
@@ -312,9 +552,17 @@ it('renders refined PanelHeader, QuickPublicBar, AuthorizedDevicesSection, and D
     act: async () => true,
   })
   expect(textOf(pubBar)).toContain('Tailscale 固定地址 · 38 ms')
-  expect(textOf(pubBar)).toContain('管理 →')
+  expect(textOf(pubBar)).toContain('管理')
+  const inactive = QuickPublicBar({
+    state: { ...status, enabled: false },
+    currentNode: null,
+    disabled: false,
+    onOpenPublic: () => {},
+    act: async () => true,
+  })
+  expect(textOf(inactive)).not.toContain('仅局域网可用')
 
-  // AuthorizedDevicesSection & DeviceRow: fingerprint toggle button, monochrome phone glyph, tooltip paired date.
+  // AuthorizedDevicesSection & DeviceRow: overflow menu reveals fingerprint toggle, online green pill & offline muted time.
   const onlineDevice: Status['devices'][number] = {
     id: 'dev-1',
     name: 'iPhone 16',
@@ -324,24 +572,45 @@ it('renders refined PanelHeader, QuickPublicBar, AuthorizedDevicesSection, and D
     route: 'direct',
     latencyMs: 12,
   }
-  const devicesSection = AuthorizedDevicesSection({
-    state: { ...status, devices: [onlineDevice] },
-    disabled: false,
-    copy: async () => {},
-    act: async () => true,
-  })
+  const renderDevices = () => {
+    beginRender()
+    return AuthorizedDevicesSection({
+      state: { ...status, devices: [onlineDevice] },
+      disabled: false,
+      copy: async () => {},
+      act: async () => true,
+    })
+  }
+  const devicesSection = renderDevices()
   expect(
     findElements(devicesSection, (el) => String(el.props.className ?? '').includes('dsrc-card-icon')),
   ).toHaveLength(0)
-  expect(
-    findElements(devicesSection, (el) => String(el.props.className ?? '').includes('dsrc-fp-toggle')),
-  ).toHaveLength(1)
+  const menuBtn = findElements(devicesSection, (el) =>
+    String(el.props.className ?? '').includes('dsrc-devices-menu-btn'),
+  )[0]!
+  expect(menuBtn.props['aria-expanded']).toBe(false)
+  ;(menuBtn.props.onClick as (event: { stopPropagation: () => void }) => void)({ stopPropagation: () => {} })
+  const openedDevices = renderDevices()
+  expect(findElements(openedDevices, (el) => String(el.props.className ?? '').includes('dsrc-fp-toggle'))).toHaveLength(
+    1,
+  )
 
   const row = DeviceRow({ device: onlineDevice, disabled: false, act: async () => true })
   expect(findElements(row, (el) => String(el.props.className ?? '').includes('dsrc-dev-glyph'))).toHaveLength(2)
-  const timeEl = findElements(row, (el) => el.props.className === 'dsrc-device-time')[0]!
-  expect(textOf(timeEl)).toBe('在线 · 局域网直连 12 ms')
-  expect(String(timeEl.props.title ?? '')).toContain('配对于')
+  const pillEl = findElements(row, (el) => el.props.className === 'dsrc-device-pill')[0]!
+  expect(pillEl.props['data-tone']).toBe('good')
+  expect(textOf(pillEl)).toBe('局域网直连 · 12 ms')
+  expect(String(pillEl.props.title ?? '')).toContain('配对于')
+
+  const offlineRow = DeviceRow({
+    device: { ...onlineDevice, online: false },
+    disabled: false,
+    act: async () => true,
+  })
+  const offlineTimeEl = findElements(offlineRow, (el) =>
+    String(el.props.className ?? '').includes('dsrc-device-time'),
+  )[0]!
+  expect(String(offlineTimeEl.props.title ?? '')).toContain('配对于')
 })
 
 it('keeps Cancel clickable during quickPublic startup even while state.busy is true', () => {
@@ -410,6 +679,21 @@ it('renders multiple saved custom domains with fastest badge, one-click switch, 
     },
   }
 
+  const tab = PublicTab({
+    state: multiStatus,
+    currentNode: null,
+    domainInput: { current: null },
+    disabled: false,
+    workingAction: '',
+    workingNode: '',
+    act,
+    copy: async () => {},
+  })
+  const fastest = findElements(tab, (el) => el.props.className === 'dsrc-quick-switch')[0]!
+  ;(fastest.props.onClick as () => void)()
+  expect(act).toHaveBeenCalledWith('activatePublicDomain', { publicUrl: 'https://zn.example.com' })
+  act.mockClear()
+
   const drawer = CustomDomainDrawer({
     state: multiStatus,
     domainInput: { current: null },
@@ -436,4 +720,31 @@ it('renders multiple saved custom domains with fastest badge, one-click switch, 
   const resetBtn = findElements(drawer, (el) => el.type === 'button' && textOf(el) === '恢复默认')[0]!
   ;(resetBtn.props.onClick as () => void)()
   expect(act).toHaveBeenCalledWith('preferences', { publicPort: null })
+})
+
+it('tracks route latency and notification changes and shows the active domain latency', () => {
+  const initial: Status = {
+    ...status,
+    activePublicChannel: 'domain',
+    publicUrl: 'https://current.example',
+    routeProbes: {
+      testedAt: now,
+      bestId: 'domain',
+      bestDomain: 'https://fast.example',
+      results: { domain: { ok: true, ms: 2, kind: 'real' }, relay: { ok: true, ms: 3, kind: 'real' } },
+      domainResults: { 'https://current.example': { ok: true, ms: 45, kind: 'real' } },
+    },
+    push: {
+      supported: true,
+      secureContextRequired: false,
+      pendingAttention: { approvals: 0, questions: 0, lastTurnEndedAt: now, lastTurnEndKind: 'completed' },
+    },
+  }
+  expect(resolveActivePublicChannel(initial, null)?.ms).toBe(45)
+  const changed = structuredClone(initial)
+  changed.routeProbes!.results.relay!.ms = 99
+  expect(statusSnapshotKey(changed, now)).not.toBe(statusSnapshotKey(initial, now))
+  changed.routeProbes = initial.routeProbes
+  changed.push!.pendingAttention!.lastTurnEndKind = 'blocked'
+  expect(statusSnapshotKey(changed, now)).not.toBe(statusSnapshotKey(initial, now))
 })

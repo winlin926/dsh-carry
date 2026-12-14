@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -108,7 +109,7 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number) {
   let gateway: Gateway
   gateway = new Gateway({
     pairing,
-    upstreamPort,
+    upstreamOrigin: loopbackOrigin(upstreamPort),
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () => '<!doctype html><title>Host</title>',

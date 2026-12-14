@@ -25,18 +25,21 @@
 - **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-v1-6ms.jpg" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-dark.png" />
+    <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+  </picture>
 </p>
-<p align="center"><em>电脑端「连接与设备」：扫码配对 · 在线设备状态 · 一键外网入口 · 安全指纹</em></p>
+<p align="center"><em>连接与设备 · 图中二维码与设备信息均为演示数据</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public-v1.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
 </p>
-<p align="center"><em>电脑端「外网访问」：一键延迟测速 · Tailscale / Cloudflare / 多自定义域名管理与行内自定义端口 · 自建服务器</em></p>
+<p align="center"><em>外网访问 · 检测线路延迟、管理自定义域名和自建服务器</em></p>
 
 ## 📦 安装与首次连接
 
-> 运行环境要求：Node.js `>= 24.9.0`，DSH `>= 0.2.2-rc.1`（`< 0.3.0`，已兼容 `0.2.2` 与 `0.2.3` 系列）。
+> DSH `0.2.x` 从 `0.2.2-rc.1` 起支持，Node.js 需满足 `>=24.9.0`。DSH `0.3.x`（含 `0.3.0-rc.1`）要求 Node.js `^24.22.3 || >=26.13.1`。
 
 ### 方式一：让本地 AI 帮你配（推荐）
 
@@ -61,9 +64,13 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 首次配对只需三步：
 
-1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码下方地址切换）。
+1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码下方 **切换地址**）。
 2. 如需外出跨网使用，点右侧 **一键开启外网**，或切到「外网访问」配置 Tailscale / Cloudflare / 自定义域名 / 自建服务器。
 3. 手机扫码并在电脑端点击 **允许连接**（首次通过外网配对时，先核对两端一致的安全指纹）。配对后可在手机浏览器菜单选择「添加到主屏幕」，下次像 App 一样一键打开。
+
+点击电脑名称即可改名。「随 DSH 启动」决定下次打开 DSH 时是否自动开启远程连接。旁边的「开启连接」和「关闭连接」控制当前连接，关闭后保留已保存的设备授权。
+
+点击标题旁版本号可检查更新。发现新版本后，确认更新才会安装，再按提示重启 DSH。
 
 ## 📱 手机端体验
 
@@ -104,7 +111,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 ## 🌐 离开同一 Wi‑Fi 后怎么连？
 
-无需折腾路由器端口映射，在「外网访问」里按自己的条件任选一种即可；配置多种后可随时点 **检测延迟** 并一键切换到最快的通道：
+在「外网访问」中配置线路后，点击 **检测延迟**。只有通过身份核验的网关和中继参与排名。Cloudflare 临时通道未开启时，显示的边缘估算仅供参考。
 
 | 方式 | 适合人群 | 说明与教程 |
 | --- | --- | --- |

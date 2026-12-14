@@ -38,7 +38,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 (lsof -nP -iTCP:43128 -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | grep ':43128' || true)
 ```
 
-> Baseline: `node >= 24.9.0`, `dsh >= 0.2.2-rc.1 (< 0.3.0)`. If additional profiles exist (such as `web`), run `dsh plugin --profile <profile> list` to check whether `@winlin926/dsh-carry` is already installed.
+> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, requires Node.js `^24.22.3 || >=26.13.1`. If additional profiles exist (such as `web`), run `dsh plugin --profile <profile> list` to check whether `@winlin926/dsh-carry` is already installed.
 
 ## Step 2: Report in plain language and recommend the shortest path
 
@@ -46,8 +46,8 @@ Summarize what you found in **3–5 plain sentences**:
 1. What is already on the machine (Node/DSH versions, plugin status, Tailscale/cloudflared/Caddy/Docker status, whether port `43128` is free).
 2. What is missing (e.g., older Node, plugin not installed, or tunnel tool not signed in).
 3. Recommend the simplest path based on the findings and **wait for user confirmation before taking action**:
-   - Tailscale installed and signed in → Recommend **One-click public access** (instant stable `*.ts.net` URL).
-   - Only `cloudflared` installed → Use **One-click public access** for a temporary tunnel, or suggest installing Tailscale for a permanent URL.
+   - Tailscale installed and signed in → Recommend **Enable remote access** (instant stable `*.ts.net` URL).
+   - Only `cloudflared` installed → Use **Enable remote access** for a temporary tunnel, or suggest installing Tailscale for a permanent URL.
    - No public tools installed → Ask whether they want **same-Wi‑Fi LAN only** first, or **remote access away from home** (and if so, whether they already have a domain or VPS).
 
 ## Step 3: Route to existing repository guides
@@ -81,4 +81,4 @@ Once confirmed, read and follow the exact guide for the chosen path rather than 
 Ask the user to confirm all three items:
 1. After restarting DSH, **Remote Control** appears in the sidebar and generates a pairing QR code when enabled.
 2. For LAN: scanning on the same Wi‑Fi prompts device approval on the computer and opens the session.
-3. For public access: **Network & Public** reports the public entry as ready, and scanning over cellular opens the **host fingerprint verification** page with matching fingerprints on both screens.
+3. For public access: **Remote Access** shows **Ready**, and scanning over cellular opens the **host fingerprint verification** page with matching fingerprints on both screens.

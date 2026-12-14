@@ -28,6 +28,7 @@ interface ElementProps {
   onClick?: (event?: { stopPropagation?: () => void }) => void
   'aria-label'?: string
   'aria-expanded'?: boolean
+  title?: string
   src?: string
   className?: string
   'data-kind'?: string
@@ -46,117 +47,114 @@ function textContent(node: React.ReactNode): string {
   return ''
 }
 
-it.each(['zh', 'en'] as const)(
-  'renders vertical QR card with coral copy CTA, ghost refresh, quiet stop, and floating NIC popover in %s',
-  (language) => {
-    disclosure.open = false
-    const links = ['http://192.168.1.2:42000', 'http://198.18.0.1:42000', 'http://192.168.2.2:42000'].map((base) => ({
-      base,
-      url: `${base}/pair#pair=test`,
-    }))
-    const selected = links[2]!
-    const state: Status = {
-      enabled: true,
-      busy: false,
-      mode: 'lan',
-      activeMode: 'lan',
-      entry: 'lan',
-      autoStart: false,
-      proxyConfigured: false,
-      publicPort: 43128,
-      node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
-      repairRequired: 0,
-      phase: 'ready',
-      gatewayPort: 42000,
-      local: true,
-      links,
-      requests: [],
-      devices: [],
-      lanHint: '',
-      qr: 'data:image/png;base64,initial',
-    }
-    const act = vi.fn(async () => true)
-    const copy = vi.fn(async () => {})
-    const noop = () => {}
-    const renderTree = () =>
-      MainConnectionCard({
-        state,
-        act,
-        copy,
-        remote: null,
-        statusError: '',
-        workingAction: '',
-        disabled: false,
-        expired: false,
-        domainBlocked: false,
-        connectionState: 'ready',
-        connectionLabel: '',
-        shown: 'lan',
-        currentNode: null,
-        refresh: async () => {},
-        refreshCode: noop,
-        start: noop,
-        stopConnection: noop,
-        openPublic: noop,
-        locale: {
-          resolveText: (pair) => pair[language],
-          getSnapshot: () => ({ revision: 0 }),
-          subscribe: () => noop,
-        },
-      })
-    const render = () => elements(renderTree())
+it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection together in %s', (language) => {
+  disclosure.open = false
+  const links = ['http://192.168.1.2:42000', 'http://198.18.0.1:42000', 'http://192.168.2.2:42000'].map((base) => ({
+    base,
+    url: `${base}/pair#pair=test`,
+  }))
+  const selected = links[2]!
+  const state: Status = {
+    enabled: true,
+    busy: false,
+    mode: 'lan',
+    activeMode: 'lan',
+    entry: 'lan',
+    autoStart: false,
+    proxyConfigured: false,
+    publicPort: 43128,
+    node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
+    repairRequired: 0,
+    phase: 'ready',
+    gatewayPort: 42000,
+    local: true,
+    links,
+    requests: [],
+    devices: [],
+    lanHint: '',
+    qr: 'data:image/png;base64,initial',
+  }
+  const act = vi.fn(async () => true)
+  const copy = vi.fn(async () => {})
+  const noop = () => {}
+  const refreshCode = vi.fn()
+  const renderTree = (expired = false) =>
+    MainConnectionCard({
+      state,
+      act,
+      copy,
+      workingAction: '',
+      disabled: false,
+      expired,
+      domainBlocked: false,
+      connectionState: 'ready',
+      currentNode: null,
+      refreshCode,
+      openPublic: noop,
+      locale: {
+        resolveText: (pair) => pair[language],
+        getSnapshot: () => ({ revision: 0 }),
+        subscribe: () => noop,
+      },
+    })
+  const render = () => elements(renderTree())
 
-    // No raw port pill and no always-visible monospace URL bar on the left QR column.
-    const initialText = textContent(renderTree())
-    expect(initialText).not.toContain('42000')
-    expect(render().find(({ type }) => type === 'code')).toBeUndefined()
+  // No raw port pill and no always-visible monospace URL bar on the left QR column.
+  const initialText = textContent(renderTree())
+  expect(initialText).not.toContain('42000')
+  expect(render().find(({ type }) => type === 'code')).toBeUndefined()
 
-    // Coral primary copy link, ghost refresh QR, quiet text stop button.
-    const copyPrimary = render().find(
-      ({ type, props }) =>
-        type === 'button' && textContent(props.children) === (language === 'zh' ? '复制配对链接' : 'Copy pairing link'),
-    )!
-    expect(copyPrimary.props.className).toContain('dsrc-primary')
-    copyPrimary.props.onClick?.()
-    expect(copy).toHaveBeenCalledWith(links[0]!.url, 'main-url')
+  const copyPrimary = render().find(
+    ({ type, props }) =>
+      type === 'button' && textContent(props.children) === (language === 'zh' ? '复制配对链接' : 'Copy pairing link'),
+  )!
+  expect(copyPrimary.props.className).toContain('dsrc-primary')
+  copyPrimary.props.onClick?.()
+  expect(copy).toHaveBeenCalledWith(links[0]!.url, 'main-url')
 
-    const refreshBtn = render().find(
-      ({ type, props }) =>
-        type === 'button' && textContent(props.children) === (language === 'zh' ? '刷新二维码' : 'Refresh QR'),
-    )!
-    expect(refreshBtn.props.className).toContain('dsrc-ghost')
+  const refreshBtn = render().find(
+    ({ type, props }) =>
+      type === 'button' && props['aria-label'] === (language === 'zh' ? '刷新二维码' : 'Refresh QR code'),
+  )!
+  refreshBtn.props.onClick?.()
+  expect(refreshCode).toHaveBeenCalledOnce()
+  expect(initialText).not.toContain(language === 'zh' ? '关闭连接' : 'Turn off')
 
-    const stopBtn = render().find(
-      ({ type, props }) =>
-        type === 'button' && textContent(props.children) === (language === 'zh' ? '关闭连接' : 'Turn off'),
-    )!
-    expect(stopBtn.props.className).toContain('dsrc-stop')
+  // Compact NIC trigger opens floating popover without shifting card height.
+  const toggle = render().find(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))!
+  expect(toggle.props['aria-expanded']).toBe(false)
+  expect(textContent(toggle)).toContain(language === 'zh' ? '切换地址' : 'Change address')
+  expect(toggle.props.title).toContain('192.168.1.2')
+  toggle.props.onClick?.({ stopPropagation: noop })
+  const expanded = render()
 
-    // Compact NIC trigger opens floating popover without shifting card height.
-    const toggle = render().find(({ props }) => props.className === 'dsrc-nic-trigger')!
-    expect(toggle.props['aria-expanded']).toBe(false)
-    expect(textContent(toggle)).toContain('192.168.1.2')
-    toggle.props.onClick?.({ stopPropagation: noop })
-    const expanded = render()
+  // Active link first, then standard 192.168.* LAN address BEFORE 198.18.* virtual/proxy subnet.
+  const items = expanded.filter(({ props }) => String(props.className ?? '').includes('dsrc-nic-pop-item'))
+  expect(items).toHaveLength(3)
+  expect(items.map((item) => item.props['data-kind'])).toEqual(['lan', 'lan', 'virtual'])
+  expect(textContent(items[1])).toContain(language === 'zh' ? '局域网' : 'LAN')
+  expect(textContent(items[2])).toContain(language === 'zh' ? '虚拟/代理' : 'Virtual')
 
-    // Active link first, then standard 192.168.* LAN address BEFORE 198.18.* virtual/proxy subnet.
-    const items = expanded.filter(({ props }) => String(props.className ?? '').includes('dsrc-nic-pop-item'))
-    expect(items).toHaveLength(3)
-    expect(items.map((item) => item.props['data-kind'])).toEqual(['lan', 'lan', 'virtual'])
-    expect(textContent(items[1])).toContain(language === 'zh' ? '局域网' : 'LAN')
-    expect(textContent(items[2])).toContain(language === 'zh' ? '虚拟/代理' : 'Virtual')
+  // Selecting an alternate address calls selectLanAddress and closes popover.
+  items[1]!.props.onClick?.({ stopPropagation: noop })
+  expect(act).toHaveBeenCalledWith('selectLanAddress', { base: selected.base })
+  expect(disclosure.open).toBe(false)
 
-    // Selecting an alternate address calls selectLanAddress and closes popover.
-    items[1]!.props.onClick?.({ stopPropagation: noop })
-    expect(act).toHaveBeenCalledWith('selectLanAddress', { base: selected.base })
-    expect(disclosure.open).toBe(false)
+  state.links = [selected, links[0]!]
+  state.qr = 'data:image/png;base64,selected'
+  const updated = render()
+  expect(updated.find(({ type }) => type === 'img')?.props.src).toBe(state.qr)
 
-    state.links = [selected, links[0]!]
-    state.qr = 'data:image/png;base64,selected'
-    const updated = render()
-    expect(updated.find(({ type }) => type === 'img')?.props.src).toBe(state.qr)
-  },
-)
+  state.links = [selected]
+  expect(render().some(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))).toBe(false)
+  expect(textContent(renderTree())).toContain(language === 'zh' ? '同一 Wi-Fi' : 'same Wi-Fi')
+  for (const enabled of [true, false]) {
+    state.enabled = enabled
+    const unavailable = renderTree(enabled)
+    expect(elements(unavailable).some(({ type }) => type === 'img' || type === 'button')).toBe(false)
+    expect(textContent(unavailable)).not.toContain('Wi-Fi')
+  }
+})
 
 it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', () => {
   expect(classifyLanAddress('http://192.168.1.5:42000').kind).toBe('lan')

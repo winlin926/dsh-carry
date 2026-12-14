@@ -3,6 +3,15 @@
  * Must stay browser-safe (no Node built-in imports).
  */
 
+export const HOST_ALIAS_MAX_LENGTH = 64
+export const DEVICE_NAME_MAX_LENGTH = 40
+export const MIN_PUBLIC_PORT = 1024
+export const MAX_PUBLIC_PORT = 65535
+
+export function isValidCustomPublicPort(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= MIN_PUBLIC_PORT && value <= MAX_PUBLIC_PORT
+}
+
 export interface LocalizedText {
   zh: string
   en: string
@@ -58,6 +67,7 @@ export interface PushPendingAttention {
   approvals: number
   questions: number
   lastTurnEndedAt?: number
+  lastTurnEndKind?: 'completed' | 'error' | 'blocked'
 }
 
 export interface PushStatus {

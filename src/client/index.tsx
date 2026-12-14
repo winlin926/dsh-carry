@@ -2,7 +2,7 @@ import { RemoteControlPanel, type PanelProps } from './RemoteControlPanel.js'
 import { SidebarEntry, watchLocalPairings } from './components/SidebarEntry.js'
 import { clientText, isConnectionFace, remoteRuntime, resolveClientLocale, type ClientContext } from './model.js'
 import { PhoneIcon } from './nav-icon.js'
-import { resolvePluginManager, type PluginManagerFace } from './plugin-update.js'
+import { resolvePluginManager } from './plugin-update.js'
 import { CSS } from './style.js'
 
 export * from './model.js'
@@ -11,18 +11,9 @@ export { RemoteControlPanel, watchLocalPairings }
 export const inject = ['slots', 'connection']
 
 export function apply(ctx: ClientContext): void {
-  // `remote.pluginManager` is a Host Remote service mounted after this plugin applies. Its property gate
-  // refuses a member that was not injected, so resolve the service by name on every check instead:
-  // a Host without a plugin manager simply answers undefined and the card explains the manual path.
-  const manager = () => {
-    let found: unknown
-    try {
-      found = ctx.get?.('remote.pluginManager')
-    } catch {
-      found = undefined
-    }
-    return resolvePluginManager({ manager: (found ?? null) as PluginManagerFace | null })
-  }
+  // The manager can be mounted after the panel. Read its live descriptor along with the service.
+  const manager = () =>
+    resolvePluginManager({ manager: ctx.get?.('remote.pluginManager'), typert: ctx.get?.('typert') })
   const panelProps = (): PanelProps => ({ manager, locale: resolveClientLocale(ctx) })
 
   ctx.effect(() => {

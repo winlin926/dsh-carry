@@ -1,19 +1,41 @@
-/**
- * The one request-header translation every remote leg uses before it talks to the Host's own
- * loopback WebServer. The gateway and the service-node tunnel both need exactly the same rules:
- * a remote caller is stripped of its own authority headers, and the loopback leg is given the
- * Host session cookie plus the marker that keeps local-only routes out of reach.
- *
- * Pure and side-effect free, so the behaviour can be pinned by a unit test rather than inferred
- * from a live gateway.
- */
+import { request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+
+export function loopbackOrigin(port: number): URL {
+  return new URL(`http://127.0.0.1:${port}`)
+}
+
+export function webServerOrigin(server: { getOrigin?: () => string; port?: number }): URL {
+  if (server.getOrigin) return new URL(server.getOrigin())
+  if (!server.port) throw new Error('DSH WebServer 尚未就绪。')
+  return loopbackOrigin(server.port)
+}
+
+export function upstreamRequest(origin: URL, options: RequestOptions, callback?: (response: IncomingMessage) => void) {
+  // Keep the path separate so a remote request cannot change the WebServer authority.
+  const request = origin.protocol === 'https:' ? httpsRequest : httpRequest
+  return request(origin, options, callback)
+}
+
+export function upstreamWebSocket(origin: URL, path: string): string {
+  return (origin.protocol === 'https:' ? 'wss://' : 'ws://') + origin.host + path
+}
+
+export function rewriteLocation(headers: { location?: string }, origin: URL): void {
+  if (!headers.location) return
+  try {
+    const target = new URL(headers.location, origin)
+    if (target.origin === origin.origin) headers.location = target.pathname + target.search + target.hash
+  } catch {
+    delete headers.location
+  }
+}
 
 /** Set by every remote leg on requests it forwards; the Host's local-only handlers refuse it. */
 export const REMOTE_MARK = 'x-dsh-rc-remote'
 
 export interface UpstreamRequestOptions {
-  /** The Host WebServer's loopback port. */
-  upstreamPort: number
+  upstreamOrigin: URL
   /** The Host session cookie (`dsh_rc=...`) that authenticates this Host to its own loopback leg. */
   cookie: string
   /** Overrides {@link REMOTE_MARK}; only tests have a reason to. */
@@ -61,13 +83,13 @@ export function upstreamRequestHeaders(
     if (value !== undefined && !BLOCKED.has(key) && !key.startsWith('x-forwarded') && !key.startsWith('x-dsh'))
       headers[key] = value
   }
-  const host = `127.0.0.1:${options.upstreamPort}`
+  const { host, origin } = options.upstreamOrigin
   return {
     ...headers,
     host,
     cookie: options.cookie,
     [options.mark ?? REMOTE_MARK]: '1',
-    origin: `http://${host}`,
+    origin,
     'sec-fetch-site': 'same-origin',
     'accept-encoding': 'identity',
   }

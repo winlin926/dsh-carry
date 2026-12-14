@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
 import { HostController } from '../src/host/controller.js'
@@ -341,7 +342,7 @@ function serviceNode(
   const node = new ServiceNode({
     origin,
     storage,
-    upstreamPort,
+    upstreamOrigin: loopbackOrigin(upstreamPort),
     hostId: identity.hostId,
     identityKey: identity.identityKey,
     clientVersion: '9.9.9',
@@ -481,7 +482,7 @@ describe('service node tunnel', () => {
     let mark: string | undefined
     const gateway = new Gateway({
       pairing,
-      upstreamPort: upstream.port,
+      upstreamOrigin: loopbackOrigin(upstream.port),
       upstreamCookie: () => 'session=host-cookie-secret',
       manage: async () => ({}),
       index: async () => '<head></head>',
@@ -998,7 +999,7 @@ describe('forwarder edge cases', () => {
     const sent: TunnelFrame[] = []
     const forwarder = new ServiceHttpForwarder({
       send: (frame) => sent.push(frame),
-      resolveTarget: () => ({ port, headers: { host: `127.0.0.1:${port}` } }),
+      resolveTarget: () => ({ origin: loopbackOrigin(port), headers: { host: `127.0.0.1:${port}` } }),
       outboundBuffered: () => 0,
       armDrain: () => {},
     })
@@ -1037,7 +1038,7 @@ describe('forwarder edge cases', () => {
         send: (frame) => sent.push(frame),
         resolveTarget: () => {
           targetCalls++
-          return { port: 1, headers: {} }
+          return { origin: loopbackOrigin(1), headers: {} }
         },
         outboundBuffered: () => 0,
         armDrain: () => {},
@@ -1075,7 +1076,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     const forwarder = new ServiceWsForwarder(
       {
         send: (frame) => sent.push(frame),
-        resolveTarget: () => ({ port, headers: {} }),
+        resolveTarget: () => ({ origin: loopbackOrigin(port), headers: {} }),
         outboundBuffered: () => 0,
         armDrain: () => {},
       },
@@ -1105,7 +1106,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     const controller = new HostController({
       storage,
       legacyStorage: storage,
-      upstreamPort: 1,
+      upstreamOrigin: loopbackOrigin(1),
       connection: {
         createSharedFetchHandler: () => ({ fetch: async () => new Response('ok') }),
         createPeer: () => ({ dispose: () => {} }),

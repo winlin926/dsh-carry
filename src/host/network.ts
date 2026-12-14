@@ -1,7 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { type IncomingMessage, request as httpRequest } from 'node:http'
+import type { IncomingMessage } from 'node:http'
 import { networkInterfaces } from 'node:os'
+import { loopbackOrigin, upstreamRequest } from '../upstream-http.js'
 
 const INTERNAL_COOKIE_NAME = 'dsh-rc-internal'
 
@@ -90,19 +91,19 @@ export function lanAddresses(interfaces = networkInterfaces()): string[] {
 }
 
 /** Exchange the Host's launch token entirely inside the process. */
-export function hostCookie(connection: Context['connection'], port: number): string {
+export function hostCookie(connection: Context['connection'], target: number | URL): string {
   const legacy = connection as unknown as LegacyHostConnection
   if (typeof legacy.authenticatedUrl !== 'function' || typeof legacy.authorizeIndex !== 'function') {
     throw new Error('DSH 宿主认证接口不提供 legacy launch token。')
   }
-  const base = `http://127.0.0.1:${port}/`
-  const authenticated = new URL(legacy.authenticatedUrl(base))
+  const origin = typeof target === 'number' ? loopbackOrigin(target) : target
+  const authenticated = new URL(legacy.authenticatedUrl(origin.href))
   let cookie = ''
   legacy.authorizeIndex(
     {
       method: 'GET',
       url: authenticated.pathname + authenticated.search,
-      headers: { host: `127.0.0.1:${port}` },
+      headers: { host: origin.host },
     },
     {
       writeHead(_status, headers) {
@@ -124,16 +125,16 @@ export type HostUpstreamAuthentication = NonNullable<ModernHostConnection['authe
 
 export function createHostUpstreamAuth(
   connection: Context['connection'],
-  port: number,
+  origin: URL,
   authentication?: HostUpstreamAuthentication,
 ): HostUpstreamAuth {
   const legacy = connection as unknown as LegacyHostConnection
   if (typeof legacy.authenticatedUrl === 'function' && typeof legacy.authorizeIndex === 'function') {
-    let current = hostCookie(connection, port)
+    let current = hostCookie(connection, origin)
     return {
       cookie: () => current,
       refresh: () => {
-        current = hostCookie(connection, port)
+        current = hostCookie(connection, origin)
         return current
       },
       isInternalRequest: () => false,
@@ -169,15 +170,14 @@ export function createHostUpstreamAuth(
   throw new Error('DSH 宿主认证接口无法建立内部会话。')
 }
 
-export function fetchUpstreamIndex(port: number, cookie: string): Promise<string> {
+export function fetchUpstreamIndex(origin: URL, cookie: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const request = httpRequest(
+    const request = upstreamRequest(
+      origin,
       {
-        hostname: '127.0.0.1',
-        port,
         path: '/',
         method: 'GET',
-        headers: { host: `127.0.0.1:${port}`, cookie, 'accept-encoding': 'identity' },
+        headers: { host: origin.host, cookie, 'accept-encoding': 'identity' },
       },
       (response) => {
         const status = response.statusCode ?? 502

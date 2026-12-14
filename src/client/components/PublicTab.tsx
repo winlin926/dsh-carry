@@ -1,12 +1,13 @@
 import * as React from 'react'
 import {
+  quickPublicFailure,
   resolveActivePublicChannel,
   type ClientLocale,
   type PublicChannelId,
   type PublicNode,
   type Status,
 } from '../model.js'
-import { useText } from './Primitives.js'
+import { InlineNotice, useText } from './Primitives.js'
 import {
   CustomDomainDrawer,
   ProxyDrawer,
@@ -30,7 +31,6 @@ interface PublicTabProps {
   locale?: ClientLocale
 }
 
-/** Clean iOS Settings-style network list: top status hero + latency probe + 5 expandable method rows. */
 export function PublicTab({
   state,
   currentNode,
@@ -46,19 +46,21 @@ export function PublicTab({
   const text = useText(locale)
   const identityChanged = !!currentNode?.identityChange
   const domainBlocked = state.mode === 'public' && !state.publicUrl && currentNode?.kind !== 'service'
+  const failure = quickPublicFailure(state.quickPublic, locale)
 
   const [activeMethod, setActiveMethod] = React.useState<PublicMethodRowId | null>(
-    () => initialMethod ?? (identityChanged ? 'relay' : domainBlocked ? 'domain' : null),
+    () => initialMethod ?? (identityChanged ? 'relay' : domainBlocked ? 'domain' : (failure?.provider ?? null)),
   )
 
   React.useEffect(() => {
-    if (initialMethod) setActiveMethod(initialMethod)
-  }, [initialMethod])
+    if (initialMethod === 'domain' && activeMethod === 'domain') domainInput.current?.focus()
+  }, [activeMethod, initialMethod, domainInput])
 
   React.useEffect(() => {
+    if (initialMethod) return
     if (identityChanged) setActiveMethod('relay')
     else if (domainBlocked) setActiveMethod('domain')
-  }, [identityChanged, domainBlocked])
+  }, [identityChanged, domainBlocked, initialMethod])
 
   const qp = state.quickPublic
   const qpPhase = qp?.phase ?? 'idle'
@@ -89,13 +91,15 @@ export function PublicTab({
         : text('不使用', 'Off')
 
   const onlineLanMs = state.devices.find((d) => d.online && (d.route === 'direct' || d.route === 'lan'))?.latencyMs
-  const currentRouteLabel = chosen
-    ? chosen.ms !== undefined
-      ? `${chosen.short} · ${chosen.ms} ms`
-      : chosen.short
-    : onlineLanMs !== undefined
-      ? text(`局域网 · ${Math.round(onlineLanMs)} ms`, `LAN · ${Math.round(onlineLanMs)} ms`)
-      : text('局域网', 'LAN')
+  const currentRouteLabel = !state.enabled
+    ? text('未开启', 'Off')
+    : chosen
+      ? chosen.ms !== undefined
+        ? `${chosen.short} · ${chosen.ms} ms`
+        : chosen.short
+      : onlineLanMs !== undefined
+        ? text(`局域网 · ${Math.round(onlineLanMs)} ms`, `LAN · ${Math.round(onlineLanMs)} ms`)
+        : text('局域网', 'LAN')
 
   const handleQuickSwitch = (id: PublicChannelId) => {
     if (disabled) return
@@ -134,7 +138,8 @@ export function PublicTab({
     const channelId = id === 'proxy' ? null : id
     const probeRes = channelId ? probes?.results[channelId] : undefined
     const isBest = !probing && channelId !== null && probes?.bestId === channelId
-    const isCurrent = channelId !== null && chosen?.id === channelId
+    const fasterDomain = channelId === 'domain' && domReady && probes?.bestDomain && probes.bestDomain !== chosen.url
+    const isCurrent = channelId !== null && chosen?.id === channelId && !fasterDomain
 
     let rightText = stateLabel
     let rightTone = isOk ? 'is-ok' : ''
@@ -149,7 +154,9 @@ export function PublicTab({
         rightTone = 'is-probing'
       }
     } else if (probeRes?.ok && probeRes.ms !== undefined) {
-      if (!isOk) {
+      if (probeRes.kind === 'edge') {
+        rightText = `${text('边缘估算', 'Edge estimate')} · ${probeRes.ms} ms`
+      } else if (!isOk || fasterDomain) {
         rightText = `${probeRes.ms} ms`
       } else {
         rightText = `${stateLabel.split(' · ')[0]} · ${probeRes.ms} ms`
@@ -210,12 +217,12 @@ export function PublicTab({
           <div className="dsrc-net-stat">
             <span className="dsrc-net-stat-label">{text('外网状态', 'Remote status')}</span>
             <span className={chosen ? 'dsrc-net-stat-val is-ok' : 'dsrc-net-stat-val'}>
-              {chosen ? text('已就绪', 'Ready') : text('仅局域网', 'LAN only')}
+              {chosen ? text('已就绪', 'Ready') : state.enabled ? text('仅局域网', 'LAN only') : text('未开启', 'Off')}
             </span>
           </div>
           <div className="dsrc-net-stat">
             <span className="dsrc-net-stat-label">{text('当前入口', 'Active entry')}</span>
-            <span className="dsrc-net-stat-val is-ok">{currentRouteLabel}</span>
+            <span className={state.enabled ? 'dsrc-net-stat-val is-ok' : 'dsrc-net-stat-val'}>{currentRouteLabel}</span>
           </div>
         </div>
         <div className="dsrc-actions">
@@ -275,6 +282,15 @@ export function PublicTab({
           )}
         </div>
       </div>
+
+      {failure && activeMethod !== failure.provider ? (
+        <InlineNotice
+          tone="warn"
+          action={{ label: text('检查外网', 'Review'), onClick: () => setActiveMethod(failure.provider) }}
+        >
+          {failure.reason}
+        </InlineNotice>
+      ) : null}
 
       {chosen ? (
         <div className="dsrc-net-hero-url">

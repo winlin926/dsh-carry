@@ -67,6 +67,15 @@ export interface QuickPublicState {
   reason?: string
   installHints?: QuickPublicInstallHint[]
 }
+
+export function quickPublicFailure(state: QuickPublicState | undefined, locale?: ClientLocale) {
+  if (state?.phase !== 'error') return null
+  return {
+    provider: state.provider ?? state.installHints?.[0]?.provider ?? 'tailscale',
+    reason: state.reason || clientText(locale, '外网连接未能开启。', 'Remote access could not start.'),
+  }
+}
+
 export interface Status {
   enabled: boolean
   busy: boolean
@@ -551,7 +560,12 @@ export function resolveActivePublicChannel(
             ? 'domain'
             : null
   if (!channelId) return null
-  const probeMs = state.routeProbes?.results[channelId]?.ok ? state.routeProbes.results[channelId]?.ms : undefined
+  const probes = state.routeProbes
+  const probe =
+    channelId === 'domain' && probes?.domainResults
+      ? probes.domainResults[state.publicUrl || state.savedPublicUrl || '']
+      : probes?.results[channelId]
+  const probeMs = probe?.ok && probe.kind !== 'edge' ? probe.ms : undefined
   if (channelId === 'tailscale') {
     const url = state.quickPublic?.url || state.publicUrl || ''
     if (!url) return null

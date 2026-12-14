@@ -1,3 +1,4 @@
+import { upstreamWebSocket } from '../upstream-http.js'
 import type { RawData, WebSocket as TunnelSocket } from 'ws'
 import { closeCode, safePath } from '../gateway.js'
 import {
@@ -88,7 +89,7 @@ export class ServiceWsForwarder {
         return
       }
       delete target.headers['sec-websocket-protocol']
-      socket = new ws.WebSocket(`ws://127.0.0.1:${target.port}${path}`, protocol ? [protocol] : [], {
+      socket = new ws.WebSocket(upstreamWebSocket(target.origin, path), protocol ? [protocol] : [], {
         headers: target.headers,
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
         maxPayload: TUNNEL_WS_MESSAGE_MAX,

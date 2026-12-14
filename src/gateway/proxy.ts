@@ -1,12 +1,11 @@
-import { request as httpRequest } from 'node:http'
-import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline, type Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { constants, createGzip } from 'node:zlib'
 import type { WebSocket, WebSocketServer } from 'ws'
 import type { GatewayOptions } from '../gateway.js'
 import { gzipFor, json } from '../http.js'
-import { upstreamRequestHeaders } from '../upstream-http.js'
+import { rewriteLocation, upstreamRequest, upstreamRequestHeaders, upstreamWebSocket } from '../upstream-http.js'
 import type { GatewayAuth } from './auth.js'
 
 /** `WebSocket.OPEN`, without needing the class at hand. */
@@ -24,7 +23,7 @@ export function closeCode(code: number): number {
 
 export class GatewayProxy {
   constructor(
-    private readonly options: Pick<GatewayOptions, 'upstreamPort' | 'upstreamCookie' | 'websocketCompression'>,
+    private readonly options: Pick<GatewayOptions, 'upstreamOrigin' | 'upstreamCookie' | 'websocketCompression'>,
     private readonly auth: GatewayAuth,
     private readonly track: (deviceId: string, cancel: () => void) => () => void,
     private readonly onLatency?: (deviceId: string, ms: number) => void,
@@ -38,16 +37,14 @@ export class GatewayProxy {
   /** The loopback headers for one remote request; shared with the service-node tunnel. */
   private upstreamHeaders(req: IncomingMessage): Record<string, string | string[]> {
     return upstreamRequestHeaders(req, {
-      upstreamPort: this.options.upstreamPort,
+      upstreamOrigin: this.options.upstreamOrigin,
       cookie: this.options.upstreamCookie(),
     })
   }
   http(req: IncomingMessage, res: ServerResponse, deviceId: string): void {
-    let upstream: ClientRequest
-    upstream = httpRequest(
+    const upstream = upstreamRequest(
+      this.options.upstreamOrigin,
       {
-        hostname: '127.0.0.1',
-        port: this.options.upstreamPort,
         path: req.url,
         method: req.method,
         headers: this.upstreamHeaders(req),
@@ -55,17 +52,9 @@ export class GatewayProxy {
       (incoming) => {
         const headers = { ...incoming.headers }
         delete headers['set-cookie']
-        delete headers['connection']
+        delete headers.connection
         delete headers['transfer-encoding']
-        if (headers.location) {
-          try {
-            const target = new URL(headers.location, `http://127.0.0.1:${this.options.upstreamPort}`)
-            if (target.host === `127.0.0.1:${this.options.upstreamPort}`)
-              headers.location = target.pathname + target.search
-          } catch {
-            delete headers.location
-          }
-        }
+        rewriteLocation(headers, this.options.upstreamOrigin)
         const status = incoming.statusCode ?? 502
         // The Host now answers with ETag and 304, and a 304 must arrive without a body: it tells the
         // phone to reuse the copy it already has, which was this plugin's gzip variant.
@@ -122,7 +111,7 @@ export class GatewayProxy {
     delete headers['sec-websocket-protocol']
     const protocols = req.headers['sec-websocket-protocol']?.split(',').map((p) => p.trim()) ?? []
     const upstream = new transport.ws.WebSocket(
-      `ws://127.0.0.1:${this.options.upstreamPort}${url.pathname}${url.search}`,
+      upstreamWebSocket(this.options.upstreamOrigin, url.pathname + url.search),
       protocols,
       { headers, maxPayload: 32 * 1024 * 1024, perMessageDeflate: this.deflate },
     )
@@ -208,33 +197,30 @@ export class GatewayProxy {
     headers.accept = 'text/event-stream'
     if (lastId && lastId.length < 4096 && !/[\r\n]/.test(lastId)) headers['last-event-id'] = lastId
     const decoder = new StringDecoder('utf8')
-    const upstream = httpRequest(
-      { hostname: '127.0.0.1', port: this.options.upstreamPort, path, headers },
-      (response) => {
-        if (response.statusCode !== 200 || !response.headers['content-type']?.includes('text/event-stream')) {
-          ws.send(JSON.stringify({ type: 'error' }))
-          response.destroy()
-          ws.close()
+    const upstream = upstreamRequest(this.options.upstreamOrigin, { path, headers }, (response) => {
+      if (response.statusCode !== 200 || !response.headers['content-type']?.includes('text/event-stream')) {
+        ws.send(JSON.stringify({ type: 'error' }))
+        response.destroy()
+        ws.close()
+        return
+      }
+      ws.send(JSON.stringify({ type: 'ready' }))
+      response.on('data', (chunk) => {
+        if (ws.readyState !== OPEN || ws.bufferedAmount > 1024 * 1024) {
+          upstream.destroy()
+          ws.terminate()
           return
         }
-        ws.send(JSON.stringify({ type: 'ready' }))
-        response.on('data', (chunk) => {
-          if (ws.readyState !== OPEN || ws.bufferedAmount > 1024 * 1024) {
-            upstream.destroy()
-            ws.terminate()
-            return
-          }
-          ws.send(JSON.stringify({ type: 'chunk', data: decoder.write(chunk) }))
-        })
-        response.once('end', () => {
-          const tail = decoder.end()
-          if (tail && ws.readyState === OPEN) ws.send(JSON.stringify({ type: 'chunk', data: tail }))
-          ws.close()
-        })
-        response.once('error', () => ws.terminate())
-        ws.once('close', () => response.destroy())
-      },
-    )
+        ws.send(JSON.stringify({ type: 'chunk', data: decoder.write(chunk) }))
+      })
+      response.once('end', () => {
+        const tail = decoder.end()
+        if (tail && ws.readyState === OPEN) ws.send(JSON.stringify({ type: 'chunk', data: tail }))
+        ws.close()
+      })
+      response.once('error', () => ws.terminate())
+      ws.once('close', () => response.destroy())
+    })
     const release = this.track(deviceId, () => {
       upstream.destroy()
       ws.terminate()

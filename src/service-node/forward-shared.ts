@@ -1,7 +1,7 @@
 import type { RawData } from 'ws'
 import { RELAY_MARK } from '../direct/protocol.js'
 import type { TunnelFrame, TunnelHeaders, TunnelRelayDevice } from '../remote/tunnel-protocol.js'
-import { upstreamRequestHeaders } from '../upstream-http.js'
+import { upstreamRequestHeaders, loopbackOrigin } from '../upstream-http.js'
 
 /** Bridge from HTTP/WS forwarders back to the active ServiceNode tunnel socket. */
 export interface ServiceTunnelIo {
@@ -9,32 +9,33 @@ export interface ServiceTunnelIo {
   resolveTarget: (
     headers: TunnelHeaders,
     device?: TunnelRelayDevice,
-  ) => { port: number; headers: TunnelHeaders } | undefined
+  ) => { origin: URL; headers: TunnelHeaders } | undefined
   outboundBuffered: () => number
   armDrain: () => void
 }
 
 export function resolveForwardTarget(
   options: {
-    upstreamPort: number
+    upstreamOrigin: URL
     upstreamCookie: () => string
     relayTarget?: (device: TunnelRelayDevice) => { port: number; mark: string } | undefined
   },
   headers: TunnelHeaders,
   device?: TunnelRelayDevice,
-): { port: number; headers: TunnelHeaders } | undefined {
+): { origin: URL; headers: TunnelHeaders } | undefined {
   if (device !== undefined && options.relayTarget) {
     const target = options.relayTarget(device)
     if (!target) return undefined
-    const outgoing = upstreamRequestHeaders({ headers }, { upstreamPort: target.port, cookie: '' })
+    const origin = loopbackOrigin(target.port)
+    const outgoing = upstreamRequestHeaders({ headers }, { upstreamOrigin: origin, cookie: '' })
     delete outgoing.cookie
-    return { port: target.port, headers: { ...outgoing, [RELAY_MARK]: target.mark } }
+    return { origin, headers: { ...outgoing, [RELAY_MARK]: target.mark } }
   }
   return {
-    port: options.upstreamPort,
+    origin: options.upstreamOrigin,
     headers: upstreamRequestHeaders(
       { headers },
-      { upstreamPort: options.upstreamPort, cookie: options.upstreamCookie() },
+      { upstreamOrigin: options.upstreamOrigin, cookie: options.upstreamCookie() },
     ),
   }
 }

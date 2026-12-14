@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { REMOTE_MARK, upstreamRequestHeaders } from '../src/upstream-http.js'
+import {
+  loopbackOrigin,
+  REMOTE_MARK,
+  upstreamRequestHeaders,
+  rewriteLocation,
+  upstreamWebSocket,
+  webServerOrigin,
+} from '../src/upstream-http.js'
 
 describe('upstreamRequestHeaders', () => {
   it('keeps ordinary headers and arrays, then injects the loopback envelope', () => {
@@ -31,7 +38,7 @@ describe('upstreamRequestHeaders', () => {
           'x-undefined': undefined,
         },
       },
-      { upstreamPort: 53421, cookie: 'dsh_rc=host' },
+      { upstreamOrigin: loopbackOrigin(53421), cookie: 'dsh_rc=host' },
     )
 
     expect(headers).toEqual({
@@ -51,7 +58,9 @@ describe('upstreamRequestHeaders', () => {
   })
 
   it('injects only the envelope when the remote request has no headers', () => {
-    expect(upstreamRequestHeaders({ headers: {} }, { upstreamPort: 43128, cookie: 'dsh_rc=abc' })).toEqual({
+    expect(
+      upstreamRequestHeaders({ headers: {} }, { upstreamOrigin: loopbackOrigin(43128), cookie: 'dsh_rc=abc' }),
+    ).toEqual({
       host: '127.0.0.1:43128',
       cookie: 'dsh_rc=abc',
       [REMOTE_MARK]: '1',
@@ -64,7 +73,7 @@ describe('upstreamRequestHeaders', () => {
   it('lets the caller override the remote marker', () => {
     const headers = upstreamRequestHeaders(
       { headers: { accept: '*/*' } },
-      { upstreamPort: 1, cookie: 'c', mark: 'x-other-mark' },
+      { upstreamOrigin: loopbackOrigin(1), cookie: 'c', mark: 'x-other-mark' },
     )
     expect(headers).toEqual({
       accept: '*/*',
@@ -90,7 +99,7 @@ describe('upstreamRequestHeaders', () => {
           'Content-Type': 'application/json',
         },
       },
-      { upstreamPort: 43128, cookie: 'dsh_rc=host' },
+      { upstreamOrigin: loopbackOrigin(43128), cookie: 'dsh_rc=host' },
     )
     expect(headers).toEqual({
       'content-type': 'application/json',
@@ -102,4 +111,26 @@ describe('upstreamRequestHeaders', () => {
       'accept-encoding': 'identity',
     })
   })
+})
+
+it.each([
+  ['http://127.0.0.1:8123', 'ws://127.0.0.1:8123'],
+  ['http://[::1]:8123', 'ws://[::1]:8123'],
+  ['https://[::1]:8123', 'wss://[::1]:8123'],
+  ['https://localhost', 'wss://localhost'],
+])('uses the actual WebServer authority, protocol and redirects for %s', (base, socket) => {
+  const upstreamOrigin = webServerOrigin({ port: 1, getOrigin: () => base })
+  expect(upstreamRequestHeaders({ headers: {} }, { upstreamOrigin, cookie: 'c' })).toMatchObject({
+    host: new URL(base).host,
+    origin: base,
+  })
+  expect(upstreamWebSocket(upstreamOrigin, '/api/remote.mux?x=1')).toBe(`${socket}/api/remote.mux?x=1`)
+  const headers = { location: `${base}/plugins/list?a=1#pane` }
+  rewriteLocation(headers, upstreamOrigin)
+  expect(headers.location).toBe('/plugins/list?a=1#pane')
+})
+
+it('uses IPv4 loopback only for a port-only WebServer', () => {
+  expect(webServerOrigin({ port: 8123 }).origin).toBe('http://127.0.0.1:8123')
+  expect(() => webServerOrigin({})).toThrow('WebServer')
 })

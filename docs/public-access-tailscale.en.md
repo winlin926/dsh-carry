@@ -10,10 +10,10 @@ If you prefer not to buy a domain or rent a VPS, **Tailscale** (v1.52+) provides
 
 | Mode | Desktop Setup | Phone Connection | Who can reach the URL? |
 | --- | --- | --- | --- |
-| **`tailscale funnel` (Recommended for beginners · One-click ready)** | **Click "Open public access" in the plugin panel** (or run `tailscale funnel --bg http://127.0.0.1:43128`) | **Any phone browser** | Public HTTPS via Tailscale edge; no phone app required and works alongside phone VPN proxies with no conflict |
+| **`tailscale funnel` (Recommended for beginners · One-click ready)** | **Click "Enable remote access" in the plugin panel** (or run `tailscale funnel --bg http://127.0.0.1:43128`) | **Any phone browser** | Public HTTPS via Tailscale edge; no phone app required and works alongside phone VPN proxies with no conflict |
 | **`tailscale serve` (Advanced private mode)** | Run `tailscale serve --bg http://127.0.0.1:43128` | Tailscale app on phone, **or embedded via FlClash / Clash / OpenClash** | Strictly private to devices on your tailnet (never exposed publicly) |
 
-> **Do not click "Request certificate" in DSH.** Tailscale automatically provisions and renews Let's Encrypt TLS certificates for your `*.ts.net` domain and proxies requests to `http://127.0.0.1:43128`.
+> **Do not click "Renew" in DSH.** Tailscale automatically provisions and renews Let's Encrypt TLS certificates for your `*.ts.net` domain and proxies requests to `http://127.0.0.1:43128`.
 
 ---
 
@@ -50,7 +50,7 @@ Open [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns):
 
 ### Step 3: Allow Funnel in Access Controls (~1 min)
 
-Funnel requires permission in your tailnet policy. Open [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls), add or merge the `nodeAttrs` block below inside the top-level `{ ... }` JSON policy, and click **Save**. If the plugin reported a permissions error, return to **Remote Control → Network & Public** and click **Retry**.
+Funnel requires permission in your tailnet policy. Open [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls), add or merge the `nodeAttrs` block below inside the top-level `{ ... }` JSON policy, and click **Save**. If the plugin reported a permissions error, return to **Remote Control → Remote Access**, expand **Tailscale fixed tunnel**, and click **Enable** to retry.
 
 ```json
 "nodeAttrs": [
@@ -63,19 +63,19 @@ Funnel requires permission in your tailnet policy. Open [Tailscale Admin Console
 
 > **Tip:** If your policy already has a `"nodeAttrs": [ ... ]` array, append the `{ "target": ... }` entry to that existing array rather than creating a duplicate `"nodeAttrs"` key.
 
-### Step 4: Click "Open public access" in DSH (~30 sec)
+### Step 4: Click "Enable remote access" in DSH (~30 sec)
 
-1. In DSH on your computer, open **Remote Control → Network & Public**.
-2. Locate the **One-click public access** card at the top and click **Open public access** (if you saw an error or install commands earlier, click **Retry**).
-3. Wait for the three-step progress indicator: **1. Probing → 2. Starting → 3. Verifying**.
-4. Once **Tailscale public access ready** appears, the plugin has automatically saved `https://<machine>.<your-tailnet>.ts.net` as your fixed public domain—it remains unchanged across DSH or computer restarts.
-5. Back in **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow connection** on your computer.
+1. In DSH on your computer, open **Remote Control → Remote Access**.
+2. Click **Enable remote access**. If you have just installed Tailscale, expand **Tailscale fixed tunnel** and click **Check again** when offered.
+3. Follow the three steps **Check → Connect → Verify**.
+4. Confirm that **Remote status** reads **Ready** and the active entry is Tailscale. The panel shows your fixed `https://<machine>.<your-tailnet>.ts.net` address.
+5. Back in **Connection & Devices**, scan the QR code when the connection method reads **Scan from any network**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow** on your computer.
 
 > **Troubleshooting one-click errors**
-> - **If Tailscale is not running or signed in**: Open the desktop Tailscale app, confirm it is signed in and connected, then click **Retry**.
+> - **If Tailscale is not running or signed in**: Open the desktop Tailscale app, confirm it is signed in and connected, then return to **Tailscale fixed tunnel** and click **Enable**.
 > - **If HTTPS certificates are not enabled**: Return to Step 2 and verify both **MagicDNS** and **HTTPS Certificates** are enabled under DNS.
-> - **If Funnel is blocked by your ACL**: Return to Step 3, add `"attr": ["funnel"]` to the device’s `nodeAttrs` entry, click **Save**, and then click **Retry** in the plugin panel.
-> - While setup is in progress, click **Cancel** to restore the previous connection entry. Once Funnel is ready, click **Stop Funnel** to close its port 443 forwarding.
+> - **If Funnel is blocked by your ACL**: Return to Step 3, add `"attr": ["funnel"]` to the device’s `nodeAttrs` entry, click **Save**, then return to **Tailscale fixed tunnel** and click **Enable**.
+> - Click **Cancel** during setup to restore the previous entry. Once connected, click **Turn off** in **Remote Access** to disable the public entry.
 
 ---
 
@@ -110,9 +110,9 @@ Status output shows your URL, e.g. `https://my-desktop.tail12345.ts.net`. Stop l
 
 ### Configure DSH
 
-1. On your computer, open DSH → **Remote Control → Network & public → Enable public entry**, and enable remote access.
-2. Enter your exact `https://<machine>.<your-tailnet>.ts.net` origin (no trailing slash or path) and save.
-3. Click **Check connectivity** to verify `GET <origin>/.well-known/dsh-remote` returns your computer's fingerprint.
+1. Open **Remote Control → Remote Access → Custom domain** and enter `https://<machine>.<your-tailnet>.ts.net` without a path.
+2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
+3. Click **Check** to verify `GET <origin>/.well-known/dsh-remote` returns your computer's fingerprint.
 
 ---
 
@@ -251,8 +251,8 @@ function main(config) {
 
 ## Troubleshooting
 
-- **"Funnel is disabled by your network administrator"**: Verify **MagicDNS**, **HTTPS Certificates**, and the `nodeAttrs` entry with `"attr": ["funnel"]` are configured in your Tailscale admin console. Save the policy, then click **Retry** in the plugin panel.
-- **"Check connectivity" fails with `tailscale serve`**: `dsh-carry` probes `https://<machine>.<your-tailnet>.ts.net` from the desktop itself. If DSH uses an outbound HTTP proxy, add `*.ts.net` to your proxy bypass list or switch to `tailscale funnel`.
+- **"Funnel is disabled by your network administrator"**: Verify **MagicDNS**, **HTTPS Certificates**, and the `nodeAttrs` entry with `"attr": ["funnel"]` are configured in your Tailscale admin console. Save the policy, then return to **Tailscale fixed tunnel** and click **Enable**.
+- **"Check" fails with `tailscale serve`**: `dsh-carry` probes `https://<machine>.<your-tailnet>.ts.net` from the desktop itself. If DSH uses an outbound HTTP proxy, add `*.ts.net` to your proxy bypass list or switch to `tailscale funnel`.
 - **WebSockets**: Supported out of the box across `tailscale serve`, `tailscale funnel`, and Mihomo `type: tailscale`.
 
 ## Security Boundary

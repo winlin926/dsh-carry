@@ -16,7 +16,7 @@ export interface ServiceNodeCoordinatorDeps {
   storage: string
   hostIdentity: HostIdentity
   nodeVersion: string
-  upstreamPort: number
+  upstreamOrigin: URL
   upstreamCookie: () => string
   pairing: PairingService
   hostAlias: () => string
@@ -135,7 +135,7 @@ export class ServiceNodeCoordinator {
       clientVersion: this.deps.nodeVersion,
       hostName: this.deps.hostAlias(),
       resolveProxy: this.deps.resolveProxy,
-      upstreamPort: this.deps.upstreamPort,
+      upstreamOrigin: this.deps.upstreamOrigin,
       upstreamCookie: this.deps.upstreamCookie,
       storage: this.deps.storage,
       log: this.deps.log,

@@ -38,7 +38,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 (lsof -nP -iTCP:43128 -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | grep ':43128' || true)
 ```
 
-> 核对基线：`node` 需 `>= 24.9.0`，DSH 需 `>= 0.2.2-rc.1`（`< 0.3.0`）。若存在其他 profile（如 `web`），请对对应 profile 运行 `dsh plugin --profile <profile> list` 确认是否已装 `@winlin926/dsh-carry`。
+> DSH `0.2.x` 从 `0.2.2-rc.1` 起支持，Node.js 需满足 `>=24.9.0`。DSH `0.3.x`（含 `0.3.0-rc.1`）要求 Node.js `^24.22.3 || >=26.13.1`。若存在其他 profile（如 `web`），请对对应 profile 运行 `dsh plugin --profile <profile> list` 确认是否已装 `@winlin926/dsh-carry`。
 
 ## 第二步：大白话汇报现状并推荐最短路径
 
@@ -46,8 +46,8 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 1. 电脑里已经有什么（Node/DSH 版本、是否已装插件、已有 Tailscale/cloudflared/Caddy/Docker 状态、`43128` 端口是否空闲）。
 2. 还缺什么（例如 Node 过旧、插件未装或公网工具未登录）。
 3. 结合结果推荐最省事的一条路，**等用户确认后再动手**：
-   - 已安装并登录 Tailscale → 直接推荐「一键开启公网」（点一下拿固定 `*.ts.net` 地址）。
-   - 仅装了 `cloudflared` → 可直接用「一键开启公网」起临时隧道，或建议加装 Tailscale 获取固定地址。
+   - 已安装并登录 Tailscale → 直接推荐「一键开启外网」（点一下拿固定 `*.ts.net` 地址）。
+   - 仅装了 `cloudflared` → 可直接用「一键开启外网」起临时隧道，或建议加装 Tailscale 获取固定地址。
    - 公网工具均未安装 → 询问用户：**先仅在同一 Wi‑Fi 下使用**，还是**需要出门跨网使用**（若是，再按用户是否有域名/VPS 选型）。
 
 ## 第三步：按选型路由到仓库现有文档
@@ -81,4 +81,4 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 完成后引导用户核对以下 3 项：
 1. 重启 DSH 后，侧栏出现「**远程控制**」，且能开启连接生成二维码。
 2. 若仅用局域网：手机连同一 Wi‑Fi 扫码，电脑端核对设备名后点击「允许连接」即可进入会话。
-3. 若配置了公网入口：「网络与公网」中公网状态显示正常，手机切换蜂窝网络扫码可打开**主机指纹核对页**，双端指纹一致。
+3. 若配置了公网入口：「外网访问」显示「已就绪」，手机切换蜂窝网络扫码可打开**主机指纹核对页**，双端指纹一致。

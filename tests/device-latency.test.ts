@@ -118,7 +118,7 @@ describe('DeviceRow online status & latency subtitle', () => {
     expect(textOf(tree)).not.toContain('在线')
   })
 
-  it('shows localized route + ms subtitle and green glyph dot for online devices', () => {
+  it('shows localized route + ms online pill and green glyph dot for online devices', () => {
     const withRoute = DeviceRow({
       device: baseDevice({ online: true, route: 'lan', latencyMs: 12 }),
       disabled: false,
@@ -126,8 +126,9 @@ describe('DeviceRow online status & latency subtitle', () => {
       locale: zhLocale,
     })
     expect(elements(withRoute).some((el) => el.props.className === 'dsrc-dev-glyph-dot')).toBe(true)
-    const sub1 = elements(withRoute).find((el) => el.props.className === 'dsrc-device-time')!
-    expect(textOf(sub1)).toBe('在线 · 局域网 12 ms')
+    const pill1 = elements(withRoute).find((el) => el.props.className === 'dsrc-device-pill')!
+    expect(pill1.props['data-tone']).toBe('good')
+    expect(textOf(pill1)).toBe('局域网 · 12 ms')
 
     const fairEn = DeviceRow({
       device: baseDevice({ online: true, route: 'public', latencyMs: 185 }),
@@ -135,8 +136,9 @@ describe('DeviceRow online status & latency subtitle', () => {
       act: vi.fn(),
       locale: enLocale,
     })
-    const sub2 = elements(fairEn).find((el) => el.props.className === 'dsrc-device-time')!
-    expect(textOf(sub2)).toBe('Online · Public 185 ms')
+    const pill2 = elements(fairEn).find((el) => el.props.className === 'dsrc-device-pill')!
+    expect(pill2.props['data-tone']).toBe('fair')
+    expect(textOf(pill2)).toBe('Public · 185 ms')
 
     const noLatency = DeviceRow({
       device: baseDevice({ online: true }),
@@ -144,8 +146,9 @@ describe('DeviceRow online status & latency subtitle', () => {
       act: vi.fn(),
       locale: enLocale,
     })
-    const sub3 = elements(noLatency).find((el) => el.props.className === 'dsrc-device-time')!
-    expect(textOf(sub3)).toBe('Online')
+    const pill3 = elements(noLatency).find((el) => el.props.className === 'dsrc-device-pill')!
+    expect(pill3.props['data-tone']).toBe('good')
+    expect(textOf(pill3)).toBe('Online')
   })
 })
 

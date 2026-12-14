@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { closeSync, ftruncateSync, mkdtempSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -83,7 +84,7 @@ async function fixture() {
   const port = (upstream.address() as { port: number }).port
   gateway = new Gateway({
     pairing,
-    upstreamPort: port,
+    upstreamOrigin: loopbackOrigin(port),
     upstreamCookie: () => 'host-private=secret',
     manage: async (input, local) => {
       if (input.action === 'approve' && !local) throw new Error('本机确认')
@@ -686,7 +687,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     const relayMark = 'relay-mark-1'
     const gateway = new Gateway({
       pairing,
-      upstreamPort: (upstream.address() as { port: number }).port,
+      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
@@ -837,7 +838,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     const seenCallers: Array<{ action: unknown; local: boolean; callerDeviceId?: string }> = []
     const gateway = new Gateway({
       pairing,
-      upstreamPort: (upstream.address() as { port: number }).port,
+      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
       upstreamCookie: () => 'host=1',
       manage: async (input, local, callerDeviceId) => {
         seenCallers.push({ action: input.action, local, callerDeviceId })

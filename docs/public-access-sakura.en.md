@@ -23,7 +23,7 @@ This walkthrough covers Windows + `dsh-carry` + SakuraFrp from scratch without a
 
 Register a domain (or reuse an existing one—e.g. subdomain `dsh2.yourdomain.com`) and pick a DNS host (such as Cloudflare DNS or your registrar's DNS).
 
-*(If you prefer not to buy a domain, use **Network & Public → One-click public access** instead—see the [3-minute Tailscale beginner guide](public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access).)*
+*(If you prefer not to buy a domain, use **Remote Access → Enable remote access** instead—see the [3-minute Tailscale beginner guide](public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access).)*
 
 ## Step 2: Create Two Tunnels in SakuraFrp
 
@@ -49,16 +49,16 @@ In your DNS provider, create a `CNAME` record for `dsh2.yourdomain.com` pointing
 ## Step 4: Set the Domain and Request Certificate in DSH
 
 1. Open **Remote Control** in DSH on your computer.
-2. Under **Network & public → Fixed public domain**, enter `https://dsh2.yourdomain.com` (no path) and click **Save**.
-3. Turn on **Enable public entry**. If Remote Control is off, enable it under **Connection & Devices**.
-4. Expand **Local HTTPS certificate** and click **Request certificate**. The plugin uses the HTTP tunnel for the Let's Encrypt HTTP-01 challenge and writes the certificate to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default. If issuance fails, check the tunnels, CNAME and forwarding port.
+2. Under **Remote Access → Custom domain**, enter `https://dsh2.yourdomain.com` without a path.
+3. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
+4. Click **Renew** beside the certificate status. The plugin uses the HTTP tunnel for the Let's Encrypt HTTP-01 challenge and writes the certificate to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default. If issuance fails, check the tunnels, CNAME and forwarding port.
 5. When prompted that the certificate has been deployed, **reload the HTTPS tunnel** in the SakuraFrp launcher so `frpc` loads the new certificate.
 
 ## Step 5: Verify From Your Phone
 
-1. Click **Check connectivity** again in DSH and verify it passes.
-2. In **Connection & Devices**, scan the code marked **Public entry**. Use cellular data to verify access from another network.
-3. Match the **host fingerprint** on both screens, confirm on your phone, then check the device name and click **Allow connection** on your computer.
+1. Click **Check** again in DSH and verify it passes.
+2. In **Connection & Devices**, scan the code marked **Scan from any network**. Use cellular data to verify access from another network.
+3. Match the **host fingerprint** on both screens, confirm on your phone, then check the device name and click **Allow** on your computer.
 4. When DSH reports that it has renewed the certificate, reload the HTTPS tunnel in the SakuraFrp launcher.
 
 ## Security & Cost Boundary

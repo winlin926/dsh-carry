@@ -1,3 +1,4 @@
+import { loopbackOrigin } from '../src/upstream-http.js'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
@@ -34,7 +35,7 @@ async function createPreviewFixture() {
   const pairing = new PairingService({ file: join(dshHome, 'devices.json') })
   const gateway = new Gateway({
     pairing,
-    upstreamPort: (upstream.address() as { port: number }).port,
+    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
     upstreamCookie: () => 'host=1',
     manage: async () => ({}),
     index: async () => '<!doctype html>',

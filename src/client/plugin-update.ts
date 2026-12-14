@@ -24,10 +24,25 @@ export interface UpdateVersion {
 export type UpdateVersionList =
   | { status: 'listed'; installed?: string; registry?: string; versions: UpdateVersion[] }
   | { status: 'refused'; problem: 'not-updatable' | 'not-found' | 'network' | 'unknown'; reason: string }
+interface ManagerError {
+  code?: string
+  diagnostic?: string
+  message?: string
+}
+
+function managerReason(error?: ManagerError): string | undefined {
+  return error?.diagnostic?.trim() || error?.message?.trim() || error?.code?.trim()
+}
+
+function managerFailure(error: ManagerError | undefined, fallback: LocalizedText): LocalizedText {
+  const reason = managerReason(error)
+  return reason ? explainFailureText(reason) : fallback
+}
+
 export interface UpdateChange {
   changed: boolean
   application: 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
-  error?: { message?: string }
+  error?: ManagerError
 }
 export interface UpdateResult {
   from?: string
@@ -35,10 +50,10 @@ export interface UpdateResult {
   result: UpdateChange
 }
 /** Typert answers every Remote call with this union instead of throwing. */
-export type UpdateAnswer<T> = { ok: true; value: T } | { ok: false; error: { message?: string } }
+export type UpdateAnswer<T> = { ok: true; value: T } | { ok: false; error: ManagerError }
 /** The three plugin-manager methods this card uses; anything missing means "update it by hand". */
 export interface PluginManagerFace {
-  listBundles(): Promise<UpdateAnswer<UpdateBundle[]>>
+  listBundles(options?: { names: string[] }): Promise<UpdateAnswer<UpdateBundle[]>>
   listVersions(name: string, options: Record<string, never>): Promise<UpdateAnswer<UpdateVersionList>>
   updateBundle(
     name: string,
@@ -189,6 +204,13 @@ export class PluginUpdate {
     })
   }
 
+  private async installedBundle(manager: PluginManagerFace): Promise<UpdateAnswer<UpdateBundle | undefined>> {
+    const { packageName } = this.options
+    const answer = await manager.listBundles({ names: [packageName] })
+    if (!answer.ok) return answer
+    return { ok: true, value: answer.value.find((item) => item.name === packageName) }
+  }
+
   /** Ask the manager for the newest compatible release. Cached results keep panel polls silent. */
   async check(force = false): Promise<UpdateSnapshot> {
     if (this.state.phase === 'checking' || this.state.phase === 'updating') return this.state
@@ -228,20 +250,18 @@ export class PluginUpdate {
       messageText: t('正在检查更新…', 'Checking for updates…'),
       detailText: EMPTY_TEXT,
     })
-    let bundles: UpdateBundle[]
+    let bundle: UpdateBundle | undefined
     try {
-      const answer = await manager.listBundles()
+      const answer = await this.installedBundle(manager)
       if (!answer.ok) {
         if (ticket === this.generation) {
           this.fail(
-            answer.error?.message
-              ? explainFailureText(answer.error.message)
-              : t('插件管理器拒绝了本次查询。', 'Plugin Manager rejected the request.'),
+            managerFailure(answer.error, t('插件管理器拒绝了本次查询。', 'Plugin Manager rejected the request.')),
           )
         }
         return this.state
       }
-      bundles = answer.value
+      bundle = answer.value
     } catch (failure) {
       if (ticket === this.generation) {
         this.fail(
@@ -253,7 +273,6 @@ export class PluginUpdate {
       return this.state
     }
     if (ticket !== this.generation) return this.state
-    const bundle = bundles.find((item) => item.name === this.options.packageName)
     const installed = bundle?.version ?? this.options.installed?.() ?? null
     if (!bundle) {
       this.patch({
@@ -292,9 +311,10 @@ export class PluginUpdate {
       if (!answer.ok) {
         if (ticket === this.generation) {
           this.fail(
-            answer.error?.message
-              ? explainFailureText(answer.error.message)
-              : t('插件管理器拒绝了版本查询。', 'Plugin Manager rejected the version lookup.'),
+            managerFailure(
+              answer.error,
+              t('插件管理器拒绝了版本查询。', 'Plugin Manager rejected the version lookup.'),
+            ),
           )
         }
         return this.state
@@ -428,7 +448,7 @@ export class PluginUpdate {
       return this.settle(ticket, target)
     }
     if (ticket !== this.generation) return this.state
-    if (!answer.ok) return this.settle(ticket, target, answer.error?.message)
+    if (!answer.ok) return this.settle(ticket, target, managerReason(answer.error))
     const application = answer.value.result.application
     if (application === 'cancelled') {
       this.patch({
@@ -451,9 +471,10 @@ export class PluginUpdate {
         busy: false,
         progress: null,
         messageText: t('更新失败', 'Update failed'),
-        detailText: answer.value.result.error?.message
-          ? explainFailureText(answer.value.result.error.message)
-          : t('插件管理器没有完成安装。', 'Plugin Manager did not complete the installation.'),
+        detailText: managerFailure(
+          answer.value.result.error,
+          t('插件管理器没有完成安装。', 'Plugin Manager did not complete the installation.'),
+        ),
         checkedAt: this.now(),
       })
       return this.state
@@ -489,10 +510,9 @@ export class PluginUpdate {
     const manager = this.manager()
     if (manager) {
       try {
-        const answer = await manager.listBundles()
+        const answer = await this.installedBundle(manager)
         if (ticket === this.generation && answer.ok) {
-          const bundle = answer.value.find((item) => item.name === this.options.packageName)
-          if (bundle?.version === target) {
+          if (answer.value?.version === target) {
             this.patch({
               phase: 'installed',
               statusCode: 'installed-restart',
@@ -533,17 +553,30 @@ export class PluginUpdate {
   }
 }
 
-/** Resolve the client-side plugin manager lazily; a missing service is a normal, supported state. */
-/** One resolved manager slot: the Client injects the remote namespace into it when the Host mounts it. */
-export interface ManagerSource {
-  manager?: PluginManagerFace | null
+interface TypertRegistry {
+  remotes: { get(endpoint: string): { parameters: readonly unknown[] } | undefined }
 }
 
-export function resolvePluginManager(source: ManagerSource): PluginManagerFace | null {
+export function resolvePluginManager({
+  manager,
+  typert,
+}: {
+  manager?: unknown
+  typert?: unknown
+}): PluginManagerFace | null {
   const fixture = (globalThis as { __DSH_RC_UPDATE_FIXTURE__?: unknown }).__DSH_RC_UPDATE_FIXTURE__
   if (face(fixture)) return fixture
-  return face(source.manager) ? source.manager : null
+  if (!face(manager)) return null
+  // DSH checks argument counts before dispatch. Its generated functions use rest parameters on both versions.
+  const descriptor = (typert as TypertRegistry | undefined)?.remotes.get('pluginManager/listBundles')
+  if (descriptor?.parameters.length !== 0) return manager
+  return {
+    listBundles: () => manager.listBundles(),
+    listVersions: (name, options) => manager.listVersions(name, options),
+    updateBundle: (name, version, options) => manager.updateBundle(name, version, options),
+  }
 }
+
 function face(value: unknown): value is PluginManagerFace {
   if (!value || typeof value !== 'object') return false
   const candidate = value as Record<string, unknown>

@@ -10,10 +10,10 @@
 
 | 模式 | 电脑端配置方式 | 手机端接入方式 | 访问范围与适用场景 |
 | --- | --- | --- | --- |
-| **`tailscale funnel`（新手推荐 · 支持一键开启）** | **在插件面板点「一键开启公网」**（或手动执行 `tailscale funnel --bg http://127.0.0.1:43128`） | **任意手机浏览器直接扫码** | 经 Tailscale 公网边缘开放 HTTPS；免装手机端 App，即使手机常开 Clash/VPN 也不抢槽位 |
+| **`tailscale funnel`（新手推荐 · 支持一键开启）** | **在插件面板点「一键开启外网」**（或手动执行 `tailscale funnel --bg http://127.0.0.1:43128`） | **任意手机浏览器直接扫码** | 经 Tailscale 公网边缘开放 HTTPS；免装手机端 App，即使手机常开 Clash/VPN 也不抢槽位 |
 | **`tailscale serve`（进阶私密方案）** | 手动执行 `tailscale serve --bg http://127.0.0.1:43128` | 手机安装 Tailscale，**或在 FlClash / Clash / OpenClash 内置接入** | **完全不暴露到公网**，仅自己 Tailnet 内设备可访问 |
 
-> **不需要在 DSH 里点击「申请证书」：** Tailscale 会自动向 Let's Encrypt 申请并维护 `*.ts.net` 的 HTTPS 证书，然后转发给本机 `http://127.0.0.1:43128`。
+> **不需要在 DSH 里点击「续期证书」：** Tailscale 会自动向 Let's Encrypt 申请并维护 `*.ts.net` 的 HTTPS 证书，然后转发给本机 `http://127.0.0.1:43128`。
 
 ---
 
@@ -50,7 +50,7 @@
 
 ### 第 3 步：放行 Funnel 权限（约 1 分钟）
 
-Funnel 需要 tailnet 策略授权。打开 [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls)，在 JSON 策略的大括号 `{ ... }` 内加入或合并下面这段 `nodeAttrs` 规则，点击 **Save** 保存。如果插件此前已报错，回「远程控制 → 网络与公网」点「重新检测」。
+Funnel 需要 tailnet 策略授权。打开 [Tailscale Admin Console → Access Controls](https://login.tailscale.com/admin/acls)，在 JSON 策略的大括号 `{ ... }` 内加入或合并下面这段 `nodeAttrs` 规则，点击 **Save** 保存。如果插件此前已报错，回「远程控制 → 外网访问」，展开 Tailscale 固定地址并点「开启」重试。
 
 ```json
 "nodeAttrs": [
@@ -63,19 +63,19 @@ Funnel 需要 tailnet 策略授权。打开 [Tailscale Admin Console → Access 
 
 > **提示：** 如果原有策略里已经存在 `"nodeAttrs": [ ... ]`，把里面 `{ "target": ... }` 这一项追加到数组中即可，不要重复写两个 `"nodeAttrs"` 键。
 
-### 第 4 步：回到 DSH 点击「一键开启公网」（约 30 秒）
+### 第 4 步：回到 DSH 点击「一键开启外网」（约 30 秒）
 
-1. 打开电脑端 DSH 侧栏的 **「远程控制」→「网络与公网」** 页签。
-2. 找到顶部的 **「一键开启公网」** 卡片，点击 **「一键开启公网」**（如果之前显示报错或安装提示，此时点击 **「重新检测」**）。
-3. 等待面板走完三步进度：**1. 检测环境 → 2. 建立通道 → 3. 验证指纹**。
-4. 看到 **「Tailscale 固定公网已就绪」** 后，插件已经自动把 `https://<机器名>.<你的tailnet>.ts.net` 写入「固定公网域名」；以后重启 DSH 或电脑，公网地址也不会变化。
-5. 回到 **「连接与设备」**，扫描标为「公网入口」的二维码。可用手机蜂窝网络验证跨网访问。核对两边的**主机指纹**，在手机上点「确认是本机」，再在电脑上点「允许连接」。
+1. 打开电脑端 DSH 侧栏的 **「远程控制」→「外网访问」** 页签。
+2. 点击「一键开启外网」。刚安装 Tailscale 时，可展开「Tailscale 固定地址」，按提示点击「重新检测」。
+3. 等待「检查工具 → 建立通道 → 核验连接」完成。
+4. 确认「外网状态」显示「已就绪」，「当前入口」为 Tailscale。面板下方会显示固定的 `https://<机器名>.<你的tailnet>.ts.net` 地址。
+5. 回到 **「连接与设备」**，待连接方式显示「可跨网络扫码」时扫描二维码。可用手机蜂窝网络验证跨网访问。核对两边的**主机指纹**，在手机上点「确认是本机」，再在电脑上点「允许连接」。
 
 > **如果一键开启报错怎么办？**
-> - 提示 **「Tailscale 未运行或未登录」**：打开桌面 Tailscale 客户端确认已登录并处于连接状态，再点「重新检测」。
+> - 提示 **「Tailscale 未运行或未登录」**：打开桌面 Tailscale 客户端确认已登录并处于连接状态，再回到 Tailscale 固定地址点「开启」。
 > - 提示 **「Tailscale 未开启 HTTPS 证书」**：回到第 2 步，确认 DNS 页面里 **MagicDNS** 和 **HTTPS Certificates** 均已开启。
-> - 提示 **「Tailscale ACL 未放行 Funnel」**：回到第 3 步，在 **Access Controls** 的 `nodeAttrs` 中为运行 DSH 的设备添加 `"attr": ["funnel"]`，点击 **Save**，再回面板点「重新检测」。
-> - 开启过程中可点 **「取消」**，插件会恢复开启前的连接入口。Funnel 就绪后可点 **「关闭 Funnel」**，关闭 443 转发。
+> - 提示 **「Tailscale ACL 未放行 Funnel」**：回到第 3 步，在 **Access Controls** 的 `nodeAttrs` 中为运行 DSH 的设备添加 `"attr": ["funnel"]`，点击 **Save**，再回到 Tailscale 固定地址点「开启」。
+> - 开启过程中可点「取消」恢复先前的连接入口。连接后可在「外网访问」点击「关闭外网」。
 
 ---
 
@@ -110,9 +110,9 @@ Funnel 需要 tailnet 策略授权。打开 [Tailscale Admin Console → Access 
 
 ### 在 DSH 插件内保存与检测
 
-1. 打开电脑端 DSH「远程控制 → 网络与公网 → 启用公网入口」，开启连接。
-2. 在「固定公网域名」填入 `https://<机器名>.<你的tailnet>.ts.net`（不带末尾斜杠或路径），点击「保存」。
-3. 点击「检测连通性」，确认 `https://<域名>/.well-known/dsh-remote` 返回本机指纹且校验通过。
+1. 在「远程控制 → 外网访问 → 自定义域名」中填入 `https://<机器名>.<你的tailnet>.ts.net`，不带路径。
+2. 首次配置点击「启用」。已有其他域名时，先点「添加」，再点新域名旁的「启用」。
+3. 点击「检测」，确认 `https://<域名>/.well-known/dsh-remote` 返回本机指纹且校验通过。
 
 ---
 
@@ -255,8 +255,8 @@ function main(config) {
 
 ## 常见排查（电脑侧与代理侧）
 
-- **`tailscale funnel` 提示未启用 / 无权限**：检查后台 DNS 是否同时开启了 **MagicDNS** 与 **HTTPS Certificates**，并检查 **Access Controls** 的 `nodeAttrs` 是否已为这台设备配置 `"attr": ["funnel"]`。保存后回面板点「重新检测」。
-- **电脑端 `serve` 模式下「检测连通性」失败**：若电脑或 DSH 本身走了系统 HTTP 代理且代理未绕过 `*.ts.net`，请把 `*.ts.net` 加入代理绕过列表（Bypass），或改用 `tailscale funnel`。
+- **`tailscale funnel` 提示未启用 / 无权限**：检查后台 DNS 是否同时开启了 **MagicDNS** 与 **HTTPS Certificates**，并检查 **Access Controls** 的 `nodeAttrs` 是否已为这台设备配置 `"attr": ["funnel"]`。保存后回到 Tailscale 固定地址点「开启」。
+- **电脑端 `serve` 模式下「检测」失败**：若电脑或 DSH 本身走了系统 HTTP 代理且代理未绕过 `*.ts.net`，请把 `*.ts.net` 加入代理绕过列表（Bypass），或改用 `tailscale funnel`。
 - **WebSocket 连接**：`tailscale serve`、`tailscale funnel` 及 Mihomo `type: tailscale` 均支持 WebSocket 转发。
 
 ## 安全说明

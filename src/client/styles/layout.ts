@@ -73,7 +73,6 @@ export const layout = `
   overflow-wrap: anywhere;
 }
 
-/* InfoTip primitive (retained for helper tooltips if used) */
 .dsrc-tip {
   position: relative;
   display: inline-flex;
@@ -197,16 +196,16 @@ export const layout = `
 }
 
 .dsrc-primary {
-  background: var(--rc-accent);
-  border-color: var(--rc-accent);
+  background: var(--rc-action);
+  border-color: var(--rc-action);
   color: var(--rc-accent-ink) !important;
-  font-weight: 650;
-  box-shadow: 0 2px 6px color-mix(in srgb,var(--rc-accent) 26%,transparent);
+  font-weight: 600;
+  box-shadow: 0 2px 5px color-mix(in srgb,var(--rc-action) 18%,transparent);
 }
 
 .dsrc-primary:hover:not(:disabled) {
-  background: var(--rc-accent);
-  border-color: var(--rc-accent);
+  background: var(--rc-action);
+  border-color: var(--rc-action);
   filter: brightness(.93);
 }
 
@@ -282,7 +281,7 @@ export const layout = `
 }
 
 .dsrc-link-btn {
-  color: var(--rc-accent);
+  color: var(--rc-accent-text);
   font-weight: 600;
   padding: 2px 4px;
 }
@@ -441,7 +440,6 @@ export const layout = `
   animation: dsrc-spin .9s linear infinite;
 }
 
-/* Native modal scroll containment & Apple ConfirmDialog */
 .dsrc-dialog:modal,
 .dsrc-confirm-dialog:modal {
   overscroll-behavior: contain;
@@ -513,13 +511,6 @@ export const layout = `
   outline-offset: 2px;
 }
 
-.dsrc-button-primary {
-  background: var(--rc-accent);
-  border-color: var(--rc-accent);
-  color: var(--rc-accent-ink) !important;
-  font-weight: 650;
-}
-
 .dsrc-button-danger {
   background: var(--rc-danger);
   border-color: var(--rc-danger);
@@ -533,5 +524,3 @@ export const layout = `
   filter: brightness(.92);
 }
 `
-
-export const publicGrid = ``
