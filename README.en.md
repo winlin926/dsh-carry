@@ -23,10 +23,7 @@
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect-dark.png" />
-    <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
-  </picture>
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
 </p>
 <p align="center"><em>Connection &amp; Devices · The QR code and device names are examples.</em></p>
 
