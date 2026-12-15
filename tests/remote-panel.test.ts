@@ -937,3 +937,123 @@ it('tracks route latency and notification changes and shows the active domain la
   changed.push!.pendingAttention!.lastTurnEndKind = 'blocked'
   expect(statusSnapshotKey(changed, now)).not.toBe(statusSnapshotKey(initial, now))
 })
+
+it('renders an inline alert inside ConfirmDialog only when an error is provided', () => {
+  const base = {
+    open: true,
+    title: 'Unpair this phone?',
+    description: 'This phone will need to pair again.',
+    confirmLabel: 'Unpair',
+    cancelLabel: 'Cancel',
+    danger: true,
+    onConfirm: () => {},
+    onCancel: () => {},
+  }
+  const withError = ConfirmDialog({ ...base, error: 'The connection to the computer dropped.' })
+  const alert = findElements(withError, (el) => el.props.role === 'alert')[0]
+  expect(alert).toBeDefined()
+  expect(textOf(alert)).toContain('The connection to the computer dropped.')
+  const withoutError = ConfirmDialog(base)
+  expect(findElements(withoutError, (el) => el.props.role === 'alert')).toHaveLength(0)
+})
+
+it('renders quickPublic failure reasons in English without Chinese leakage', () => {
+  const enLocale: ClientLocale = {
+    resolveText: ({ en }) => en,
+    getSnapshot: () => ({ revision: 1 }),
+    subscribe: () => () => {},
+  }
+  const tree = QuickPublicBar({
+    state: {
+      ...status,
+      quickPublic: {
+        phase: 'error',
+        provider: 'tailscale',
+        reason: '未检测到 Tailscale，请先安装并登录 Tailscale。',
+        reasonLocalized: {
+          zh: '未检测到 Tailscale，请先安装并登录 Tailscale。',
+          en: 'Tailscale was not detected. Install and sign in to Tailscale first.',
+        },
+      },
+    },
+    currentNode: null,
+    disabled: false,
+    onOpenPublic: () => {},
+    act: async () => true,
+    locale: enLocale,
+  })
+  const output = textOf(tree)
+  expect(output).toContain('Tailscale was not detected. Install and sign in to Tailscale first.')
+  expect(output).not.toMatch(/[\u4e00-\u9fff]/)
+})
+
+it('shows a visible error pill after a failed update check and retries on click', async () => {
+  let broken = true
+  const store = new PluginUpdate({
+    packageName: 'carry',
+    manager: () => ({
+      listBundles: async () =>
+        broken
+          ? ({ ok: false, error: { message: 'temporary network error' } } as never)
+          : ({
+              ok: true,
+              value: [{ name: 'carry', installed: true, version: '1.0.1', update: 'registry' }],
+            } as never),
+      listVersions: async () =>
+        ({
+          ok: true,
+          value: { status: 'listed', versions: [{ version: '1.0.2', bundle: true, prerelease: false }] },
+        }) as never,
+      updateBundle: async () => ({ ok: true, value: { result: { changed: true, application: 'applied' } } }) as never,
+    }),
+  })
+  await store.check()
+  expect(store.snapshot()).toMatchObject({ phase: 'error', checkedAt: null })
+  const locale: ClientLocale = {
+    resolveText: ({ zh }) => zh,
+    getSnapshot: () => ({ revision: 1 }),
+    subscribe: () => () => {},
+  }
+  const header = PanelHeader({ version: '1.0.1', store, showToast: () => {}, locale })
+  const pill = findElements(header, (el) => String(el.props.className ?? '').includes('dsrc-ver-pill'))[0]!
+  expect(pill.props['data-phase']).toBe('error')
+  expect(String(pill.props.className)).toContain('is-error')
+  expect(textOf(pill)).toContain('更新检查失败')
+  expect(String(pill.props['aria-label'])).toContain('重试')
+  expect(String(pill.props.title)).toContain('temporary network error')
+  broken = false
+  const retry = vi.spyOn(store, 'check')
+  ;(pill.props.onClick as () => void)()
+  expect(retry).toHaveBeenCalledWith(true)
+  await vi.waitFor(() => expect(store.snapshot().phase).toBe('available'))
+})
+
+it('renders a visible certificate error alert inside CustomDomainDrawer', () => {
+  const certificateError = 'ACME HTTP-01 validation failed: DNS record is not visible yet.'
+  beginRender()
+  const tree = CustomDomainDrawer({
+    state: {
+      ...status,
+      savedPublicUrl: 'https://dsh.example.com',
+      publicUrl: 'https://dsh.example.com',
+      certificate: {
+        domain: 'dsh.example.com',
+        selfSigned: true,
+        pending: false,
+        restartRequired: false,
+        error: certificateError,
+      },
+    },
+    isActive: true,
+    disabled: false,
+    workingAction: '',
+    domainInput: { current: null },
+    act: async () => true,
+    copy: async () => {},
+  })
+  const alert = findElements(tree, (el) => el.props.role === 'alert' && textOf(el).includes(certificateError))[0]
+  expect(alert).toBeDefined()
+  expect(textOf(alert)).toBe(certificateError)
+  const hints = findElements(tree, (el) => typeof el.props['data-hint'] === 'string')
+  expect(hints.some((el) => String(el.props['data-hint']).includes(certificateError))).toBe(false)
+})

@@ -21,7 +21,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
   const { text, state, remote, statusError, error, toast, showToast, copyFallback, copiedMainLink, feedback } = panel
   const { workingAction, workingNode, activeTab, setActiveTab, domainInput } = panel
   const { update, expired, domainBlocked, currentNode, connectionState, connectionLabel } = panel
-  const { refresh, refreshCode, start, stopConnection, copy, act } = panel
+  const { refresh, refreshCode, start, stopConnection, copy, act, clearError } = panel
   const [publicMethod, setPublicMethod] = React.useState<PublicMethodRowId | null>(null)
   const connectTabRef = React.useRef<HTMLButtonElement>(null)
   const publicTabRef = React.useRef<HTMLButtonElement>(null)
@@ -125,6 +125,8 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
           state={state}
           remote={remote}
           statusError={statusError}
+          error={error}
+          onClearError={clearError}
           disabled={disabled}
           workingAction={workingAction}
           feedback={feedback}

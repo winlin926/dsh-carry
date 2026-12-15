@@ -21,7 +21,7 @@ vi.mock('../src/client/useRemotePanel.js', () => ({
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof React>()),
   ...(await import('./fixtures/panel-hooks.js')),
-  useEffect: () => {},
+  useEffect: vi.fn(),
   useCallback: (cb: unknown) => cb,
   useId: () => 'id-test',
   useSyncExternalStore: () => undefined,
@@ -747,5 +747,167 @@ describe('MobileControlCenter interactions & smart states', () => {
     const unsupportedToggle = walk(unsupportedTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
     expect(unsupportedToggle.props.disabled).toBe(true)
     expect(textOf(unsupportedTree)).toContain('当前环境不支持防休眠')
+  })
+
+  it('keeps the unpair dialog open and shows the failure reason inside it', async () => {
+    stubBrowserEnv({})
+    const act = vi.fn(async () => false)
+    const clear = vi.fn()
+    const baseProps = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'direct' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+      onClearError: clear,
+    }
+    const render = (error = '') => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter({ ...baseProps, error }))
+    }
+    const button = (nodes: ReturnType<typeof walk>, text: string) =>
+      nodes.find((el) => el.type === 'button' && textOf(el) === text)
+
+    let nodes = render('stale failure')
+    button(nodes, '断开并解除本手机配对')!.props.onClick?.()
+    expect(clear).toHaveBeenCalledTimes(1)
+    nodes = render('stale failure')
+    expect(walk(nodes.find((el) => el.type === 'dialog')!).some((el) => el.props.role === 'alert')).toBe(false)
+    const dialog = nodes.find((el) => el.type === 'dialog')!
+    expect(dialog).toBeDefined()
+    button(walk(dialog), '取消')!.props.onClick?.()
+    expect(clear).toHaveBeenCalledTimes(2)
+
+    nodes = render()
+    button(nodes, '断开并解除本手机配对')!.props.onClick?.()
+    nodes = render()
+    const confirm = button(walk(nodes.find((el) => el.type === 'dialog')!), '确认解除')!
+    confirm.props.onClick?.()
+    await vi.waitFor(() => expect(act).toHaveBeenCalledWith('unpairSelf'))
+
+    nodes = render('和电脑的连接已断开，请重试。')
+    const failedDialog = nodes.find((el) => el.type === 'dialog')
+    expect(failedDialog).toBeDefined()
+    const alert = walk(failedDialog!).find((el) => el.props.role === 'alert')
+    expect(textOf(alert)).toBe('和电脑的连接已断开，请重试。')
+  })
+
+  it('renders localized keep-awake failure in English without Chinese leakage', () => {
+    stubBrowserEnv({})
+    const props = {
+      state: makeMobileStatus({
+        hostAlias: 'Workstation',
+        devices: [],
+        currentDeviceId: undefined,
+        keepAwake: false,
+        keepAwakeState: {
+          supported: false,
+          active: false,
+          error: '当前环境不支持防休眠',
+          errorLocalized: { zh: '当前环境不支持防休眠', en: 'Keep-awake is unavailable on this host.' },
+        },
+      }),
+      remote: { phase: 'connected' as const, route: 'direct' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: 'Connected',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: enLocale,
+    }
+    reactHookState.beginRender()
+    const tree = MobileControlCenter(props)
+    const output = textOf(tree)
+    expect(output).toContain('Keep-awake is unavailable on this host.')
+    expect(output).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('clears a dismissed one-time install prompt and falls back to manual Home Screen guidance', async () => {
+    const env = stubBrowserEnv({})
+    const prompt = {
+      prompt: vi.fn(async () => {}),
+      userChoice: Promise.resolve({ outcome: 'dismissed' as const }),
+    }
+    ;(globalThis.window as unknown as Record<string, unknown>).__DSH_RC_INSTALL_PROMPT__ = prompt
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'direct' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: enLocale,
+    }
+    const render = () => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter(props))
+    }
+    const install = render().find((el) => el.type === 'button' && textOf(el) === 'Install')!
+    expect(install).toBeDefined()
+    install.props.onClick?.()
+    await vi.waitFor(() => {
+      expect(render().some((el) => el.type === 'button' && textOf(el) === 'Install')).toBe(false)
+    })
+    expect(prompt.prompt).toHaveBeenCalledTimes(1)
+    expect((globalThis.window as unknown as Record<string, unknown>).__DSH_RC_INSTALL_PROMPT__).toBeUndefined()
+    expect(
+      env.dispatchEvent.mock.calls.some(
+        (call: unknown[]) => (call[0] as Event)?.type === 'dsh-rc-install-prompt-consumed',
+      ),
+    ).toBe(true)
+    reactHookState.beginRender()
+    expect(textOf(MobileControlCenter(props))).toContain('Share → Add to Home Screen')
+  })
+
+  it('rolls back wake lock and shows an English error after the boot runtime reports failure', () => {
+    const env = stubBrowserEnv({})
+    env.storage.set('dsh-rc-wakelock', '1')
+    ;(globalThis.window as unknown as Record<string, unknown>).__DSH_RC_WAKELOCK_STATE__ = undefined
+    vi.mocked(React.useEffect).mockClear()
+    const props = {
+      state: makeMobileStatus({ hostAlias: 'Workstation', devices: [], currentDeviceId: undefined }),
+      remote: { phase: 'connected' as const, route: 'direct' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: 'Connected',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: enLocale,
+    }
+    reactHookState.beginRender()
+    let nodes = walk(MobileControlCenter(props))
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-wakelock')!.props.checked).toBe(true)
+    const effect = vi
+      .mocked(React.useEffect)
+      .mock.calls.map((call) => call[0] as () => unknown)
+      .find((fn) => String(fn).includes('dsh-rc-wakelock-state'))
+    expect(effect).toBeDefined()
+    effect!()
+    const add = (globalThis.window as unknown as { addEventListener: ReturnType<typeof vi.fn> }).addEventListener
+    const listener = add.mock.calls.find((call: unknown[]) => call[0] === 'dsh-rc-wakelock-state')?.[1] as
+      | ((event: unknown) => void)
+      | undefined
+    expect(listener).toBeDefined()
+    listener!({ type: 'dsh-rc-wakelock-state', detail: { active: false, error: 'failed' } })
+    reactHookState.beginRender()
+    const tree = MobileControlCenter(props)
+    nodes = walk(tree)
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-wakelock')!.props.checked).toBe(false)
+    expect(env.storage.get('dsh-rc-wakelock')).toBe('0')
+    const output = textOf(tree)
+    expect(output).toContain('blocked screen wake lock')
+    expect(output).not.toMatch(/[\u4e00-\u9fff]/)
   })
 })

@@ -504,13 +504,10 @@ export function CustomDomainDrawer({
         <div className="dsrc-actions">
           <span
             className="dsrc-muted"
-            data-hint={
-              cert?.error ||
-              text(
-                '通用 ACME 域名证书。仅在 FRP 等不自动托管 HTTPS 的场景下需要续期',
-                'Standard ACME cert. Needed only for tools like FRP that do not auto-manage HTTPS.',
-              )
-            }
+            data-hint={text(
+              '通用 ACME 域名证书。仅在 FRP 等不自动托管 HTTPS 的场景下需要续期',
+              'Standard ACME cert. Needed only for tools like FRP that do not auto-manage HTTPS.',
+            )}
           >
             {certLabel}
           </span>
@@ -528,6 +525,11 @@ export function CustomDomainDrawer({
           ) : null}
         </div>
       </div>
+      {cert?.error ? (
+        <p role="alert" className="dsrc-error dsrc-drawer-error">
+          {cert.error}
+        </p>
+      ) : null}
       {portError ? (
         <p id={portErrorId} role="alert" className="dsrc-error dsrc-drawer-error">
           {portError}

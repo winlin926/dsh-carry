@@ -169,6 +169,7 @@ export class PluginUpdate {
   private readonly now: () => number
   private readonly cacheMs: number
   private readonly requestId: () => string
+  private managerResolver: () => PluginManagerFace | null
   private generation = 0
   /** The registry the version list came from: the manager wants it back when installing. */
   private registry: string | undefined
@@ -179,7 +180,12 @@ export class PluginUpdate {
     this.requestId =
       options.requestId ??
       (() => globalThis.crypto?.randomUUID?.() ?? `rc-${Math.random().toString(36).slice(2)}${this.now()}`)
+    this.managerResolver = options.manager
     this.patch({ installed: options.installed?.() ?? null })
+  }
+  /** A mounted panel can receive a newer resolver that starts returning the live manager. */
+  setManager(manager: () => PluginManagerFace | null): void {
+    this.managerResolver = manager
   }
   snapshot(): UpdateSnapshot {
     return this.state
@@ -205,7 +211,7 @@ export class PluginUpdate {
   /** The resolver is user code: a lazy remote member can throw while the Host is still starting. */
   private manager(): PluginManagerFace | null {
     try {
-      return this.options.manager()
+      return this.managerResolver()
     } catch {
       return null
     }
@@ -220,7 +226,8 @@ export class PluginUpdate {
       confirm: false,
       messageText: t('检查更新失败', 'Update check failed'),
       detailText,
-      checkedAt: this.now(),
+      // A failed check must not lock the ten-minute cache: manager arrival or a later auto-check retries.
+      checkedAt: null,
     })
   }
 
@@ -256,7 +263,7 @@ export class PluginUpdate {
           '当前面板没有连到 DSH 插件管理器，可能是宿主版本较旧或面板在受限环境下打开。',
           'DSH Plugin Manager is unavailable in this panel (older Host or restricted environment).',
         ),
-        checkedAt: this.now(),
+        checkedAt: null,
       })
       return this.state
     }

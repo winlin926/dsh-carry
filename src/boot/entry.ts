@@ -23,6 +23,14 @@ function readStorageFlag(key: string): boolean {
   }
 }
 
+function writeStorageFlag(key: string, enabled: boolean): void {
+  try {
+    window.localStorage?.setItem(key, enabled ? '1' : '0')
+  } catch {
+    /* Storage may be unavailable. */
+  }
+}
+
 export function shouldLocalNotify(): boolean {
   return readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) && !readStorageFlag(PUSH_STORAGE_KEY)
 }
@@ -100,10 +108,15 @@ export function runRemoteBoot(context: BootContext | null): void {
     globals.__DSH_RC_INSTALL_PROMPT__ = event
     window.dispatchEvent(new Event('dsh-rc-install-prompt-ready'))
   })
-  window.addEventListener('appinstalled', () => {
-    globals.__DSH_RC_INSTALL_PROMPT__ = undefined
+  const clearInstallPrompt = (consumed?: unknown): void => {
+    if (consumed === undefined || globals.__DSH_RC_INSTALL_PROMPT__ === consumed)
+      globals.__DSH_RC_INSTALL_PROMPT__ = undefined
     window.dispatchEvent(new Event('dsh-rc-install-prompt-ready'))
-  })
+  }
+  window.addEventListener('appinstalled', () => clearInstallPrompt())
+  window.addEventListener('dsh-rc-install-prompt-consumed', (event) =>
+    clearInstallPrompt((event as CustomEvent<unknown>).detail),
+  )
 
   // A page reached through the same-host fallback says so once, then drops the marker from the address.
   const announceLan = new URLSearchParams(location.search || '').get('rc') === 'lan'
@@ -311,6 +324,22 @@ export function runRemoteBoot(context: BootContext | null): void {
   }
   let wakeSentinel: WakeLockSentinelLike | null = null
   let wakeAcquiring = false
+  type WakeLockPanelState = { active: boolean; error?: 'unsupported' | 'failed' }
+  let wakeLockState: WakeLockPanelState = { active: false }
+  globals.__DSH_RC_WAKELOCK_STATE__ = wakeLockState
+  const publishWakeLockState = (state: WakeLockPanelState): void => {
+    wakeLockState = state
+    globals.__DSH_RC_WAKELOCK_STATE__ = state
+    try {
+      window.dispatchEvent(new CustomEvent('dsh-rc-wakelock-state', { detail: state }))
+    } catch {
+      /* CustomEvent may be unavailable in a minimal environment. */
+    }
+  }
+  const failWakeLock = (error: 'unsupported' | 'failed'): void => {
+    writeStorageFlag(WAKELOCK_STORAGE_KEY, false)
+    publishWakeLockState({ active: false, error })
+  }
   const syncWakeLock = (): void => {
     const wanted = readStorageFlag(WAKELOCK_STORAGE_KEY)
     const active = wanted && !document.hidden && runtime.api.getSnapshot().phase !== 'blocked'
@@ -320,13 +349,17 @@ export function runRemoteBoot(context: BootContext | null): void {
       if (current && !current.released) {
         void current.release().catch(() => {})
       }
+      if (wakeLockState.active) publishWakeLockState({ active: false })
       return
     }
     if (wakeSentinel || wakeAcquiring) return
     const wakeLockApi = (
       navigator as Navigator & { wakeLock?: { request(type: 'screen'): Promise<WakeLockSentinelLike> } }
     ).wakeLock
-    if (!wakeLockApi?.request) return
+    if (!wakeLockApi?.request) {
+      failWakeLock('unsupported')
+      return
+    }
     wakeAcquiring = true
     void wakeLockApi
       .request('screen')
@@ -340,12 +373,17 @@ export function runRemoteBoot(context: BootContext | null): void {
           return
         }
         wakeSentinel = sentinel
+        publishWakeLockState({ active: true })
         sentinel.addEventListener?.('release', () => {
-          if (wakeSentinel === sentinel) wakeSentinel = null
+          if (wakeSentinel === sentinel) {
+            wakeSentinel = null
+            publishWakeLockState({ active: false })
+          }
         })
       })
       .catch(() => {
-        /* Wake Lock can fail when battery saver or permissions block it */
+        // Battery saver or permissions can reject the request: report it and drop the saved wish.
+        failWakeLock('failed')
       })
       .finally(() => {
         wakeAcquiring = false

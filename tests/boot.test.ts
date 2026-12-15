@@ -201,6 +201,8 @@ function bootPage(
     reducedMotion?: boolean
     link?: object
     language?: string
+    navigator?: Record<string, unknown>
+    onWindowEvent?: (event: Event) => void
   } = {},
 ) {
   StandInSocket.all = []
@@ -231,6 +233,7 @@ function bootPage(
     },
     dispatchEvent: (event: Event) => {
       fire(event.type, event)
+      session.onWindowEvent?.(event)
       return true
     },
     WebSocket: StandInSocket,
@@ -298,7 +301,13 @@ function bootPage(
       replacements.push(href)
     },
   }
-  const browser = { userAgent: 'test browser', connection: network, language: session.language, onLine: true }
+  const browser = {
+    userAgent: 'test browser',
+    connection: network,
+    language: session.language,
+    onLine: true,
+    ...(session.navigator ?? {}),
+  }
   const script = bootScript(session.context)
   new Function(
     'window',
@@ -1384,4 +1393,50 @@ it('sends foreground pushHeartbeat through the active direct link instead of the
   await new Promise((resolve) => setImmediate(resolve))
   expect(beats()).toHaveLength(2)
   expect(f.requests.filter((row) => row.body?.includes('pushHeartbeat'))).toHaveLength(0)
+})
+
+it('rolls back the saved wake lock and publishes failure when the screen request rejects', async () => {
+  const flags = new Map([['dsh-rc-wakelock', '1']])
+  const request = vi.fn(async () => {
+    throw new Error('blocked by battery saver')
+  })
+  const events: Event[] = []
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      store: storage(flags),
+      navigator: { wakeLock: { request } },
+      onWindowEvent: (event) => events.push(event),
+    },
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(request).toHaveBeenCalledWith('screen')
+  expect(flags.get('dsh-rc-wakelock')).toBe('0')
+  const failed = events.find((event) => event.type === 'dsh-rc-wakelock-state') as CustomEvent | undefined
+  expect(failed?.detail).toEqual({ active: false, error: 'failed' })
+  expect((f.window as Record<string, unknown>).__DSH_RC_WAKELOCK_STATE__).toEqual({
+    active: false,
+    error: 'failed',
+  })
+
+  const unsupportedFlags = new Map([['dsh-rc-wakelock', '1']])
+  const unsupportedEvents: Event[] = []
+  const g = bootPage(
+    undefined,
+    {},
+    {
+      store: storage(unsupportedFlags),
+      onWindowEvent: (event) => unsupportedEvents.push(event),
+    },
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(unsupportedFlags.get('dsh-rc-wakelock')).toBe('0')
+  expect(
+    (unsupportedEvents.find((event) => event.type === 'dsh-rc-wakelock-state') as CustomEvent | undefined)?.detail,
+  ).toEqual({ active: false, error: 'unsupported' })
+  expect((g.window as Record<string, unknown>).__DSH_RC_WAKELOCK_STATE__).toEqual({
+    active: false,
+    error: 'unsupported',
+  })
 })

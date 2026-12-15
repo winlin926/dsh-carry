@@ -1,11 +1,8 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { join } from 'node:path'
+import type { KeepAwakeStatus, LocalizedText } from '../shared/manage-contract.js'
 
-export interface KeepAwakeStatus {
-  supported: boolean
-  active: boolean
-  error?: string
-}
+export type { KeepAwakeStatus } from '../shared/manage-contract.js'
 
 export type KeepAwakeSpawn = (file: string, args: string[], options: SpawnOptions) => ChildProcess
 
@@ -54,6 +51,7 @@ interface PlatformSpec {
   expectReadyLine: boolean
   useStdin: boolean
   unsupportedMessage: string
+  unsupportedLocalized: LocalizedText
 }
 
 function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.ProcessEnv): PlatformSpec | null {
@@ -64,6 +62,10 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
       expectReadyLine: false,
       useStdin: false,
       unsupportedMessage: '未找到 macOS caffeinate 工具，防休眠不可用。',
+      unsupportedLocalized: {
+        zh: '未找到 macOS caffeinate 工具，防休眠不可用。',
+        en: 'macOS caffeinate was not found; keep awake is unavailable.',
+      },
     }
   }
   if (platform === 'win32') {
@@ -87,6 +89,10 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
       expectReadyLine: true,
       useStdin: true,
       unsupportedMessage: '当前 Windows 环境无法调用防休眠接口（可能受 PowerShell 策略限制）。',
+      unsupportedLocalized: {
+        zh: '当前 Windows 环境无法调用防休眠接口（可能受 PowerShell 策略限制）。',
+        en: 'This Windows environment cannot use the sleep-inhibition API (PowerShell policy may block it).',
+      },
     }
   }
   if (platform === 'linux') {
@@ -104,6 +110,10 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
       expectReadyLine: true,
       useStdin: true,
       unsupportedMessage: '当前 Linux 环境缺少 systemd-inhibit 或未运行 systemd-logind，防休眠不可用。',
+      unsupportedLocalized: {
+        zh: '当前 Linux 环境缺少 systemd-inhibit 或未运行 systemd-logind，防休眠不可用。',
+        en: 'This Linux environment lacks systemd-inhibit or systemd-logind is not running; keep awake is unavailable.',
+      },
     }
   }
   return null
@@ -192,6 +202,7 @@ export class KeepAwakeController {
   private supported: boolean
   private active = false
   private lastError: string | undefined
+  private lastErrorLocalized: LocalizedText | undefined
   private desired = false
   private disposed = false
   private generation = 0
@@ -209,7 +220,10 @@ export class KeepAwakeController {
     const spec = platformSpec(this.platform, this.pid, this.env)
     this.supported = spec !== null
     if (!this.supported) {
-      this.lastError = '当前操作系统暂不支持防休眠。'
+      this.setFailure({
+        zh: '当前操作系统暂不支持防休眠。',
+        en: 'Keep awake is not supported on this operating system.',
+      })
     }
     this.exitHook = () => {
       if (this.child) {
@@ -225,7 +239,18 @@ export class KeepAwakeController {
       supported: this.supported,
       active: this.active,
       ...(this.lastError ? { error: this.lastError } : {}),
+      ...(this.lastErrorLocalized ? { errorLocalized: this.lastErrorLocalized } : {}),
     }
+  }
+
+  private setFailure(localized: LocalizedText): void {
+    this.lastError = localized.zh
+    this.lastErrorLocalized = localized
+  }
+
+  private clearFailure(): void {
+    this.lastError = undefined
+    this.lastErrorLocalized = undefined
   }
 
   async sync(shouldInhibit: boolean): Promise<KeepAwakeStatus> {
@@ -280,7 +305,7 @@ export class KeepAwakeController {
     const useStdin = this.childUsesStdin
     this.child = undefined
     this.active = false
-    if (this.supported) this.lastError = undefined
+    if (this.supported) this.clearFailure()
     if (current) {
       await stopChild(current, useStdin)
     }
@@ -291,11 +316,14 @@ export class KeepAwakeController {
     if (!spec) {
       this.supported = false
       this.active = false
-      this.lastError = '当前操作系统暂不支持防休眠。'
+      this.setFailure({
+        zh: '当前操作系统暂不支持防休眠。',
+        en: 'Keep awake is not supported on this operating system.',
+      })
       return
     }
 
-    let lastFailure = ''
+    let lastFailure: LocalizedText | undefined
     let missingAll = true
 
     for (const candidate of spec.candidates) {
@@ -308,7 +336,7 @@ export class KeepAwakeController {
         }
         this.supported = true
         this.active = true
-        this.lastError = undefined
+        this.clearFailure()
         this.child = attempt.child
         this.childUsesStdin = spec.useStdin
         attempt.child.once('exit', (code, signal) => {
@@ -316,7 +344,11 @@ export class KeepAwakeController {
           this.child = undefined
           this.active = false
           if (this.disposed || !this.desired) return
-          this.lastError = `防休眠后台进程已意外退出（${signal ?? code ?? '未知'}）。`
+          const reason = signal ?? code ?? 'unknown'
+          this.setFailure({
+            zh: `防休眠后台进程已意外退出（${reason}）。`,
+            en: `The keep-awake helper exited unexpectedly (${reason}).`,
+          })
           this.log?.(`[keep-awake] helper exited unexpectedly: code=${String(code)} signal=${String(signal)}`)
         })
         return
@@ -329,7 +361,7 @@ export class KeepAwakeController {
     if (this.disposed || ticket !== this.generation || !this.desired) return
     this.active = false
     if (missingAll) this.supported = false
-    this.lastError = lastFailure || spec.unsupportedMessage
+    this.setFailure(lastFailure ?? spec.unsupportedLocalized)
     this.log?.(`[keep-awake] unable to inhibit sleep: ${this.lastError}`)
   }
 
@@ -337,7 +369,9 @@ export class KeepAwakeController {
     file: string,
     spec: PlatformSpec,
     ticket: number,
-  ): Promise<{ ok: true; child: ChildProcess } | { ok: false; missing: boolean; tryNext?: boolean; reason?: string }> {
+  ): Promise<
+    { ok: true; child: ChildProcess } | { ok: false; missing: boolean; tryNext?: boolean; reason?: LocalizedText }
+  > {
     return new Promise((resolve) => {
       let settled = false
       let child: ChildProcess
@@ -346,7 +380,9 @@ export class KeepAwakeController {
       let timer: ReturnType<typeof setTimeout> | undefined
 
       const finish = (
-        result: { ok: true; child: ChildProcess } | { ok: false; missing: boolean; tryNext?: boolean; reason?: string },
+        result:
+          | { ok: true; child: ChildProcess }
+          | { ok: false; missing: boolean; tryNext?: boolean; reason?: LocalizedText },
       ) => {
         if (settled) return
         settled = true
@@ -363,10 +399,12 @@ export class KeepAwakeController {
         })
       } catch (failure) {
         const err = failure as NodeJS.ErrnoException
+        const detail = err?.message
+        const detailEn = detail && !/[\u4e00-\u9fff]/.test(detail) ? detail : spec.unsupportedLocalized.en
         finish({
           ok: false,
           missing: err?.code === 'ENOENT',
-          reason: err?.message || spec.unsupportedMessage,
+          reason: detail ? { zh: detail, en: detailEn } : spec.unsupportedLocalized,
         })
         return
       }
@@ -380,10 +418,12 @@ export class KeepAwakeController {
 
       child.once('error', (failure) => {
         const err = failure as NodeJS.ErrnoException
+        const detail = err?.code === 'ENOENT' ? undefined : err?.message
+        const detailEn = detail && !/[\u4e00-\u9fff]/.test(detail) ? detail : spec.unsupportedLocalized.en
         finish({
           ok: false,
           missing: err?.code === 'ENOENT',
-          reason: err?.code === 'ENOENT' ? undefined : err?.message || spec.unsupportedMessage,
+          reason: detail ? { zh: detail, en: detailEn } : spec.unsupportedLocalized,
         })
       })
 
@@ -398,7 +438,14 @@ export class KeepAwakeController {
           ok: false,
           missing: false,
           tryNext: this.platform === 'win32' && code !== 0,
-          reason: firstLine ? `${spec.unsupportedMessage} (${firstLine})` : spec.unsupportedMessage,
+          reason: firstLine
+            ? {
+                zh: `${spec.unsupportedLocalized.zh} (${firstLine})`,
+                en: /[\u4e00-\u9fff]/.test(firstLine)
+                  ? spec.unsupportedLocalized.en
+                  : `${spec.unsupportedLocalized.en} (${firstLine})`,
+              }
+            : spec.unsupportedLocalized,
         })
       })
 
@@ -434,7 +481,10 @@ export class KeepAwakeController {
           ok: false,
           missing: false,
           tryNext: this.platform === 'win32',
-          reason: '防休眠启动超时，请检查系统电源或脚本策略。',
+          reason: {
+            zh: '防休眠启动超时，请检查系统电源或脚本策略。',
+            en: 'Keep-awake start timed out; check system power settings or script policy.',
+          },
         })
       }, this.readyTimeoutMs)
       timer.unref?.()

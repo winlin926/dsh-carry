@@ -1,6 +1,7 @@
 import type { ConnectionFace, RemoteRuntime, RemoteSnapshot } from '../remote-runtime.js'
 import type {
   KeepAwakeStatus,
+  LocalizedText,
   PublicChannelId,
   PublicNode,
   PublicNodeIdentity,
@@ -46,8 +47,20 @@ export function quickPublicFailure(state: QuickPublicState | undefined, locale?:
   if (state?.phase !== 'error') return null
   return {
     provider: state.provider ?? state.installHints?.[0]?.provider ?? 'tailscale',
-    reason: state.reason || clientText(locale, '外网连接未能开启。', 'Remote access could not start.'),
+    reason:
+      localizedMessage(state.reasonLocalized, state.reason, locale) ||
+      clientText(locale, '外网连接未能开启。', 'Remote access could not start.'),
   }
+}
+
+/** Prefer the structured bilingual message from the Host, falling back to the legacy string. */
+export function localizedMessage(
+  value: LocalizedText | undefined,
+  fallback: string | undefined,
+  locale?: Pick<ClientLocale, 'resolveText'>,
+): string | undefined {
+  if (value) return clientText(locale, value.zh, value.en)
+  return fallback
 }
 
 export interface ClientContext {

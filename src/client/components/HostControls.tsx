@@ -1,5 +1,11 @@
 import * as React from 'react'
-import { resolveActivePublicChannel, type ClientLocale, type PublicNode, type Status } from '../model.js'
+import {
+  localizedMessage,
+  resolveActivePublicChannel,
+  type ClientLocale,
+  type PublicNode,
+  type Status,
+} from '../model.js'
 import { NameEditor, useInlineEdit } from './InlineEdit.js'
 import { DeviceIcon, InfoIcon, useText } from './Primitives.js'
 
@@ -60,7 +66,7 @@ export function HostControls({
   const { enabled } = state
   const keepAwake = Boolean(state.keepAwake)
   const awakeUnsupported = state.keepAwakeState?.supported === false
-  const awakeError = state.keepAwakeState?.error
+  const awakeError = localizedMessage(state.keepAwakeState?.errorLocalized, state.keepAwakeState?.error, locale)
   const awakeTone = keepAwake && enabled ? 'is-active' : keepAwake && !enabled ? 'is-armed' : ''
 
   const channel = resolveActivePublicChannel(state, currentNode, locale)

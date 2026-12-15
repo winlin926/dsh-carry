@@ -5,6 +5,7 @@ import {
   checkedAtLabel,
   command,
   copyText,
+  localizedMessage,
   remoteRuntime,
   type ClientLocale,
   type Status,
@@ -111,7 +112,6 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const [copiedMainLink, setCopiedMainLink] = React.useState(false)
   const [feedback, setFeedback] = React.useState<{ target: string; text: string } | null>(null)
   const [activeTab, setActiveTab] = React.useState<Tab>('connect')
-
   const toastTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const copiedTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const showToast = React.useCallback((message: string, durationMs = 2600) => {
@@ -130,6 +130,9 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const refreshTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const mounted = React.useRef(true)
+  const clearError = React.useCallback(() => {
+    if (mounted.current) setError('')
+  }, [])
   const pending = React.useRef<number | null>(null)
   const revision = React.useRef(0)
   const acting = React.useRef(false)
@@ -219,14 +222,45 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   }, [refresh])
 
   const update = updateStoreFor(manager)
+  const [managerReady, setManagerReady] = React.useState(() => {
+    try {
+      return manager() !== null
+    } catch {
+      return false
+    }
+  })
+  React.useEffect(() => {
+    update.setManager(manager)
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const probe = () => {
+      if (cancelled) return
+      let ready = false
+      try {
+        ready = manager() !== null
+      } catch {
+        ready = false
+      }
+      setManagerReady((previous) => (previous === ready ? previous : ready))
+      if (!ready) timer = setTimeout(probe, 2000)
+    }
+    probe()
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+    }
+  }, [manager, update])
   React.useEffect(() => {
     hostVersion = state?.version ?? null
     update.noteInstalled(hostVersion)
   }, [state?.version, update])
-  // Opening the panel checks once; the store's ten-minute cache keeps polls and reopenings quiet.
+  // Opening the panel (or the manager becoming available) checks once; failures are never cached,
+  // while successful results keep polls and reopenings quiet for ten minutes.
   React.useEffect(() => {
-    if (state?.local) void update.check()
-  }, [state?.local, update])
+    if (!state?.local) return
+    // A ready manager, or a store that has never succeeded (checkedAt stays null on failure), should check.
+    if (managerReady || update.snapshot().checkedAt === null) void update.check()
+  }, [state?.local, managerReady, update])
 
   const act = async (action: string, fields: Record<string, unknown> = {}) => {
     if (acting.current) return false
@@ -253,7 +287,10 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       } else if (action === 'keepAwake') {
         if (fields.enabled === true) {
           if (data.keepAwakeState?.error) {
-            showToast(data.keepAwakeState.error, 4200)
+            showToast(
+              localizedMessage(data.keepAwakeState.errorLocalized, data.keepAwakeState.error, locale) ?? '',
+              4200,
+            )
           } else {
             showToast(
               data.enabled
@@ -506,6 +543,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     remote,
     statusError,
     error,
+    clearError,
     toast,
     showToast,
     copyFallback,

@@ -40,24 +40,35 @@ export function PanelHeader({
   const card = snapshot ? updateCard(snapshot, locale) : null
   const available = snapshot?.phase === 'available'
   const restart = snapshot?.statusCode === 'installed-restart'
+  const failed = snapshot?.phase === 'error'
+  const failedLabel =
+    snapshot?.statusCode === 'update-failed'
+      ? text('更新失败', 'Update failed')
+      : text('更新检查失败', 'Update check failed')
   const current = snapshot?.installed || version
   const latest = snapshot?.latest
   const pillLabel = available
     ? latest
       ? text(`更新 v${latest}`, `Update v${latest}`)
       : text('发现更新', 'Update')
-    : restart
-      ? text('需重启', 'Restart')
-      : current
-        ? `v${current}`
-        : ''
+    : failed
+      ? current
+        ? `${failedLabel}（v${current}）`
+        : failedLabel
+      : restart
+        ? text('需重启', 'Restart')
+        : current
+          ? `v${current}`
+          : ''
   const pillTitle = available
     ? current
       ? text(`发现新版本 v${latest ?? ''}（当前 v${current}）`, `Update available (installed v${current})`)
       : text('点击更新插件', 'Click to update')
-    : restart || snapshot?.busy
-      ? card?.status
-      : text('检查更新', 'Check for updates')
+    : failed
+      ? card?.detail || card?.status || text('检查更新失败，点击重试', 'Update check failed. Click to retry.')
+      : restart || snapshot?.busy
+        ? card?.status
+        : text('检查更新', 'Check for updates')
 
   const check = async () => {
     if (!store) return
@@ -82,11 +93,17 @@ export function PanelHeader({
           {store && snapshot && pillLabel ? (
             <button
               type="button"
-              className={`dsrc-ver-pill${snapshot.busy ? ' is-checking' : ''}${available ? ' is-available' : ''}`}
+              className={`dsrc-ver-pill${snapshot.busy ? ' is-checking' : ''}${available ? ' is-available' : ''}${failed ? ' is-error' : ''}`}
               data-phase={restart ? 'installed-restart' : snapshot.phase}
               disabled={snapshot.busy}
               title={pillTitle ?? undefined}
-              aria-label={available ? pillLabel : `${pillLabel} · ${text('检查更新', 'Check for updates')}`}
+              aria-label={
+                failed
+                  ? `${pillLabel} · ${text('点击重试', 'Click to retry')}`
+                  : available
+                    ? pillLabel
+                    : `${pillLabel} · ${text('检查更新', 'Check for updates')}`
+              }
               aria-haspopup={available ? 'dialog' : undefined}
               aria-busy={snapshot.busy}
               onClick={onVersionClick}

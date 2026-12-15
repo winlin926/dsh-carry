@@ -9,23 +9,15 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import type { QuickPublicInstallHint } from '../shared/manage-contract.js'
+import type {
+  LocalizedText,
+  QuickPublicInstallHint,
+  QuickPublicPhase,
+  QuickPublicProvider,
+  QuickPublicState,
+} from '../shared/manage-contract.js'
 
-export type { QuickPublicInstallHint }
-
-export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
-export type QuickPublicProvider = 'tailscale' | 'cloudflared'
-
-export interface QuickPublicState {
-  phase: QuickPublicPhase
-  provider: QuickPublicProvider | null
-  /** The public origin, once a tunnel reported it. */
-  url?: string
-  /** Why the preferred provider was skipped, or why the whole attempt failed. */
-  reason?: string
-  /** Present only when neither provider is installed. */
-  installHints?: QuickPublicInstallHint[]
-}
+export type { QuickPublicInstallHint, QuickPublicPhase, QuickPublicProvider, QuickPublicState }
 
 /** A tunnel already answering at `url`; `stop()` ends it and is safe to call twice. */
 export interface QuickPublicTunnel {
@@ -37,11 +29,16 @@ export class QuickPublicError extends Error {
   constructor(
     readonly reason: string,
     readonly installHints?: QuickPublicInstallHint[],
+    readonly reasonLocalized?: LocalizedText,
   ) {
     super(reason)
     this.name = 'QuickPublicError'
   }
 }
+
+const localized = (zh: string, en: string): LocalizedText => ({ zh, en })
+const quickError = (zh: string, en: string, installHints?: QuickPublicInstallHint[]): QuickPublicError =>
+  new QuickPublicError(zh, installHints, localized(zh, en))
 
 export interface QuickPublicCommandResult {
   ok: boolean
@@ -88,6 +85,7 @@ export interface QuickPublicTools {
 export interface QuickPublicTailscaleStatus {
   running: boolean
   reason?: string
+  reasonLocalized?: LocalizedText
   /** https://<machine>.<tailnet>.ts.net, when Tailscale reports it. */
   domain?: string
 }
@@ -97,6 +95,7 @@ export interface QuickPublicOpening {
   tunnel: QuickPublicTunnel
   /** Why the preferred provider was skipped. */
   reason?: string
+  reasonLocalized?: LocalizedText
 }
 
 export interface QuickPublicWaitOptions {
@@ -188,35 +187,68 @@ export async function readTailscaleStatus(
   const command = options.command ?? runCommand
   const result = await command(file, ['status', '--json'], 8000, options.signal)
   options.signal?.throwIfAborted()
-  if (!result.ok) return { running: false, reason: 'Tailscale 未运行或未登录，请先在电脑上登录 Tailscale。' }
+  if (!result.ok)
+    return {
+      running: false,
+      reason: 'Tailscale 未运行或未登录，请先在电脑上登录 Tailscale。',
+      reasonLocalized: localized(
+        'Tailscale 未运行或未登录，请先在电脑上登录 Tailscale。',
+        'Tailscale is not running or signed in. Sign in to Tailscale on this computer first.',
+      ),
+    }
   let parsed: unknown
   try {
     parsed = JSON.parse(result.stdout)
   } catch {
-    return { running: false, reason: '无法读取 Tailscale 状态，请确认 Tailscale 已登录并运行。' }
-  }
-  const row = parsed as { BackendState?: unknown; Self?: { DNSName?: unknown } }
-  if (row.BackendState !== 'Running')
     return {
       running: false,
-      reason: `Tailscale 当前状态为 ${
-        typeof row.BackendState === 'string' ? row.BackendState : '未知'
-      }，请先登录并保持运行。`,
+      reason: '无法读取 Tailscale 状态，请确认 Tailscale 已登录并运行。',
+      reasonLocalized: localized(
+        '无法读取 Tailscale 状态，请确认 Tailscale 已登录并运行。',
+        'Could not read Tailscale status. Make sure Tailscale is signed in and running.',
+      ),
     }
+  }
+  const row = parsed as { BackendState?: unknown; Self?: { DNSName?: unknown } }
+  if (row.BackendState !== 'Running') {
+    const state = typeof row.BackendState === 'string' ? row.BackendState : '未知'
+    const stateEn = typeof row.BackendState === 'string' ? row.BackendState : 'unknown'
+    return {
+      running: false,
+      reason: `Tailscale 当前状态为 ${state}，请先登录并保持运行。`,
+      reasonLocalized: localized(
+        `Tailscale 当前状态为 ${state}，请先登录并保持运行。`,
+        `Tailscale is currently ${stateEn}. Sign in and keep it running first.`,
+      ),
+    }
+  }
   const name = typeof row.Self?.DNSName === 'string' ? row.Self.DNSName.replace(/\.$/, '') : ''
   return { running: true, ...(name ? { domain: `https://${name}` } : {}) }
 }
 
-function tailscaleFailure(result: QuickPublicCommandResult): string {
+function tailscaleFailure(result: QuickPublicCommandResult): LocalizedText {
   const text = `${result.stderr} ${result.stdout}`.toLowerCase()
   if (/not logged in|logged out|needslogin|login required/.test(text))
-    return 'Tailscale 未登录，请先在电脑上登录 Tailscale。'
+    return localized(
+      'Tailscale 未登录，请先在电脑上登录 Tailscale。',
+      'Tailscale is not signed in. Sign in to Tailscale on this computer first.',
+    )
   if (/funnel/.test(text) && /acl|access|permission|denied|not allowed|disabled/.test(text))
-    return 'Tailscale ACL 未放行 Funnel。请在 Access Controls 的 nodeAttrs 中为这台设备添加 attr: ["funnel"]，保存后回远程控制面板点「重新检测」。'
+    return localized(
+      'Tailscale ACL 未放行 Funnel。请在 Access Controls 的 nodeAttrs 中为这台设备添加 attr: ["funnel"]，保存后回远程控制面板点「重新检测」。',
+      'Tailscale ACL does not allow Funnel. Add attr: ["funnel"] to this device in Access Controls → nodeAttrs, save, then re-check in Remote Control.',
+    )
   if (/https|certificate|cert/.test(text) && /enable|disabled|not available|unavailable/.test(text))
-    return 'Tailscale 未开启 HTTPS 证书：请在 Admin Console → DNS 开启 MagicDNS 与 HTTPS Certificates。'
+    return localized(
+      'Tailscale 未开启 HTTPS 证书：请在 Admin Console → DNS 开启 MagicDNS 与 HTTPS Certificates。',
+      'Tailscale HTTPS certificates are disabled. Enable MagicDNS and HTTPS Certificates in the Admin Console → DNS.',
+    )
   const line = result.stderr.trim().split('\n')[0] ?? ''
-  return line ? `Tailscale Funnel 开启失败：${line.slice(0, 160)}` : 'Tailscale Funnel 开启失败。'
+  const enLine = /[\u4e00-\u9fff]/.test(line) ? '' : line.slice(0, 160)
+  return localized(
+    line ? `Tailscale Funnel 开启失败：${line.slice(0, 160)}` : 'Tailscale Funnel 开启失败。',
+    enLine ? `Could not enable Tailscale Funnel: ${enLine}` : 'Could not enable Tailscale Funnel.',
+  )
 }
 
 /** Normalized proxy target as Tailscale stores it in the funnel serve config. */
@@ -263,7 +295,12 @@ async function readFunnelTargets(options: QuickPublicOptions, file: string): Pro
 async function startTailscale(options: QuickPublicOptions, file: string): Promise<QuickPublicTunnel> {
   const command = options.command ?? runCommand
   const status = await readTailscaleStatus(options, file)
-  if (!status.running) throw new QuickPublicError(status.reason ?? 'Tailscale 不可用。')
+  if (!status.running)
+    throw new QuickPublicError(
+      status.reason ?? 'Tailscale 不可用。',
+      undefined,
+      status.reasonLocalized ?? localized('Tailscale 不可用。', 'Tailscale is unavailable.'),
+    )
   const target = funnelTarget(`http://127.0.0.1:${options.port}`)
   const before = await readFunnelTargets(options, file)
   let stopped = false
@@ -281,7 +318,16 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
     const result = await command(file, ['funnel', '--https=443', 'off'], 10_000)
     if (!result.ok) {
       const detail = result.stderr.trim().split('\n')[0]?.slice(0, 160)
-      throw new QuickPublicError(`Tailscale Funnel 未能关闭，请检查 Tailscale 后重试。${detail ? ` ${detail}` : ''}`)
+      const zh = `Tailscale Funnel 未能关闭，请检查 Tailscale 后重试。${detail ? ` ${detail}` : ''}`
+      const detailEn = detail && !/[\u4e00-\u9fff]/.test(detail) ? detail : undefined
+      throw new QuickPublicError(
+        zh,
+        undefined,
+        localized(
+          zh,
+          `Could not turn off Tailscale Funnel. Check Tailscale and try again.${detailEn ? ` ${detailEn}` : ''}`,
+        ),
+      )
     }
     stopped = true
   }
@@ -294,11 +340,17 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
     if (options.signal?.aborted) await stop()
   }
   options.signal?.throwIfAborted()
-  if (!result.ok) throw new QuickPublicError(tailscaleFailure(result))
+  if (!result.ok) {
+    const failure = tailscaleFailure(result)
+    throw new QuickPublicError(failure.zh, undefined, failure)
+  }
   const url = TAILSCALE_DOMAIN.exec(result.stdout)?.[1] ?? TAILSCALE_DOMAIN.exec(result.stderr)?.[1] ?? status.domain
   if (!url) {
     await stop()
-    throw new QuickPublicError('Tailscale 没有返回 Funnel 域名，请检查 HTTPS 证书与 ACL 配置。')
+    throw quickError(
+      'Tailscale 没有返回 Funnel 域名，请检查 HTTPS 证书与 ACL 配置。',
+      'Tailscale did not return a Funnel domain. Check HTTPS certificates and ACL settings.',
+    )
   }
   const origin = url.startsWith('https://') ? url : `https://${url}`
   return { url: origin.toLowerCase(), stop }
@@ -381,7 +433,13 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
       else finish(failure)
     }
     const timer = setTimeout(
-      () => finish(new QuickPublicError('cloudflared 在 60 秒内没有返回公网地址，请检查电脑的网络或代理。')),
+      () =>
+        finish(
+          quickError(
+            'cloudflared 在 60 秒内没有返回公网地址，请检查电脑的网络或代理。',
+            'cloudflared did not return a public address within 60 seconds. Check the computer network or proxy.',
+          ),
+        ),
       timeoutMs,
     )
     timer.unref?.()
@@ -393,9 +451,19 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
     }
     child.stdout?.on('data', read)
     child.stderr?.on('data', read)
-    child.once('error', (failure) => failed(new QuickPublicError(`cloudflared 进程出错：${failure.message}`)))
+    child.once('error', (failure) => {
+      const detailEn = /[\u4e00-\u9fff]/.test(failure.message) ? 'unknown error' : failure.message
+      failed(quickError(`cloudflared 进程出错：${failure.message}`, `cloudflared process error: ${detailEn}`))
+    })
     child.once('exit', (code) => {
-      failed(new QuickPublicError(`cloudflared 已退出（${code ?? '未知'}），请检查网络或代理后重试。`))
+      const shown = code ?? '未知'
+      const shownEn = code ?? 'unknown'
+      failed(
+        quickError(
+          `cloudflared 已退出（${shown}），请检查网络或代理后重试。`,
+          `cloudflared exited (${shownEn}). Check the network or proxy and try again.`,
+        ),
+      )
     })
     signal?.addEventListener('abort', abort, { once: true })
     if (signal?.aborted) abort()
@@ -492,8 +560,9 @@ export async function openQuickPublic(options: QuickPublicOptions): Promise<Quic
   const preferred = options.preferredProvider
   if (preferred === 'tailscale') {
     if (!tools.tailscale) {
-      throw new QuickPublicError(
+      throw quickError(
         '未检测到 Tailscale，请先安装并登录 Tailscale。',
+        'Tailscale was not detected. Install and sign in to Tailscale first.',
         installHints(options.platform).filter((hint) => hint.provider === 'tailscale'),
       )
     }
@@ -502,8 +571,9 @@ export async function openQuickPublic(options: QuickPublicOptions): Promise<Quic
   }
   if (preferred === 'cloudflared') {
     if (!tools.cloudflared) {
-      throw new QuickPublicError(
+      throw quickError(
         '未检测到 cloudflared，请先安装 cloudflared。',
+        'cloudflared was not detected. Install cloudflared first.',
         installHints(options.platform).filter((hint) => hint.provider === 'cloudflared'),
       )
     }
@@ -512,30 +582,55 @@ export async function openQuickPublic(options: QuickPublicOptions): Promise<Quic
   }
 
   const reasons: string[] = []
+  const localizedReasons: LocalizedText[] = []
+  const addReason = (reason: string, localizedReason: LocalizedText): void => {
+    reasons.push(reason)
+    localizedReasons.push(localizedReason)
+  }
   if (tools.tailscale) {
     options.onStarting?.('tailscale')
     try {
       return { provider: 'tailscale', tunnel: await startTailscale(options, tools.tailscale) }
     } catch (failure) {
       if (options.signal?.aborted) throw failure
-      reasons.push(failure instanceof QuickPublicError ? failure.reason : 'Tailscale Funnel 开启失败。')
+      if (failure instanceof QuickPublicError)
+        addReason(
+          failure.reason,
+          failure.reasonLocalized ?? localized(failure.reason, 'Could not enable Tailscale Funnel.'),
+        )
+      else
+        addReason(
+          'Tailscale Funnel 开启失败。',
+          localized('Tailscale Funnel 开启失败。', 'Could not enable Tailscale Funnel.'),
+        )
     }
-  } else reasons.push('未检测到 Tailscale。')
+  } else addReason('未检测到 Tailscale。', localized('未检测到 Tailscale。', 'Tailscale was not detected.'))
   if (tools.cloudflared) {
     options.onStarting?.('cloudflared')
     try {
       return {
         provider: 'cloudflared',
         tunnel: await startCloudflared(options, tools.cloudflared),
-        ...(reasons.length ? { reason: reasons.join(' ') } : {}),
+        ...(reasons.length
+          ? {
+              reason: reasons.join(' '),
+              reasonLocalized: localized(reasons.join(' '), localizedReasons.map((item) => item.en).join(' ')),
+            }
+          : {}),
       }
     } catch (failure) {
       if (options.signal?.aborted) throw failure
-      reasons.push(failure instanceof QuickPublicError ? failure.reason : 'cloudflared 启动失败。')
+      if (failure instanceof QuickPublicError)
+        addReason(failure.reason, failure.reasonLocalized ?? localized(failure.reason, 'Could not start cloudflared.'))
+      else addReason('cloudflared 启动失败。', localized('cloudflared 启动失败。', 'Could not start cloudflared.'))
     }
-  } else reasons.push('未检测到 cloudflared。')
+  } else addReason('未检测到 cloudflared。', localized('未检测到 cloudflared。', 'cloudflared was not detected.'))
   throw new QuickPublicError(
     `一键开启公网失败：${reasons.join(' ')}`,
     tools.tailscale || tools.cloudflared ? undefined : installHints(options.platform),
+    localized(
+      `一键开启公网失败：${reasons.join(' ')}`,
+      `Could not enable public access: ${localizedReasons.map((item) => item.en).join(' ')}`,
+    ),
   )
 }

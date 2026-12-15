@@ -69,6 +69,11 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   color: var(--rc-cta-hover-ink);
 }
 
+.dsrc-ver-pill.is-error {
+  border-color: color-mix(in srgb,var(--rc-danger) 45%,var(--rc-line));
+  color: var(--rc-danger);
+}
+
 .dsrc-ver-pill svg {
   height: 11px;
   opacity: 0;

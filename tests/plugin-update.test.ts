@@ -485,6 +485,54 @@ describe('resolvePluginManager', () => {
     await update.check(true)
     expect(update.snapshot().phase).toBe('available')
   })
+
+  it('does not lock the cache when the manager is missing or throws, and succeeds once it arrives', async () => {
+    const { face } = manager()
+    let source: PluginManagerFace | null = null
+    let failResolver = true
+    const update = new PluginUpdate({
+      packageName: NAME,
+      manager: () => {
+        if (failResolver) throw new Error('service not ready')
+        return source
+      },
+      installed: () => '0.6.0',
+      requestId: () => 'request-1',
+    })
+    const throwing = await update.check()
+    expect(throwing).toMatchObject({ phase: 'error', checkedAt: null })
+    failResolver = false
+    const missing = await update.check()
+    expect(missing).toMatchObject({ phase: 'unsupported', checkedAt: null })
+    source = face
+    const arrived = await update.check()
+    expect(arrived.phase).toBe('available')
+    expect(arrived.checkedAt).not.toBeNull()
+  })
+
+  it('does not cache a transient check failure so the next automatic check retries', async () => {
+    const { face } = manager()
+    let fail = true
+    const flaky: PluginManagerFace = {
+      ...face,
+      listBundles: async () =>
+        fail
+          ? ({ ok: false, error: { message: 'temporary network error' } } as never)
+          : ({ ok: true, value: [{ name: NAME, installed: true, version: '0.6.0', update: 'registry' }] } as never),
+    }
+    const update = new PluginUpdate({
+      packageName: NAME,
+      manager: () => flaky,
+      installed: () => '0.6.0',
+      requestId: () => 'request-1',
+    })
+    const failed = await update.check()
+    expect(failed).toMatchObject({ phase: 'error', checkedAt: null })
+    fail = false
+    const retried = await update.check()
+    expect(retried.phase).toBe('available')
+    expect(retried.checkedAt).not.toBeNull()
+  })
 })
 
 describe('explainFailure', () => {

@@ -842,6 +842,10 @@ label.dsrc-m-row {
   background: var(--rc-hairline);
 }
 
+.dsrc-m-note-row.dsrc-m-wakelock-error {
+  color: var(--rc-danger);
+}
+
 .dsrc-m-pwa-strip {
   display: flex;
   align-items: center;

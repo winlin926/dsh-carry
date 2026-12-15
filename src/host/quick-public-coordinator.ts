@@ -1,5 +1,6 @@
 import { normalizePublicUrl } from '../public-url-settings.js'
 import type { PublicAccess } from '../public-access.js'
+import type { LocalizedText } from '../shared/manage-contract.js'
 import {
   QuickPublicError,
   openQuickPublic,
@@ -13,6 +14,11 @@ import type { LaunchPlan } from './types.js'
 
 const QUICK_CANCEL = Symbol('cancel public startup')
 const QUICK_STOP = Symbol('stop remote connection')
+const localized = (zh: string, en: string): LocalizedText => ({ zh, en })
+const combinedLocalized = (problems: readonly LocalizedText[]): LocalizedText => ({
+  zh: problems.map((item) => item.zh).join(' '),
+  en: problems.map((item) => item.en).join(' '),
+})
 
 export interface QuickPublicCoordinatorDeps {
   access: PublicAccess
@@ -66,9 +72,13 @@ export class QuickPublicCoordinator {
       await tunnel.stop()
     } catch (failure) {
       const reason = failure instanceof Error ? failure.message : '公网隧道关闭失败，请重试。'
+      const reasonLocalized =
+        failure instanceof QuickPublicError && failure.reasonLocalized
+          ? failure.reasonLocalized
+          : localized(reason, 'Could not close the public tunnel. Try again.')
       this.tunnel = tunnel
-      this._state = { phase: 'error', provider, reason }
-      throw failure instanceof Error ? failure : new QuickPublicError(reason)
+      this._state = { phase: 'error', provider, reason, reasonLocalized }
+      throw failure instanceof Error ? failure : new QuickPublicError(reason, undefined, reasonLocalized)
     }
   }
 
@@ -138,7 +148,22 @@ export class QuickPublicCoordinator {
       const cancelled = failure === QUICK_CANCEL || failure === QUICK_STOP
       const provider = opening?.provider ?? this._state.provider ?? previousState.provider
       const preservePrevious = keepingPrevious && !previousTunnelStopped
-      const problems = cancelled ? [] : [failure instanceof Error ? failure.message : '一键开启公网失败。']
+      const problems: string[] = []
+      const localizedProblems: LocalizedText[] = []
+      const addProblem = (reason: string, text: LocalizedText): void => {
+        problems.push(reason)
+        localizedProblems.push(text)
+      }
+      if (!cancelled) {
+        if (failure instanceof QuickPublicError)
+          addProblem(
+            failure.reason,
+            failure.reasonLocalized ?? localized(failure.reason, 'Could not enable public access.'),
+          )
+        else if (failure instanceof Error)
+          addProblem(failure.message, localized(failure.message, 'Could not enable public access.'))
+        else addProblem('一键开启公网失败。', localized('一键开启公网失败。', 'Could not enable public access.'))
+      }
       let cleaned = true
       if (nextTunnel) {
         try {
@@ -146,7 +171,13 @@ export class QuickPublicCoordinator {
         } catch (cleanup) {
           cleaned = false
           const message = cleanup instanceof Error ? cleanup.message : '公网隧道关闭失败，请重试。'
-          if (!problems.includes(message)) problems.push(message)
+          if (!problems.includes(message))
+            addProblem(
+              message,
+              cleanup instanceof QuickPublicError && cleanup.reasonLocalized
+                ? cleanup.reasonLocalized
+                : localized(message, 'Could not close the public tunnel. Try again.'),
+            )
         }
       }
       if (cleaned) {
@@ -160,7 +191,13 @@ export class QuickPublicCoordinator {
         try {
           await this.deps.access.saveDomain(previousDomain ?? '')
         } catch {
-          problems.push('原公网域名恢复失败，请在面板重新保存。')
+          addProblem(
+            '原公网域名恢复失败，请在面板重新保存。',
+            localized(
+              '原公网域名恢复失败，请在面板重新保存。',
+              'Could not restore the previous public domain. Save it again in the panel.',
+            ),
+          )
         }
       }
       const stopping = this.deps.isDisposed() || signal.reason === QUICK_STOP
@@ -185,7 +222,15 @@ export class QuickPublicCoordinator {
           else await this.deps.stopGateway()
         } catch (error) {
           if (this.deps.currentPlan()?.kind === 'quick') await this.deps.stopGateway()
-          problems.push(error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。')
+          addProblem(
+            error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。',
+            localized(
+              error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。',
+              error instanceof Error && !/[\u4e00-\u9fff]/.test(error.message)
+                ? `Could not restore the previous connection: ${error.message}`
+                : 'Could not restore the previous connection.',
+            ),
+          )
           restoredPrevious = false
         }
       }
@@ -193,7 +238,9 @@ export class QuickPublicCoordinator {
         // The old tunnel stays reachable for cleanup (stop/dispose closes it), but it is only ready when restored.
         this.tunnel = previousTunnel
         if (!stopping && restoredPrevious) {
-          this._state = problems.length ? { ...previousState, reason: problems.join(' ') } : previousState
+          this._state = problems.length
+            ? { ...previousState, reason: problems.join(' '), reasonLocalized: combinedLocalized(localizedProblems) }
+            : previousState
           return
         }
         if (stopping && !problems.length) {
@@ -207,6 +254,7 @@ export class QuickPublicCoordinator {
           phase: 'error',
           provider,
           reason: problems.join(' '),
+          reasonLocalized: localized(problems.join(' '), localizedProblems.map((item) => item.en).join(' ')),
           ...(installHints?.length ? { installHints } : {}),
         }
       } else {
@@ -244,12 +292,19 @@ export class QuickPublicCoordinator {
       signal.throwIfAborted()
       const temporary = opening.provider === 'cloudflared'
       const origin = normalizePublicUrl(opening.tunnel.url)
-      if (!origin) throw new QuickPublicError('公网隧道没有返回有效地址。')
+      if (!origin)
+        throw new QuickPublicError(
+          '公网隧道没有返回有效地址。',
+          undefined,
+          localized('公网隧道没有返回有效地址。', 'The public tunnel did not return a valid address.'),
+        )
       this._state = {
         phase: 'starting',
         provider: opening.provider,
         url: origin,
-        ...(opening.reason ? { reason: opening.reason } : {}),
+        ...(opening.reason
+          ? { reason: opening.reason, ...(opening.reasonLocalized ? { reasonLocalized: opening.reasonLocalized } : {}) }
+          : {}),
       }
       await this.deps.launch({ kind: 'quick', origin, temporary, port }, { signal })
       signal.throwIfAborted()
@@ -260,7 +315,15 @@ export class QuickPublicCoordinator {
         timeoutMs: temporary ? 60_000 : 30_000,
       })
       signal.throwIfAborted()
-      if (!reachable) throw new QuickPublicError('公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。')
+      if (!reachable)
+        throw new QuickPublicError(
+          '公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。',
+          undefined,
+          localized(
+            '公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。',
+            'The public address is up but did not pass verification. Check outbound network or proxy and retry.',
+          ),
+        )
       // Only a verified Tailscale address survives the process and is worth saving.
       if (!temporary) await this.deps.access.saveDomain(origin)
       signal.throwIfAborted()
@@ -279,7 +342,9 @@ export class QuickPublicCoordinator {
         phase: 'ready',
         provider: opening.provider,
         url: origin,
-        ...(opening.reason ? { reason: opening.reason } : {}),
+        ...(opening.reason
+          ? { reason: opening.reason, ...(opening.reasonLocalized ? { reasonLocalized: opening.reasonLocalized } : {}) }
+          : {}),
       }
       this.deps.startMonitor(false)
     } catch (failure) {

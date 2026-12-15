@@ -366,6 +366,7 @@ export interface ConfirmDialogProps {
   open: boolean
   title: string
   description?: string
+  error?: string
   confirmLabel: string
   cancelLabel: string
   danger?: boolean
@@ -379,6 +380,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  error,
   confirmLabel,
   cancelLabel,
   danger = false,
@@ -444,6 +446,11 @@ export function ConfirmDialog({
           <p id={descId} className="dsrc-confirm-desc">
             {description}
           </p>
+        ) : null}
+        {error ? (
+          <div className="dsrc-error" role="alert">
+            {error}
+          </div>
         ) : null}
         <div className="dsrc-confirm-actions">
           <button ref={cancelRef} type="button" className="dsrc-button" disabled={busy} onClick={onCancel}>

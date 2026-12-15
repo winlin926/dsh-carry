@@ -83,6 +83,8 @@ export interface KeepAwakeStatus {
   supported: boolean
   active: boolean
   error?: string
+  /** Bilingual form of `error`; the English UI prefers it over the legacy Chinese string. */
+  errorLocalized?: LocalizedText
 }
 
 export type Way = 'public' | 'lan'
@@ -133,6 +135,8 @@ export interface QuickPublicState {
   provider: QuickPublicProvider | null
   url?: string
   reason?: string
+  /** Bilingual form of `reason`; the English UI prefers it over the legacy Chinese string. */
+  reasonLocalized?: LocalizedText
   installHints?: QuickPublicInstallHint[]
 }
 

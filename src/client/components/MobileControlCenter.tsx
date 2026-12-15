@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
   latencyTone,
+  localizedMessage,
   remoteAdvice,
   remoteDiagnostics,
   when,
@@ -33,6 +34,9 @@ export interface MobileControlCenterProps {
   state: Status
   remote: RemoteSnapshot | null
   statusError?: string
+  /** Latest panel action error, shown inside the unpair dialog while it is open. */
+  error?: string
+  onClearError?: () => void
   disabled: boolean
   workingAction: string
   feedback: { target: string; text: string } | null
@@ -108,6 +112,12 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+function readWakeLockBootState(): { active?: boolean; error?: 'unsupported' | 'failed' } | undefined {
+  return (
+    globalThis.window as Window & { __DSH_RC_WAKELOCK_STATE__?: { active?: boolean; error?: 'unsupported' | 'failed' } }
+  )?.__DSH_RC_WAKELOCK_STATE__
+}
+
 function triggerRouteReprobe(line?: 'lan' | 'public'): void {
   const win = globalThis.window as
     | (Window & { __DSH_RC_CONNECTION__?: { reprobe?: (nextLine?: 'lan' | 'public') => void } })
@@ -129,6 +139,8 @@ export function MobileControlCenter({
   state,
   remote,
   statusError = '',
+  error = '',
+  onClearError,
   disabled,
   workingAction,
   feedback,
@@ -147,7 +159,12 @@ export function MobileControlCenter({
   const [pushGuide, setPushGuide] = React.useState<'ask' | 'blocked' | null>(null)
   const [reprobeNote, setReprobeNote] = React.useState('')
   const reprobeTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const [wakeLockOn, setWakeLockOn] = React.useState(() => readStorage(WAKELOCK_KEY) === '1')
+  const [wakeLockOn, setWakeLockOn] = React.useState(() =>
+    readWakeLockBootState()?.error ? false : readStorage(WAKELOCK_KEY) === '1',
+  )
+  const [wakeLockError, setWakeLockError] = React.useState<'unsupported' | 'failed' | null>(
+    () => readWakeLockBootState()?.error ?? null,
+  )
   const [localNotifyOn, setLocalNotifyOn] = React.useState(() => readStorage(LOCAL_NOTIFY_KEY) === '1')
   const [httpAlertsOn, setHttpAlertsOn] = React.useState(() => readStorage(HTTP_ALERTS_KEY) === '1')
   const [pwaDismissed, setPwaDismissed] = React.useState(() => readStorage(PWA_DISMISSED_KEY) === '1')
@@ -160,6 +177,7 @@ export function MobileControlCenter({
   const nameEditor = useInlineEdit()
   const [draftName, setDraftName] = React.useState('')
   const [unpairOpen, setUnpairOpen] = React.useState(false)
+  const [dismissedError, setDismissedError] = React.useState('')
 
   const secureContext = typeof globalThis.window === 'undefined' ? true : globalThis.window.isSecureContext !== false
   const standalone = isStandalonePwa()
@@ -183,6 +201,7 @@ export function MobileControlCenter({
   const isHostOnline = Boolean(state.enabled && !statusError && (remote === null || remote.phase === 'connected'))
   const keepAwakeOn = Boolean(state.keepAwake)
   const keepAwakeUnsupported = state.keepAwakeState?.supported === false
+  const keepAwakeError = localizedMessage(state.keepAwakeState?.errorLocalized, state.keepAwakeState?.error, locale)
   const keepAwakeDisabled = disabled || !isHostOnline || keepAwakeUnsupported
 
   // Remember relay /hosts capability for the boot disconnected modal if authorization is later revoked.
@@ -215,6 +234,30 @@ export function MobileControlCenter({
     }
     globalThis.window.addEventListener('dsh-rc-install-prompt-ready', syncPrompt)
     return () => globalThis.window.removeEventListener('dsh-rc-install-prompt-ready', syncPrompt)
+  }, [])
+
+  // The boot runtime owns the real Wake Lock request; mirror its actual state and rollback failures.
+  React.useEffect(() => {
+    const win = globalThis.window as
+      | (Window & { __DSH_RC_WAKELOCK_STATE__?: { active?: boolean; error?: 'unsupported' | 'failed' } })
+      | undefined
+    if (typeof win?.addEventListener !== 'function') return
+    const onState = (event: Event) => {
+      const detail =
+        (event as CustomEvent<{ active?: boolean; error?: 'unsupported' | 'failed' }>).detail ??
+        win.__DSH_RC_WAKELOCK_STATE__
+      if (!detail) return
+      if (detail.error === 'unsupported' || detail.error === 'failed') {
+        setWakeLockOn(false)
+        setWakeLockError(detail.error)
+        writeStorage(WAKELOCK_KEY, '0')
+      } else if (detail.active === true) {
+        setWakeLockOn(true)
+        setWakeLockError(null)
+      }
+    }
+    win.addEventListener('dsh-rc-wakelock-state', onState)
+    return () => win.removeEventListener('dsh-rc-wakelock-state', onState)
   }, [])
 
   React.useEffect(() => () => clearTimeout(reprobeTimer.current), [])
@@ -420,6 +463,7 @@ export function MobileControlCenter({
 
   const handleToggleWakeLock = (next: boolean) => {
     setWakeLockOn(next)
+    setWakeLockError(null)
     writeStorage(WAKELOCK_KEY, next ? '1' : '0')
     try {
       globalThis.window?.dispatchEvent?.(new Event('dsh-rc-wakelock-change'))
@@ -439,16 +483,26 @@ export function MobileControlCenter({
   }
 
   const handleInstallPwa = async () => {
-    if (!installPrompt) return
+    const prompt = installPrompt
+    if (!prompt) return
     try {
-      await installPrompt.prompt()
-      const choice = await installPrompt.userChoice
+      await prompt.prompt()
+      const choice = await prompt.userChoice
       if (choice?.outcome === 'accepted') {
         setPwaDismissed(true)
         writeStorage(PWA_DISMISSED_KEY, '1')
       }
     } catch {
       /* user dismissed */
+    } finally {
+      const win = globalThis.window as (Window & { __DSH_RC_INSTALL_PROMPT__?: BeforeInstallPromptEvent }) | undefined
+      if (win?.__DSH_RC_INSTALL_PROMPT__ === prompt) win.__DSH_RC_INSTALL_PROMPT__ = undefined
+      setInstallPrompt(null)
+      try {
+        win?.dispatchEvent?.(new CustomEvent('dsh-rc-install-prompt-consumed', { detail: prompt }))
+      } catch {
+        /* CustomEvent optional in minimal harnesses */
+      }
     }
   }
 
@@ -465,8 +519,13 @@ export function MobileControlCenter({
   }
 
   const handleConfirmUnpair = async () => {
+    setDismissedError('')
     const ok = await act('unpairSelf')
-    if (ok) setUnpairOpen(false)
+    if (ok) {
+      setUnpairOpen(false)
+      setDismissedError('')
+      onClearError?.()
+    }
   }
 
   const deviceTitle = selfDevice?.name || text('当前手机', 'This phone')
@@ -536,12 +595,11 @@ export function MobileControlCenter({
               <strong>{text('电脑防休眠', 'Keep computer awake')}</strong>
               <span>
                 {keepAwakeUnsupported
-                  ? state.keepAwakeState?.error ||
-                    text('当前电脑环境不支持防休眠', 'Keep awake is not supported on this computer')
+                  ? keepAwakeError || text('当前电脑环境不支持防休眠', 'Keep awake is not supported on this computer')
                   : !isHostOnline
                     ? text('连接离线，在线后可切换', 'Offline · Available once connected')
-                    : state.keepAwakeState?.error
-                      ? state.keepAwakeState.error
+                    : keepAwakeError
+                      ? keepAwakeError
                       : text('阻止电脑空闲休眠，无法远程唤醒', 'Prevents idle sleep; cannot wake sleeping host')}
               </span>
             </div>
@@ -713,7 +771,9 @@ export function MobileControlCenter({
             </>
           )}
 
-          <label className={wakeLockSupported ? 'dsrc-m-row' : 'dsrc-m-row is-disabled'}>
+          <label
+            className={wakeLockSupported && wakeLockError !== 'unsupported' ? 'dsrc-m-row' : 'dsrc-m-row is-disabled'}
+          >
             <div className="dsrc-m-copy">
               <strong>{text('手机屏幕常亮', 'Keep phone screen awake')}</strong>
               <span>
@@ -729,12 +789,25 @@ export function MobileControlCenter({
                 data-action="toggle-wakelock"
                 aria-checked={wakeLockOn}
                 checked={wakeLockOn}
-                disabled={!wakeLockSupported}
+                disabled={!wakeLockSupported || wakeLockError === 'unsupported'}
                 onChange={(event) => handleToggleWakeLock(event.currentTarget.checked)}
               />
               <span className="dsrc-m-switch-track" aria-hidden="true" />
             </span>
           </label>
+          {wakeLockError ? (
+            <div className="dsrc-m-note-row dsrc-m-wakelock-error" role="alert" data-banner="wakelock-error">
+              {wakeLockError === 'unsupported'
+                ? text(
+                    '当前浏览器不支持屏幕常亮，无法保持屏幕点亮。',
+                    'Screen Wake Lock is not supported in this browser; the screen may sleep.',
+                  )
+                : text(
+                    '浏览器或系统省电策略阻止了屏幕常亮，已恢复为关闭。',
+                    'Your browser or battery saver blocked screen wake lock; it has been turned off.',
+                  )}
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -853,7 +926,11 @@ export function MobileControlCenter({
             className="dsrc-m-danger-row"
             data-action="unpair-self"
             disabled={disabled}
-            onClick={() => setUnpairOpen(true)}
+            onClick={() => {
+              setDismissedError(error)
+              onClearError?.()
+              setUnpairOpen(true)
+            }}
           >
             {text('断开并解除本手机配对', 'Disconnect & unpair this phone')}
           </button>
@@ -906,8 +983,13 @@ export function MobileControlCenter({
           cancelLabel={text('取消', 'Cancel')}
           danger
           busy={workingAction === 'unpairSelf'}
+          error={unpairOpen && error !== dismissedError ? error : ''}
           onConfirm={() => void handleConfirmUnpair()}
-          onCancel={() => setUnpairOpen(false)}
+          onCancel={() => {
+            setDismissedError(error)
+            setUnpairOpen(false)
+            onClearError?.()
+          }}
         />
       </section>
 
