@@ -125,7 +125,7 @@ cp .env.example .env   # set SITE_ADDRESS, PUBLIC_ORIGIN (https://...), and ACME
 docker compose up -d --build
 ```
 
-> Starting with 1.1.0, the relay tunnel protocol is v2 and pairing claims require a device possession proof; upgrade the desktop plugin and `remote-server` to `1.1.0` together. See [Self-Hosting](docs/self-host.en.md#6-upgrade) for upgrade and backup notes.
+> Starting with 1.1.0, the relay tunnel protocol is v2 and pairing claims require a device possession proof; upgrade the desktop plugin and `remote-server` to `1.1.0` or later together. See [Self-Hosting](docs/self-host.en.md#6-upgrade) for upgrade and backup notes.
 
 </details>
 

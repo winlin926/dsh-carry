@@ -125,7 +125,7 @@ cp .env.example .env   # 填写 SITE_ADDRESS、PUBLIC_ORIGIN (https://...) 与 A
 docker compose up -d --build
 ```
 
-> 自 1.1.0 起中继隧道协议升级为 v2，且配对认领要求设备持有证明；请将电脑插件与 `remote-server` 同步升级到 `1.1.0`。升级与备份说明见[自托管部署指南](docs/self-host.md#6-升级)。
+> 自 1.1.0 起中继隧道协议升级为 v2，且配对认领要求设备持有证明；请将电脑插件与 `remote-server` 同步升级到 `1.1.0` 或更高版本。升级与备份说明见[自托管部署指南](docs/self-host.md#6-升级)。
 
 </details>
 
