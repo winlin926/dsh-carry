@@ -70,6 +70,7 @@ it('creates a private HTTP adapter for a carrier-only Host and handles trusted D
 async function withHost(
   run: (command: (action: string, fields?: Record<string, unknown>) => Promise<any>, ctx: Context) => Promise<void>,
   config: Plugin.Config = {},
+  prepare?: (folder: string) => void,
 ) {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-switch-')),
     previous = process.env.DSH_HOME
@@ -84,6 +85,10 @@ async function withHost(
     },
   })
   try {
+    if (prepare) {
+      mkdirSync(join(folder, 'dsh-remote-connect', 'default'), { recursive: true })
+      prepare(folder)
+    }
     await ctx.plugin(Connection, {})
     await ctx.plugin(Plugin, { certificateDir: join(folder, 'certificates'), ...config })
     const command = async (action: string, fields: Record<string, unknown> = {}) => {
@@ -122,6 +127,33 @@ it('ignores the retired phone-interface preference without restarting the live g
     expect(saved.ui).toBeUndefined()
     expect(saved.links).toEqual(started.links)
   }))
+
+it('sorts authorized devices by online, recent activity, then recent pairing', async () =>
+  withHost(
+    async (command) => {
+      await command('preferences', { mode: 'lan' })
+      await command('start')
+      vi.spyOn(Gateway.prototype, 'onlineIds').mockReturnValue(['c', 'e'])
+      const devices = (await command('status')).devices as Array<{ id: string; online: boolean }>
+      expect(devices.map(({ id }) => id)).toEqual(['e', 'c', 'd', 'b', 'a'])
+      expect(devices.map(({ online }) => online)).toEqual([true, true, false, false, false])
+    },
+    {},
+    (folder) => {
+      const now = Date.now()
+      const devices = [
+        { id: 'a', name: 'A', createdAt: now - 10 * 86400_000, lastSeenAt: now - 5 * 86400_000 },
+        { id: 'b', name: 'B', createdAt: now - 30 * 86400_000, lastSeenAt: now - 86400_000 },
+        { id: 'c', name: 'C', createdAt: now - 40 * 86400_000, lastSeenAt: now - 2 * 3600_000 },
+        { id: 'd', name: 'D', createdAt: now - 2 * 86400_000, lastSeenAt: now - 86400_000 },
+        { id: 'e', name: 'E', createdAt: now - 3 * 86400_000, lastSeenAt: now - 30 * 60_000 },
+      ].map((row) => ({ ...row, hash: '0'.repeat(64) }))
+      writeFileSync(
+        join(folder, 'dsh-remote-connect', 'default', 'devices.json'),
+        JSON.stringify({ version: 1, devices }),
+      )
+    },
+  ))
 
 it('keeps the running LAN entry and QR while saving a different mode or proxy', async () =>
   withHost(async (command) => {
