@@ -192,7 +192,7 @@ describe('mobile remote summary latency', () => {
       act: vi.fn(async () => true),
       locale: zhLocale,
     })
-    const pill = elements(tree).find((el) => el.props.className === 'dsrc-latency-pill')!
+    const pill = elements(tree).find((el) => String(el.props.className ?? '').includes('dsrc-m-route-sub'))!
     expect(pill.props['data-tone']).toBe('good')
     expect(textOf(pill)).toBe('局域网高速直连 · 14 ms')
   })

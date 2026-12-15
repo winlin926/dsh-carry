@@ -10,7 +10,16 @@ import {
 } from '../model.js'
 import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
-import { ActionFeedback, ConfirmDialog, InlineNotice, avatarTone, useText } from './Primitives.js'
+import {
+  ActionFeedback,
+  ConfirmDialog,
+  DeviceIcon,
+  InlineNotice,
+  PencilIcon,
+  RefreshIcon,
+  avatarTone,
+  useText,
+} from './Primitives.js'
 
 const WAKELOCK_KEY = 'dsh-rc-wakelock'
 const PUSH_ENABLED_KEY = 'dsh-rc-push-enabled'
@@ -123,8 +132,6 @@ export function MobileControlCenter({
   disabled,
   workingAction,
   feedback,
-  connectionState,
-  connectionLabel,
   copy,
   act,
   locale,
@@ -489,241 +496,56 @@ export function MobileControlCenter({
         </section>
       ) : null}
 
-      {/* Card 1: Connection & Smart Route */}
-      <section className="dsrc-surface dsrc-mobile-card" data-section="mobile-connection">
-        <div className="dsrc-mobile-card-head">
-          <div className="dsrc-card-head">
-            <h3>{text('连接状态与智能线路', 'Connection & Route')}</h3>
-          </div>
+      {/* Section 1: Computer Connection (First-Screen Keep Awake + Route Preference) */}
+      <section
+        className="dsrc-m-section"
+        data-section="mobile-connection"
+        aria-label={text('电脑连接', 'Computer connection')}
+      >
+        <div className="dsrc-m-sec-head">
+          <span>{text('电脑连接', 'Computer')}</span>
           {hostsAvailable ? (
-            <a href="/hosts" className="dsrc-mobile-hosts-link" data-action="switch-host">
+            <a href="/hosts" className="dsrc-m-sec-link" data-action="switch-host">
               {text('切换电脑 →', 'Switch computer →')}
             </a>
           ) : null}
         </div>
 
-        <div className="dsrc-mobile-host-hero">
-          <div className="dsrc-mobile-host-meta">
-            <strong className="dsrc-mobile-host-name">{hostName}</strong>
-            <span className="dsrc-badge" data-state={connectionState} role="status">
-              <span className="dsrc-dot" />
-              {connectionLabel}
-            </span>
-          </div>
-          <div className="dsrc-mobile-route-pills">
-            <span className="dsrc-latency-pill" data-tone={latencyTone(activeLatencyMs)} data-route={activeRoute ?? ''}>
-              <span>{routeBadgeLabel}</span>
-              {activeLatencyMs !== undefined ? (
-                <span className="dsrc-latency-ms">{` · ${activeLatencyMs} ms`}</span>
-              ) : null}
-            </span>
-          </div>
-        </div>
-
-        <div className="dsrc-mobile-section-block">
-          <span className="dsrc-field-label">{text('线路偏好', 'Route preference')}</span>
-          <fieldset className="dsrc-mobile-segmented" aria-label={text('线路偏好选择', 'Route preference')}>
-            <button
-              type="button"
-              className="dsrc-mobile-seg-btn"
-              data-line="lan"
-              aria-pressed={currentLine === 'lan'}
-              disabled={disabled}
-              onClick={() => void handleSelectLine('lan')}
-            >
-              {text('局域网优先', 'Prefer LAN')}
-            </button>
-            <button
-              type="button"
-              className="dsrc-mobile-seg-btn"
-              data-line="public"
-              aria-pressed={currentLine === 'public'}
-              disabled={disabled}
-              onClick={() => void handleSelectLine('public')}
-            >
-              {text('公网优先', 'Prefer Public')}
-            </button>
-          </fieldset>
-          <div className="dsrc-mobile-reprobe-row">
-            <button
-              type="button"
-              className="dsrc-button dsrc-mobile-touch"
-              data-action="reprobe-route"
-              onClick={handleReprobe}
-            >
-              {text('重新检测线路', 'Re-check route')}
-            </button>
-            {reprobeNote ? (
-              <span className="dsrc-action-feedback" role="status">
-                {reprobeNote}
+        <div className="dsrc-m-group">
+          <div className="dsrc-m-row">
+            <div className="dsrc-m-host-lead">
+              <span className={isHostOnline ? 'dsrc-m-host-glyph' : 'dsrc-m-host-glyph is-off'} aria-hidden="true">
+                <DeviceIcon />
               </span>
-            ) : null}
-          </div>
-        </div>
-      </section>
-
-      {/* Card 2: Notifications & Mobile Experience */}
-      <section className="dsrc-surface dsrc-mobile-card" data-section="mobile-experience">
-        <div className="dsrc-mobile-card-head">
-          <div className="dsrc-card-head">
-            <h3>{text('消息推送与手机体验', 'Notifications & Experience')}</h3>
-          </div>
-        </div>
-
-        {pushError ? <InlineNotice tone="danger">{pushError}</InlineNotice> : null}
-
-        {!secureContext ? (
-          <div className="dsrc-mobile-group" data-banner="http-push-fallback">
-            <label className="dsrc-mobile-toggle-row">
-              <div className="dsrc-mobile-toggle-copy">
-                <strong>{text('后台标签页提示音与标题提醒', 'Tab badge & subtle sound alerts')}</strong>
-                <span>
-                  {text(
-                    '有待审批或 AI 提问时闪烁标题并轻响提示音',
-                    'Updates the tab badge and plays a gentle chime when attention is needed',
-                  )}
+              <div className="dsrc-m-copy">
+                <strong>{hostName}</strong>
+                <span
+                  className={isHostOnline ? 'dsrc-m-route-sub' : 'dsrc-m-route-sub is-off'}
+                  data-tone={latencyTone(activeLatencyMs)}
+                  data-route={activeRoute ?? ''}
+                >
+                  {routeBadgeLabel}
+                  {activeLatencyMs !== undefined ? ` · ${activeLatencyMs} ms` : ''}
                 </span>
               </div>
-              <span className="dsrc-switch-label">
-                <input
-                  type="checkbox"
-                  checked={httpAlertsOn}
-                  onChange={(event) => handleToggleHttpAlerts(event.currentTarget.checked)}
-                />
-                <span className="dsrc-switch" aria-hidden="true" />
-              </span>
-            </label>
-            <p className="dsrc-mobile-guide-pill" data-banner="http-push-note">
-              {text(
-                '如需手机锁屏接收推送，可在电脑端开启一键外网（HTTPS）后连接',
-                'For lock-screen notifications, enable One-Click Public (HTTPS) on your computer',
-              )}
-            </p>
-          </div>
-        ) : iosRegularTab ? (
-          <div className="dsrc-mobile-group">
-            <p className="dsrc-mobile-guide-pill" data-banner="ios-push-guide">
-              {text(
-                'iOS 开启锁屏推送：点浏览器底部分享图标 → 添加到主屏幕',
-                'Enable iOS lock-screen push: tap Share → Add to Home Screen',
-              )}
-            </p>
-          </div>
-        ) : (
-          <div className="dsrc-mobile-group">
-            <label className="dsrc-mobile-toggle-row">
-              <div className="dsrc-mobile-toggle-copy">
-                <strong>{text('手机消息通知', 'Away push notifications')}</strong>
-                <span>
-                  {text('离开页面或锁屏时接收关键审批与任务提醒', 'Get lock-screen alerts when away from the session')}
-                </span>
-              </div>
-              <span className="dsrc-switch-label">
-                <input
-                  type="checkbox"
-                  data-action="toggle-push"
-                  checked={effectivePushOn}
-                  disabled={disabled || pushBusy || (!effectivePushOn && !webPushApiAvailable)}
-                  onChange={(event) => void handleTogglePush(event.currentTarget.checked)}
-                />
-                <span className="dsrc-switch" aria-hidden="true" />
-              </span>
-            </label>
-
-            {localNotifyOn && !pushEnabled ? (
-              <p className="dsrc-mobile-guide-pill" data-banner="local-notify-mode">
-                {text(
-                  '已启用浏览器直连通知（当前手机缺少谷歌推送服务，仅浏览器在前台打开时生效；如需后台锁屏推送，需带谷歌服务的安卓或 iOS 主屏幕 PWA）',
-                  'Using direct browser alerts (Google push service unavailable; active only while browser stays open in foreground)',
-                )}
-              </p>
-            ) : null}
-
-            {pushEnabled ? (
-              <div className="dsrc-mobile-subtoggles">
-                <label className="dsrc-mobile-toggle-row">
-                  <div className="dsrc-mobile-toggle-copy">
-                    <strong>{text('待审批与 AI 提问提醒', 'Approvals & AI questions')}</strong>
-                    <span>{text('电脑端处理后自动撤回手机通知', 'Auto-dismissed when handled on desktop')}</span>
-                  </div>
-                  <span className="dsrc-switch-label">
-                    <input
-                      type="checkbox"
-                      data-action="toggle-push-approvals"
-                      checked={approvalsEnabled}
-                      disabled={disabled || pushBusy}
-                      onChange={(event) => handleTogglePushPref('approvals', event.currentTarget.checked)}
-                    />
-                    <span className="dsrc-switch" aria-hidden="true" />
-                  </span>
-                </label>
-                <label className="dsrc-mobile-toggle-row">
-                  <div className="dsrc-mobile-toggle-copy">
-                    <strong>{text('长任务完成与报错提醒', 'Long tasks & errors')}</strong>
-                    <span>
-                      {text('任务 ≥15 秒或手机切后台时提醒', 'Notifies for ≥15s tasks or while in background')}
-                    </span>
-                  </div>
-                  <span className="dsrc-switch-label">
-                    <input
-                      type="checkbox"
-                      data-action="toggle-push-tasks"
-                      checked={taskCompleteEnabled}
-                      disabled={disabled || pushBusy}
-                      onChange={(event) => handleTogglePushPref('taskComplete', event.currentTarget.checked)}
-                    />
-                    <span className="dsrc-switch" aria-hidden="true" />
-                  </span>
-                </label>
-              </div>
-            ) : null}
-          </div>
-        )}
-
-        <div className="dsrc-mobile-divider" />
-
-        <div className="dsrc-mobile-group">
-          <label className="dsrc-mobile-toggle-row">
-            <div className="dsrc-mobile-toggle-copy">
-              <strong>{text('任务运行防息屏', 'Keep screen awake')}</strong>
-              <span>
-                {wakeLockSupported
-                  ? text('查看长任务进度时保持手机屏幕常亮', 'Prevents screen sleep while watching long tasks')
-                  : text('当前浏览器不支持屏幕常亮', 'Screen Wake Lock is not supported in this browser')}
-              </span>
             </div>
-            <span className="dsrc-switch-label">
-              <input
-                type="checkbox"
-                data-action="toggle-wakelock"
-                checked={wakeLockOn}
-                disabled={!wakeLockSupported}
-                onChange={(event) => handleToggleWakeLock(event.currentTarget.checked)}
-              />
-              <span className="dsrc-switch" aria-hidden="true" />
-            </span>
-          </label>
-          <label className={keepAwakeDisabled ? 'dsrc-mobile-toggle-row is-disabled' : 'dsrc-mobile-toggle-row'}>
-            <div className="dsrc-mobile-toggle-copy">
+          </div>
+
+          <label className={keepAwakeDisabled ? 'dsrc-m-row is-disabled' : 'dsrc-m-row'}>
+            <div className="dsrc-m-copy">
               <strong>{text('电脑防休眠', 'Keep computer awake')}</strong>
               <span>
                 {keepAwakeUnsupported
                   ? state.keepAwakeState?.error ||
                     text('当前电脑环境不支持防休眠', 'Keep awake is not supported on this computer')
                   : !isHostOnline
-                    ? text(
-                        '当前连接离线，在线后可切换 · 仅防止电脑继续休眠，无法远程唤醒已休眠设备',
-                        'Offline · Prevents the computer from sleeping; cannot wake a sleeping computer',
-                      )
+                    ? text('连接离线，在线后可切换', 'Offline · Available once connected')
                     : state.keepAwakeState?.error
                       ? state.keepAwakeState.error
-                      : text(
-                          '仅防止电脑继续休眠，无法远程唤醒已休眠设备',
-                          'Prevents the computer from sleeping; cannot wake a sleeping computer',
-                        )}
+                      : text('阻止电脑空闲休眠，无法远程唤醒', 'Prevents idle sleep; cannot wake sleeping host')}
               </span>
             </div>
-            <span className="dsrc-switch-label">
+            <span className="dsrc-m-switch">
               <input
                 type="checkbox"
                 role="switch"
@@ -735,140 +557,307 @@ export function MobileControlCenter({
                   void act('keepAwake', { enabled: event.currentTarget.checked })
                 }}
               />
-              <span className="dsrc-switch" aria-hidden="true" />
+              <span className="dsrc-m-switch-track" aria-hidden="true" />
+            </span>
+          </label>
+
+          <div className="dsrc-m-route-block">
+            <div className="dsrc-m-route-top">
+              <span className="dsrc-m-route-label">{text('线路偏好', 'Route preference')}</span>
+              <button
+                type="button"
+                className={reprobeNote ? 'dsrc-m-reprobe is-checking' : 'dsrc-m-reprobe'}
+                data-action="reprobe-route"
+                onClick={handleReprobe}
+              >
+                <RefreshIcon />
+                <span>{reprobeNote ? text('检测中…', 'Checking…') : text('重新测速', 'Re-check')}</span>
+              </button>
+            </div>
+            <fieldset className="dsrc-m-seg" aria-label={text('线路偏好选择', 'Route preference')}>
+              <button
+                type="button"
+                data-line="lan"
+                aria-pressed={currentLine === 'lan'}
+                disabled={disabled}
+                onClick={() => void handleSelectLine('lan')}
+              >
+                {text('局域网优先', 'Prefer LAN')}
+              </button>
+              <button
+                type="button"
+                data-line="public"
+                aria-pressed={currentLine === 'public'}
+                disabled={disabled}
+                onClick={() => void handleSelectLine('public')}
+              >
+                {text('公网优先', 'Prefer Public')}
+              </button>
+            </fieldset>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 2: Notifications & Phone Screen */}
+      <section
+        className="dsrc-m-section"
+        data-section="mobile-experience"
+        aria-label={text('通知与屏幕', 'Notifications & Screen')}
+      >
+        <div className="dsrc-m-sec-head">
+          <span>{text('通知与屏幕', 'Notifications & Screen')}</span>
+        </div>
+
+        {pushError ? <InlineNotice tone="danger">{pushError}</InlineNotice> : null}
+
+        <div className="dsrc-m-group">
+          {!secureContext ? (
+            <div className="dsrc-m-push-group" data-banner="http-push-fallback">
+              <label className="dsrc-m-row">
+                <div className="dsrc-m-copy">
+                  <strong>{text('后台标签页提醒', 'Tab & chime alerts')}</strong>
+                  <span>{text('有待审批或提问时闪烁标题并轻响提示音', 'Flash tab title and play gentle chime')}</span>
+                </div>
+                <span className="dsrc-m-switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-checked={httpAlertsOn}
+                    checked={httpAlertsOn}
+                    onChange={(event) => handleToggleHttpAlerts(event.currentTarget.checked)}
+                  />
+                  <span className="dsrc-m-switch-track" aria-hidden="true" />
+                </span>
+              </label>
+              <div className="dsrc-m-note-row" data-banner="http-push-note">
+                {text('锁屏推送需通过 HTTPS 外网连接', 'Lock-screen push requires an HTTPS connection')}
+              </div>
+            </div>
+          ) : iosRegularTab ? (
+            <div className="dsrc-m-note-row" data-banner="ios-push-guide">
+              {text(
+                'iOS 开启锁屏推送：点浏览器底部分享图标 → 添加到主屏幕',
+                'Enable iOS lock-screen push: tap Share → Add to Home Screen',
+              )}
+            </div>
+          ) : (
+            <>
+              <label className="dsrc-m-row">
+                <div className="dsrc-m-copy">
+                  <strong>{text('手机消息通知', 'Push notifications')}</strong>
+                  <span>{text('离席或锁屏时接收审批与任务提醒', 'Lock-screen alerts for approvals & tasks')}</span>
+                </div>
+                <span className="dsrc-m-switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    data-action="toggle-push"
+                    aria-checked={effectivePushOn}
+                    checked={effectivePushOn}
+                    disabled={disabled || pushBusy || (!effectivePushOn && !webPushApiAvailable)}
+                    onChange={(event) => void handleTogglePush(event.currentTarget.checked)}
+                  />
+                  <span className="dsrc-m-switch-track" aria-hidden="true" />
+                </span>
+              </label>
+
+              {localNotifyOn && !pushEnabled ? (
+                <div className="dsrc-m-note-row" data-banner="local-notify-mode">
+                  {text(
+                    '已启用浏览器直连通知（当前手机缺少谷歌推送服务，仅浏览器在前台打开时生效；如需后台锁屏推送，需带谷歌服务的安卓或 iOS 主屏幕 PWA）',
+                    'Using direct browser alerts (Google push service unavailable; active only while browser stays open in foreground)',
+                  )}
+                </div>
+              ) : null}
+
+              {pushEnabled ? (
+                <>
+                  <label className="dsrc-m-row is-sub">
+                    <div className="dsrc-m-copy">
+                      <strong>{text('待审批与 AI 提问', 'Approvals & AI questions')}</strong>
+                      <span>{text('电脑端处理后自动撤回手机通知', 'Auto-dismissed when handled on desktop')}</span>
+                    </div>
+                    <span className="dsrc-m-switch">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        data-action="toggle-push-approvals"
+                        aria-checked={approvalsEnabled}
+                        checked={approvalsEnabled}
+                        disabled={disabled || pushBusy}
+                        onChange={(event) => handleTogglePushPref('approvals', event.currentTarget.checked)}
+                      />
+                      <span className="dsrc-m-switch-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                  <label className="dsrc-m-row is-sub">
+                    <div className="dsrc-m-copy">
+                      <strong>{text('长任务完成与报错', 'Long tasks & errors')}</strong>
+                      <span>{text('任务 ≥15 秒或切后台时提醒', 'For ≥15s tasks or while in background')}</span>
+                    </div>
+                    <span className="dsrc-m-switch">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        data-action="toggle-push-tasks"
+                        aria-checked={taskCompleteEnabled}
+                        checked={taskCompleteEnabled}
+                        disabled={disabled || pushBusy}
+                        onChange={(event) => handleTogglePushPref('taskComplete', event.currentTarget.checked)}
+                      />
+                      <span className="dsrc-m-switch-track" aria-hidden="true" />
+                    </span>
+                  </label>
+                </>
+              ) : null}
+            </>
+          )}
+
+          <label className={wakeLockSupported ? 'dsrc-m-row' : 'dsrc-m-row is-disabled'}>
+            <div className="dsrc-m-copy">
+              <strong>{text('手机屏幕常亮', 'Keep phone screen awake')}</strong>
+              <span>
+                {wakeLockSupported
+                  ? text('查看长任务进度时防止手机息屏', 'Prevent phone screen sleep during long tasks')
+                  : text('当前浏览器不支持屏幕常亮', 'Screen Wake Lock is not supported in this browser')}
+              </span>
+            </div>
+            <span className="dsrc-m-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                data-action="toggle-wakelock"
+                aria-checked={wakeLockOn}
+                checked={wakeLockOn}
+                disabled={!wakeLockSupported}
+                onChange={(event) => handleToggleWakeLock(event.currentTarget.checked)}
+              />
+              <span className="dsrc-m-switch-track" aria-hidden="true" />
             </span>
           </label>
         </div>
-
-        {!standalone && !pwaDismissed ? (
-          <div className="dsrc-mobile-pwa-banner" data-banner="pwa-install">
-            <div className="dsrc-mobile-pwa-copy">
-              <strong>{text('添加到主屏幕', 'Add to Home Screen')}</strong>
-              <span>
-                {installPrompt
-                  ? text('像原生 App 一样全屏运行并支持离席推送', 'Run full-screen like a native app with push alerts')
-                  : text(
-                      '点浏览器分享或菜单图标 → 添加到主屏幕，获得全屏体验',
-                      'Tap browser Share or Menu → Add to Home Screen for a full-screen app experience',
-                    )}
-              </span>
-            </div>
-            <div className="dsrc-mobile-pwa-actions">
-              {installPrompt ? (
-                <button
-                  type="button"
-                  className="dsrc-button dsrc-primary dsrc-mobile-touch"
-                  onClick={() => void handleInstallPwa()}
-                >
-                  {text('安装', 'Install')}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="dsrc-mobile-dismiss-btn"
-                aria-label={text('关闭添加到主屏幕提示', 'Dismiss Add to Home Screen prompt')}
-                onClick={handleDismissPwa}
-              >
-                ×
-              </button>
-            </div>
-          </div>
-        ) : null}
       </section>
 
-      {/* Card 3: This Device (Strict Self-Only Boundary) */}
-      <section className="dsrc-surface dsrc-mobile-card" data-section="mobile-device">
-        <div className="dsrc-mobile-card-head">
-          <div className="dsrc-card-head">
-            <h3>{text('当前手机管理', 'This Device')}</h3>
+      {!standalone && !pwaDismissed ? (
+        <div className="dsrc-m-pwa-strip" data-banner="pwa-install">
+          <div className="dsrc-m-copy">
+            <strong>{text('添加到主屏幕', 'Add to Home Screen')}</strong>
+            <span>
+              {installPrompt
+                ? text('像原生 App 一样全屏运行并支持锁屏推送', 'Run full-screen like a native app with push alerts')
+                : text(
+                    '分享 → 添加到主屏幕，获得全屏与锁屏推送体验',
+                    'Share → Add to Home Screen for full-screen & push',
+                  )}
+            </span>
           </div>
-        </div>
-
-        <div className="dsrc-mobile-self-row">
-          <span className="dsrc-avatar-mini" data-tone={avatarTone(selfDevice?.id || deviceTitle)} aria-hidden="true">
-            {deviceInitial}
-          </span>
-          <div className="dsrc-mobile-self-info">
-            <div className="dsrc-mobile-self-name-line">
-              <strong>{deviceTitle}</strong>
-              <span className="dsrc-tag dsrc-tag-teal" data-badge="this-device">
-                {text('本设备', 'This device')}
-              </span>
-            </div>
-            {selfDevice ? (
-              <span className="dsrc-muted">
-                {text('首次配对：', 'Paired: ')}
-                {when(selfDevice.createdAt, locale)}
-              </span>
+          <div className="dsrc-m-pwa-actions">
+            {installPrompt ? (
+              <button type="button" className="dsrc-m-pwa-install" onClick={() => void handleInstallPwa()}>
+                {text('安装', 'Install')}
+              </button>
             ) : null}
-          </div>
-        </div>
-
-        {nameEditor.editing ? (
-          <fieldset
-            className="dsrc-mobile-rename-form"
-            aria-label={text('修改本手机名称', 'Rename this phone')}
-            onKeyDown={(event) => handleEditKey(event, disabled, handleSaveName, nameEditor.finish)}
-          >
-            <input
-              type="text"
-              className="dsrc-rename dsrc-mobile-rename-input"
-              value={draftName}
-              ref={nameEditor.input}
-              readOnly={disabled}
-              maxLength={DEVICE_NAME_MAX_LENGTH}
-              aria-label={text('本手机名称', 'Phone name')}
-              placeholder={text('输入新的设备名称', 'Enter a new device name')}
-              onChange={(event) => setDraftName(event.currentTarget.value)}
-            />
-            <div className="dsrc-mobile-rename-actions">
-              <button
-                type="button"
-                className="dsrc-button dsrc-primary dsrc-mobile-touch"
-                disabled={disabled || !draftName.trim()}
-                onClick={() => void handleSaveName()}
-              >
-                {text('保存', 'Save')}
-              </button>
-              <button
-                type="button"
-                className="dsrc-button dsrc-mobile-touch"
-                disabled={disabled}
-                onClick={nameEditor.finish}
-              >
-                {text('取消', 'Cancel')}
-              </button>
-            </div>
-          </fieldset>
-        ) : (
-          <div className="dsrc-mobile-device-actions">
             <button
               type="button"
-              className="dsrc-button dsrc-mobile-touch"
+              className="dsrc-mobile-dismiss-btn"
+              aria-label={text('关闭添加到主屏幕提示', 'Dismiss Add to Home Screen prompt')}
+              onClick={handleDismissPwa}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Section 3: This Phone (Strict Self-Only Boundary) */}
+      <section className="dsrc-m-section" data-section="mobile-device" aria-label={text('当前手机', 'This Phone')}>
+        <div className="dsrc-m-sec-head">
+          <span>{text('当前手机', 'This Phone')}</span>
+        </div>
+
+        <div className="dsrc-m-group">
+          {nameEditor.editing ? (
+            <fieldset
+              className="dsrc-m-inline-rename"
+              aria-label={text('修改本手机名称', 'Rename this phone')}
+              onKeyDown={(event) => handleEditKey(event, disabled, handleSaveName, nameEditor.finish)}
+            >
+              <input
+                type="text"
+                value={draftName}
+                ref={nameEditor.input}
+                readOnly={disabled}
+                maxLength={DEVICE_NAME_MAX_LENGTH}
+                aria-label={text('本手机名称', 'Phone name')}
+                placeholder={text('输入新的设备名称', 'Enter a new device name')}
+                onChange={(event) => setDraftName(event.currentTarget.value)}
+              />
+              <div className="dsrc-m-inline-rename-ops">
+                <button type="button" className="dsrc-button" disabled={disabled} onClick={nameEditor.finish}>
+                  {text('取消', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="dsrc-button dsrc-primary"
+                  disabled={disabled || !draftName.trim()}
+                  onClick={() => void handleSaveName()}
+                >
+                  {text('保存', 'Save')}
+                </button>
+              </div>
+            </fieldset>
+          ) : (
+            <button
+              type="button"
+              className="dsrc-m-row dsrc-m-row-clickable"
               data-action="rename-self"
               ref={nameEditor.trigger}
               disabled={disabled}
+              aria-label={text('修改本手机名称', 'Rename this phone')}
               onClick={() => {
                 setDraftName(selfDevice?.name ?? '')
                 nameEditor.begin()
               }}
             >
-              {text('修改本手机名称', 'Rename this phone')}
+              <div className="dsrc-m-host-lead">
+                <span
+                  className="dsrc-avatar-mini"
+                  data-tone={avatarTone(selfDevice?.id || deviceTitle)}
+                  aria-hidden="true"
+                >
+                  {deviceInitial}
+                </span>
+                <div className="dsrc-m-copy">
+                  <div className="dsrc-mobile-self-name-line">
+                    <strong>{deviceTitle}</strong>
+                    <span className="dsrc-tag dsrc-tag-teal" data-badge="this-device">
+                      {text('本设备', 'This device')}
+                    </span>
+                  </div>
+                  {selfDevice ? (
+                    <span>
+                      {text('首次配对 ', 'Paired ')}
+                      {when(selfDevice.createdAt, locale)}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <PencilIcon className="dsrc-m-edit-icon" />
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
-        <div className="dsrc-mobile-divider" />
-
-        <button
-          type="button"
-          className="dsrc-button dsrc-mobile-unpair-btn dsrc-mobile-touch"
-          data-action="unpair-self"
-          disabled={disabled}
-          onClick={() => setUnpairOpen(true)}
-        >
-          {text('断开并解除本手机配对', 'Disconnect & unpair this phone')}
-        </button>
+        <div className="dsrc-m-group">
+          <button
+            type="button"
+            className="dsrc-m-danger-row"
+            data-action="unpair-self"
+            disabled={disabled}
+            onClick={() => setUnpairOpen(true)}
+          >
+            {text('断开并解除本手机配对', 'Disconnect & unpair this phone')}
+          </button>
+        </div>
 
         <ConfirmDialog
           open={pushGuide !== null}

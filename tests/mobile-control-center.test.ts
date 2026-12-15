@@ -240,9 +240,14 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
 
     expect(nodes.some((el) => el.props['data-section'] === 'mobile-control-center')).toBe(true)
     expect(nodes.some((el) => el.props.role === 'tablist')).toBe(false)
+    // Single-row mobile header deduplicates route subtitle and shows live status pill.
+    expect(fullText).not.toContain('当前线路 ·')
+    expect(nodes.some((el) => String(el.props.className ?? '').includes('dsrc-m-status-pill is-live'))).toBe(true)
     expect(fullText).toContain('家里台式机')
     expect(fullText).toContain('iPhone · Safari')
     expect(fullText).toContain('本设备')
+    // No separate "修改本手机名称" button — clicking the device row directly edits the name.
+    expect(fullText).not.toContain('修改本手机名称')
     // Strict self-only boundary: never show other devices, stop remote service, or revokeAll.
     expect(fullText).not.toContain('iPad · Other User')
     for (const section of ['connection', 'host', 'public-access', 'devices']) {
@@ -252,6 +257,21 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
     expect(fullText).not.toContain('随 DSH 启动')
     expect(fullText).not.toContain('关闭连接')
     expect(fullText).not.toContain('撤销全部')
+
+    // Reconnecting phase switches header status pill to warm busy state.
+    reactHookState.reset()
+    panelMock.value = {
+      ...panelMock.value,
+      remote: { phase: 'reconnecting', route: 'public', reason: 'network' } as RemoteSnapshot,
+      connectionState: 'busy',
+      connectionLabel: '正在重新连接',
+    }
+    reactHookState.beginRender()
+    const reconnectingTree = RemoteControlPanel({ manager: () => null, locale: zhLocale })
+    expect(
+      walk(reconnectingTree).some((el) => String(el.props.className ?? '').includes('dsrc-m-status-pill is-busy')),
+    ).toBe(true)
+    expect(textOf(reconnectingTree)).toContain('正在重连…')
   })
 })
 
@@ -341,6 +361,11 @@ describe('MobileControlCenter interactions & smart states', () => {
 
     expect(act).toHaveBeenCalledWith('preferences', { line: 'public' })
     expect(reprobe).toHaveBeenCalledWith('public')
+
+    const reprobeBtn = nodes.find((el) => el.props['data-action'] === 'reprobe-route')!
+    expect(textOf(reprobeBtn)).toContain('重新测速')
+    reprobeBtn.props.onClick?.()
+    expect(reprobe).toHaveBeenCalledTimes(2)
   })
 
   it('shows /hosts switch link when connected through a self-hosted service node', () => {
@@ -428,8 +453,13 @@ describe('MobileControlCenter interactions & smart states', () => {
     })
     const httpNodes = walk(httpTree)
     expect(httpNodes.some((el) => el.props['data-banner'] === 'http-push-fallback')).toBe(true)
-    expect(textOf(httpTree)).toContain('后台标签页提示音与标题提醒')
-    expect(textOf(httpTree)).toContain('一键外网（HTTPS）')
+    expect(textOf(httpTree)).toContain('后台标签页提醒')
+    expect(textOf(httpTree)).toContain('锁屏推送需通过 HTTPS 外网连接')
+    expect(textOf(httpTree)).toContain('手机屏幕常亮')
+    // PWA install strip lives outside the mobile-experience section.
+    const experienceSection = httpNodes.find((el) => el.props['data-section'] === 'mobile-experience')!
+    expect(walk(experienceSection).some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
 
     // 2. iOS Safari regular tab (HTTPS, iPhone UA, not standalone)
     reactHookState.reset()
@@ -454,6 +484,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     const iosNodes = walk(iosTree)
     expect(iosNodes.some((el) => el.props['data-banner'] === 'ios-push-guide')).toBe(true)
     expect(textOf(iosTree)).toContain('Add to Home Screen')
+    expect(textOf(iosTree)).toContain('Keep phone screen awake')
   })
 
   it('encodes and decodes base64url push key helpers accurately', () => {
@@ -677,10 +708,12 @@ describe('MobileControlCenter interactions & smart states', () => {
 
     reactHookState.beginRender()
     const onlineTree = MobileControlCenter(baseProps)
-    const onlineToggle = walk(onlineTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
+    const onlineNodes = walk(onlineTree)
+    const connSection = onlineNodes.find((el) => el.props['data-section'] === 'mobile-connection')!
+    const onlineToggle = walk(connSection).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
     expect(onlineToggle.props.checked).toBe(true)
     expect(onlineToggle.props.disabled).toBe(false)
-    expect(textOf(onlineTree)).toContain('仅防止电脑继续休眠，无法远程唤醒已休眠设备')
+    expect(textOf(connSection)).toContain('阻止电脑空闲休眠，无法远程唤醒')
     onlineToggle.props.onChange?.({ currentTarget: { checked: false } })
     expect(act).toHaveBeenCalledWith('keepAwake', { enabled: false })
 
@@ -692,7 +725,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     })
     const offlineToggle = walk(offlineTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
     expect(offlineToggle.props.disabled).toBe(true)
-    expect(textOf(offlineTree)).toContain('离线')
+    expect(textOf(offlineTree)).toContain('连接离线，在线后可切换')
 
     // Status refresh error also disables the toggle.
     reactHookState.beginRender()

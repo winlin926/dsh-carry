@@ -6,7 +6,7 @@ import { AuthorizedDevicesSection, QuickPublicBar } from './components/PairingAn
 import { PanelHeader, type GlobalStatusBadge } from './components/PanelHeader.js'
 import { CheckIcon, InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
-import { routeName, type ClientLocale } from './model.js'
+import type { ClientLocale } from './model.js'
 import { useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
 
 export type { UpdateManagerResolver }
@@ -51,16 +51,13 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
   }
 
   const disabled = !!workingAction || !!state?.busy
-  const activeRoute = routeName(remote?.route, locale)
-  const subtitle = remote
-    ? activeRoute
-      ? `${text('当前线路', 'Active route')} · ${activeRoute}`
-      : remote.entry
-        ? `${text('连接入口', 'Entry')} · ${remote.entry === 'lan' ? text('局域网', 'Local network') : text('公网', 'Public')}`
-        : text('用手机浏览器继续电脑上的会话与审批。', 'Continue your sessions and review approvals on your phone.')
-    : ''
-
   const isMobileRemote = !!state && !state.local
+  const isMobileOnline = Boolean(state?.enabled && !statusError && (remote === null || remote.phase === 'connected'))
+  const mobileStatusLabel = isMobileOnline
+    ? text('已连接', 'Connected')
+    : remote?.phase === 'reconnecting'
+      ? text('正在重连…', 'Reconnecting…')
+      : connectionLabel
 
   const onlineCount = state ? state.devices.filter((device) => device.online).length : 0
   const pendingCount = state ? state.requests.length + (state.serviceNode?.pendingPairings.length ?? 0) : 0
@@ -110,12 +107,17 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   if (isMobileRemote) {
     return (
-      <div className="dsrc dsrc-mobile-root" data-dsh-plugin="dsh-remote-connect">
-        <header className="dsrc-head">
-          <div className="dsrc-head-left">
-            <h2>{text('远程控制', 'Remote Control')}</h2>
-            {subtitle ? <p className="dsrc-sub">{subtitle}</p> : null}
-          </div>
+      <div className="dsrc dsrc-mobile-root dsrc-m-mc" data-dsh-plugin="dsh-remote-connect">
+        <header className="dsrc-m-head">
+          <h2>{text('远程控制', 'Remote Control')}</h2>
+          <span
+            className={isMobileOnline ? 'dsrc-m-status-pill is-live' : 'dsrc-m-status-pill is-busy'}
+            data-state={connectionState}
+            role="status"
+          >
+            <span className="dsrc-m-status-dot" aria-hidden="true" />
+            <span>{mobileStatusLabel}</span>
+          </span>
         </header>
 
         {messages}
