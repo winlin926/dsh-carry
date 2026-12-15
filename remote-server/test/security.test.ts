@@ -234,3 +234,21 @@ test('clientIp uses the rightmost X-Forwarded-For entry and rejects invalid inpu
     await node.stop()
   }
 })
+
+test('JSON body reading times out a stalled request and destroys the stream', async () => {
+  const { PassThrough } = await import('node:stream')
+  const { JSON_BODY_TIMEOUT_MS, readJsonBody } = await import('../dist/remote-server/src/http/util.js')
+  assert.equal(JSON_BODY_TIMEOUT_MS, 15_000)
+  const req = Object.assign(new PassThrough(), {
+    headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+  })
+  const started = Date.now()
+  await assert.rejects(readJsonBody(req as any, 1024, 50), (error: any) => {
+    assert.equal(error.status, 408)
+    assert.equal(error.code, 'REQUEST_TIMEOUT')
+    assert.equal(error.message, 'Request body timed out.')
+    return true
+  })
+  assert.equal(req.destroyed, true, 'timed out requests must be destroyed to release the socket')
+  assert.ok(Date.now() - started < 2_000, 'short timeout must reject promptly without hanging')
+})

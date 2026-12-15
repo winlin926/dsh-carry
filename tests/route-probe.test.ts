@@ -121,3 +121,31 @@ it('keeps independent concurrent checks and drops late results for a removed URL
   expect(routes.value?.domainResults?.[a]).toBeUndefined()
   expect(routes.value?.bestId).toBeNull()
 })
+
+it('keeps concurrent full probe results when a single-domain check finishes during the probe', async () => {
+  const probeA = Promise.withResolvers<Response>()
+  let requestedA = false
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('1.1.1.1')) return new Response('ok')
+    if (url.startsWith(a)) {
+      requestedA = true
+      return probeA.promise
+    }
+    if (url.startsWith(b)) return Response.json(gateway)
+    throw new Error(`unexpected fetch ${url}`)
+  })
+  const routes = new RouteProbes(() => ({ identity, quickProvider: null, savedDomains: [a, b] }))
+  const fullProbe = routes.probe(async () => undefined)
+  await vi.waitFor(() => expect(requestedA).toBe(true))
+
+  // The single-domain check completes while the full probe is still waiting on A's fetch.
+  await routes.check(a, async () => failed)
+  probeA.resolve(Response.json(gateway))
+  await fullProbe
+
+  expect(routes.value?.domainResults?.[a]).toMatchObject({ ok: false, error: 'wrong host' })
+  expect(routes.value?.domainResults?.[b]).toMatchObject({ ok: true, kind: 'real' })
+  expect(routes.value?.results.cloudflared).toMatchObject({ ok: true, kind: 'edge' })
+  expect(routes.value?.bestDomain).toBe(b)
+  expect(routes.value?.bestId).toBe('domain')
+})

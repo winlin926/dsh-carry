@@ -5,7 +5,9 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 interface Migration {
   version: number
   name: string
-  statements: string[]
+  statements?: string[]
+  /** Add a column only when it is absent, so a torn historical upgrade can safely resume. */
+  ensureColumn?: { table: string; column: string; statement: string }
 }
 
 /**
@@ -99,9 +101,12 @@ const MIGRATIONS: Migration[] = [
   {
     version: 2,
     name: 'bind-sessions-to-host',
-    statements: [
-      'ALTER TABLE device_sessions ADD COLUMN bound_host_id TEXT REFERENCES hosts(host_id) ON DELETE CASCADE',
-    ],
+    ensureColumn: {
+      table: 'device_sessions',
+      column: 'bound_host_id',
+      statement:
+        'ALTER TABLE device_sessions ADD COLUMN bound_host_id TEXT REFERENCES hosts(host_id) ON DELETE CASCADE',
+    },
   },
 ]
 
@@ -119,28 +124,37 @@ export class Database {
   }
 
   private migrate(): void {
-    this.sqlite.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
-      version INTEGER PRIMARY KEY,
-      name TEXT NOT NULL,
-      applied_at INTEGER NOT NULL
-    )`)
-    const applied = this.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>
-    const versions = new Set(applied.map((row) => Number(row.version)))
-    for (const migration of MIGRATIONS) {
-      if (versions.has(migration.version)) continue
-      this.sqlite.exec('BEGIN IMMEDIATE')
-      try {
-        for (const statement of migration.statements) this.sqlite.exec(statement)
-        this.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
+    this.sqlite.exec('BEGIN IMMEDIATE')
+    try {
+      this.sqlite.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      )`)
+      const applied = this.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>
+      const versions = new Set(applied.map((row) => Number(row.version)))
+      for (const migration of MIGRATIONS) {
+        if (versions.has(migration.version)) continue
+        if (migration.ensureColumn) {
+          const { table, column, statement } = migration.ensureColumn
+          const columns = this.sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+          if (!columns.some((entry) => entry.name === column)) this.sqlite.exec(statement)
+        }
+        for (const statement of migration.statements ?? []) this.sqlite.exec(statement)
+        this.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
           migration.version,
           migration.name,
           Date.now(),
         )
-        this.sqlite.exec('COMMIT')
-      } catch (error) {
-        this.sqlite.exec('ROLLBACK')
-        throw error
       }
+      this.sqlite.exec('COMMIT')
+    } catch (error) {
+      try {
+        this.sqlite.exec('ROLLBACK')
+      } catch {
+        // The transaction is already gone; rethrow the original failure.
+      }
+      throw error
     }
   }
 

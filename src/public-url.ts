@@ -1,5 +1,8 @@
 export function isPrivateHostname(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const host = hostname
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase()
+    .replace(/\.+$/, '')
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
   if (
     /^10\./.test(host) ||
@@ -43,7 +46,7 @@ export function normalizePublicUrl(raw: string): string | null {
   if (parsed.username || parsed.password) throw new Error('公网域名不能包含用户信息。')
   if (parsed.search || parsed.hash) throw new Error('公网域名不能包含查询参数或锚点。')
   if (parsed.pathname !== '/') throw new Error('公网域名不能包含路径。')
-  const hostname = parsed.hostname.toLowerCase()
+  const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, '')
   if (!hostname.includes('.')) throw new Error('公网域名必须包含域名后缀。')
   if (isPrivateHostname(hostname)) throw new Error('公网域名不能是本机、内网或链路本地地址。')
   return parsed.origin

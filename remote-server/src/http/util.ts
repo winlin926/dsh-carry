@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ApiError, errorBody } from '../errors.js'
 
 export const MAX_JSON_BODY_BYTES = 64 * 1024
+export const JSON_BODY_TIMEOUT_MS = 15_000
 
 const JSON_TYPE_PATTERN = /^application\/(?:[a-z0-9.+-]*\+)?json\b/iu
 
@@ -14,31 +15,51 @@ export function baseHeaders(): Record<string, string> {
   }
 }
 
-async function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
+async function readBody(req: IncomingMessage, limit: number, timeoutMs: number): Promise<Buffer> {
   const declared = Number(req.headers['content-length'] ?? '0')
   if (Number.isFinite(declared) && declared > limit) {
     throw ApiError.payloadTooLarge('PAYLOAD_TOO_LARGE', `Request body must not exceed ${limit} bytes.`)
   }
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
-    total += buffer.byteLength
-    if (total > limit) {
-      throw ApiError.payloadTooLarge('PAYLOAD_TOO_LARGE', `Request body must not exceed ${limit} bytes.`)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new ApiError(408, 'REQUEST_TIMEOUT', 'Request body timed out.')
+      req.destroy()
+      reject(error)
+    }, timeoutMs)
+    timer.unref?.()
+  })
+  const reading = (async () => {
+    const chunks: Buffer[] = []
+    let total = 0
+    for await (const chunk of req) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
+      total += buffer.byteLength
+      if (total > limit) {
+        throw ApiError.payloadTooLarge('PAYLOAD_TOO_LARGE', `Request body must not exceed ${limit} bytes.`)
+      }
+      chunks.push(buffer)
     }
-    chunks.push(buffer)
+    return Buffer.concat(chunks)
+  })()
+  try {
+    return await Promise.race([reading, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
-  return Buffer.concat(chunks)
 }
 
 /** Read and parse a JSON request body with a hard size limit. */
-export async function readJsonBody(req: IncomingMessage, limit = MAX_JSON_BODY_BYTES): Promise<unknown> {
+export async function readJsonBody(
+  req: IncomingMessage,
+  limit = MAX_JSON_BODY_BYTES,
+  timeoutMs = JSON_BODY_TIMEOUT_MS,
+): Promise<unknown> {
   const contentType = String(req.headers['content-type'] ?? '')
   if (!JSON_TYPE_PATTERN.test(contentType)) {
     throw new ApiError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json.')
   }
-  const body = await readBody(req, limit)
+  const body = await readBody(req, limit, timeoutMs)
   if (body.byteLength === 0) throw ApiError.badRequest('INVALID_JSON', 'A JSON body is required.')
   try {
     return JSON.parse(body.toString('utf8'))

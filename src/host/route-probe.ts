@@ -133,7 +133,13 @@ export async function probePublicRoutes(input: ProbePublicRoutesInput): Promise<
 export class RouteProbes {
   private snapshot?: RouteProbesSnapshot
   private targets?: RouteTargets
-  private revision = 0
+  /** Incremented only when sync() observes an actual target change. */
+  private targetRevision = 0
+  /** Incremented only when a new full probe starts; the newest full probe wins. */
+  private probeRevision = 0
+  /** Monotonic completion order of applied single-domain checks. */
+  private checkSequence = 0
+  private readonly checkApplied = new Map<string, number>()
   private readonly checks = new Map<string, symbol>()
 
   constructor(private readonly current: () => RouteTargets) {}
@@ -158,8 +164,9 @@ export class RouteProbes {
       prev.savedDomains.length !== next.savedDomains.length ||
       prev.savedDomains.some((url, i) => url !== next.savedDomains[i])
     if (!quickChanged && !relayChanged && !savedChanged) return next
-    ++this.revision
+    ++this.targetRevision
     this.checks.clear()
+    this.checkApplied.clear()
     if (this.snapshot) {
       const results = { ...this.snapshot.results }
       if (quickChanged && (prev.quickProvider === 'cloudflared' || next.quickProvider === 'cloudflared'))
@@ -176,17 +183,37 @@ export class RouteProbes {
 
   async probe(proxy: () => Promise<string | undefined>): Promise<void> {
     const targets = this.sync()
-    const ticket = ++this.revision
+    const targetRevision = this.targetRevision
+    const ticket = ++this.probeRevision
+    const checkFloor = this.checkSequence
     this.checks.clear()
     const result = await probePublicRoutes({ ...targets, proxyUrl: await proxy() })
-    this.sync()
-    if (ticket === this.revision) this.snapshot = result
+    const current = this.sync()
+    if (ticket !== this.probeRevision || targetRevision !== this.targetRevision) return
+    const merged = {
+      ...result,
+      results: { ...result.results },
+      domainResults: { ...result.domainResults },
+    }
+    const checkedAfterStart = (url: string | null | undefined): boolean =>
+      Boolean(url && (this.checkApplied.get(url) ?? 0) > checkFloor)
+    for (const [url, existing] of Object.entries(this.snapshot?.domainResults ?? {})) {
+      if (current.savedDomains.includes(url) && checkedAfterStart(url)) merged.domainResults[url] = existing
+    }
+    const cloudflaredUrl = current.quickProvider === 'cloudflared' ? current.quickReadyUrl : undefined
+    if (checkedAfterStart(cloudflaredUrl) && this.snapshot?.results.cloudflared) {
+      merged.results.cloudflared = this.snapshot.results.cloudflared
+    }
+    const tailscaleUrl = configuredTailscale(current)
+    if (checkedAfterStart(tailscaleUrl) && this.snapshot?.results.tailscale) {
+      merged.results.tailscale = this.snapshot.results.tailscale
+    }
+    this.snapshot = rank(merged.results, merged.domainResults, merged.testedAt)
   }
 
   async check(url: string, run: () => Promise<PublicUrlCheck>): Promise<PublicUrlCheck> {
     const targets = this.sync()
     // Checks on different domains are independent. A newer check of the same URL wins.
-    ++this.revision
     const ticket = Symbol()
     this.checks.set(url, ticket)
     const started = performance.now()
@@ -204,6 +231,8 @@ export class RouteProbes {
     if (targets.savedDomains.includes(url)) domains[url] = result
     if (targets.quickProvider === 'cloudflared' && targets.quickReadyUrl === url) results.cloudflared = result
     if (configuredTailscale(targets) === url) results.tailscale = result
+    this.checkSequence += 1
+    this.checkApplied.set(url, this.checkSequence)
     this.snapshot = rank(results, domains)
     return check
   }

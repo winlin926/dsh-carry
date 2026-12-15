@@ -10,7 +10,12 @@ import {
   PUBLIC_TLS_MESSAGE,
   PUBLIC_UNREACHABLE_MESSAGE,
 } from '../src/public-access.js'
-import { normalizePublicUrl, readPublicUrl } from '../src/public-url-settings.js'
+import {
+  normalizePublicUrl,
+  readPublicUrl,
+  readPublicUrlSettings,
+  writePublicUrlSettings,
+} from '../src/public-url-settings.js'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 
@@ -91,6 +96,51 @@ describe('fixed public URL', () => {
       'https://localhost',
     ])
       expect(() => normalizePublicUrl(value)).toThrow()
+  })
+  it('rejects trailing-dot localhost and private hostnames without affecting public origins', () => {
+    for (const value of [
+      'https://localhost./',
+      'https://a.localhost./',
+      'https://printer.local./',
+      'https://127.0.0.1./',
+    ])
+      expect(() => normalizePublicUrl(value)).toThrow()
+    expect(normalizePublicUrl('https://public.example.com')).toBe('https://public.example.com')
+  })
+  it('skips only invalid saved domains and never wipes valid domains with a bad file entry', async () => {
+    const root = await folder()
+    const file = join(root, 'public-url.json')
+    await writeFile(
+      file,
+      JSON.stringify({
+        publicUrl: 'https://127.0.0.1',
+        domains: ['https://bad.example.com/path', 'https://keep.example.com', 'https://second.example.com'],
+      }),
+    )
+    expect(readPublicUrlSettings(file)).toEqual({
+      publicUrl: null,
+      domains: ['https://keep.example.com', 'https://second.example.com'],
+    })
+    await writeFile(
+      file,
+      JSON.stringify({
+        publicUrl: 'https://active.example.com',
+        domains: ['not a url', 'https://keep.example.com', 'https://second.example.com'],
+      }),
+    )
+    const settings = readPublicUrlSettings(file)
+    expect(settings.publicUrl).toBe('https://active.example.com')
+    expect(settings.domains).toEqual([
+      'https://active.example.com',
+      'https://keep.example.com',
+      'https://second.example.com',
+    ])
+    await expect(
+      writePublicUrlSettings(file, {
+        publicUrl: 'https://active.example.com',
+        domains: ['https://keep.example.com', 'https://127.0.0.1'],
+      }),
+    ).rejects.toThrow()
   })
   it('migrates the existing roam domain without rewriting the legacy file', async () => {
     const root = await folder(),

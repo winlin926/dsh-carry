@@ -129,6 +129,16 @@ describe('host identity', () => {
     expect(second.hostId).toBe(first.hostId)
     expect(second.fingerprint).toBe(first.fingerprint)
   })
+  it('returns the same identity to every concurrent first loader', async () => {
+    const file = join(folder(), HOST_IDENTITY_FILE)
+    const loaded = await Promise.all([loadHostIdentity(file), loadHostIdentity(file), loadHostIdentity(file)])
+    const stored = JSON.parse(readFileSync(file, 'utf8')) as { publicKey: string }
+    const disk = identityOfPublicKey(Buffer.from(stored.publicKey, 'base64url'))
+    expect(loaded.every((identity) => identity.hostId === disk.hostId)).toBe(true)
+    expect(loaded.every((identity) => identity.fingerprint === disk.fingerprint)).toBe(true)
+    expect(new Set(loaded.map((identity) => identity.hostId)).size).toBe(1)
+    expect(readdirSync(dirname(file)).filter((name) => name.endsWith('.tmp'))).toEqual([])
+  })
   it('refuses to rebuild a damaged identity file', async () => {
     const file = join(folder(), HOST_IDENTITY_FILE)
     await loadHostIdentity(file)

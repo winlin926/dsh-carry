@@ -10,12 +10,18 @@ export interface PublicUrlSettings {
   domains: string[]
 }
 
-function normalizeDomains(raw: unknown, active: string | null): string[] {
+function normalizeDomains(raw: unknown, active: string | null, lenient = false): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   const push = (value: unknown) => {
     if (typeof value !== 'string') return
-    const normalized = normalizePublicUrl(value)
+    let normalized: string | null
+    try {
+      normalized = normalizePublicUrl(value)
+    } catch (failure) {
+      if (lenient) return
+      throw failure
+    }
     if (!normalized || seen.has(normalized)) return
     seen.add(normalized)
     out.push(normalized)
@@ -32,8 +38,15 @@ function normalizeDomains(raw: unknown, active: string | null): string[] {
 export function readPublicUrlSettings(file: string): PublicUrlSettings {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as { publicUrl?: unknown; domains?: unknown }
-    const publicUrl = typeof parsed.publicUrl === 'string' ? normalizePublicUrl(parsed.publicUrl) : null
-    return { publicUrl, domains: normalizeDomains(parsed.domains, publicUrl) }
+    let publicUrl: string | null = null
+    if (typeof parsed.publicUrl === 'string') {
+      try {
+        publicUrl = normalizePublicUrl(parsed.publicUrl)
+      } catch {
+        publicUrl = null
+      }
+    }
+    return { publicUrl, domains: normalizeDomains(parsed.domains, publicUrl, true) }
   } catch {
     return { publicUrl: null, domains: [] }
   }

@@ -4,10 +4,13 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import WebSocket from 'ws'
 import { encodeTunnelFrame, type TunnelHelloFrame } from '../dist/src/remote/tunnel-protocol.js'
+import { openDatabase } from '../dist/remote-server/src/db.js'
 import {
   api,
   completePairing,
@@ -1329,4 +1332,105 @@ test('Escape from the revoke confirmation clears pendingRevokeId and lets silent
 test('hosts.css makes the hidden attribute win over inline-flex buttons', () => {
   const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../web/hosts.css'), 'utf8')
   assert.match(css, /\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/u)
+})
+
+const V1_HOSTS = `CREATE TABLE hosts (
+  host_id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  identity_key TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  client_version TEXT NOT NULL,
+  credential_hash TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER
+)`
+
+async function makeLegacyDatabase(boundHostId: boolean): Promise<{ dir: string; path: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-relay-migrate-'))
+  const path = join(dir, 'remote-server.sqlite')
+  const sqlite = new DatabaseSync(path)
+  sqlite.exec(
+    'CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)',
+  )
+  sqlite.exec(V1_HOSTS)
+  sqlite.exec(`CREATE TABLE devices (
+    device_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    identity_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER
+  )`)
+  sqlite.exec(`CREATE TABLE device_sessions (
+    credential_hash TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
+    bound_origin TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER,
+    expires_at INTEGER NOT NULL${boundHostId ? ', bound_host_id TEXT REFERENCES hosts(host_id) ON DELETE CASCADE' : ''}
+  )`)
+  sqlite
+    .prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (1, ?, ?)')
+    .run('initial', Date.now())
+  sqlite.close()
+  return { dir, path }
+}
+
+test('a v1 database upgrades to v2 and gains the bound_host_id column', async () => {
+  const fixture = await makeLegacyDatabase(false)
+  try {
+    const db = openDatabase(fixture.path)
+    try {
+      const columns = db.sqlite.prepare('PRAGMA table_info(device_sessions)').all() as Array<{ name: string }>
+      assert.equal(
+        columns.some((column) => column.name === 'bound_host_id'),
+        true,
+      )
+      const versions = db.sqlite
+        .prepare('SELECT version, name FROM schema_migrations ORDER BY version')
+        .all() as Array<{ version: number; name: string }>
+      assert.deepEqual(
+        versions.map((row) => ({ version: Number(row.version), name: row.name })),
+        [
+          { version: 1, name: 'initial' },
+          { version: 2, name: 'bind-sessions-to-host' },
+        ],
+      )
+    } finally {
+      db.close()
+    }
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
+})
+
+test('migration v2 is idempotent when the column exists but its version row is missing', async () => {
+  const fixture = await makeLegacyDatabase(true)
+  try {
+    const first = openDatabase(fixture.path)
+    try {
+      const columns = first.sqlite.prepare('PRAGMA table_info(device_sessions)').all() as Array<{ name: string }>
+      assert.equal(columns.filter((column) => column.name === 'bound_host_id').length, 1)
+      const marker = first.sqlite.prepare('SELECT version, name FROM schema_migrations WHERE version = 2').get() as
+        | { version: number; name: string }
+        | undefined
+      assert.equal(marker?.name, 'bind-sessions-to-host')
+    } finally {
+      first.close()
+    }
+    const second = openDatabase(fixture.path)
+    try {
+      const columns = second.sqlite.prepare('PRAGMA table_info(device_sessions)').all() as Array<{ name: string }>
+      assert.equal(columns.filter((column) => column.name === 'bound_host_id').length, 1)
+      const count = second.sqlite
+        .prepare('SELECT COUNT(*) AS count FROM schema_migrations WHERE version = 2')
+        .get() as { count: number }
+      assert.equal(Number(count.count), 1)
+    } finally {
+      second.close()
+    }
+  } finally {
+    await rm(fixture.dir, { recursive: true, force: true })
+  }
 })

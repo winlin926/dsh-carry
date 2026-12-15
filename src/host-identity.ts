@@ -1,8 +1,8 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject } from 'node:crypto'
-import { chmod, readFile } from 'node:fs/promises'
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto'
+import { chmod, link, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { deriveIdentityFromSpki, fingerprintGroupsOf as formatFingerprintGroups } from './remote/identity.js'
 import { FINGERPRINT_PATTERN } from './remote/node-api.js'
-import { writeFileAtomic } from './shared/atomic-file.js'
 
 /** The file both the gateway and a local remote-server read to present one stable Host identity. */
 export const HOST_IDENTITY_FILE = 'host-identity.json'
@@ -100,8 +100,26 @@ function createIdentity(): { identity: HostIdentity; stored: StoredIdentity } {
 }
 
 async function saveIdentity(file: string, stored: StoredIdentity): Promise<void> {
-  // The key file is written beside its destination and renamed, so a crash never leaves a truncated key.
-  await writeFileAtomic(file, JSON.stringify(stored), { mode: 0o600 })
+  // Publish a complete sibling file with an exclusive hard link: concurrent first loads cannot overwrite
+  // each other, and a crash never exposes a truncated key under the final name.
+  const content = JSON.stringify(stored)
+  await mkdir(dirname(file), { recursive: true })
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, content, { mode: 0o600 })
+    try {
+      await link(temporary, file)
+    } catch (failure) {
+      const code = (failure as NodeJS.ErrnoException).code
+      if (code === 'EEXIST') throw failure
+      if (!code || !new Set(['EPERM', 'EACCES', 'ENOSYS', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'EINVAL']).has(code))
+        throw failure
+      await writeFile(file, content, { flag: 'wx', mode: 0o600 })
+    }
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined)
+  }
+  await chmod(file, 0o600).catch(() => undefined)
 }
 
 /** Load the Host identity, creating it on first use. Repeated loads of one file return the same hostId. */
@@ -111,10 +129,17 @@ export async function loadHostIdentity(file: string): Promise<HostIdentity> {
     text = await readFile(file, 'utf8')
   } catch (failure) {
     if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`主机身份文件无法读取：${file}。`)
-    // Two DSH processes sharing one profile would race here; the rename is atomic and one identity wins.
+    // Two DSH processes sharing one profile can race here; the exclusive link elects one complete file.
     const created = createIdentity()
-    await saveIdentity(file, created.stored)
-    return created.identity
+    try {
+      await saveIdentity(file, created.stored)
+      return created.identity
+    } catch (creationFailure) {
+      if ((creationFailure as NodeJS.ErrnoException).code !== 'EEXIST') throw creationFailure
+      const existingText = await readFile(file, 'utf8')
+      await chmod(file, 0o600).catch(() => undefined)
+      return parseIdentity(file, existingText)
+    }
   }
   // A key copied in with loose permissions is still the same key; reading it is a safe point to tighten mode.
   await chmod(file, 0o600).catch(() => undefined)
