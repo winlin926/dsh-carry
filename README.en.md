@@ -19,16 +19,16 @@
 
 - **Scan and go, no native app required**: Pair once in your mobile browser and optionally add it to your Home Screen for a full-screen PWA experience.
 - **One-click remote access & route latency probing**: Start free remote access via Tailscale Funnel (persistent HTTPS) or `cloudflared` (zero-account temporary tunnel), or save multiple custom domains (FRP / ZeroNews / cpolar / Caddy / DDNS), test latency in parallel, and switch to the fastest route in one click.
-- **Dedicated mobile control center & synced Keep Awake**: Switch LAN/public route preference, keep the phone screen awake during long tasks, toggle computer Keep Awake (bidirectional sync, allows screen dimming/locking), rename or unpair only the current phone, and receive away notifications for approvals and completed tasks.
+- **Dedicated mobile control center & synced Keep Awake**: Switch LAN/public route preference, toggle **Keep computer awake** and **Keep phone screen awake** (bidirectional sync, allows screen dimming and locking), rename or unpair only the current phone, and receive away notifications for approvals and completed tasks.
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.1.0" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
 </p>
-<p align="center"><em>Connection &amp; Devices · The QR code and device names are examples.</em></p>
+<p align="center"><em>Connection &amp; Devices · QR pairing and 3-step onboarding guide (QR code is an example).</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="Desktop Remote Control panel Remote Access tab" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.1.0" width="760" alt="Desktop Remote Control panel Remote Access tab" />
 </p>
 <p align="center"><em>Remote Access · Test latency, manage domains, and choose a relay.</em></p>
 
@@ -59,7 +59,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 Pair in three steps:
 
-1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click **Switch address** under the QR code).
+1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click the **Same Wi-Fi** dropdown above the top-right of the QR code to switch addresses).
 2. For access outside your Wi‑Fi, click **Enable remote** or open **Remote Access** to configure Tailscale, Cloudflare, custom domains, or a self-hosted relay.
 3. Scan the QR code from your phone and click **Allow** on your computer (confirm matching fingerprints on both screens for first-time public pairing). Use your browser menu's **Add to Home Screen** for instant full-screen access.
 
@@ -71,14 +71,14 @@ Click the version next to the title to check for updates. Confirm an update to i
 
 | Scenario | On your phone |
 | --- | --- |
-| A long task runs after you step away | Follow streaming output, send follow-ups, and toggle **Keep screen awake** |
+| A long task runs after you step away | Follow streaming output, send follow-ups, and toggle **Keep phone screen awake** |
 | Tool approval or AI question is waiting | Review and approve directly; away notifications auto-dismiss once handled on desktop |
 | Reviewing generated files or pages | Download workspace files or preview HTML pages directly in the browser |
 | Moving between home Wi‑Fi and cellular | Direct LAN WebRTC on the same network, seamless public fallback away from home |
 | Multiple computers | Deploy the self-hosted relay to switch between hosts from `/hosts` |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.0.0" width="260" alt="Dedicated mobile control center: route preference, push notifications, wake lock, and this device management" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.1.0" width="260" alt="Dedicated mobile control center: keep computer awake, route preference, notifications & screen, and this phone management" />
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26-second screen recording: answering a question card, watching tool output, and opening HTML preview" />
 </p>
@@ -112,7 +112,7 @@ Choose a connection under **Remote Access** and click **Test latency**. Only ver
 | --- | --- | --- |
 | **One-click remote access (Recommended)** | Zero domain or VPS setup | Uses Tailscale Funnel for a persistent free HTTPS URL when signed in, or falls back to a zero-account `cloudflared` temporary tunnel. [Tailscale 3-minute guide](docs/public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access) |
 | **Custom domains (Multi-domain)** | FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | Forward to `127.0.0.1:43128` (click the port to customize per DSH profile and avoid multi-instance conflicts); save multiple domains, probe latency in parallel, and auto-renew ACME certificates. [Cloudflare](docs/public-access-cloudflare.en.md) · [Caddy](docs/public-access-caddy.en.md) · [SakuraFrp](docs/public-access-sakura.en.md) |
-| **Self-hosted server (`remote-server`)** | Your own VPS or switching across multiple computers | One-command Docker Compose relay with `/hosts` multi-host switching. [Self-hosting guide](docs/self-host.en.md) |
+| **Self-hosted server (`remote-server`)** | Your own VPS or switching across multiple computers | One-command Docker Compose setup on your own VPS or server with `/hosts` multi-host switching. [Self-hosting guide](docs/self-host.en.md) |
 
 <details>
 <summary><strong>Self-hosted relay quick start (Docker Compose)</strong></summary>

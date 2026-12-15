@@ -19,16 +19,16 @@
 
 - **扫码即用，免装 App**：手机浏览器扫一下即可连接，支持添加到主屏幕像原生 App 一样全屏打开。
 - **一键开启外网 + 线路测速**：免域名、免服务器一键开通（优先 Tailscale 固定地址，自动兜底 Cloudflare 临时通道）；同时配了多条自定义域名（FRP / ZeroNews / cpolar / Caddy / DDNS）时支持并发测速、一键切到最快线路。
-- **手机专属控制中心 & 双向防休眠**：手机端可随时切换局域网/公网优先、开启手机防息屏与电脑「防休眠」（双向同步，不阻止熄屏与锁屏）、查看实时延迟，并接收待审批与长任务完成提醒。
+- **手机专属控制中心 & 双向防休眠**：手机端可随时切换局域网/公网优先、开启电脑防休眠与手机屏幕常亮（双向同步，不阻止息屏锁屏）、查看实时延迟，并接收待审批与长任务完成提醒。
 - **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.1.0" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
 </p>
-<p align="center"><em>连接与设备 · 图中二维码与设备信息均为演示数据</em></p>
+<p align="center"><em>连接与设备 · 扫码配对与空态三步引导（图中二维码为演示数据）</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.1.0" width="760" alt="电脑端远程控制面板「外网访问」页签" />
 </p>
 <p align="center"><em>外网访问 · 检测线路延迟、管理自定义域名和自建服务器</em></p>
 
@@ -59,7 +59,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 首次配对只需三步：
 
-1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码下方 **切换地址**）。
+1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码右上方的 **同一 Wi-Fi** 下拉切换网卡地址）。
 2. 如需外出跨网使用，点右侧 **一键开启外网**，或切到「外网访问」配置 Tailscale / Cloudflare / 自定义域名 / 自建服务器。
 3. 手机扫码并在电脑端点击 **允许连接**（首次通过外网配对时，先核对两端一致的安全指纹）。配对后可在手机浏览器菜单选择「添加到主屏幕」，下次像 App 一样一键打开。
 
@@ -71,14 +71,14 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 | 常见场景 | 手机上可以直接做什么 |
 | --- | --- |
-| 离开工位，长任务还在跑 | 实时查看流式回复、随时补充指令，开启「任务运行防息屏」保持屏幕常亮 |
+| 离开工位，长任务还在跑 | 实时查看流式回复、随时补充指令，开启「手机屏幕常亮」保持屏幕常亮 |
 | 工具执行等待审批或 AI 提问 | 在手机直接查看详情并批准/回复；开启消息提醒后，电脑处理完自动撤回手机通知 |
 | 需要看生成的代码或网页 | 直接下载工作区文件，或在手机浏览器内实时预览 HTML 网页 |
 | 在家 Wi‑Fi 与外出 4G/5G 切换 | 同局域网自动走高速直连，离开局域网自动切公网，单码复用无需重扫 |
 | 管理多台电脑 | 搭配自建中继服务器，通过 `/hosts` 一键在多台电脑之间切换 |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.0.0" width="260" alt="手机端专属远程控制中心：线路偏好、消息通知、防息屏与当前手机管理" />
+  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.1.0" width="260" alt="手机端专属远程控制中心：电脑防休眠、线路偏好、通知与屏幕、当前手机管理" />
   &nbsp;&nbsp;&nbsp;&nbsp;
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26 秒实机录屏：回答提问卡片、查看工具输出并打开工作区 HTML 预览" />
 </p>
@@ -112,7 +112,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 | --- | --- | --- |
 | **一键开启外网（推荐）** | 不想买域名和服务器的新手 | 已装 Tailscale 自动开通免费固定 HTTPS 地址（重启不变）；未装时自动降级为 `cloudflared` 免账号临时通道。[Tailscale 3 分钟指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启公网) |
 | **自定义域名（支持多条）** | 已有 FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | 转发至本机 `127.0.0.1:43128`（点击端口可按配置自定义，避免桌面版与 `dsh web` 冲突）；支持保存多条域名、并发测速与自动 ACME 证书续期。[Cloudflare](docs/public-access-cloudflare.md) · [Caddy](docs/public-access-caddy.md) · [SakuraFrp](docs/public-access-sakura.md) |
-| **自建服务器（`remote-server`）** | 有云服务器，或需要手机切换多台电脑 | Docker 一键部署私有中继节点，提供 `/hosts` 多机切换中心。[自托管部署指南](docs/self-host.md) |
+| **自建服务器（`remote-server`）** | 有云服务器，或需要手机切换多台电脑 | Docker 一键部署自己的中转服务器，提供 `/hosts` 多机切换中心。[自托管部署指南](docs/self-host.md) |
 
 <details>
 <summary><strong>自建中继服务器快速部署（Docker Compose）</strong></summary>
