@@ -180,8 +180,18 @@ it('renders Settings-style PublicTab with 5 method rows, fastest latency badge, 
     'relay',
     'proxy',
   ])
-  expect(textOf(tree)).toContain('最快')
-  expect(textOf(tree)).toContain('21 ms')
+  const treeText = textOf(tree)
+  expect(treeText).toContain('P2P 加密直连')
+  expect(treeText).toContain('免注册，一键生成外网链接')
+  expect(treeText).toContain('接入自己的 HTTPS 域名（反代）')
+  expect(treeText).toContain('通过自己的 VPS / 服务器中转')
+  expect(treeText).toContain('网络代理')
+  expect(treeText).toContain('外网通道连不上时，走本地代理')
+  expect(treeText).not.toContain('点对点加密直连')
+  expect(treeText).not.toContain('推荐')
+  expect(findElements(tree, (el) => el.props.className === 'dsrc-net-rec-tag')).toHaveLength(0)
+  expect(treeText).toContain('最快')
+  expect(treeText).toContain('21 ms')
 
   // Clicking quick switch on fastest relay node activates it directly.
   const quickSwitch = findElements(tree, (el) => el.props.className === 'dsrc-quick-switch')[0]!

@@ -173,18 +173,6 @@ export const publicSettings = `
   max-width: 100%;
 }
 
-.dsrc-net-rec-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 17px;
-  padding: 0 5.5px;
-  border-radius: 999px;
-  background: var(--rc-rec-bg);
-  color: var(--rc-rec-ink);
-  font-size: 10.5px;
-  font-weight: 580;
-}
-
 .dsrc-net-row-right {
   display: inline-flex;
   align-items: center;

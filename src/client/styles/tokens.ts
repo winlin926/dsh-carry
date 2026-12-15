@@ -21,8 +21,6 @@ const light = `
   --rc-cta-hover-bg: rgba(196,88,54,.14);
   --rc-cta-hover-border: rgba(196,88,54,.36);
   --rc-cta-hover-ink: #a64021;
-  --rc-rec-bg: rgba(196,88,54,.1);
-  --rc-rec-ink: #b84d2c;
   --rc-accent-text: #b84d2c;
   --rc-indigo: #4f5fc7;
   --rc-teal: #16845c;
@@ -62,8 +60,6 @@ const dark = `
   --rc-cta-hover-bg: rgba(217,119,87,.24);
   --rc-cta-hover-border: rgba(217,119,87,.48);
   --rc-cta-hover-ink: #f6b49b;
-  --rc-rec-bg: rgba(217,119,87,.16);
-  --rc-rec-ink: #f3a385;
   --rc-indigo: #a8b4ff;
   --rc-teal: #52c997;
   --rc-violet: #b7a5f5;

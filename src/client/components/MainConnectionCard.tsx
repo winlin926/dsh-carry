@@ -349,7 +349,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
         <InlineNotice tone="warn" action={{ label: text('去重载', 'Reload'), onClick: () => openPublic('proxy') }}>
           {lanCertificate.error ||
             text(
-              '局域网 HTTPS 证书即将到期，请续期后在“外网访问 → 电脑出站代理”中重载。',
+              '局域网 HTTPS 证书即将到期，请续期后在“外网访问 → 网络代理”中重载。',
               'LAN HTTPS certificate expires soon. Renew and reload under Remote Access.',
             )}
         </InlineNotice>

@@ -812,7 +812,7 @@ export function ProxyDrawer({
             <span>{text('代理策略', 'Proxy mode')}</span>
           )}
         </span>
-        <fieldset className="dsrc-mode-switch" aria-label={text('电脑出站代理策略', 'Outbound proxy mode')}>
+        <fieldset className="dsrc-mode-switch" aria-label={text('网络代理策略', 'Network proxy mode')}>
           {(
             [
               ['off', text('不使用', 'Off')],
