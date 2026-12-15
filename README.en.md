@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
-<p align="center"><strong>Pick up your DSH session on your phone.</strong></p>
+<p align="center"><strong>No app · No account · Zero third-party cloud · Self-hosted — pick up your DSH session on your phone.</strong></p>
 <p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
@@ -145,7 +145,11 @@ docker compose up -d --build
 > - A paired phone has privileges close to local DSH access; you can rename or revoke any device from your computer at any time.
 > - Public relays and tunnel providers terminate TLS and can inspect forwarded traffic. This project operates no public servers—only use relays or tunnels you host or explicitly trust.
 
-More guides: [AI Setup Guide](docs/ai-setup.en.md) · [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Verification guide (Chinese)](docs/verification.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
+More guides: [AI Setup Guide](docs/ai-setup.en.md) · [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
+
+## Related tools
+
+[mobile-review](https://github.com/winlin926/mobile-review): preview a local dev server on a real phone and hand element-level notes to a coding agent over MCP.
 
 ## 📄 Credits and license
 

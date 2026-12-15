@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
-<p align="center"><strong>电脑上的 DSH 会话，拿起手机接着用。</strong></p>
+<p align="center"><strong>免装 App · 免注册账号 · 零第三方云 · 开源自控——电脑上的 DSH 会话，拿起手机接着用。</strong></p>
 <p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
@@ -16,8 +16,6 @@
 </p>
 
 `dsh-carry` 是 DeepSeek Harness（DSH）的远程控制插件。手机浏览器扫码即可接管电脑上正在运行的 DSH——继续对话、审批工具调用、查看工作区文件或预览 HTML 页面。所有模型、会话与文件都留在你的电脑本地，手机只是你的另一块屏幕。
-
-> 独立工具 [carry-preview](https://github.com/winlin926/carry-preview) 用于手机真机预览本地开发页面，并通过 MCP 将点选批注交给编码 Agent（DSH / Claude Code / Codex / Cursor）。它不依赖本插件，当前通过独立仓库的源码安装指南使用。
 
 - **扫码即用，免装 App**：手机浏览器扫一下即可连接，支持添加到主屏幕像原生 App 一样全屏打开。
 - **一键开启外网 + 线路测速**：免域名、免服务器一键开通（优先 Tailscale 固定地址，自动兜底 Cloudflare 临时通道）；同时配了多条自定义域名（FRP / ZeroNews / cpolar / Caddy / DDNS）时支持并发测速、一键切到最快线路。
@@ -147,7 +145,11 @@ docker compose up -d --build
 > - 已配对手机拥有接近本机操作 DSH 的权限；电脑端可随时重命名或一键撤销任意设备。
 > - 公网中继或内网穿透服务会终止 TLS 并转发请求，节点运营者可能看到传输内容；本项目不托管任何公共节点，请只使用自己部署或明确信任的通道。
 
-进一步阅读：[AI 快速上手指南](docs/ai-setup.md) · [自托管部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [测试指南](docs/verification.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
+进一步阅读：[AI 快速上手指南](docs/ai-setup.md) · [自托管部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
+
+## 相关工具
+
+[mobile-review](https://github.com/winlin926/mobile-review)：手机真机预览本地开发页面，并通过 MCP 把点选批注交给编码 Agent。
 
 ## 📄 致谢与许可
 
