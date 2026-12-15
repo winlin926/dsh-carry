@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/logo.png" width="96" height="96" alt="dsh-carry" />
+  <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
 <p align="center"><strong>免装 App · 免注册账号 · 零第三方云 · 开源自控——电脑上的 DSH 会话，拿起手机接着用。</strong></p>
@@ -23,12 +23,12 @@
 - **双端指纹校验与权限隔离**：首次外网配对核对安全指纹；手机端只能管理自身设备，关连接、改代理、撤销其他设备等敏感操作严格锁定在电脑端。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.1.0" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
+  <img src="assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
 </p>
 <p align="center"><em>连接与设备 · 扫码配对与空态三步引导（图中二维码为演示数据）</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.1.0" width="760" alt="电脑端远程控制面板「外网访问」页签" />
+  <img src="assets/desktop-public.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
 </p>
 <p align="center"><em>外网访问 · 检测线路延迟、管理自定义域名和自建服务器</em></p>
 
@@ -78,9 +78,9 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 | 管理多台电脑 | 搭配自建中继服务器，通过 `/hosts` 一键在多台电脑之间切换 |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.1.0" width="260" alt="手机端专属远程控制中心：电脑防休眠、线路偏好、通知与屏幕、当前手机管理" />
+  <img src="assets/mobile-control-center.png" width="260" alt="手机端专属远程控制中心：电脑防休眠、线路偏好、通知与屏幕、当前手机管理" />
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26 秒实机录屏：回答提问卡片、查看工具输出并打开工作区 HTML 预览" />
+  <img src="assets/demo.gif" width="260" alt="26 秒实机录屏：回答提问卡片、查看工具输出并打开工作区 HTML 预览" />
 </p>
 <p align="center"><em>左：手机端专属控制中心 · 右：26 秒实机录屏（回复提问 · 工具输出 · HTML 预览）</em></p>
 
@@ -88,17 +88,17 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 <summary><strong>查看更多手机实机截图（7 张）</strong></summary>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-tools.jpg" width="31%" alt="手机上的工作区工具与审批入口" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-html-preview.jpg" width="31%" alt="手机上的工作区 HTML 预览" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-chat.jpg" width="31%" alt="手机上已有的对话和消息输入框" />
+  <img src="assets/mobile-tools.jpg" width="31%" alt="手机上的工作区工具与审批入口" />
+  <img src="assets/mobile-html-preview.jpg" width="31%" alt="手机上的工作区 HTML 预览" />
+  <img src="assets/mobile-chat.jpg" width="31%" alt="手机上已有的对话和消息输入框" />
 </p>
 <p align="center"><em>工作区工具 · HTML 预览 · 继续对话</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="23%" alt="启动页预览" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="23%" alt="手机浏览器中的 DSH 新会话" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="23%" alt="手机上的 DSH 通用设置" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/relay-hosts.png" width="23%" alt="自托管中继 /hosts 多机切换中心" />
+  <img src="assets/mobile-boot.png" width="23%" alt="启动页预览" />
+  <img src="assets/mobile-session.jpg" width="23%" alt="手机浏览器中的 DSH 新会话" />
+  <img src="assets/mobile-settings.png" width="23%" alt="手机上的 DSH 通用设置" />
+  <img src="assets/relay-hosts.png" width="23%" alt="自托管中继 /hosts 多机切换中心" />
 </p>
 <p align="center"><em>启动页 · 新会话 · 通用设置 · 多机切换（/hosts）</em></p>
 

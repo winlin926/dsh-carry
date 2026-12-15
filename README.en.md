@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/logo.png" width="96" height="96" alt="dsh-carry" />
+  <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
 <p align="center"><strong>No app · No account · Zero third-party cloud · Self-hosted — pick up your DSH session on your phone.</strong></p>
@@ -23,12 +23,12 @@
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-connect.png?v=1.1.0" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
+  <img src="assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
 </p>
 <p align="center"><em>Connection &amp; Devices · QR pairing and 3-step onboarding guide (QR code is an example).</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/desktop-public.png?v=1.1.0" width="760" alt="Desktop Remote Control panel Remote Access tab" />
+  <img src="assets/desktop-public.png" width="760" alt="Desktop Remote Control panel Remote Access tab" />
 </p>
 <p align="center"><em>Remote Access · Test latency, manage domains, and choose a relay.</em></p>
 
@@ -78,9 +78,9 @@ Click the version next to the title to check for updates. Confirm an update to i
 | Multiple computers | Deploy the self-hosted relay to switch between hosts from `/hosts` |
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-control-center.png?v=1.1.0" width="260" alt="Dedicated mobile control center: keep computer awake, route preference, notifications & screen, and this phone management" />
+  <img src="assets/mobile-control-center.png" width="260" alt="Dedicated mobile control center: keep computer awake, route preference, notifications & screen, and this phone management" />
   &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/demo.gif" width="260" alt="26-second screen recording: answering a question card, watching tool output, and opening HTML preview" />
+  <img src="assets/demo.gif" width="260" alt="26-second screen recording: answering a question card, watching tool output, and opening HTML preview" />
 </p>
 <p align="center"><em>Left: Mobile Control Center · Right: 26s recording (question card · tool output · HTML preview)</em></p>
 
@@ -88,17 +88,17 @@ Click the version next to the title to check for updates. Confirm an update to i
 <summary><strong>Show more phone screenshots (7 images)</strong></summary>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-tools.jpg" width="31%" alt="Workspace tools on the phone" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-html-preview.jpg" width="31%" alt="Workspace HTML preview on the phone" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-chat.jpg" width="31%" alt="Ongoing conversation on the phone" />
+  <img src="assets/mobile-tools.jpg" width="31%" alt="Workspace tools on the phone" />
+  <img src="assets/mobile-html-preview.jpg" width="31%" alt="Workspace HTML preview on the phone" />
+  <img src="assets/mobile-chat.jpg" width="31%" alt="Ongoing conversation on the phone" />
 </p>
 <p align="center"><em>Workspace tools · HTML preview · Ongoing conversation</em></p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-boot.png" width="23%" alt="Boot screen preview" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-session.jpg" width="23%" alt="New DSH session on phone" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/mobile-settings.png" width="23%" alt="DSH settings on phone" />
-  <img src="https://raw.githubusercontent.com/winlin926/dsh-carry/main/assets/relay-hosts.png" width="23%" alt="Self-hosted /hosts multi-host switcher" />
+  <img src="assets/mobile-boot.png" width="23%" alt="Boot screen preview" />
+  <img src="assets/mobile-session.jpg" width="23%" alt="New DSH session on phone" />
+  <img src="assets/mobile-settings.png" width="23%" alt="DSH settings on phone" />
+  <img src="assets/relay-hosts.png" width="23%" alt="Self-hosted /hosts multi-host switcher" />
 </p>
 <p align="center"><em>Boot screen · New session · Settings · Multi-host switcher (/hosts)</em></p>
 
