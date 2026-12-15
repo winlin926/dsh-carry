@@ -5,7 +5,7 @@
 # 自托管公网中继节点（remote-server）
 
 `remote-server/` 是一个可自托管的公网中继节点：它让已配对的 Host（电脑上的 DSH）与手机在
-跨网络时仍能建立连接。节点做三件事——公开自己的节点身份、配对登记、静态资源与隧道流量转发。
+跨网络时仍能建立连接。节点做三件事——公开自己的节点身份、配对登记、隧道流量转发。
 
 **信任边界：HTTPS/WSS 只保护「手机到节点」「主机到节点」这两段传输。节点会终止
 TLS 并代理 HTTP/SSE/WebSocket 转发，节点或隧道运营者可能看到转发的请求与内容；本服务不提供
@@ -79,7 +79,7 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
   "kind": "service",
   "name": "My Public Node",
   "version": "<当前版本>",
-  "capabilities": ["pairing", "cache", "official-ui"],
+  "capabilities": ["pairing", "official-ui"],
   "node": {
     "id": "<43 字符 base64url>",
     "fingerprint": "<32 位小写 hex>",
@@ -105,7 +105,7 @@ curl -sS https://relay.example.com/.well-known/dsh-remote
 4. 在手机点「确认是本机」，再到电脑核对设备名并点「允许连接」。两端在票据有效期内确认后才会签发设备 Cookie。断网后可留在配对页重试，具体行为见[配对协议](public-node.md#7-配对)。
 
 **多 Host 共用同一节点**：同一节点可以注册多台 Host，节点指纹不变；各 Host 的设备、配对关系、
-静态资产与隧道互相隔离，任何 Host 的凭据都不能读写其它 Host 的资源或隧道。
+配对关系与隧道互相隔离，任何 Host 的凭据都不能读写其它 Host 的资源或隧道。
 
 ### 多机切换中心（`/hosts`）
 
@@ -127,7 +127,7 @@ docker run --rm -v dsh-remote-server_data:/data:ro -v "$(pwd)":/backup alpine ta
 docker compose start remote-server
 ```
 
-恢复时停止服务端，在空数据卷中还原完整快照，再启动。数据库中的凭证和票据是哈希，但设备关系与静态资源仍属于私有运行数据；快照和运行目录不提交公开仓库。
+恢复时停止服务端，在空数据卷中还原完整快照，再启动。数据库中的凭证和票据是哈希，但设备关系仍属于私有运行数据；快照和运行目录不提交公开仓库。
 
 ## 6. 升级
 
@@ -148,7 +148,7 @@ docker compose up -d --build
   服务端立即删除该设备会话、关闭它经隧道的活动连接（关闭码 4004）。
 - 电脑端面板的「删除此设备」改的是 Host 本机配对状态，不经过节点；如要连同节点上的注册一起清掉，用上面的接口或重新注册。
 - 在电脑面板删除某个自托管节点时，插件会先调用 `DELETE /v1/hosts/:hostId`（Host Bearer，只允许删除自己）
-  撤销该 Host 在节点上的注册并级联清理设备、关系、会话、票据与资源；撤销失败不阻断本地删除，面板会提示
+  撤销该 Host 在节点上的注册并级联清理设备、关系、会话与票据；撤销失败不阻断本地删除，面板会提示
   「节点上的主机注册可能仍在…」，此时建议先停止中继，在节点上执行 `npm run admin:reset -- <hostId>` 后重启中继，再重试添加；重启可确保该 Host 的在线隧道与设备会话立即断开。
 - 彻底下线：`docker compose down`（保留数据卷）或 `docker compose down -v`（同时删除数据，不可恢复）。
 
@@ -160,11 +160,10 @@ docker compose up -d --build
   日志对 token、ticket、cookie、authorization、identityKey、ciphertext 等字段一律打码。
 - 中继自身会生成并持久化用于配对持有证明的 X25519 密钥对（`pairing-key.json`，权限 `0600`、原子写）；私钥仅用于校验配对认领证明，不会出现在接口或日志中。文件损坏或公私钥不匹配时启动失败，不会静默重建。
 - 持久化内容包括：节点身份公钥（`node-identity.json`）、配对持有证明密钥（`pairing-key.json`）、Host 公钥及其派生
-  `hostId`/`fingerprint`、Host 凭证哈希、配对票据哈希、设备身份公钥、设备会话哈希、配对关系、
-  静态资源内容。
+  `hostId`/`fingerprint`、Host 凭证哈希、配对票据哈希、设备身份公钥、设备会话哈希、配对关系。
 - 传输安全由 Caddy 终止 TLS；服务端只在 `TRUST_PROXY=1` 时信任 `X-Forwarded-*`。
 - 所有写接口校验 Origin，设备 cookie 为 `Secure; HttpOnly; SameSite=Lax` 并绑定 HTTPS origin。
 - 有多层限流（HTTP、注册、配对、升级、隧道帧），隧道帧头上限 16 KiB、负载上限 48 KiB（大包及 WebSocket 超长消息由发送端自动切片、接收端重组）。隧道协议 v2 对 HTTP 请求/响应与 WebSocket 增加高低水位流控（HTTP 保留 64 MiB 防御上限），另有空闲超时。
   注册默认开放由这些限流与双端授权共同兜底；若需要限制来源，请在 Caddy/反向代理层做 IP 白名单，
   不要引入应用内共享令牌。
-- `remote-server` 仅承担公网 `/v1/tunnel` 反向隧道与静态资产中继，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机与电脑之间协商建立）。
+- `remote-server` 仅承担公网 `/v1/tunnel` 反向隧道与官方界面流量中继，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机与电脑之间协商建立）。

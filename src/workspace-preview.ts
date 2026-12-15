@@ -5,13 +5,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { json } from './http.js'
+import { WORKSPACE_FILE_MAX_BYTES } from './shared/file-limits.js'
 
 export const PREVIEW_PREFIX = '/rc/workspace-preview/'
 const IDLE_TIME = 2 * 60 * 60 * 1000
 // Silence retires an unused preview; total age retires one that is still being used.
 const LIFETIME = 12 * 60 * 60 * 1000
 const MAX_SITES = 32
-const MAX_FILE_BYTES = 48 * 1024 * 1024
 
 export const PREVIEW_MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8',
@@ -294,7 +294,7 @@ export class WorkspacePreviews {
           json(res, 404, { error: '请选择普通文件。' })
           return
         }
-        if (info.size > MAX_FILE_BYTES) {
+        if (info.size > WORKSPACE_FILE_MAX_BYTES) {
           json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
           return
         }
@@ -381,7 +381,7 @@ export class WorkspacePreviews {
         }
         return
       }
-      if (info.size > MAX_FILE_BYTES) {
+      if (info.size > WORKSPACE_FILE_MAX_BYTES) {
         if (!res.destroyed) json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
         return
       }

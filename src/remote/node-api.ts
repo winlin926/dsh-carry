@@ -33,8 +33,6 @@ export const NODE_API = {
   discovery: route('/.well-known/dsh-remote'),
   health: route('/healthz'),
   config: route('/v1/config'),
-  assets: route('/v1/assets'),
-  asset: route('/assets/:hid/:rev/*'),
   hosts: route('/v1/hosts'),
   host: route('/v1/hosts/:hostId'),
   hostSelect: route('/v1/hosts/:hostId/select'),
@@ -46,7 +44,11 @@ export const NODE_API = {
   pairingReject: route('/v1/pairings/:requestId/reject'),
 } as const
 
-/** The complete capability whitelist: an unknown capability means a protocol the client must refuse. */
+/**
+ * The complete capability whitelist: an unknown capability means a protocol the client must refuse.
+ * `cache` is kept only as a legacy acceptance token for relay nodes that have not upgraded yet;
+ * new nodes never advertise it and the asset endpoints it used to cover no longer exist.
+ */
 export const NODE_CAPABILITIES = ['pairing', 'cache', 'official-ui'] as const
 export type NodeCapability = (typeof NODE_CAPABILITIES)[number]
 

@@ -10,7 +10,12 @@ import { PUBLIC_PORT, PublicAccess } from '../public-access.js'
 import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.js'
 import type { PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
-import { LocalizedManageError, type PublicChannelId, type PushSubscriptionPayload } from '../shared/manage-contract.js'
+import {
+  LocalizedManageError,
+  type PublicChannelId,
+  type PushSubscriptionPayload,
+  type Status,
+} from '../shared/manage-contract.js'
 import { detectSystemProxy, type SystemProxy } from '../system-proxy.js'
 import { appendBootReport } from './boot-report.js'
 import { KeepAwakeController } from './keep-awake.js'
@@ -839,7 +844,7 @@ export class HostController {
     })
   }
 
-  async switchMode(local: boolean): Promise<Record<string, unknown>> {
+  async switchMode(local: boolean): Promise<Status> {
     if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
     if (this.preferences.mode === this.activeMode && this.activePlan?.kind !== 'quick') return this.status(local)
     await this.start()
@@ -1146,7 +1151,7 @@ export class HostController {
     }
   }
 
-  async status(local: boolean, callerDeviceId?: string): Promise<Record<string, unknown>> {
+  async status(local: boolean, callerDeviceId?: string): Promise<Status> {
     const record = this.currentNode()
     const plan = this.activePlan
     const activeNode = this.planNode(plan)

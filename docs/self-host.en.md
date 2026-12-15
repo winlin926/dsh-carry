@@ -74,7 +74,7 @@ curl -fsS https://relay.example.com/.well-known/dsh-remote
 2. Click **Connect** beside the relay. When the relay is ready, **Connection & Devices** shows a public QR code (`https://relay.example.com/pair#v=1&ticket=...&key=...`).
 3. Scan the code over cellular data or another Wi‑Fi network. Match the **target computer fingerprint** on both devices, tap **Confirm this computer** on your phone, then verify the device name and click **Allow** on your computer. Both confirmations must arrive before the ticket expires (≤5 minutes). If your connection drops, stay on the pairing page to retry.
 
-Multiple computers can share the same `remote-server` instance; each Host's devices, pairings, cached assets, and tunnel traffic remain strictly isolated.
+Multiple computers can share the same `remote-server` instance; each Host's devices, pairings, and tunnel traffic remain strictly isolated.
 
 ### Multi-host switcher (`/hosts`)
 
@@ -111,9 +111,11 @@ Your existing `data` volume (`node-identity.json` and SQLite database) and `cadd
 ## 7. Revoking Devices & Unregistering
 
 - **Revoke a phone**: Removing the host on the phone (`DELETE /v1/hosts/:hostId/devices/:deviceId`) drops its relay session and closes active tunneled connections immediately (close code `4004`). Revoking in DSH's desktop panel terminates that device locally as well.
-- **Remove a relay from DSH**: The plugin calls `DELETE /v1/hosts/:hostId` using the Host's bearer credential to cascade-delete its devices, sessions, pairing requests, and cached assets. If the relay was temporarily unreachable and re-adding hits `409 HOST_ALREADY_REGISTERED`, purge that host row on the relay container:
+- **Remove a relay from DSH**: The plugin calls `DELETE /v1/hosts/:hostId` using the Host's bearer credential to cascade-delete its devices, sessions, and pairing requests. If the relay was temporarily unreachable and re-adding hits `409 HOST_ALREADY_REGISTERED`, stop the relay, purge that host row (then restart the relay):
   ```sh
-  docker compose exec remote-server npm run admin:reset -- <hostId>
+  docker compose stop remote-server
+  docker compose run --rm remote-server npm run admin:reset -- <hostId>
+  docker compose start remote-server
   ```
 - **Shut down completely**: `docker compose down` preserves `data` and certificates; `docker compose down -v` **deletes all volumes permanently**.
 
@@ -122,4 +124,4 @@ Your existing `data` volume (`node-identity.json` and SQLite database) and `cadd
 - The relay terminates TLS and forwards HTTP/SSE/WebSocket frames (with automatic fragmentation/reassembly for large bodies and oversized WebSocket messages); tunnel protocol v2 adds high/low-water flow control for HTTP requests, responses, and WebSockets (with a 64 MiB defensive HTTP ceiling). Do not treat the relay operator as blind to forwarded content.
 - Credentials, pairing tickets, and session cookies are stored only as SHA-256 hashes. Host and phone private keys stay solely on your devices; the relay keeps its own X25519 pairing-proof keypair in `pairing-key.json` (mode `0600`, atomic write, startup fails on corruption without rebuilding) solely to verify pairing claims.
 - Device cookies are `Secure; HttpOnly; SameSite=Lax` and bound to `PUBLIC_ORIGIN`; write routes enforce `Origin` validation and per-route rate limits; `X-Forwarded-*` headers are trusted only when `TRUST_PROXY=1`.
-- `remote-server` strictly handles public `/v1/tunnel` relaying and static asset caching; LAN WebRTC direct connections are negotiated directly between your phone browser and desktop gateway.
+- `remote-server` strictly handles public `/v1/tunnel` relaying and official UI traffic; LAN WebRTC direct connections are negotiated directly between your phone browser and desktop gateway.

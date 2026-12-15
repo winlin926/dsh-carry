@@ -92,7 +92,7 @@ ingress:
   `1033` means `cloudflared` is offline or the route isn't bound yet. `404`/`403` usually means the wrong local port was configured or `httpHostHeader` overrode the `Host` header (`dsh-carry` checks `Host` against `dsh.example.com`).
 - **WAF Challenges & Cloudflare Access caveats**:
   - Cloudflare proxies WebSockets and SSE natively, but Managed/JS WAF Challenges break WebSocket upgrades (`403`). Bypass interactive challenges on `dsh.example.com` if needed.
-  - **Avoid putting Cloudflare Access login redirects (`302`) in front of `https://dsh.example.com`:** `dsh-carry` treats any `3xx` redirect on `/.well-known/dsh-remote` as a configuration error, and `dsh-carry` already enforces dual-device host fingerprint confirmation plus `Secure; HttpOnly; SameSite=Strict` cookies before exposing DSH.
+  - **Avoid putting Cloudflare Access login redirects (`302`) in front of `https://dsh.example.com`:** `dsh-carry` treats any `3xx` redirect on `/.well-known/dsh-remote` as a configuration error, and `dsh-carry` already enforces dual-device host fingerprint confirmation plus `Secure; HttpOnly; SameSite=Lax` cookies before exposing DSH.
 - **~100-second edge idle timeout**:
   Cloudflare closes idle proxied connections if no traffic moves for ~100 seconds (clients reconnect automatically when active). Latency reflects the path from desktop to Cloudflare edge and phone to Cloudflare edge.
 

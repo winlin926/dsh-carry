@@ -35,8 +35,13 @@ export const NODE_NAME_MAX = 64
 
 export type PublicNodeKind = NodeKind
 export type PublicNodeCapability = NodeCapability
-/** Exact lowercase spellings; an unknown capability fails detection so a new one needs a protocol bump. */
+/**
+ * Exact lowercase spellings; an unknown capability fails detection so a new one needs a protocol bump.
+ * Includes the retired `cache` token only so upgraded clients can still recognize older relays.
+ */
 export const PUBLIC_NODE_CAPABILITIES: readonly PublicNodeCapability[] = NODE_CAPABILITIES
+/** Capabilities this release actually implements; `cache` is legacy input only and is never advertised. */
+export const PUBLIC_NODE_ADVERTISED_CAPABILITIES: readonly PublicNodeCapability[] = ['pairing', 'official-ui']
 
 /** Host identity encodings; see `host-identity.ts` for how a node derives them. */
 export { FINGERPRINT_PATTERN, HOST_ID_PATTERN, NODE_VERSION_PATTERN, PUBLIC_KEY_PATTERN }

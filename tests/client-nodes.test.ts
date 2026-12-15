@@ -34,7 +34,9 @@ function collectClientSource(dir: URL): string {
   }
   return chunks.join('\n')
 }
-const SOURCE = collectClientSource(CLIENT_DIR)
+// The manage contract moved to src/shared; client assertions cover both the panel and that shared source.
+const SOURCE =
+  collectClientSource(CLIENT_DIR) + readFileSync(new URL('../src/shared/manage-contract.ts', import.meta.url), 'utf8')
 const FINGERPRINT = 'e5029063f54829c639dac06e7a3de8cd'
 const OTHER_FINGERPRINT = '0f1e2d3c4b5a69788796a5b4c3d2e1f0'
 const makeNode = (overrides: Partial<PublicNode> = {}): PublicNode => ({

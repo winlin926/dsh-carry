@@ -1,4 +1,9 @@
-import { LocalizedManageError, type LocalizedText, type PushSubscriptionPayload } from '../shared/manage-contract.js'
+import {
+  LocalizedManageError,
+  type LocalizedText,
+  type ManageActionName,
+  type PushSubscriptionPayload,
+} from '../shared/manage-contract.js'
 import type { HostController } from './controller.js'
 import {
   handleAddPublicNode,
@@ -53,7 +58,7 @@ function parsePushSubscription(value: unknown): PushSubscriptionPayload {
   }
 }
 
-const ACTIONS: Record<string, ManageActionSpec> = {
+const ACTIONS = {
   status: {
     localOnly: false,
     run: (controller, _input, local, callerDeviceId) => controller.status(local, callerDeviceId),
@@ -431,7 +436,7 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       return controller.status(local)
     },
   },
-}
+} satisfies Record<ManageActionName, ManageActionSpec>
 
 export function createManageHandler(
   getController: () => HostController,
@@ -448,7 +453,9 @@ export function createManageHandler(
     afterResponse?: (fn: () => void) => void,
   ): Promise<unknown> => {
     const action = typeof input.action === 'string' ? input.action : ''
-    const spec = Object.hasOwn(ACTIONS, action) ? ACTIONS[action] : undefined
+    const spec: ManageActionSpec | undefined = Object.hasOwn(ACTIONS, action)
+      ? ACTIONS[action as ManageActionName]
+      : undefined
     if (!spec) {
       throw new LocalizedManageError('UNKNOWN_ACTION', '未知的远程控制操作。', 'Unknown remote-control action.', 400)
     }

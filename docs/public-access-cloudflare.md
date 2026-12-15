@@ -94,7 +94,7 @@ ingress:
   `1033` 通常说明 `cloudflared` 进程未连上 Cloudflare 或路线还未保存；`404` / `403` 多半是转发错了端口，或隧道配置中用 `httpHostHeader` 篡改了原本应为 `dsh.example.com` 的 `Host` 请求头。
 - **WAF / Cloudflare Access 拦截问题**：
   - Cloudflare 默认支持 WebSocket 与 SSE，但如果开启了严格 WAF 或人机质询（Managed/JS Challenge），会造成 WebSocket 握手失败（`403`）。可在 Cloudflare Rules 中为 `dsh.example.com` 跳过交互式质询。
-  - **不要直接在域名最外层套需登录跳转（`302`）的 Cloudflare Access**：`dsh-carry` 探测 `/.well-known/dsh-remote` 时禁止任何 `3xx` 重定向（会判定配置无效），且网关自身已有双端主机指纹确认与绑定 `Secure; HttpOnly; SameSite=Strict` 的设备 Cookie。
+  - **不要直接在域名最外层套需登录跳转（`302`）的 Cloudflare Access**：`dsh-carry` 探测 `/.well-known/dsh-remote` 时禁止任何 `3xx` 重定向（会判定配置无效），且网关自身已有双端主机指纹确认与绑定 `Secure; HttpOnly; SameSite=Lax` 的设备 Cookie。
 - **约 100 秒空闲断开限制**：
   Cloudflare 代理层对连续约 100 秒无任何双向数据流量的空闲连接会主动断开（应用恢复活动时会自动重连）。另因流量须经 Cloudflare 边缘中转，端到端延迟取决于本机到就近 Cloudflare 节点以及手机到边缘节点的链路质量。
 

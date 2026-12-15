@@ -49,7 +49,6 @@ export interface HostDeletionCounts {
   sessions: number
   tickets: number
   requests: number
-  assets: number
 }
 
 export interface DeviceRow {
@@ -141,7 +140,7 @@ export class Repositories {
   }
 
   /**
-   * Delete one Host and every row scoped to it: pairing material, assets and the authorizations it
+   * Delete one Host and every row scoped to it: pairing material and the authorizations it
    * issued, plus the sessions of the devices that were paired with it. A device that still has a
    * relationship with another Host is kept.
    */
@@ -180,9 +179,8 @@ export class Repositories {
       }
       const requests = Number(this.db.prepare('DELETE FROM pairing_requests WHERE host_id = ?').run(hostId).changes)
       const tickets = Number(this.db.prepare('DELETE FROM pairing_tickets WHERE host_id = ?').run(hostId).changes)
-      const assets = Number(this.db.prepare('DELETE FROM assets WHERE host_id = ?').run(hostId).changes)
       const hosts = Number(this.db.prepare('DELETE FROM hosts WHERE host_id = ?').run(hostId).changes)
-      return { hosts, devices: removedDevices, relationships, sessions, tickets, requests, assets }
+      return { hosts, devices: removedDevices, relationships, sessions, tickets, requests }
     })
   }
 

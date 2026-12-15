@@ -58,7 +58,7 @@
   "kind": "gateway",
   "name": "DeepSeek Harness",
   "version": "<当前版本>",
-  "capabilities": ["pairing", "cache", "official-ui"],
+  "capabilities": ["pairing", "official-ui"],
   "node": {
     "id": "BuP9j9opu2CrWVV95h7bCuzbIxE0vjDnW0Vfjht5L6k",
     "fingerprint": "06e3fd8fda29bb60ab59557de61edb0a",
@@ -77,7 +77,7 @@
   "kind": "service",
   "name": "我的节点",
   "version": "<当前版本>",
-  "capabilities": ["pairing", "cache", "official-ui"],
+  "capabilities": ["pairing", "official-ui"],
   "node": {
     "id": "Di6lw5vsvhdLKYAG4LFOoPgX6mIfMoYOQ2Tz3oECWs0",
     "fingerprint": "0e2ea5c39becbe174b298006e0b14ea0",
@@ -102,7 +102,7 @@
 | `kind` | string | 精确小写 `"gateway"` 或 `"service"` | 节点类型。大小写敏感，不接受其他拼写。 |
 | `name` | string | 1–64 个 **Unicode 码点**；不得含 C0 控制符（U+0000–U+001F）或 DEL（U+007F） | 人类可读名称，仅用于展示，**不参与身份判断**。gateway 固定用 `DeepSeek Harness`（不暴露计算机名）。 |
 | `version` | string | 正则 `^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$`，即 1–32 个 ASCII 字符，首字符为字母或数字 | 节点**软件**版本（不是协议版本），semver 可直接使用，如 `0.7.1`、`1.2.0-rc.3`。 |
-| `capabilities` | string[] | 非空数组；每项精确小写、取值必须属于 `pairing` `cache` `official-ui`；元素唯一；**必须包含 `"pairing"`** | 节点能力广告；未知能力即失败（新增能力必须升 protocol）。见 2.3。 |
+| `capabilities` | string[] | 非空数组；每项精确小写、取值必须属于 `pairing` `official-ui`（旧节点遗留的 `cache` 仍被客户端兼容接受）；元素唯一；**必须包含 `"pairing"`** | 节点能力广告；未知能力即失败（新增能力必须升 protocol）。见 2.3。 |
 | `node` | object | v2 必填；`node` 缺失或任一子字段非法即 `bad-identity` | 节点身份，见 2.4。 |
 | `node.id` | string | 正则 `^[A-Za-z0-9_-]{43}$`，**恰好 43 个字符** | `base64url(sha256(SPKI DER))`，无 `=` 填充。 |
 | `node.fingerprint` | string | 正则 `^[a-f0-9]{32}$`，**恰好 32 个字符** | 同一摘要**前 16 字节**的小写十六进制，给用户人工核对。 |
@@ -115,10 +115,10 @@ v1 文档的扁平 `hostId`/`fingerprint` 字段规则保持不变：`hostId` �
 | 能力 | 必填 | 语义 |
 | --- | --- | --- |
 | `pairing` | **是** | 节点支持设备配对/授权。缺少它的节点不可用。 |
-| `cache` | 否 | 节点提供带 `rev` 的可缓存静态资源，并按 `hid`/`rev` 正确分区。 |
+| `cache` | 否（已废弃） | 历史静态资源缓存能力。新节点不再实现或宣告；客户端仅为兼容未升级的旧节点保留识别，不调用任何对应接口。 |
 | `official-ui` | 否 | 节点提供官方 DSH 界面外壳（gateway 通常有）。 |
 
-节点只能广告**实际实现**的能力，不能为了「看起来完整」而填。当前两类节点只允许宣告 `pairing`、`cache`、`official-ui`；协议里没有 relay/turn 能力，新增能力必须升 protocol。
+节点只能广告**实际实现**的能力，不能为了「看起来完整」而填。当前自托管中继默认只宣告 `pairing`、`official-ui`；旧版 `.env` 中遗留的 `cache` 会被忽略。协议里没有 relay/turn 能力，新增能力必须升 protocol。
 
 ### 2.4 身份来源
 
@@ -233,7 +233,7 @@ v2 客户端的检测结果分三种：
       "name": "我的节点",
       "version": "<当前版本>",
       "protocol": 2,
-      "capabilities": ["pairing", "cache", "official-ui"],
+      "capabilities": ["pairing", "official-ui"],
       "node": { "id": "…", "fingerprint": "…", "publicKey": "…" },
       "hostId": null,
       "fingerprint": null,
@@ -285,7 +285,7 @@ v2 客户端的检测结果分三种：
 4. 用户确认（`manage` 动作 `confirmPublicNodeIdentity{id}`）：采纳 `identityChange.to`（v1 节点更新 `hostId`/`fingerprint`），清空 `identityChange`，重新检测一次；不删除设备授权与服务凭据，也不要求手机重新配对。
 5. 已确认的 v2 记录若检测到 `protocol: 1`（节点降级）：不自动降级。保留 `node` 与 `protocol: 2`，置 `lastCheckOk: false`、`lastCheckError` =「节点已降级为旧版协议，需要重新检测。」，面板提示重新检测；不删除记录、不改 `current`。
 6. 删除节点：先尽力 `DELETE /v1/hosts/:hostId`，失败不阻断本地删除；随后删除本机节点记录和对应服务凭据。
-7. 切换节点：旧节点授权与缓存保留；新节点需扫码配对，不迁移设备授权（不变）。
+7. 切换节点：旧节点授权保留；新节点需扫码配对，不迁移设备授权（不变）。
 
 **损坏语义**：JSON 解析失败、`version` 不是 1/2、节点字段非法、`id` 重复 → 抛错（含文件路径），不自动修复。
 
@@ -319,7 +319,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 
 - 算法固定 `ed25519`。公钥导出 `spki` DER，私钥导出 `pkcs8` DER，均用 base64url（无 `=`）。
 - 加载时校验：字段形状、算法、私钥可导出公钥且与存储的 `publicKey` 完全一致。
-- **文件损坏（JSON 坏、字段缺失、公私钥不一致、无法解析）→ 抛错，不静默重建**：身份变化会让所有配对与缓存失效，必须由用户显式处理。
+- **文件损坏（JSON 坏、字段缺失、公私钥不一致、无法解析）→ 抛错，不静默重建**：身份变化会让所有已信任该节点的配对失效，必须由用户显式处理。
 - 派生（只依赖**公钥 SPKI DER** 的 sha256）：
   - `hostId = base64url(sha256(SPKI DER))`，恰好 43 字符；
   - `fingerprint = sha256(SPKI DER) 前 16 字节的小写十六进制`，恰好 32 字符；
@@ -353,7 +353,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 ## 11. 缓存边界
 
 - 浏览器按 origin 隔离响应；固定域名网关透传宿主资源 URL 与缓存头，`/rc/boot.js` 使用内容 ETag 重新验证。
-- 服务节点接收 Host 上传的资源，数据库与 `/assets/:hostId/:revision/*` 路径同时按主机、revision 和资源路径隔离；HTML 不缓存，普通资源可用 immutable 与 ETag。
+- 服务节点不缓存或托管宿主静态资源；`/assets/*` 等页面资源只按普通请求经已授权的 Host 隧道转发给配对 Host。节点自身的配对页、切换页与 boot 脚本均使用 `no-store`。
 - 普通手机 HTTP/SSE/WebSocket 请求通过已授权的 Host 反向隧道转发。新版节点把会话绑定到配对的 Host。迁移前的会话有唯一有效关系时继续使用。
 - 支持直连的 Host 在隧道 `hello` 声明 `direct` 能力。中继转发时附加会话认证得出的设备身份，Host 经同一网关处理该设备的信令和业务请求。节点在撤销时通知已连接 Host，并在 Host 重新连接时同步暂停期间的撤销。旧节点沿用公网隧道。
 - 不引入 Service Worker，不预下载另一份前端，不改宿主模块加载器的重试、去重与回退职责。
@@ -371,9 +371,9 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 ## 13. 一致性与测试要求
 
 - 插件侧：v2 网关/服务文档解析；`node` 与 `publicKey` 自校验；未知协议、缺 `node`、指纹不符、能力缺失全部拒绝；v1 网关、v1 服务（单主机）仍可检测并记录且 `protocol` 字段正确。
-- 插件侧：记录迁移（v1 文件 → v2 内存 → 采纳 v2 身份不要求确认）；身份变化写 `identityChange` 且 `current` 仍指向该记录；`confirmPublicNodeIdentity` 后清空并可连接；降级检测不删除记录；切换节点不串授权/缓存；删除节点仍触发撤销；面板显示节点指纹与信任文案，`identityChange` 时「设为当前」被禁用。
+- 插件侧：记录迁移（v1 文件 → v2 内存 → 采纳 v2 身份不要求确认）；身份变化写 `identityChange` 且 `current` 仍指向该记录；`confirmPublicNodeIdentity` 后清空并可连接；降级检测不删除记录；切换节点不串授权；删除节点仍触发撤销；面板显示节点指纹与信任文案，`identityChange` 时「设为当前」被禁用。
 - 服务端：节点身份跨重启稳定（同一 `node-identity.json`）；两台主机注册后 `/.well-known/dsh-remote` 的 `node` 不变；v1 模式（未升级）仍返回旧结构。
-- 服务端：两个 Host 的凭据、设备、资产、隧道互不可见；A 的凭据访问 B 的资源返回 403/404；`pair.request` 仍带 `verificationCode`（兼容）但 web 配对页不再显示；双端确认、拒绝、过期、重放全部覆盖；未配置注册令牌即可注册；限流生效（第 N 次注册 429）。
+- 服务端：两个 Host 的凭据、设备、配对与隧道互不可见；A 的凭据不能注销或操作 B；`pair.request` 仍带 `verificationCode`（兼容）但 web 配对页不再显示；双端确认、拒绝、过期、重放全部覆盖；未配置注册令牌即可注册；限流生效（第 N 次注册 429）。
 - 集成：`tsc`/`build`/全量测试、Compose 配置校验、镜像构建、本机启动冒烟、浏览器只跑节点设置与自托管配对。
 
 ## 14. 兼容性

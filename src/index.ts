@@ -16,7 +16,11 @@ import type { HostPluginConfig } from './host/types.js'
 import { body, isLoopback, json, sameOrigin } from './http.js'
 import { createOutboundProxy, type OutboundProxy } from './outbound-proxy.js'
 import { FRPC_CERTIFICATE_DIR } from './public-access.js'
-import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery } from './public-node.js'
+import {
+  PUBLIC_NODE_ADVERTISED_CAPABILITIES,
+  PUBLIC_NODE_PROTOCOL_V2,
+  type PublicNodeDiscovery,
+} from './public-node.js'
 import { WebPushService, type PushFetch } from './push/index.js'
 import { LocalizedManageError } from './shared/manage-contract.js'
 import { webServerOrigin } from './upstream-http.js'
@@ -98,7 +102,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     kind: 'gateway',
     name: 'DeepSeek Harness',
     version: NODE_VERSION,
-    capabilities: [...PUBLIC_NODE_CAPABILITIES],
+    capabilities: [...PUBLIC_NODE_ADVERTISED_CAPABILITIES],
     node: { id: hostIdentity.hostId, fingerprint: hostIdentity.fingerprint, publicKey: hostIdentity.publicKey },
     hostId: hostIdentity.hostId,
     fingerprint: hostIdentity.fingerprint,

@@ -118,6 +118,8 @@ async function createTestHarness() {
     heartbeat: (deviceId, visible) => pushCalls.heartbeats.push({ deviceId, visible }),
     onDeviceRevoked: (deviceId) => pushCalls.revoked.push(deviceId),
     onEphemeralCleared: (ids) => pushCalls.ephemeralCleared.push(ids),
+    attach: () => () => {},
+    dispose: () => {},
   }
   controller.setPushBridge(bridge)
 

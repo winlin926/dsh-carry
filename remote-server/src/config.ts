@@ -114,7 +114,7 @@ function readAllowedOrigins(env: NodeJS.ProcessEnv): string[] {
   return origins
 }
 
-const ADVERTISED_CAPABILITIES: readonly Capability[] = ['pairing', 'cache', 'official-ui']
+const ADVERTISED_CAPABILITIES: readonly Capability[] = ['pairing', 'official-ui']
 
 function readCapabilities(env: NodeJS.ProcessEnv): Capability[] {
   const raw = readString(env, 'CAPABILITIES')
@@ -123,6 +123,8 @@ function readCapabilities(env: NodeJS.ProcessEnv): Capability[] {
   for (const entry of raw.split(',')) {
     const trimmed = entry.trim()
     if (trimmed.length === 0) continue
+    // Legacy .env files may still list the retired asset cache; ignore it instead of refusing to boot.
+    if (trimmed === 'cache') continue
     if (!(CAPABILITY_VALUES as readonly string[]).includes(trimmed)) {
       throw new ConfigError(`CAPABILITIES entry "${trimmed}" is not one of ${CAPABILITY_VALUES.join(', ')}.`)
     }

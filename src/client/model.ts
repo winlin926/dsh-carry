@@ -1,74 +1,46 @@
 import type { ConnectionFace, RemoteRuntime, RemoteSnapshot } from '../remote-runtime.js'
-import type { NodeKind, NodePublicIdentity } from '../remote/node-api.js'
 import type {
   KeepAwakeStatus,
   PublicChannelId,
+  PublicNode,
+  PublicNodeIdentity,
+  PublicNodeIdentityChange,
+  PublicNodeKind,
   PushStatus,
   QuickPublicInstallHint,
+  QuickPublicPhase,
+  QuickPublicProvider,
+  QuickPublicState,
   RouteProbeResult,
   RouteProbesSnapshot,
+  ServiceNodeState,
+  ServicePairing,
+  Status,
+  Way,
 } from '../shared/manage-contract.js'
 
 export type {
   KeepAwakeStatus,
   PublicChannelId,
+  PublicNode,
+  PublicNodeIdentity,
+  PublicNodeIdentityChange,
+  PublicNodeKind,
   PushStatus,
   QuickPublicInstallHint,
+  QuickPublicPhase,
+  QuickPublicProvider,
+  QuickPublicState,
   RemoteSnapshot,
   RouteProbeResult,
   RouteProbesSnapshot,
+  ServiceNodeState,
+  ServicePairing,
+  Status,
+  Way,
 }
 
 const ROUTE = '/api/dsh-remote-connect/manage'
-export type PublicNodeKind = NodeKind
-/** One node identity: protocol 2 carries it, protocol 1 records only keep the flat host pair. */
-export type PublicNodeIdentity = NodePublicIdentity
-/** A protocol 2 node that came back with a different identity; nothing connects until the Host confirms it. */
-export interface PublicNodeIdentityChange {
-  from: { id: string; fingerprint: string }
-  to: { id: string; fingerprint: string }
-  detectedAt: number
-}
-/** One Host entry the panel can add, probe, choose or remove. */
-export interface PublicNode {
-  id: string
-  url: string
-  kind: PublicNodeKind | null
-  name: string | null
-  version: string | null
-  protocol: number | null
-  capabilities: string[] | null
-  node: PublicNodeIdentity | null
-  hostId: string | null
-  fingerprint: string | null
-  addedAt: number
-  lastCheckAt: number | null
-  lastCheckOk: boolean
-  lastCheckError: string | null
-  pending: boolean
-  identityChange: PublicNodeIdentityChange | null
-}
-export interface ServicePairing {
-  requestId: string
-  deviceName: string
-  expiresAt: number
-}
-export interface ServiceNodeState {
-  origin: string
-  connected: boolean
-  lastError?: string
-  pendingPairings: ServicePairing[]
-}
-export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
-export type QuickPublicProvider = 'tailscale' | 'cloudflared'
-/** The one-click public entry: which provider was chosen, its address and the step it reached. */
-export interface QuickPublicState {
-  phase: QuickPublicPhase
-  provider: QuickPublicProvider | null
-  url?: string
-  reason?: string
-  installHints?: QuickPublicInstallHint[]
-}
 
 export function quickPublicFailure(state: QuickPublicState | undefined, locale?: ClientLocale) {
   if (state?.phase !== 'error') return null
@@ -78,96 +50,6 @@ export function quickPublicFailure(state: QuickPublicState | undefined, locale?:
   }
 }
 
-export interface Status {
-  enabled: boolean
-  busy: boolean
-  mode: 'public' | 'lan'
-  activeMode?: 'public' | 'lan'
-  activePublicChannel?: PublicChannelId | null
-  line?: 'public' | 'lan'
-  entry?: 'public' | 'lan'
-  proxyConfigured: boolean
-  proxyMode?: 'system' | 'manual' | 'off'
-  manualProxy?: string
-  systemProxy?: { url: string; source: string } | null
-  publicUrl?: string | null
-  /** Saved fixed-domain entry, kept separate from any active temporary tunnel URL. */
-  savedPublicUrl?: string | null
-  /** All saved fixed custom domains (e.g. FRP / ZeroNews / cpolar / Caddy / DDNS). */
-  savedPublicDomains?: string[]
-  publicPort: number
-  /** Per-profile user-customized forwarding port (null when using default 43128). */
-  customPublicPort?: number | null
-  /** Result of an explicit single-domain checkPublicUrl call. */
-  checkedPublicUrl?: Status['publicUrlCheck']
-  /** What the public pairing page shows and what the panel confirms: the same name and fingerprint. */
-  node: { name: string; kind: 'gateway' | 'service'; protocol: number; fingerprint: string; fingerprintGroups: string }
-  /** Why the last pairing attempt was rejected; the panel is the place that has to explain it. */
-  pairingFailure?: { at: number; name: string; reason: string }
-  /** Authorizations from a public entry recorded before the double-confirmation flow. */
-  repairRequired: number
-  publicUrlCheck?: {
-    at: number
-    reachable: boolean
-    status: number | null
-    failure: 'unreachable' | 'identity' | 'tls' | 'incompatible' | null
-    error: string | null
-  }
-  certificate?: {
-    domain?: string
-    expiresAt?: number
-    renewAt?: number
-    selfSigned: boolean
-    pending: boolean
-    restartRequired: boolean
-    error?: string
-  }
-  lanTls?: { origin?: string; expiresAt?: number; error?: string }
-  phase: string
-  error?: string
-  gatewayPort: number
-  local: boolean
-  expiresAt?: number
-  qr?: string
-  links: Array<{ base: string; url?: string }>
-  requests: Array<{ id: string; name: string; via: 'lan' | 'public'; nodeConfirmed: boolean; expiresAt: number }>
-  devices: Array<{
-    id: string
-    name: string
-    createdAt: number
-    lastSeenAt: number
-    online: boolean
-    via?: Way
-    route?: RemoteSnapshot['route']
-    latencyMs?: number
-    requiresRepair?: boolean
-    /** Paired through a temporary public entry: kept in memory, gone when the computer restarts. */
-    ephemeral?: boolean
-  }>
-  lanHint: string
-  /** Present only on the computer panel; the phone reads its own entry instead. */
-  quickPublic?: QuickPublicState
-  /** OS-appropriate install guidance for Tailscale and cloudflared. */
-  installHints?: QuickPublicInstallHint[]
-  /** Cached latency probe results across available public routes. */
-  routeProbes?: RouteProbesSnapshot
-  /** Public entries recorded on this Host; the panel adds, probes and chooses among them. */
-  publicNodes?: { current: string | null; list: PublicNode[]; pendingReview: boolean }
-  /** Present only while this Host is connected through a self-hosted public node. */
-  serviceNode?: ServiceNodeState | null
-  /** The running plugin version, shown before the plugin manager has answered. */
-  version?: string
-  /** Current caller device id when viewed from a paired phone (!local). */
-  currentDeviceId?: string
-  /** User-friendly computer display name (defaults to system hostname). */
-  hostAlias?: string
-  /** Whether desktop idle sleep prevention is enabled (active while connected, armed when off). */
-  keepAwake?: boolean
-  /** Runtime support and active lock status of the host keep-awake inhibitor. */
-  keepAwakeState?: KeepAwakeStatus
-  /** Web Push away-notification capability and current device subscription state. */
-  push?: PushStatus
-}
 export interface ClientContext {
   // biome-ignore lint/suspicious/noConfusingVoidType: Mirrors the DSH effect callback contract.
   effect(run: () => void | (() => void), label?: string): void
@@ -380,7 +262,6 @@ export async function command(
     throw new Error(localizedMessage ?? data.message)
   return data as unknown as Status
 }
-export type Way = 'public' | 'lan'
 export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
   if (route === 'lan') return clientText(locale, '局域网', 'Local network')
   if (route === 'direct') return clientText(locale, 'WebRTC 直连', 'Direct (WebRTC)')

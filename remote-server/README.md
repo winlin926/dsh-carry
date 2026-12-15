@@ -1,6 +1,6 @@
 # remote-server（DSH 公网中继服务）
 
-自托管的公网节点：把电脑上的 DeepSeek Harness（Host）与手机浏览器（Client）配对，并在两端之间转发隧道帧与官方界面流量。服务端只做节点身份、关系、路由、限流与静态资源缓存，**不持有 Host/手机的私钥**。
+自托管的公网节点：把电脑上的 DeepSeek Harness（Host）与手机浏览器（Client）配对，并在两端之间转发隧道帧与官方界面流量。服务端只做节点身份、关系、路由、限流与流量转发，**不持有 Host/手机的私钥**。
 
 **信任边界**：HTTPS/WSS 只保护「手机到节点」「主机到节点」两段传输。节点终止 TLS 并代理 HTTP/SSE/WebSocket，**节点运营者可能看到转发的请求与内容**；本服务不提供端到端加密。节点解析隧道帧头并转发负载，不持久化业务正文，但不要把它当作对运营者的内容保护。
 
@@ -14,11 +14,11 @@
 `GET /.well-known/dsh-remote`（`application/json; charset=utf-8`、`cache-control: no-store`、不返回 3xx）：
 
 ```json
-{"protocol":2,"kind":"service","name":"我的公网节点","version":"<当前版本>","capabilities":["pairing","cache","official-ui"],"node":{"id":"<base64url 43 字符>","fingerprint":"<32 位小写 hex>","publicKey":"<base64url SPKI DER，Ed25519 44 字节 → 59 字符>"}}
+{"protocol":2,"kind":"service","name":"我的公网节点","version":"<当前版本>","capabilities":["pairing","official-ui"],"node":{"id":"<base64url 43 字符>","fingerprint":"<32 位小写 hex>","publicKey":"<base64url SPKI DER，Ed25519 44 字节 → 59 字符>"}}
 ```
 
 - `kind` 固定 `"service"`；`protocol` 为数字 `2`，客户端必须拒绝其他值。
-- `capabilities` 只能是 `pairing`、`cache`、`official-ui` 的子集，且必须含 `pairing`。协议里没有 relay/turn 能力；写进 `CAPABILITIES` 会直接启动失败（失败关闭）。
+- `capabilities` 默认是 `["pairing","official-ui"]`，必须含 `pairing`，未知能力会让启动直接失败（失败关闭）。协议里没有 relay/turn 能力；旧版 `.env` 遗留的 `cache` 会被静默忽略、不再对外宣告（静态资源缓存能力已移除）。
 - `node.id` = base64url(sha256(节点公钥的 SPKI DER))，43 字符；`node.fingerprint` = 同一 sha256 前 16 字节的小写十六进制（32 字符）；`node.publicKey` = base64url(SPKI DER)。客户端必须自行解码并复核摘要，不得信任节点返回的 `id`/`fingerprint`。
 - **服务节点不返回扁平的 `hostId`/`fingerprint`**：一个服务节点可以承载多台 Host，扁平字段属于 `kind: "gateway"` 的旧式网关，不应出现在 service 文档里。
 - `name`、`version` 可由 `NODE_NAME`、`NODE_VERSION` 覆盖。
@@ -40,13 +40,12 @@ Host ───HTTPS/WSS──▶                                              �
 
 - `src/app.ts`：装配 HTTP 服务与隧道升级（请求限流、跨源拒绝、路由分发、优雅关闭）；启动时先加载/创建节点身份。
 - `src/node-identity.ts`：节点身份文件的加载、校验、原子生成与 `nodeId`/`fingerprint` 派生。
-- `src/http/routes/*`：按资源拆分（discovery、landing、hosts、pairings、assets）。
+- `src/http/routes/*`：按资源拆分（discovery、landing、hosts、pairings）。
 - `src/tunnel/hub.ts`：`/v1/tunnel` Host 反向隧道集线器（鉴权、hello、心跳、帧路由、背压）。
 - `src/tunnel/proxy.ts`：把已配对设备的 HTTP/WebSocket 请求经隧道转发给 Host。
 - `src/db.ts`：`node:sqlite` `DatabaseSync`、迁移表、幂等建表。
 - `src/repositories.ts`：所有 SQL 访问集中在此；其余模块不直接拼 SQL。
 - `src/pairing.ts`：二维码配对状态机（票据、双端确认、发 cookie、落关系）。
-- `src/assets.ts`：Host 推送的官方 DSH 静态资源（按 `hostId` + `rev` 隔离，immutable + ETag）。
 - `src/identity.ts`：token 生成/哈希、`identityKey` 的 SPKI DER 校验、`hostId`/`fingerprint` 推导、constant-time 比较。
 
 ### SQLite 表结构（`schema_migrations` 版本化迁移，`CREATE TABLE IF NOT EXISTS` 幂等）
@@ -60,7 +59,6 @@ Host ───HTTPS/WSS──▶                                              �
 | `devices` | `device_id` | 手机/浏览器设备身份：`name`、`platform`、`identity_key`、`created_at`、`last_seen_at` |
 | `relationships` | `(host_id, client_device_id)` | 已配对关系：`client_identity_key`、`created_at`、`revoked_at` |
 | `device_sessions` | `credential_hash` | 设备 cookie（只存哈希）：`device_id`、`bound_origin`（cookie 与 origin 绑定）、`created_at`、`last_seen_at`、`expires_at` |
-| `assets` | `(host_id, revision, path)` | Host 推送的静态资源：`content_type`、`etag`、`size`、`content`（BLOB）、`created_at` |
 
 所有凭证/票据只以 `sha256(hex)` 形式落库；私钥、cookie 明文、密文正文从不入库。节点身份公钥单独保存在 `<DATA_DIR>/node-identity.json`（`0600`，原子写）；生成时的私钥不保留。
 
@@ -76,14 +74,12 @@ Host ───HTTPS/WSS──▶                                              �
 | POST | `/v1/hosts` | 无（默认开放） | `{deviceId,name,identityKey,clientVersion}`（`identityKey` = base64url(SPKI DER)，如 Ed25519 44 字节/59 字符）→ `201 {credential,host:{hostId,deviceId,name,fingerprint}}`（凭证只返回一次，仅存哈希）。注册默认开放，受注册限流与双端授权保护；**注册本身不授予跨主机访问权**。同一 `deviceId` 重复注册返回 `409 HOST_ALREADY_REGISTERED`，公钥已被其他 Host 使用返回 `409 IDENTITY_IN_USE`，不是合法 SPKI 公钥返回 `400 INVALID_IDENTITY_KEY`（失败关闭） |
 | POST | `/v1/pairings` | Host Bearer | `{ticket?,expiresAt?}`（省略则服务端生成 32 字节票据、TTL≤5min）→ `201 {ticket,expiresAt,host:{name,hostId,fingerprint}}`，票据哈希入库、单次使用 |
 | POST | `/v1/pairings/claim` | 无（票据即凭据） | `{ticket,client:{deviceId,name,platform,identityKey}}`（`identityKey` 同样是 base64url(SPKI DER)）→ `201 {requestId,pairingToken,host:{...},verificationCode,expiresAt}`；票据被消费；Host 必须在线，`pair.request` 帧推给 Host。`verificationCode` 仅作 v1 传输兼容字段保留，`/pair` 页面与新授权逻辑不读取、不显示、不参与判定 |
-| POST | `/v1/pairings/:requestId/confirm` | `X-Pairing-Token` | 手机确认；Host 已确认则完成配对并 `Set-Cookie`（`Secure; HttpOnly; SameSite=Strict`）→ `{requestId,state,complete,host,expiresAt}` |
+| POST | `/v1/pairings/:requestId/confirm` | `X-Pairing-Token` | 手机确认；Host 已确认则完成配对并 `Set-Cookie`（`Secure; HttpOnly; SameSite=Lax`）→ `{requestId,state,complete,host,expiresAt}` |
 | GET | `/v1/pairings/:requestId` | `X-Pairing-Token` | 查询状态。已完成且未签发 cookie 时返回 `Set-Cookie`。仍待决且已过期时返回 `410 PAIRING_EXPIRED` |
 | POST | `/v1/pairings/:requestId/reject` | `X-Pairing-Token` | 手机拒绝。仍待决且已过期时返回 `410 PAIRING_EXPIRED` |
 | GET | `/v1/hosts` | Device cookie | 只列当前 cookie 授权过且未撤销的 Host |
 | DELETE | `/v1/hosts/:hostId/devices/:deviceId` | Device cookie | 撤销关系（仅限本设备），关闭该设备经隧道的活动连接（4004） |
-| DELETE | `/v1/hosts/:hostId` | Host Bearer | Host 注销自己的注册：级联删除该 Host 的设备授权、设备会话、配对票据/请求与静态资源，再删除 hosts 行，返回 `204`；`hostId` 不存在返回 `404 HOST_NOT_FOUND`，凭据与路径不一致返回 `403` |
-| PUT | `/v1/assets?path=...&rev=...` | Host Bearer | 推送/覆盖资源（body 为原始字节，≤`ASSET_MAX_BYTES`），返回 `201 {ok,path,revision,etag,size}` |
-| GET/HEAD | `/assets/:hid/:rev/*` | 无 | 按 `hid`+`rev` 隔离的静态资源；普通资源 `immutable`+`ETag`+304，HTML `no-store`、清单类 `no-cache` |
+| DELETE | `/v1/hosts/:hostId` | Host Bearer | Host 注销自己的注册：级联删除该 Host 的设备授权、设备会话、配对票据/请求，再删除 hosts 行，返回 `204`；`hostId` 不存在返回 `404 HOST_NOT_FOUND`，凭据与路径不一致返回 `403` |
 | GET | `/`、`/pair` | 无 | 配对落地页（`web/index.html`），`no-store` |
 | GET | `/hosts` | 无 | 多机切换页（`web/hosts.html`），`no-store` |
 | GET | `/rc/manifest.webmanifest`、`/rc/icon-512.png`、`/apple-touch-icon.png` | 无 | 主屏幕添加所需的 Web App manifest 与图标 |
@@ -111,7 +107,7 @@ Host ───HTTPS/WSS──▶                                              �
 - 注册默认开放，但注册本身不授予任何访问权：只有「手机确认 + 电脑批准 + 指纹一致」才产生设备授权；注册与配对均有限流。
 - `X-Forwarded-*` 仅在 `TRUST_PROXY=1` 时信任；默认按直连地址限流。
 - 全局限流 + 端点级限流（注册、claim、confirm 单独收紧），超限 `429` 并带 `Retry-After`。
-- **单实例与中继定位**：`remote-server` 仅承担公网反向隧道与静态资源（SQLite BLOB，默认单文件上限 16 MiB）中继，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机浏览器与本机之间协商）；进程内维护在线成员表且 SQLite 为单写者，部署时保持单副本即可（已支持多台 Host 与多台手机接入）。
+- **单实例与中继定位**：`remote-server` 仅承担公网反向隧道与官方界面流量中继，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机浏览器与本机之间协商）；进程内维护在线成员表且 SQLite 为单写者，部署时保持单副本即可（已支持多台 Host 与多台手机接入）。
 
 ## 自测
 
@@ -136,7 +132,7 @@ node dist/remote-server/src/main.js   # 可用 PORT/DATA_DIR 临时指定
 
 ```
 remote-server/
-  src/            服务端源码（app、http、tunnel、db、pairing、assets、identity、node-identity、tools/reset-host 运维工具）
+  src/            服务端源码（app、http、tunnel、db、pairing、identity、node-identity、tools/reset-host 运维工具）
   test/           node --test 集成测试（对编译产物运行）
   web/            配对落地页（配对入口 /pair）
   Dockerfile      多阶段构建（node:24-alpine）

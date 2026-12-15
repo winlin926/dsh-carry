@@ -1,4 +1,6 @@
 /** Serialized into the gateway boot script. The caller supplies a validated ordinary-file URL. */
+import { WORKSPACE_FILE_MAX_BYTES } from './shared/file-limits.js'
+
 export async function openRemoteFile(
   address: string,
   fetchFile: typeof fetch,
@@ -50,7 +52,7 @@ export async function openRemoteFile(
     ? 'Could not open the file. Check the connection to the computer.'
     : '无法打开文件，请检查与电脑的连接。'
   const close = en ? 'Close' : '关闭'
-  const limit = 48 * 1024 * 1024
+  const limit = WORKSPACE_FILE_MAX_BYTES
   const container = view.body ?? view.documentElement
   const panel = view.createElement('section')
   panel.setAttribute('aria-label', en ? 'File preview' : '文件预览')

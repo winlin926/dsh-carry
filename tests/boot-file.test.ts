@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { openRemoteFile } from '../src/boot-file.js'
+import { WORKSPACE_FILE_MAX_BYTES } from '../src/shared/file-limits.js'
 
 class Element extends EventTarget {
   children: Element[] = []
@@ -85,6 +86,8 @@ function fixture(blocked = false) {
   })
   // Run the emitted function with explicit browser globals. A captured module variable would fail here.
   const run = new Function(
+    // The boot bundle inlines this shared constant; the SSR-transformed source keeps its import binding.
+    '__vite_ssr_import_0__',
     'window',
     'document',
     'URL',
@@ -92,6 +95,7 @@ function fixture(blocked = false) {
     'clearInterval',
     `return (${openRemoteFile.toString()})`,
   )(
+    { WORKSPACE_FILE_MAX_BYTES },
     window,
     document,
     PreviewURL,

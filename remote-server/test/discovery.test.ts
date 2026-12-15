@@ -61,6 +61,35 @@ test('well-known descriptor is a strict v2 service document with a persisted nod
   }
 })
 
+test('default discovery advertises only implemented capabilities, without the retired cache', async () => {
+  const node = await startNode()
+  try {
+    const result = await api(node.baseUrl, 'GET', '/.well-known/dsh-remote')
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.json.capabilities, ['pairing', 'official-ui'])
+    assert.equal(result.json.capabilities.includes('cache'), false)
+    const config = await api(node.baseUrl, 'GET', '/v1/config')
+    assert.deepEqual(config.json.capabilities, result.json.capabilities)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('a legacy CAPABILITIES env containing cache still starts and filters cache out of discovery', async () => {
+  const node = await startNode({ CAPABILITIES: 'pairing,cache,official-ui' })
+  try {
+    const result = await api(node.baseUrl, 'GET', '/.well-known/dsh-remote')
+    assert.equal(result.status, 200)
+    assert.deepEqual(result.json.capabilities, ['pairing', 'official-ui'])
+    assert.equal(result.json.capabilities.includes('cache'), false)
+    const config = await api(node.baseUrl, 'GET', '/v1/config')
+    assert.equal(config.status, 200)
+    assert.deepEqual(config.json.capabilities, ['pairing', 'official-ui'])
+  } finally {
+    await node.stop()
+  }
+})
+
 test('node identity exists before the first Host and is unaffected by Host registration', async () => {
   const node = await startNode()
   try {
