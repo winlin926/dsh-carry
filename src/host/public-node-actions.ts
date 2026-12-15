@@ -91,23 +91,22 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
       await deps.reconcile()
       return { ok: false, message: IDENTITY_CHANGE_CHECK }
     }
-    return {
-      ok: true,
-      node: store.update(id, {
-        url: found.url,
-        kind: found.kind,
-        name: found.name,
-        version: found.version,
-        protocol: 1,
-        capabilities: found.capabilities,
-        hostId: flat.id,
-        fingerprint: flat.fingerprint,
-        lastCheckAt: checkedAt,
-        lastCheckOk: true,
-        lastCheckError: null,
-        pending: false,
-      }),
-    }
+    const node = store.update(id, {
+      url: found.url,
+      kind: found.kind,
+      name: found.name,
+      version: found.version,
+      protocol: 1,
+      capabilities: found.capabilities,
+      hostId: flat.id,
+      fingerprint: flat.fingerprint,
+      lastCheckAt: checkedAt,
+      lastCheckOk: true,
+      lastCheckError: null,
+      pending: false,
+    })
+    await deps.reconcile()
+    return { ok: true, node }
   }
   const identity = found.node
   if (!identity) return { ok: false, message: '节点身份无效：协议 2 的发现文档缺少 node 身份对象。' }
@@ -125,102 +124,6 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
   }
   // Rule 2: no identity to compare with yet (migrated record or never-probed candidate) — adopt it.
   if (record.node === null) store.adoptIdentity(id, identity)
-  return {
-    ok: true,
-    node: store.update(id, {
-      url: found.url,
-      kind: found.kind,
-      name: found.name,
-      version: found.version,
-      protocol: 2,
-      capabilities: found.capabilities,
-      hostId: null,
-      fingerprint: null,
-      lastCheckAt: checkedAt,
-      lastCheckOk: true,
-      lastCheckError: null,
-      pending: false,
-    }),
-  }
-}
-
-export async function handleConfirmPublicNodeIdentity(
-  deps: PublicNodeDeps,
-  input: Record<string, unknown>,
-): Promise<unknown> {
-  const store = deps.nodeStore()
-  const id = String(input.id ?? '')
-  const confirmed = store.confirmIdentity(id)
-  // Re-probe once so the panel shows a fresh state. The confirmation already happened, so a
-  // failed probe only lands in the check fields and never undoes it.
-  const detected = await detectWithProxy(deps, confirmed.url)
-  const checkedAt = Date.now()
-  if (!detected.ok) {
-    return {
-      ok: true,
-      node: store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: detected.message }),
-    }
-  }
-  const found = detected.node
-  if (found.protocol !== PUBLIC_NODE_PROTOCOL_V2) {
-    if (confirmed.node === null) {
-      const flat =
-        found.hostId !== null && found.fingerprint !== null
-          ? { id: found.hostId, fingerprint: found.fingerprint }
-          : null
-      if (!flat || confirmed.hostId !== flat.id || confirmed.fingerprint !== flat.fingerprint) {
-        if (flat) {
-          store.markIdentityChange(id, flat)
-          await deps.reconcile()
-        }
-        return {
-          ok: true,
-          node: store.update(id, {
-            lastCheckAt: checkedAt,
-            lastCheckOk: false,
-            lastCheckError: IDENTITY_CHANGE_CHECK,
-          }),
-        }
-      }
-      return {
-        ok: true,
-        node: store.update(id, {
-          url: found.url,
-          kind: found.kind,
-          name: found.name,
-          version: found.version,
-          protocol: 1,
-          capabilities: found.capabilities,
-          hostId: flat.id,
-          fingerprint: flat.fingerprint,
-          lastCheckAt: checkedAt,
-          lastCheckOk: true,
-          lastCheckError: null,
-          pending: false,
-        }),
-      }
-    }
-    return {
-      ok: true,
-      node: store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: DOWNGRADE_CHECK }),
-    }
-  }
-  const identity = found.node
-  if (!identity) return { ok: true, node: confirmed }
-  // The node changed again between confirmation and the probe: record the new change instead of
-  // pretending the confirmed identity still matches.
-  if (confirmed.node !== null && identity.id !== confirmed.node.id) {
-    store.markIdentityChange(id, identity)
-    await deps.reconcile()
-    return {
-      ok: true,
-      node: store.update(id, {
-        lastCheckAt: checkedAt,
-        lastCheckOk: false,
-        lastCheckError: IDENTITY_CHANGE_CHECK,
-      }),
-    }
-  }
   const node = store.update(id, {
     url: found.url,
     kind: found.kind,
@@ -237,6 +140,94 @@ export async function handleConfirmPublicNodeIdentity(
   })
   await deps.reconcile()
   return { ok: true, node }
+}
+
+export async function handleConfirmPublicNodeIdentity(
+  deps: PublicNodeDeps,
+  input: Record<string, unknown>,
+): Promise<unknown> {
+  const store = deps.nodeStore()
+  const id = String(input.id ?? '')
+  const confirmed = store.confirmIdentity(id)
+  // Confirmation is already durable, so every outcome below must sync the running tunnel to the record.
+  const finish = async (node: PublicNodeRecord) => {
+    await deps.reconcile()
+    return { ok: true, node }
+  }
+  // Re-probe once so the panel shows a fresh state. The confirmation already happened, so a
+  // failed probe only lands in the check fields and never undoes it.
+  const detected = await detectWithProxy(deps, confirmed.url)
+  const checkedAt = Date.now()
+  if (!detected.ok) {
+    return finish(store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: detected.message }))
+  }
+  const found = detected.node
+  if (found.protocol !== PUBLIC_NODE_PROTOCOL_V2) {
+    if (confirmed.node === null) {
+      const flat =
+        found.hostId !== null && found.fingerprint !== null
+          ? { id: found.hostId, fingerprint: found.fingerprint }
+          : null
+      if (!flat || confirmed.hostId !== flat.id || confirmed.fingerprint !== flat.fingerprint) {
+        if (flat) store.markIdentityChange(id, flat)
+        return finish(
+          store.update(id, {
+            lastCheckAt: checkedAt,
+            lastCheckOk: false,
+            lastCheckError: IDENTITY_CHANGE_CHECK,
+          }),
+        )
+      }
+      return finish(
+        store.update(id, {
+          url: found.url,
+          kind: found.kind,
+          name: found.name,
+          version: found.version,
+          protocol: 1,
+          capabilities: found.capabilities,
+          hostId: flat.id,
+          fingerprint: flat.fingerprint,
+          lastCheckAt: checkedAt,
+          lastCheckOk: true,
+          lastCheckError: null,
+          pending: false,
+        }),
+      )
+    }
+    return finish(store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: DOWNGRADE_CHECK }))
+  }
+  const identity = found.node
+  if (!identity) return finish(confirmed)
+  // The node changed again between confirmation and the probe: record the new change instead of
+  // pretending the confirmed identity still matches.
+  if (confirmed.node !== null && identity.id !== confirmed.node.id) {
+    store.markIdentityChange(id, identity)
+    return finish(
+      store.update(id, {
+        lastCheckAt: checkedAt,
+        lastCheckOk: false,
+        lastCheckError: IDENTITY_CHANGE_CHECK,
+      }),
+    )
+  }
+  // A protocol-1 record confirmed while the node already speaks protocol 2 needs its node identity first.
+  if (confirmed.node === null) store.adoptIdentity(id, identity)
+  const node = store.update(id, {
+    url: found.url,
+    kind: found.kind,
+    name: found.name,
+    version: found.version,
+    protocol: 2,
+    capabilities: found.capabilities,
+    hostId: null,
+    fingerprint: null,
+    lastCheckAt: checkedAt,
+    lastCheckOk: true,
+    lastCheckError: null,
+    pending: false,
+  })
+  return finish(node)
 }
 
 export async function handleSetCurrentPublicNode(

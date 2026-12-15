@@ -99,6 +99,11 @@ export class QuickPublicCoordinator {
     await current.done
   }
 
+  /** Synchronously signal the active attempt to stop; callers await completion with {@link abortActive}. */
+  requestStop(): void {
+    this.task?.abort.abort(QUICK_STOP)
+  }
+
   /** Closing the one-click entry closes the remote connection it was holding open. */
   async stop(cancelOnly: boolean, stopHost: () => Promise<void>): Promise<void> {
     if (this.task) {
@@ -119,23 +124,38 @@ export class QuickPublicCoordinator {
     const previousGateway = this.deps.currentGateway()
     const previousPlan = this.deps.currentPlan()
     const previousDomain = this.deps.access.savedDomain
+    const previousState = this._state
+    const previousTunnel = this.tunnel
+    // A verified tunnel stays alive until its replacement has been verified too.
+    const keepingPrevious = previousTunnel !== undefined && previousState.phase === 'ready'
     const port = this.deps.publicPort()
     let opening: QuickPublicOpening | undefined
+    let nextTunnel: QuickPublicTunnel | undefined
+    let committed = false
+    let previousTunnelStopped = false
 
     const rollback = async (failure: unknown) => {
-      const provider = opening?.provider ?? this._state.provider
-      const problems =
-        failure === QUICK_CANCEL || failure === QUICK_STOP
-          ? []
-          : [failure instanceof Error ? failure.message : '一键开启公网失败。']
+      const cancelled = failure === QUICK_CANCEL || failure === QUICK_STOP
+      const provider = opening?.provider ?? this._state.provider ?? previousState.provider
+      const preservePrevious = keepingPrevious && !previousTunnelStopped
+      const problems = cancelled ? [] : [failure instanceof Error ? failure.message : '一键开启公网失败。']
       let cleaned = true
-      try {
-        await this.closeTunnel()
-      } catch (cleanup) {
-        cleaned = false
-        const message = cleanup instanceof Error ? cleanup.message : '公网隧道关闭失败，请重试。'
-        if (!problems.includes(message)) problems.push(message)
+      if (nextTunnel) {
+        try {
+          await nextTunnel.stop()
+        } catch (cleanup) {
+          cleaned = false
+          const message = cleanup instanceof Error ? cleanup.message : '公网隧道关闭失败，请重试。'
+          if (!problems.includes(message)) problems.push(message)
+        }
       }
+      if (cleaned) {
+        if (committed && this.tunnel === nextTunnel) this.tunnel = undefined
+      } else if (!preservePrevious) {
+        // Keep a reference so the next attempt can retry closing the tunnel that would not stop.
+        this.tunnel = nextTunnel
+      }
+      if (!preservePrevious) this.deps.clearEphemeral()
       if (opening?.provider === 'tailscale' && this.deps.access.savedDomain !== previousDomain) {
         try {
           await this.deps.access.saveDomain(previousDomain ?? '')
@@ -143,18 +163,42 @@ export class QuickPublicCoordinator {
           problems.push('原公网域名恢复失败，请在面板重新保存。')
         }
       }
-      if (
-        cleaned &&
-        !this.deps.isDisposed() &&
-        signal.reason !== QUICK_STOP &&
-        this.deps.currentGateway() !== previousGateway
-      ) {
+      const stopping = this.deps.isDisposed() || signal.reason === QUICK_STOP
+      const gatewayReplaced = this.deps.currentGateway() !== previousGateway
+      // Restoring "ready" is only truthful while the gateway still serves the old tunnel or was relaunched.
+      let restoredPrevious = preservePrevious && !stopping && !gatewayReplaced
+      if (cleaned && !stopping && gatewayReplaced) {
         try {
-          if (previousPlan) await this.deps.launch(previousPlan)
+          if (preservePrevious) {
+            // Gateway was replaced during the switch: only a successful relaunch makes the old tunnel usable.
+            restoredPrevious = false
+            if (previousPlan) {
+              await this.deps.launch(previousPlan)
+              restoredPrevious = true
+            } else {
+              await this.deps.stopGateway()
+            }
+          } else if (previousPlan?.kind === 'quick') {
+            // Never relaunch a quick plan whose tunnel is gone: that would point a live gateway at a dead URL.
+            await this.deps.stopGateway()
+          } else if (previousPlan) await this.deps.launch(previousPlan)
           else await this.deps.stopGateway()
         } catch (error) {
           if (this.deps.currentPlan()?.kind === 'quick') await this.deps.stopGateway()
           problems.push(error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。')
+          restoredPrevious = false
+        }
+      }
+      if (preservePrevious) {
+        // The old tunnel stays reachable for cleanup (stop/dispose closes it), but it is only ready when restored.
+        this.tunnel = previousTunnel
+        if (!stopping && restoredPrevious) {
+          this._state = problems.length ? { ...previousState, reason: problems.join(' ') } : previousState
+          return
+        }
+        if (stopping && !problems.length) {
+          this._state = { phase: 'idle', provider: null }
+          return
         }
       }
       if (problems.length) {
@@ -165,10 +209,12 @@ export class QuickPublicCoordinator {
           reason: problems.join(' '),
           ...(installHints?.length ? { installHints } : {}),
         }
+      } else {
+        this._state = { phase: 'idle', provider: null }
       }
     }
 
-    if (this.tunnel) {
+    if (this.tunnel && !keepingPrevious) {
       try {
         await this.closeTunnel()
       } catch {
@@ -189,12 +235,12 @@ export class QuickPublicCoordinator {
         onExit: (failure) => {
           if (signal.aborted) return
           abort.abort(failure)
-          if (this._state.phase === 'ready' && this.tunnel === opening?.tunnel) {
+          if (committed && this._state.phase === 'ready' && this.tunnel === nextTunnel) {
             this.trackTask(abort, rollback(failure))
           }
         },
       })
-      this.tunnel = opening.tunnel
+      nextTunnel = opening.tunnel
       signal.throwIfAborted()
       const temporary = opening.provider === 'cloudflared'
       const origin = normalizePublicUrl(opening.tunnel.url)
@@ -218,6 +264,15 @@ export class QuickPublicCoordinator {
       // Only a verified Tailscale address survives the process and is worth saving.
       if (!temporary) await this.deps.access.saveDomain(origin)
       signal.throwIfAborted()
+      if (previousTunnel && keepingPrevious) {
+        // The new entry is verified; retire the old tunnel only now.
+        await previousTunnel.stop()
+        previousTunnelStopped = true
+      }
+      signal.throwIfAborted()
+      this.deps.clearEphemeral()
+      this.tunnel = nextTunnel
+      committed = true
       this.deps.onQuickReady(opening.provider)
       this.deps.issueQr()
       this._state = {

@@ -36,6 +36,7 @@ const tunnel = vi.hoisted(() => ({
   exit: undefined as (() => void) | undefined,
   stopFailure: false,
   stopped: 0,
+  stops: [] as string[],
 }))
 
 vi.mock('../src/host/quick-public.js', async (importOriginal) => {
@@ -54,6 +55,7 @@ vi.mock('../src/host/quick-public.js', async (importOriginal) => {
           url: opening.url,
           stop: async () => {
             tunnel.stopped += 1
+            tunnel.stops.push(opening.url)
             if (tunnel.stopFailure) throw new actual.QuickPublicError('Tailscale Funnel 未能关闭。')
           },
         },
@@ -121,6 +123,7 @@ afterEach(() => {
   tunnel.exit = undefined
   tunnel.stopFailure = false
   tunnel.stopped = 0
+  tunnel.stops = []
 })
 
 /** The real network call, kept aside: the probe itself is stubbed per test. */
@@ -461,6 +464,155 @@ it('reports failed Funnel cleanup and retries it before opening a new tunnel', a
     await command('quickPublicStart')
     await vi.waitFor(async () => expect((await command('status')).quickPublic.phase).toBe('ready'))
     expect(tunnel.stopped).toBe(3)
+  })
+})
+
+it('keeps the existing quick tunnel online when switching provider fails before launch', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  await withHost(async ({ command }) => {
+    failing()
+    await command('quickPublicStart')
+    await vi.waitFor(async () =>
+      expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready', provider: 'cloudflared' }),
+    )
+    const ready = await command('status')
+    expect(tunnel.stopped).toBe(0)
+    tunnel.prepare = async () => {
+      throw new Error('未检测到 Tailscale，请先安装并登录 Tailscale。')
+    }
+
+    await command('quickPublicStart', { provider: 'tailscale' })
+    await vi.waitFor(async () => {
+      expect((await command('status')).quickPublic).toMatchObject({
+        phase: 'ready',
+        provider: 'cloudflared',
+        url: CF_ORIGIN,
+        reason: expect.stringContaining('未检测到 Tailscale'),
+      })
+    })
+    const after = await command('status')
+    expect(after).toMatchObject({
+      enabled: true,
+      busy: false,
+      phase: 'ready',
+      activeMode: 'public',
+      activePublicChannel: 'cloudflared',
+      gatewayPort: ready.gatewayPort,
+      publicUrl: CF_ORIGIN,
+      qr: ready.qr,
+    })
+    expect(tunnel.stopped).toBe(0)
+    expect(tunnel.stops).toEqual([])
+    await ownDocument(ready.gatewayPort)
+  })
+})
+
+it('rolls back a failed verification during a provider switch to the still-running previous tunnel', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  await withHost(async ({ command }) => {
+    failing()
+    await command('quickPublicStart')
+    await vi.waitFor(async () =>
+      expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready', provider: 'cloudflared' }),
+    )
+    const ready = await command('status')
+    tunnel.opening = { provider: 'tailscale', url: TS_ORIGIN }
+    tunnel.verify = async () => false
+
+    await command('quickPublicStart', { provider: 'tailscale' })
+    await vi.waitFor(async () => {
+      expect((await command('status')).quickPublic).toMatchObject({
+        phase: 'ready',
+        provider: 'cloudflared',
+        url: CF_ORIGIN,
+        reason: expect.stringContaining('没有验证通过'),
+      })
+    })
+    const after = await command('status')
+    expect(after).toMatchObject({
+      enabled: true,
+      busy: false,
+      phase: 'ready',
+      activeMode: 'public',
+      activePublicChannel: 'cloudflared',
+      gatewayPort: ready.gatewayPort,
+      publicUrl: CF_ORIGIN,
+      quickPublic: { phase: 'ready', provider: 'cloudflared', url: CF_ORIGIN },
+    })
+    // Only the failed replacement tunnel was stopped; the previous tunnel never was.
+    expect(tunnel.stops).toEqual([TS_ORIGIN])
+    await ownDocument(ready.gatewayPort)
+  })
+})
+
+it('does not report the previous tunnel as ready when the failed replacement cannot be stopped', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  await withHost(async ({ command }) => {
+    failing()
+    await command('quickPublicStart')
+    await vi.waitFor(async () =>
+      expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready', provider: 'cloudflared' }),
+    )
+    tunnel.opening = { provider: 'tailscale', url: TS_ORIGIN }
+    tunnel.verify = async () => false
+    // The replacement was launched and then failed verification, and its cleanup also fails.
+    tunnel.stopFailure = true
+
+    await command('quickPublicStart', { provider: 'tailscale' })
+    await vi.waitFor(async () => {
+      const state = (await command('status')).quickPublic
+      expect(state.phase).toBe('error')
+      expect(state.reason).toContain('没有验证通过')
+      expect(state.reason).toContain('Tailscale Funnel 未能关闭。')
+    })
+    const after = await command('status')
+    expect(after.quickPublic.phase).not.toBe('ready')
+    expect(after.quickPublic).toMatchObject({ phase: 'error', provider: 'tailscale' })
+    // The old tunnel was never stopped, so cleanup of the stuck replacement is still pending.
+    expect(tunnel.stops).toEqual([TS_ORIGIN])
+
+    tunnel.stopFailure = false
+    expect((await command('quickPublicStop')).status).toBe(200)
+    expect(await command('status')).toMatchObject({ enabled: false, busy: false, phase: 'off' })
+  })
+})
+
+it('does not relaunch a stopped previous quick plan when the replacement tunnel later exits', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: CF_ORIGIN }
+  await withHost(async ({ command }) => {
+    failing()
+    await command('quickPublicStart')
+    await vi.waitFor(async () =>
+      expect((await command('status')).quickPublic).toMatchObject({ phase: 'ready', provider: 'cloudflared' }),
+    )
+    const first = await command('status')
+    tunnel.opening = { provider: 'tailscale', url: TS_ORIGIN }
+    tunnel.verify = undefined
+
+    await command('quickPublicStart', { provider: 'tailscale' })
+    await vi.waitFor(async () =>
+      expect((await command('status')).quickPublic).toMatchObject({
+        phase: 'ready',
+        provider: 'tailscale',
+        url: TS_ORIGIN,
+      }),
+    )
+    const switched = await command('status')
+    expect(switched).toMatchObject({ enabled: true, activePublicChannel: 'tailscale', publicUrl: TS_ORIGIN })
+    expect(tunnel.stops).toEqual([CF_ORIGIN])
+
+    tunnel.exit!()
+    await vi.waitFor(async () => {
+      expect((await command('status')).quickPublic).toMatchObject({
+        phase: 'error',
+        provider: 'tailscale',
+        reason: expect.stringContaining('已退出'),
+      })
+    })
+    const after = await command('status')
+    expect(after).toMatchObject({ enabled: false, busy: false, phase: 'off', publicUrl: null })
+    expect(tunnel.stops).toEqual([CF_ORIGIN, TS_ORIGIN])
+    await expect(ownDocument(first.gatewayPort)).rejects.toThrow()
   })
 })
 

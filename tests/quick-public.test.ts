@@ -325,6 +325,57 @@ describe('one-click provider selection', () => {
     expect(calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
   })
 
+  it('never turns off a funnel when the pre-start status could not be read', async () => {
+    let target: string | undefined
+    let baselineReads = 0
+    const calls: CommandCall[] = []
+    const command: QuickPublicCommand = async (file, args) => {
+      if (file.includes('cloudflared')) return { ok: true, stdout: '', stderr: '', missing: false }
+      calls.push({ file, args })
+      if (args[0] === 'version') return { ok: true, stdout: '1.80.0\n', stderr: '', missing: false }
+      if (args[0] === 'status')
+        return {
+          ok: true,
+          stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${TS_DOMAIN}.` } }),
+          stderr: '',
+          missing: false,
+        }
+      if (args[0] === 'funnel' && args[1] === 'status') {
+        baselineReads += 1
+        if (baselineReads === 1)
+          return { ok: false, stdout: '', stderr: 'status temporarily unavailable', missing: false }
+        return {
+          ok: true,
+          stdout: JSON.stringify(
+            target
+              ? {
+                  Web: { [`${TS_DOMAIN}:443`]: { Handlers: { '/': { Proxy: target } } } },
+                  AllowFunnel: { [`${TS_DOMAIN}:443`]: true },
+                }
+              : {},
+          ),
+          stderr: '',
+          missing: false,
+        }
+      }
+      if (args[0] === 'funnel' && args[1] === '--bg') {
+        target = args.at(-1)
+        return { ok: true, stdout: `Available on the internet:\n\nhttps://${TS_DOMAIN}/\n`, stderr: '', missing: false }
+      }
+      if (args[0] === 'funnel' && args[1] === '--https=443' && args[2] === 'off') {
+        target = undefined
+        return { ok: true, stdout: '', stderr: '', missing: false }
+      }
+      return { ok: true, stdout: '', stderr: '', missing: false }
+    }
+    const opening = await openQuickPublic(quickOptions({ command, preferredProvider: 'tailscale' }))
+    expect(opening.provider).toBe('tailscale')
+    expect(baselineReads).toBeGreaterThanOrEqual(1)
+    await opening.tunnel.stop()
+    expect(calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
+    expect(target).toBe('http://127.0.0.1:43128')
+  })
+
   it('reports copyable install commands when neither provider exists', async () => {
     const missing: QuickPublicCommand = async () => ({ ok: false, stdout: '', stderr: '', missing: true })
     const error = await openQuickPublic(quickOptions({ command: missing, platform: 'win32' })).catch(

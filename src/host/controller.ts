@@ -107,6 +107,7 @@ export class HostController {
   private lanTlsError: string | undefined
   private transitionQueue: Promise<void> = Promise.resolve()
   private transitioning = false
+  private transitionDepth = 0
   private disposed = false
   private activePlan: LaunchPlan | undefined
   private preferredLanBase: string | undefined
@@ -316,14 +317,15 @@ export class HostController {
     return this.preferences.publicPort ?? (this.options.config.gatewayPort || PUBLIC_PORT)
   }
 
-  private runTransition<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.transitioning) return Promise.reject(new Error('连接操作正在进行，请稍后再试。'))
+  private enqueueTransition<T>(fn: () => Promise<T>): Promise<T> {
+    this.transitionDepth += 1
     this.transitioning = true
     const run = this.transitionQueue.then(async () => {
       try {
         return await fn()
       } finally {
-        this.transitioning = false
+        this.transitionDepth -= 1
+        if (this.transitionDepth === 0) this.transitioning = false
       }
     })
     this.transitionQueue = run.then(
@@ -331,6 +333,11 @@ export class HostController {
       () => undefined,
     )
     return run
+  }
+
+  private runTransition<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.transitioning) return Promise.reject(new Error('连接操作正在进行，请稍后再试。'))
+    return this.enqueueTransition(fn)
   }
 
   private planNode(plan: LaunchPlan | undefined): PublicNodeRecord | undefined {
@@ -484,15 +491,22 @@ export class HostController {
   }
 
   async stop(options: { persist?: boolean } = {}): Promise<void> {
-    const persist = options.persist !== false && !this.disposed
     ++this.generation
     this.error = undefined
-    await this.quickCoordinator.abortActive('stop')
-    await this.stopGateway()
-    this.preferredLanBase = undefined
-    if (persist) this.persistConnectionState(false)
-    await this.keepAwake.sync(false)
-    await this.quickCoordinator.closeTunnel()
+    // Abort a quick attempt synchronously: its own launch may be occupying the transition queue.
+    this.quickCoordinator.requestStop()
+    await this.enqueueTransition(async () => {
+      this.error = undefined
+      await this.quickCoordinator.abortActive('stop')
+      await this.stopGateway()
+      const ticket = this.generation
+      this.preferredLanBase = undefined
+      if (ticket === this.generation && options.persist !== false && !this.disposed) this.persistConnectionState(false)
+      if (ticket !== this.generation) return
+      await this.keepAwake.sync(false)
+      if (ticket !== this.generation) return
+      await this.quickCoordinator.closeTunnel()
+    })
   }
 
   async start(): Promise<void> {

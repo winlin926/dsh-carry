@@ -272,8 +272,8 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
     const current = await readFunnelTargets(options, file)
     const stillOurs =
       current !== undefined && current.length > 0 && current.every((item) => item === funnelTarget(target))
-    // Never close a funnel this run did not create, or one that now points at another service.
-    const mayClose = stillOurs && (before === undefined || before.length === 0)
+    // Never close a funnel this run did not create, or one whose prior state could not be read.
+    const mayClose = stillOurs && before !== undefined && before.length === 0
     if (!mayClose) {
       stopped = true
       return

@@ -4,6 +4,7 @@ import * as Connection from '@deepseek-ai/dsh-client-connection'
 import * as Plugin from '../src/index.js'
 import { Gateway, MANAGE_PATH } from '../src/gateway.js'
 import { PUBLIC_PORT } from '../src/public-access.js'
+import { ServiceNode } from '../src/service-node.js'
 import { TUNNEL_PATH, encodeTunnelFrame, type TunnelFrame } from '../src/remote/tunnel-protocol.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import type { PublicNodeIdentity } from '../src/public-node.js'
@@ -459,6 +460,162 @@ it('keeps a confirmed identity when the follow-up probe fails', () =>
     })
     expect((await command('status')).publicNodes.list[0].node).toEqual(NODE_B)
   }))
+
+it('upgrades a pending protocol-1 identity change to protocol-2 without INVALID_RECORD', () =>
+  withHost(async ({ command }) => {
+    stubDiscovery(() => legacyDiscovery({ kind: 'gateway' }))
+    const added = await command('addPublicNode', { url: 'https://upgraded.example.com' })
+    expect(added).toMatchObject({ status: 200, ok: true })
+    stubDiscovery(() => legacyDiscovery({ hostId: 'B'.repeat(43), fingerprint: 'b'.repeat(32) }))
+    const changed = await command('checkPublicNode', { id: added.node.id })
+    expect(changed).toMatchObject({ status: 200, ok: false, message: '节点身份已变化，需要重新确认。' })
+
+    // The node upgraded while the identity change was waiting for confirmation.
+    stubDiscovery(() => discovery({ kind: 'gateway', identity: NODE_B }))
+    const confirmed = await command('confirmPublicNodeIdentity', { id: added.node.id })
+    expect(confirmed).toMatchObject({ status: 200, ok: true })
+    expect(confirmed.node).toMatchObject({
+      protocol: 2,
+      node: NODE_B,
+      hostId: null,
+      fingerprint: null,
+      identityChange: null,
+      lastCheckOk: true,
+      lastCheckError: null,
+    })
+    expect((await command('status')).publicNodes.list[0]).toMatchObject({
+      protocol: 2,
+      node: NODE_B,
+      hostId: null,
+      fingerprint: null,
+      identityChange: null,
+    })
+  }))
+
+it('reconciles the service tunnel after confirming a changed identity even when the follow-up probe fails', async () => {
+  const restoreTls = allowSelfSignedTls()
+  const fake = await startFakeServiceNode()
+  const realFetch = globalThis.fetch
+  let discoveryResponse: () => Response = () => discovery({ kind: 'service', identity: NODE_A })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith('/.well-known/dsh-remote')) return discoveryResponse()
+    return realFetch(input, init)
+  })
+  try {
+    await withHost(async ({ command }) => {
+      const added = await command('addPublicNode', { url: fake.origin })
+      expect(added).toMatchObject({ status: 200, ok: true })
+      await command('setCurrentPublicNode', { id: added.node.id })
+      await command('preferences', { mode: 'public' })
+      const listen = vi.spyOn(Gateway.prototype, 'listen').mockImplementation(async function (
+        this: Gateway,
+      ): Promise<number> {
+        this.port = 45871
+        return 45871
+      })
+      try {
+        await command('start')
+        await vi.waitFor(async () => expect((await command('status')).serviceNode?.connected).toBe(true), {
+          timeout: 8000,
+        })
+
+        discoveryResponse = () => discovery({ kind: 'service', identity: NODE_B })
+        const changed = await command('checkPublicNode', { id: added.node.id })
+        expect(changed).toMatchObject({ status: 200, ok: false, message: '节点身份已变化，需要重新确认。' })
+        await vi.waitFor(async () => {
+          const blocked = await command('status')
+          expect(blocked.publicNodes.list[0]).toMatchObject({ identityChange: { to: NODE_B } })
+          expect(blocked.serviceNode).toMatchObject({ connected: false })
+        })
+
+        // The confirmation's own follow-up probe fails; reconcile must still rebuild the tunnel.
+        discoveryResponse = () => new Response('down', { status: 503 })
+        const confirmed = await command('confirmPublicNodeIdentity', { id: added.node.id })
+        expect(confirmed).toMatchObject({ status: 200, ok: true })
+        expect(confirmed.node).toMatchObject({
+          node: NODE_B,
+          identityChange: null,
+          lastCheckOk: false,
+          lastCheckError: '节点发现接口返回 HTTP 503。',
+        })
+        await vi.waitFor(async () => expect((await command('status')).serviceNode?.connected).toBe(true), {
+          timeout: 8000,
+        })
+
+        // A later successful probe agrees with the confirmed record and leaves the tunnel connected.
+        discoveryResponse = () => discovery({ kind: 'service', identity: NODE_B })
+        const checked = await command('checkPublicNode', { id: added.node.id })
+        expect(checked).toMatchObject({ status: 200, ok: true })
+        expect(checked.node).toMatchObject({ node: NODE_B, lastCheckOk: true, identityChange: null })
+        expect(await command('status')).toMatchObject({
+          serviceNode: { connected: true },
+          publicNodes: { current: added.node.id },
+        })
+      } finally {
+        await command('stop').catch(() => undefined)
+        listen.mockRestore()
+      }
+    })
+  } finally {
+    restoreTls()
+    await fake.close()
+  }
+})
+
+it('clears the running service tunnel when a successful check reports the node is now a gateway', async () => {
+  const restoreTls = allowSelfSignedTls()
+  const fake = await startFakeServiceNode()
+  const realFetch = globalThis.fetch
+  let discoveryResponse: () => Response = () => discovery({ kind: 'service', identity: NODE_A })
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.endsWith('/.well-known/dsh-remote')) return discoveryResponse()
+    return realFetch(input, init)
+  })
+  try {
+    await withHost(async ({ command }) => {
+      const added = await command('addPublicNode', { url: fake.origin })
+      expect(added).toMatchObject({ status: 200, ok: true })
+      await command('setCurrentPublicNode', { id: added.node.id })
+      await command('preferences', { mode: 'public' })
+      const listen = vi.spyOn(Gateway.prototype, 'listen').mockImplementation(async function (
+        this: Gateway,
+      ): Promise<number> {
+        this.port = 45871
+        return 45871
+      })
+      try {
+        await command('start')
+        await vi.waitFor(async () => expect((await command('status')).serviceNode?.connected).toBe(true), {
+          timeout: 8000,
+        })
+        const stopService = vi.spyOn(ServiceNode.prototype, 'stop')
+        try {
+          discoveryResponse = () => discovery({ kind: 'gateway', identity: NODE_A })
+          const checked = await command('checkPublicNode', { id: added.node.id })
+          expect(checked).toMatchObject({ status: 200, ok: true })
+          expect(checked.node).toMatchObject({
+            kind: 'gateway',
+            node: NODE_A,
+            identityChange: null,
+            lastCheckOk: true,
+          })
+          await vi.waitFor(() => expect(stopService).toHaveBeenCalled())
+          expect((await command('status')).serviceNode).toBeNull()
+        } finally {
+          stopService.mockRestore()
+        }
+      } finally {
+        await command('stop').catch(() => undefined)
+        listen.mockRestore()
+      }
+    })
+  } finally {
+    restoreTls()
+    await fake.close()
+  }
+})
 
 it('does not accept a protocol-1 answer for a node that already proved protocol 2', () =>
   withHost(async ({ command }) => {

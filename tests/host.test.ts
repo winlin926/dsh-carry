@@ -436,10 +436,12 @@ it('does not resurrect an entry after closing during an asynchronous listen', as
     const starting = command('start')
     await vi.waitFor(async () => expect((await command('status')).busy).toBe(true))
     expect((await command('start')).status).toBe(400)
-    await command('stop')
+    const stopping = command('stop')
     await new Promise((resolve) => setTimeout(resolve, 100))
+    expect((await command('status')).busy).toBe(true)
     release()
     await starting
+    await stopping
     expect(await command('status')).toMatchObject({
       enabled: false,
       busy: false,
@@ -447,6 +449,41 @@ it('does not resurrect an entry after closing during an asynchronous listen', as
       gatewayPort: 0,
       links: [],
     })
+  }))
+
+it('keeps stop busy and rejects a concurrent start until a delayed gateway close completes', async () =>
+  withHost(async (command) => {
+    await command('preferences', { mode: 'lan' })
+    const started = await command('start')
+    expect(started).toMatchObject({ status: 200, enabled: true, phase: 'ready' })
+    const realClose = Gateway.prototype.close
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let closeEntered!: () => void
+    const closing = new Promise<void>((resolve) => {
+      closeEntered = resolve
+    })
+    vi.spyOn(Gateway.prototype, 'close').mockImplementationOnce(async function (this: Gateway) {
+      closeEntered()
+      await gate
+      return realClose.call(this)
+    })
+
+    const stopping = command('stop')
+    await closing
+    expect(await command('status')).toMatchObject({ busy: true })
+    const rejected = await command('start')
+    expect(rejected).toMatchObject({ status: 400, error: '连接操作正在进行，请稍后再试。' })
+    release()
+    await stopping
+    expect(await command('status')).toMatchObject({ enabled: false, busy: false, phase: 'off' })
+
+    const restarted = await command('start')
+    expect(restarted).toMatchObject({ status: 200, enabled: true, phase: 'ready', activeMode: 'lan', busy: false })
+    expect(restarted.gatewayPort).toBeGreaterThan(0)
+    expect(await command('status')).toMatchObject({ enabled: true, phase: 'ready', busy: false })
   }))
 
 async function remoteClient(command: (action: string, fields?: Record<string, unknown>) => Promise<any>) {
