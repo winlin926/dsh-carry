@@ -297,7 +297,7 @@ if (typeof taskSpace !== 'function') {
     console.log(await desktop.snapshot())
     await dismissOnboarding(desktop)
     await manage('stop')
-    await manage('preferences', { autoStart: false, mode: 'lan', publicUrl: '' })
+    await manage('preferences', { mode: 'lan', publicUrl: '' })
     if ((await manage('status')).devices.length) {
       await manage('revokeAll')
       await desktop.waitForFunction(

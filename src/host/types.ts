@@ -15,9 +15,14 @@ export interface HostPluginConfig {
 }
 
 export interface Preferences {
-  autoStart: boolean
+  /** Whether Remote Control was left enabled so the next DSH launch restores it automatically. */
+  enabled: boolean
+  /** Prevent system idle sleep while Remote Control is active (default false). */
+  keepAwake: boolean
   mode: Mode
   line: Line
+  /** Preserves one-click Tailscale selection so a restart restores Tailscale Funnel too. */
+  quickProvider?: 'tailscale'
   proxy?: string
   proxyMode: ProxyMode
   /** The port last used, tried again so the address a phone knows keeps working after a restart. */

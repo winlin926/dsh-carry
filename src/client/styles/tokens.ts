@@ -1,16 +1,28 @@
 const light = `
-  --rc-ink: var(--dsw-alias-label-primary,#1b1e2b);
-  --rc-muted: var(--dsw-alias-label-secondary,#666c7e);
-  --rc-line: var(--dsw-alias-border-l2,#e4e7ef);
+  --rc-ink: var(--dsw-alias-label-primary,#1f1d1a);
+  --rc-muted: var(--dsw-alias-label-secondary,#6e6a63);
+  --rc-line: var(--dsw-alias-border-l2,#e4e1d8);
   --rc-paper: var(--dsw-alias-background-primary,#ffffff);
-  --rc-frame-bg: #f6f6f8;
-  --rc-dialog-border: rgba(0,0,0,.06);
-  --rc-sheet-shadow: 0 1px 3px rgba(16,20,32,.04),0 6px 24px rgba(16,20,32,.04);
-  --rc-popover-shadow: 0 12px 34px rgba(0,0,0,.14),0 0 0 1px color-mix(in srgb,var(--rc-ink) 7%,transparent);
-  --rc-hint-bg: color-mix(in srgb,#181a24 92%,transparent);
+  --rc-frame-bg: #f4f3ee;
+  --rc-dialog-border: rgba(31,29,26,.08);
+  --rc-sheet-shadow: 0 1px 2px rgba(31,29,26,.045),0 6px 20px rgba(31,29,26,.03);
+  --rc-popover-shadow: 0 12px 34px rgba(31,29,26,.14),0 0 0 1px color-mix(in srgb,var(--rc-ink) 7%,transparent);
+  --rc-hint-bg: color-mix(in srgb,#1f1d1a 92%,transparent);
   --rc-hint-border: transparent;
-  --rc-hairline: color-mix(in srgb,var(--rc-line) 80%,transparent);
-  --rc-fill: color-mix(in srgb,var(--rc-ink) 4.5%,transparent);
+  --rc-hairline: rgba(31,29,26,.085);
+  --rc-fill: rgba(31,29,26,.042);
+  --rc-toast-bg: #ffffff;
+  --rc-toast-ink: #1f1d1a;
+  --rc-toast-border: rgba(31,29,26,.085);
+  --rc-toast-shadow: 0 6px 20px rgba(31,29,26,.09),0 1px 3px rgba(31,29,26,.06);
+  --rc-cta-bg: rgba(196,88,54,.09);
+  --rc-cta-border: rgba(196,88,54,.24);
+  --rc-cta-ink: #b84d2c;
+  --rc-cta-hover-bg: rgba(196,88,54,.15);
+  --rc-cta-hover-border: rgba(196,88,54,.36);
+  --rc-cta-hover-ink: #a64021;
+  --rc-rec-bg: rgba(196,88,54,.1);
+  --rc-rec-ink: #b84d2c;
   --rc-accent-text: #b84d2c;
   --rc-indigo: #4f5fc7;
   --rc-teal: #16845c;
@@ -27,19 +39,31 @@ const light = `
 `
 
 const dark = `
-  --rc-ink: var(--dsw-alias-label-primary,#f0f1f6);
-  --rc-muted: var(--dsw-alias-label-secondary,#9ea3b4);
-  --rc-line: var(--dsw-alias-border-l2,#343744);
-  --rc-paper: var(--dsw-alias-background-primary,#21232c);
+  --rc-ink: var(--dsw-alias-label-primary,#f2efe9);
+  --rc-muted: var(--dsw-alias-label-secondary,#a49e93);
+  --rc-line: var(--dsw-alias-border-l2,#34312b);
+  --rc-paper: var(--dsw-alias-background-primary,#21201d);
   --rc-accent-text: #f3a385;
-  --rc-frame-bg: #15161c;
-  --rc-dialog-border: rgba(255,255,255,.08);
+  --rc-frame-bg: #171614;
+  --rc-dialog-border: rgba(242,239,233,.085);
   --rc-sheet-shadow: 0 2px 18px rgba(0,0,0,.28);
-  --rc-popover-shadow: 0 14px 36px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.09);
-  --rc-hint-bg: color-mix(in srgb,#3a3d4d 96%,transparent);
-  --rc-hint-border: rgba(255,255,255,.1);
-  --rc-hairline: color-mix(in srgb,var(--rc-line) 92%,transparent);
-  --rc-fill: color-mix(in srgb,var(--rc-ink) 6%,transparent);
+  --rc-popover-shadow: 0 14px 36px rgba(0,0,0,.45),0 0 0 1px rgba(242,239,233,.09);
+  --rc-hint-bg: color-mix(in srgb,#38352f 96%,transparent);
+  --rc-hint-border: rgba(242,239,233,.1);
+  --rc-hairline: rgba(242,239,233,.09);
+  --rc-fill: rgba(242,239,233,.06);
+  --rc-toast-bg: #2b2925;
+  --rc-toast-ink: #f2efe9;
+  --rc-toast-border: rgba(242,239,233,.12);
+  --rc-toast-shadow: 0 10px 28px rgba(0,0,0,.44),0 1px 3px rgba(0,0,0,.28);
+  --rc-cta-bg: rgba(217,119,87,.15);
+  --rc-cta-border: rgba(217,119,87,.34);
+  --rc-cta-ink: #f3a385;
+  --rc-cta-hover-bg: rgba(217,119,87,.24);
+  --rc-cta-hover-border: rgba(217,119,87,.48);
+  --rc-cta-hover-ink: #f6b49b;
+  --rc-rec-bg: rgba(217,119,87,.16);
+  --rc-rec-ink: #f3a385;
   --rc-indigo: #a8b4ff;
   --rc-teal: #52c997;
   --rc-violet: #b7a5f5;
@@ -61,7 +85,6 @@ export const tokens = `
   --rc-accent: #d97757;
   --rc-action: #c45836;
   --rc-accent-ink: #fff;
-  --rc-toast-bg: #34312f;
   ${light}
 }
 
@@ -91,7 +114,7 @@ export const tokens = `
   line-height: 1.55;
   width: 100%;
   min-width: 0;
-  max-width: 780px;
+  max-width: 680px;
   margin: 0 auto;
 }
 
@@ -248,34 +271,57 @@ export const tokens = `
   }
 }
 
-/* Floating auto-dismiss toast (zero layout shift) */
+/* Sonner-style floating light-surface toast (zero layout shift) */
 .dsrc-toast {
-  position: absolute;
-  top: 48px;
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%) translateY(8px);
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   overflow-wrap: anywhere;
   width: max-content;
-  left: 50%;
-  transform: translateX(-50%) translateY(-6px);
-  z-index: 30;
-  max-width: calc(100% - 32px);
-  padding: 7px 14px;
-  border-radius: 8px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px 8px 10px;
+  border-radius: 10px;
   background: var(--rc-toast-bg);
-  color: #ffffff;
+  color: var(--rc-toast-ink);
+  border: 1px solid var(--rc-toast-border);
+  box-shadow: var(--rc-toast-shadow);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 530;
+  letter-spacing: -.005em;
   line-height: 1.45;
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transition: opacity .2s ease,transform .2s cubic-bezier(.22,1,.36,1),visibility .2s ease;
-  text-align: center;
+  transition: opacity .18s ease,transform .22s cubic-bezier(.22,1,.36,1),visibility .18s ease;
+  text-align: left;
 }
 
 .dsrc-toast.is-open {
   opacity: 1;
   visibility: visible;
   transform: translateX(-50%) translateY(0);
+}
+
+.dsrc-toast-icon {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: color-mix(in srgb,var(--rc-teal) 14%,transparent);
+  color: var(--rc-teal);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.dsrc-toast-icon svg {
+  width: 10.5px;
+  height: 10.5px;
 }
 
 .dsrc-net-hero > .dsrc-actions,

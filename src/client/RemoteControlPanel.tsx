@@ -2,14 +2,9 @@ import * as React from 'react'
 import { HostControls } from './components/HostControls.js'
 import { MainConnectionCard, ConnectionLoading } from './components/MainConnectionCard.js'
 import { MobileControlCenter } from './components/MobileControlCenter.js'
-import {
-  AuthorizedDevicesSection,
-  PairingRequestsSection,
-  QuickPublicBar,
-  ServicePairingsSection,
-} from './components/PairingAndDevices.js'
-import { PanelFooter, PanelHeader } from './components/PanelHeader.js'
-import { InlineNotice } from './components/Primitives.js'
+import { AuthorizedDevicesSection, QuickPublicBar } from './components/PairingAndDevices.js'
+import { PanelHeader, type GlobalStatusBadge } from './components/PanelHeader.js'
+import { CheckIcon, InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
 import { routeName, type ClientLocale } from './model.js'
 import { useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
@@ -23,7 +18,7 @@ export interface PanelProps {
 
 export function RemoteControlPanel({ manager, locale }: PanelProps): React.ReactElement {
   const panel = useRemotePanel(manager, locale)
-  const { text, state, remote, statusError, error, toast, showToast, copyFallback, feedback } = panel
+  const { text, state, remote, statusError, error, toast, showToast, copyFallback, copiedMainLink, feedback } = panel
   const { workingAction, workingNode, activeTab, setActiveTab, domainInput } = panel
   const { update, expired, domainBlocked, currentNode, connectionState, connectionLabel } = panel
   const { refresh, refreshCode, start, stopConnection, copy, act } = panel
@@ -67,10 +62,29 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   const isMobileRemote = !!state && !state.local
 
+  const onlineCount = state ? state.devices.filter((device) => device.online).length : 0
+  const pendingCount = state ? state.requests.length + (state.serviceNode?.pendingPairings.length ?? 0) : 0
+  const globalStatus: GlobalStatusBadge | null = state?.local
+    ? pendingCount > 0
+      ? { cls: 'is-pending', text: text(`${pendingCount} 个待确认配对`, `${pendingCount} pending`) }
+      : !state.enabled
+        ? { cls: '', text: text('连接已关闭', 'Connection off') }
+        : onlineCount > 0
+          ? { cls: 'is-live', text: text(`${onlineCount} 台设备在线`, `${onlineCount} online`) }
+          : { cls: 'is-live', text: text('等待手机扫码', 'Ready to scan') }
+    : null
+
   const messages = (
     <>
       <div className={toast ? 'dsrc-toast is-open' : 'dsrc-toast'} role="status" aria-live="polite">
-        {toast}
+        {toast ? (
+          <>
+            <span className="dsrc-toast-icon" aria-hidden="true">
+              <CheckIcon />
+            </span>
+            <span>{toast}</span>
+          </>
+        ) : null}
       </div>
       {state && statusError ? (
         <InlineNotice tone="warn" action={{ label: text('重试', 'Retry'), onClick: () => void refresh() }}>
@@ -108,6 +122,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
         <MobileControlCenter
           state={state}
           remote={remote}
+          statusError={statusError}
           disabled={disabled}
           workingAction={workingAction}
           feedback={feedback}
@@ -123,7 +138,13 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
 
   return (
     <div className="dsrc dsrc-desktop" data-dsh-plugin="dsh-remote-connect">
-      <PanelHeader version={state?.version} store={state?.local ? update : null} showToast={showToast} locale={locale}>
+      <PanelHeader
+        version={state?.version}
+        store={state?.local ? update : null}
+        globalStatus={globalStatus}
+        showToast={showToast}
+        locale={locale}
+      >
         {state?.local ? (
           <div className="dsrc-tabs" role="tablist" aria-label={text('远程控制分区', 'Remote Control sections')}>
             <button
@@ -191,6 +212,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
                   domainBlocked={domainBlocked}
                   connectionState={connectionState}
                   currentNode={currentNode}
+                  copiedMainLink={copiedMainLink}
                   locale={locale}
                   refreshCode={refreshCode}
                   openPublic={openPublicWithMethod}
@@ -209,16 +231,15 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
                   locale={locale}
                 />
                 <div className="dsrc-right-devices">
-                  <PairingRequestsSection state={state} disabled={disabled} act={act} locale={locale} />
-                  <ServicePairingsSection
+                  <AuthorizedDevicesSection
                     state={state}
                     disabled={disabled}
                     workingAction={workingAction}
                     workingNode={workingNode}
+                    copy={copy}
                     act={act}
                     locale={locale}
                   />
-                  <AuthorizedDevicesSection state={state} disabled={disabled} copy={copy} act={act} locale={locale} />
                 </div>
               </div>
             </div>
@@ -239,12 +260,6 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             />
           </div>
         )}
-        <PanelFooter
-          version={state?.version}
-          store={state?.local ? update : null}
-          showToast={showToast}
-          locale={locale}
-        />
       </div>
     </div>
   )

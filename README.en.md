@@ -19,7 +19,7 @@
 
 - **Scan and go, no native app required**: Pair once in your mobile browser and optionally add it to your Home Screen for a full-screen PWA experience.
 - **One-click remote access & route latency probing**: Start free remote access via Tailscale Funnel (persistent HTTPS) or `cloudflared` (zero-account temporary tunnel), or save multiple custom domains (FRP / ZeroNews / cpolar / Caddy / DDNS), test latency in parallel, and switch to the fastest route in one click.
-- **Dedicated mobile control center & push alerts**: Switch LAN/public route preference, keep the screen awake during long tasks, rename or unpair only the current phone, and receive away notifications for approvals and completed tasks.
+- **Dedicated mobile control center & synced Keep Awake**: Switch LAN/public route preference, keep the phone screen awake during long tasks, toggle computer Keep Awake (bidirectional sync, allows screen dimming/locking), rename or unpair only the current phone, and receive away notifications for approvals and completed tasks.
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
@@ -63,7 +63,7 @@ Pair in three steps:
 2. For access outside your Wi‑Fi, click **Enable remote** or open **Remote Access** to configure Tailscale, Cloudflare, custom domains, or a self-hosted relay.
 3. Scan the QR code from your phone and click **Allow** on your computer (confirm matching fingerprints on both screens for first-time public pairing). Use your browser menu's **Add to Home Screen** for instant full-screen access.
 
-Click the computer name to rename it. **Start with DSH** turns on Remote Control the next time DSH starts. **Enable** and **Turn off** control the current connection. Turning it off keeps your saved device authorizations.
+Click the computer name to rename it. **Enable** and **Turn off** control Remote Control and remember your last connection state across DSH restarts (off by default on first install; turning it off keeps your saved device authorizations).
 
 Click the version next to the title to check for updates. Confirm an update to install it, then restart DSH when prompted.
 

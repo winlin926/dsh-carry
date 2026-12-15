@@ -25,6 +25,7 @@ export interface QuickPublicCoordinatorDeps {
   launch: (plan: LaunchPlan, options?: { signal?: AbortSignal }) => Promise<void>
   stopGateway: () => Promise<void>
   clearEphemeral: () => void
+  onQuickReady: (provider: QuickPublicProvider) => void
   issueQr: () => void
   startMonitor: (immediate: boolean) => void
 }
@@ -217,6 +218,7 @@ export class QuickPublicCoordinator {
       // Only a verified Tailscale address survives the process and is worth saving.
       if (!temporary) await this.deps.access.saveDomain(origin)
       signal.throwIfAborted()
+      this.deps.onQuickReady(opening.provider)
       this.deps.issueQr()
       this._state = {
         phase: 'ready',

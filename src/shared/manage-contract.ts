@@ -78,6 +78,12 @@ export interface PushStatus {
   pendingAttention?: PushPendingAttention
 }
 
+export interface KeepAwakeStatus {
+  supported: boolean
+  active: boolean
+  error?: string
+}
+
 export type ManageErrorCode =
   | 'UNKNOWN_ACTION'
   | 'LOCAL_ONLY'
@@ -130,7 +136,6 @@ export type ManageActionInput =
   | { action: 'revokeAll' }
   | {
       action: 'preferences'
-      autoStart?: boolean
       mode?: 'public' | 'lan'
       line?: 'public' | 'lan'
       proxy?: string
@@ -161,5 +166,6 @@ export type ManageActionInput =
   | { action: 'pushUnsubscribe' }
   | { action: 'pushPreferences'; enabled?: boolean; approvals?: boolean; taskComplete?: boolean }
   | { action: 'pushHeartbeat'; visible?: boolean }
+  | { action: 'keepAwake'; enabled: boolean }
 
 export type ManageActionName = ManageActionInput['action']

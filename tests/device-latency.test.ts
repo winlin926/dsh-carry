@@ -79,7 +79,7 @@ const mobileStatus = (): Status => ({
   activeMode: 'public',
   line: 'lan',
   entry: 'public',
-  autoStart: false,
+  keepAwake: false,
   proxyConfigured: false,
   publicPort: 43128,
   node: {

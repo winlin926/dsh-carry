@@ -95,7 +95,8 @@ function makeMobileStatus(overrides: Partial<Status> = {}): Status {
     activeMode: 'public',
     line: 'lan',
     entry: 'public',
-    autoStart: false,
+    keepAwake: false,
+    keepAwakeState: { supported: true, active: false },
     proxyConfigured: false,
     publicPort: 43128,
     node: {
@@ -655,5 +656,63 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(order).toEqual(['pushUnsubscribe', 'pushUnsubscribe', 'unsubscribe'])
     expect(storage.get('dsh-rc-push-enabled')).toBe('0')
     expect(storage.get('dsh-rc-local-notify')).toBe('0')
+  })
+
+  it('syncs computer keepAwake toggle when online and disables it when offline or unsupported', () => {
+    stubBrowserEnv({})
+    const act = vi.fn(async () => true)
+    const baseProps = {
+      state: makeMobileStatus({ keepAwake: true, keepAwakeState: { supported: true, active: true } }),
+      remote: { phase: 'connected' as const, route: 'direct' as const },
+      statusError: '',
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+    }
+
+    reactHookState.beginRender()
+    const onlineTree = MobileControlCenter(baseProps)
+    const onlineToggle = walk(onlineTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
+    expect(onlineToggle.props.checked).toBe(true)
+    expect(onlineToggle.props.disabled).toBe(false)
+    expect(textOf(onlineTree)).toContain('仅防止电脑继续休眠，无法远程唤醒已休眠设备')
+    onlineToggle.props.onChange?.({ currentTarget: { checked: false } })
+    expect(act).toHaveBeenCalledWith('keepAwake', { enabled: false })
+
+    // Offline (reconnecting) disables the toggle.
+    reactHookState.beginRender()
+    const offlineTree = MobileControlCenter({
+      ...baseProps,
+      remote: { phase: 'reconnecting', route: 'public' },
+    })
+    const offlineToggle = walk(offlineTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
+    expect(offlineToggle.props.disabled).toBe(true)
+    expect(textOf(offlineTree)).toContain('离线')
+
+    // Status refresh error also disables the toggle.
+    reactHookState.beginRender()
+    const errTree = MobileControlCenter({
+      ...baseProps,
+      statusError: 'network error',
+    })
+    expect(walk(errTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!.props.disabled).toBe(true)
+
+    // Host reporting unsupported disables the toggle.
+    reactHookState.beginRender()
+    const unsupportedTree = MobileControlCenter({
+      ...baseProps,
+      state: makeMobileStatus({
+        keepAwake: false,
+        keepAwakeState: { supported: false, active: false, error: '当前环境不支持防休眠' },
+      }),
+    })
+    const unsupportedToggle = walk(unsupportedTree).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
+    expect(unsupportedToggle.props.disabled).toBe(true)
+    expect(textOf(unsupportedTree)).toContain('当前环境不支持防休眠')
   })
 })

@@ -224,6 +224,24 @@ const ACTIONS: Record<string, ManageActionSpec> = {
       return pendingAttention && typeof pendingAttention === 'object' ? { ok: true, pendingAttention } : { ok: true }
     },
   },
+  keepAwake: {
+    localOnly: false,
+    run: async (controller, input, local, callerDeviceId) => {
+      if (!local && !callerDeviceId) {
+        throw new LocalizedManageError(
+          'CALLER_DEVICE_REQUIRED',
+          '该操作需要已配对的设备身份，请刷新页面后重试。',
+          'This action requires a paired device identity; reload the page and try again.',
+          403,
+        )
+      }
+      if (typeof input.enabled !== 'boolean') {
+        throw new LocalizedManageError('INVALID_INPUT', '防休眠开关参数无效。', 'Invalid keep-awake flag.', 400)
+      }
+      await controller.setKeepAwake(input.enabled)
+      return controller.status(local, callerDeviceId)
+    },
+  },
   preferences: {
     localOnly: false,
     run: async (controller, input, local, callerDeviceId) => {

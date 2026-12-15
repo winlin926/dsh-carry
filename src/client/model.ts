@@ -1,6 +1,7 @@
 import type { ConnectionFace, RemoteRuntime, RemoteSnapshot } from '../remote-runtime.js'
 import type { NodeKind, NodePublicIdentity } from '../remote/node-api.js'
 import type {
+  KeepAwakeStatus,
   PublicChannelId,
   PushStatus,
   QuickPublicInstallHint,
@@ -9,6 +10,7 @@ import type {
 } from '../shared/manage-contract.js'
 
 export type {
+  KeepAwakeStatus,
   PublicChannelId,
   PushStatus,
   QuickPublicInstallHint,
@@ -84,7 +86,6 @@ export interface Status {
   activePublicChannel?: PublicChannelId | null
   line?: 'public' | 'lan'
   entry?: 'public' | 'lan'
-  autoStart: boolean
   proxyConfigured: boolean
   proxyMode?: 'system' | 'manual' | 'off'
   manualProxy?: string
@@ -160,6 +161,10 @@ export interface Status {
   currentDeviceId?: string
   /** User-friendly computer display name (defaults to system hostname). */
   hostAlias?: string
+  /** Whether desktop idle sleep prevention is enabled (active while connected, armed when off). */
+  keepAwake?: boolean
+  /** Runtime support and active lock status of the host keep-awake inhibitor. */
+  keepAwakeState?: KeepAwakeStatus
   /** Web Push away-notification capability and current device subscription state. */
   push?: PushStatus
 }

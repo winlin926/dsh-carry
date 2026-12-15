@@ -13,6 +13,7 @@ import { normalizePublicUrl } from '../public-url-settings.js'
 import { LocalizedManageError, type PublicChannelId, type PushSubscriptionPayload } from '../shared/manage-contract.js'
 import { detectSystemProxy, type SystemProxy } from '../system-proxy.js'
 import { appendBootReport } from './boot-report.js'
+import { KeepAwakeController } from './keep-awake.js'
 import {
   createHostUpstreamAuth,
   createQrCache,
@@ -54,6 +55,8 @@ const FORBIDDEN_REMOTE_PREF_KEYS = [
   'proxy',
   'proxyMode',
   'autoStart',
+  'enabled',
+  'keepAwake',
   'mode',
   'publicUrl',
   'publicPort',
@@ -79,6 +82,7 @@ export interface HostControllerOptions {
     afterResponse?: (fn: () => void) => void,
   ) => Promise<unknown>
   pushBridge?: PushBridge
+  keepAwake?: KeepAwakeController
 }
 
 export class HostController {
@@ -93,6 +97,7 @@ export class HostController {
   private publicNodes: PublicNodeConfig | undefined
   private publicNodesError: string | undefined
   private preferences: Preferences
+  private prefsMigrated: boolean
   private credentialTimer: ReturnType<typeof setInterval>
   private monitor: ReturnType<typeof setInterval> | undefined
   private probing: LaunchPlan | undefined
@@ -111,12 +116,15 @@ export class HostController {
   private directHost: DirectHost | undefined
   private error: string | undefined
   private readonly routeProbes = new RouteProbes(() => this.routeTargets())
+  private readonly keepAwake: KeepAwakeController
 
   constructor(private readonly options: HostControllerOptions) {
     this.pushBridge = options.pushBridge
+    this.keepAwake = options.keepAwake ?? new KeepAwakeController({ log: options.logWarn })
     this.prefsFile = join(options.storage, 'preferences.json')
     const loadedPrefs = loadPreferences(this.prefsFile)
     this.preferences = loadedPrefs.preferences
+    this.prefsMigrated = loadedPrefs.migrated === true
     this.error = loadedPrefs.error
 
     try {
@@ -193,9 +201,19 @@ export class HostController {
       currentGateway: () => this.gateway,
       currentPlan: () => this.activePlan,
       launch: (plan, opts) => this.launch(plan, opts),
-      stopGateway: () => this.stopGateway(),
+      stopGateway: async () => {
+        await this.stopGateway()
+        await this.keepAwake.sync(false)
+      },
       clearEphemeral: () => {
         this.pairing.clearEphemeral()
+      },
+      onQuickReady: (provider) => {
+        if (provider === 'tailscale') {
+          this.persistConnectionState(true, 'tailscale')
+        } else if (this.preferences.quickProvider) {
+          this.persistConnectionState(this.preferences.enabled)
+        }
       },
       issueQr: () => {
         this.qr = this.pairing.issue()
@@ -213,14 +231,39 @@ export class HostController {
     return this.resolveProxy()
   }
 
+  private persistConnectionState(enabled: boolean, quickProvider?: 'tailscale'): void {
+    if (this.preferences.enabled === enabled && this.preferences.quickProvider === quickProvider) return
+    const next: Preferences = { ...this.preferences, enabled }
+    if (quickProvider) next.quickProvider = quickProvider
+    else delete next.quickProvider
+    this.preferences = next
+    try {
+      savePreferencesFile(this.prefsFile, this.preferences)
+    } catch {
+      /* best effort persistence */
+    }
+  }
+
   async init(): Promise<void> {
+    if (this.prefsMigrated) {
+      try {
+        savePreferencesFile(this.prefsFile, this.preferences)
+        this.prefsMigrated = false
+      } catch {
+        /* best effort migration; loadPreferences still migrates on read */
+      }
+    }
     await this.access.migrate()
     this.migrateDevices()
     this.access.certificates.startAutoRenew()
   }
 
-  async maybeAutoStart(): Promise<void> {
-    if (!this.preferences.autoStart || this.disposed) return
+  async restoreConnection(): Promise<void> {
+    if (!this.preferences.enabled || this.disposed) return
+    if (this.preferences.quickProvider === 'tailscale') {
+      this.quickPublicStart('tailscale')
+      return
+    }
     await this.start().catch((failure) => {
       if (this.disposed) return
       const message = failure instanceof Error ? failure.message : '启动失败。'
@@ -239,6 +282,7 @@ export class HostController {
     this.stopMonitor()
     clearInterval(this.credentialTimer)
     this.upstreamAuth.dispose()
+    void this.keepAwake.dispose()
     void this.access.certificates.stop()
     void this.access.resetOutbound()
   }
@@ -439,11 +483,14 @@ export class HostController {
     await this.serviceCoordinator.reconcile()
   }
 
-  async stop(): Promise<void> {
+  async stop(options: { persist?: boolean } = {}): Promise<void> {
+    const persist = options.persist !== false && !this.disposed
     ++this.generation
     await this.quickCoordinator.abortActive('stop')
     await this.stopGateway()
     this.preferredLanBase = undefined
+    if (persist) this.persistConnectionState(false)
+    await this.keepAwake.sync(false)
     await this.quickCoordinator.closeTunnel()
   }
 
@@ -554,17 +601,31 @@ export class HostController {
         }
 
         signal?.throwIfAborted()
-        if (!publicGateway && !this.options.config.gatewayPort && next.port !== this.preferences.port) {
-          this.preferences = { ...this.preferences, port: next.port }
+        if (this.disposed || ticket !== this.generation) {
+          await next.close()
+          return
+        }
+        const nextPort =
+          !publicGateway && !this.options.config.gatewayPort && next.port !== this.preferences.port
+            ? next.port
+            : undefined
+        const persistEnabled = plan.kind !== 'quick'
+        if (
+          nextPort !== undefined ||
+          (persistEnabled && (!this.preferences.enabled || this.preferences.quickProvider !== undefined))
+        ) {
+          const updated: Preferences = {
+            ...this.preferences,
+            ...(nextPort !== undefined ? { port: nextPort } : {}),
+            ...(persistEnabled ? { enabled: true } : {}),
+          }
+          if (persistEnabled) delete updated.quickProvider
+          this.preferences = updated
           try {
             savePreferencesFile(this.prefsFile, this.preferences)
           } catch {
             /* only a convenience */
           }
-        }
-        if (this.disposed || ticket !== this.generation) {
-          await next.close()
-          return
         }
 
         this.gateway = next
@@ -577,6 +638,7 @@ export class HostController {
         this.qr = signal ? undefined : this.pairing.issue()
         this.serviceCoordinator.resetQr()
         if (plan.kind === 'gateway') this.startMonitor()
+        if (this.preferences.keepAwake) void this.keepAwake.sync(true)
 
         try {
           await this.serviceCoordinator.reconcile()
@@ -590,7 +652,10 @@ export class HostController {
         await next?.close()
         if (ticket === this.generation && !this.disposed) {
           if (!signal?.aborted) this.error = failure instanceof Error ? failure.message : '启动失败。'
-          if (stopped) await this.stopGateway()
+          if (stopped) {
+            await this.stopGateway()
+            void this.keepAwake.sync(false)
+          }
         }
         throw failure
       }
@@ -602,13 +667,24 @@ export class HostController {
   }
 
   async quickPublicStop(cancelOnly: boolean): Promise<void> {
+    const hadTask = this.quickCoordinator.isInProgress()
     await this.quickCoordinator.stop(cancelOnly, () => this.stop())
+    if (cancelOnly && hadTask && !this.enabled && (this.preferences.enabled || this.preferences.quickProvider)) {
+      this.persistConnectionState(false)
+    }
   }
 
   /** Save a custom HTTPS domain to the list without disrupting the current connection. */
   async addCustomDomain(rawUrl: string): Promise<string> {
     if (this.transitioning) throw new Error('请等待当前连接操作完成。')
     return this.access.addDomain(rawUrl)
+  }
+
+  private saveModePreference(mode: Mode): void {
+    const next: Preferences = { ...this.preferences, mode }
+    delete next.quickProvider
+    savePreferencesFile(this.prefsFile, next)
+    this.preferences = next
   }
 
   /** Remove a saved custom domain; falls back to LAN if it was the active public gateway. */
@@ -620,8 +696,7 @@ export class HostController {
     const wasActive = this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin
     await this.access.removeDomain(origin)
     if (wasActive) {
-      this.preferences = { ...this.preferences, mode: 'lan' }
-      savePreferencesFile(this.prefsFile, this.preferences)
+      this.saveModePreference('lan')
       await this.start()
     }
   }
@@ -637,8 +712,7 @@ export class HostController {
       this.publicNodes?.setCurrent(null)
     }
     await this.access.saveDomain(origin)
-    this.preferences = { ...this.preferences, mode: 'public' }
-    savePreferencesFile(this.prefsFile, this.preferences)
+    this.saveModePreference('public')
     this.migrateDevices()
     await this.start()
   }
@@ -648,8 +722,7 @@ export class HostController {
     if (this.transitioning) throw new Error('请等待当前连接操作完成。')
     await this.quickCoordinator.abortActive('cancel')
     await this.quickCoordinator.closeTunnel()
-    this.preferences = { ...this.preferences, mode: 'lan' }
-    savePreferencesFile(this.prefsFile, this.preferences)
+    this.saveModePreference('lan')
     if (this.enabled) {
       await this.start()
     }
@@ -662,8 +735,7 @@ export class HostController {
     const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
     await this.quickCoordinator.closeTunnel()
     await handleSetCurrentPublicNode(this.publicNodeDeps(), { id })
-    this.preferences = { ...this.preferences, mode: 'public' }
-    savePreferencesFile(this.prefsFile, this.preferences)
+    this.saveModePreference('public')
     if (!wasPublicNonQuick) {
       await this.start()
     }
@@ -812,6 +884,16 @@ export class HostController {
     return this.pushBridge?.heartbeat(deviceId, visible)
   }
 
+  async setKeepAwake(enabled: boolean): Promise<void> {
+    const previous = this.preferences
+    if (previous.keepAwake !== enabled) {
+      const next: Preferences = { ...previous, keepAwake: enabled }
+      savePreferencesFile(this.prefsFile, next)
+      this.preferences = next
+    }
+    await this.keepAwake.sync(this.preferences.keepAwake && this.enabled)
+  }
+
   async updatePreferences(input: Record<string, unknown>, local: boolean): Promise<void> {
     if (!local) {
       for (const key of FORBIDDEN_REMOTE_PREF_KEYS) {
@@ -839,9 +921,9 @@ export class HostController {
     }
     let rawDomain: string | undefined
     if (local) {
-      if (typeof input.autoStart === 'boolean') next.autoStart = input.autoStart
       if (input.mode !== undefined) {
         if (input.mode !== 'public' && input.mode !== 'lan') throw new Error('连接模式不正确。')
+        if (input.mode !== next.mode) delete next.quickProvider
         next.mode = input.mode
       }
       if (input.proxyMode !== undefined) {
@@ -861,8 +943,14 @@ export class HostController {
         const nextDomain = normalizePublicUrl(rawDomain)
         if (this.enabled && this.activeMode === 'public' && nextDomain !== this.access.domain)
           throw new Error('请先关闭远程连接，再修改公网域名。')
-        if (input.enablePublic === true) next.mode = nextDomain ? 'public' : 'lan'
-        else if (!nextDomain && next.mode === 'public' && this.currentNode()?.kind !== 'service') next.mode = 'lan'
+        if (input.enablePublic === true) {
+          const targetMode = nextDomain ? 'public' : 'lan'
+          if (targetMode !== next.mode) delete next.quickProvider
+          next.mode = targetMode
+        } else if (!nextDomain && next.mode === 'public' && this.currentNode()?.kind !== 'service') {
+          delete next.quickProvider
+          next.mode = 'lan'
+        }
       }
       if (input.proxy !== undefined) {
         const value = String(input.proxy).trim()
@@ -1065,8 +1153,9 @@ export class HostController {
       entry,
       activeMode: this.activeMode,
       activePublicChannel,
-      autoStart: this.preferences.autoStart,
       hostAlias: resolveHostAlias(this.preferences.hostAlias),
+      keepAwake: this.preferences.keepAwake,
+      keepAwakeState: this.keepAwake.status(),
       currentDeviceId: local ? undefined : callerDeviceId,
       push: this.pushBridge ? this.pushBridge.status(callerDeviceId, isSecureContext) : undefined,
       proxyConfigured: !!this.preferences.proxy,

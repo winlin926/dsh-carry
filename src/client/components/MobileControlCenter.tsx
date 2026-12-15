@@ -23,6 +23,7 @@ const PWA_SW_PATH = '/rc/pwa-sw.js'
 export interface MobileControlCenterProps {
   state: Status
   remote: RemoteSnapshot | null
+  statusError?: string
   disabled: boolean
   workingAction: string
   feedback: { target: string; text: string } | null
@@ -118,6 +119,7 @@ interface BeforeInstallPromptEvent extends Event {
 export function MobileControlCenter({
   state,
   remote,
+  statusError = '',
   disabled,
   workingAction,
   feedback,
@@ -171,6 +173,10 @@ export function MobileControlCenter({
   const approvalsEnabled = state.push?.subscription?.approvals ?? true
   const taskCompleteEnabled = state.push?.subscription?.taskComplete ?? true
   const hostsAvailable = canOpenHostsPage(state)
+  const isHostOnline = Boolean(state.enabled && !statusError && (remote === null || remote.phase === 'connected'))
+  const keepAwakeOn = Boolean(state.keepAwake)
+  const keepAwakeUnsupported = state.keepAwakeState?.supported === false
+  const keepAwakeDisabled = disabled || !isHostOnline || keepAwakeUnsupported
 
   // Remember relay /hosts capability for the boot disconnected modal if authorization is later revoked.
   React.useEffect(() => {
@@ -693,6 +699,41 @@ export function MobileControlCenter({
                 checked={wakeLockOn}
                 disabled={!wakeLockSupported}
                 onChange={(event) => handleToggleWakeLock(event.currentTarget.checked)}
+              />
+              <span className="dsrc-switch" aria-hidden="true" />
+            </span>
+          </label>
+          <label className={keepAwakeDisabled ? 'dsrc-mobile-toggle-row is-disabled' : 'dsrc-mobile-toggle-row'}>
+            <div className="dsrc-mobile-toggle-copy">
+              <strong>{text('电脑防休眠', 'Keep computer awake')}</strong>
+              <span>
+                {keepAwakeUnsupported
+                  ? state.keepAwakeState?.error ||
+                    text('当前电脑环境不支持防休眠', 'Keep awake is not supported on this computer')
+                  : !isHostOnline
+                    ? text(
+                        '当前连接离线，在线后可切换 · 仅防止电脑继续休眠，无法远程唤醒已休眠设备',
+                        'Offline · Prevents the computer from sleeping; cannot wake a sleeping computer',
+                      )
+                    : state.keepAwakeState?.error
+                      ? state.keepAwakeState.error
+                      : text(
+                          '仅防止电脑继续休眠，无法远程唤醒已休眠设备',
+                          'Prevents the computer from sleeping; cannot wake a sleeping computer',
+                        )}
+              </span>
+            </div>
+            <span className="dsrc-switch-label">
+              <input
+                type="checkbox"
+                role="switch"
+                data-action="toggle-keep-awake"
+                aria-checked={keepAwakeOn}
+                checked={keepAwakeOn}
+                disabled={keepAwakeDisabled}
+                onChange={(event) => {
+                  void act('keepAwake', { enabled: event.currentTarget.checked })
+                }}
               />
               <span className="dsrc-switch" aria-hidden="true" />
             </span>

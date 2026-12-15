@@ -203,7 +203,7 @@ it('loads with default preferences when the file is damaged, and refuses forward
     await vi.waitFor(async () => expect((await call()).status).toBe(200))
     expect(await (await call()).json()).toMatchObject({
       enabled: false,
-      autoStart: false,
+      keepAwake: false,
       mode: 'lan',
       error: expect.stringContaining('偏好设置'),
     })

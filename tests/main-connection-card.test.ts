@@ -60,7 +60,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
     mode: 'lan',
     activeMode: 'lan',
     entry: 'lan',
-    autoStart: false,
+    keepAwake: false,
     proxyConfigured: false,
     publicPort: 43128,
     node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
@@ -108,7 +108,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
     ({ type, props }) =>
       type === 'button' && textContent(props.children) === (language === 'zh' ? '复制配对链接' : 'Copy pairing link'),
   )!
-  expect(copyPrimary.props.className).toContain('dsrc-primary')
+  expect(copyPrimary.props.className).toContain('dsrc-qr-copy-btn')
   copyPrimary.props.onClick?.()
   expect(copy).toHaveBeenCalledWith(links[0]!.url, 'main-url')
 
@@ -123,7 +123,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
   // Compact NIC trigger opens floating popover without shifting card height.
   const toggle = render().find(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))!
   expect(toggle.props['aria-expanded']).toBe(false)
-  expect(textContent(toggle)).toContain(language === 'zh' ? '切换地址' : 'Change address')
+  expect(textContent(toggle)).toContain(language === 'zh' ? '同一 Wi-Fi' : 'Same Wi-Fi')
   expect(toggle.props.title).toContain('192.168.1.2')
   toggle.props.onClick?.({ stopPropagation: noop })
   const expanded = render()
@@ -147,13 +147,23 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
 
   state.links = [selected]
   expect(render().some(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))).toBe(false)
-  expect(textContent(renderTree())).toContain(language === 'zh' ? '同一 Wi-Fi' : 'same Wi-Fi')
-  for (const enabled of [true, false]) {
-    state.enabled = enabled
-    const unavailable = renderTree(enabled)
-    expect(elements(unavailable).some(({ type }) => type === 'img' || type === 'button')).toBe(false)
-    expect(textContent(unavailable)).not.toContain('Wi-Fi')
-  }
+  expect(textContent(renderTree())).toContain(language === 'zh' ? '同一 Wi-Fi' : 'Same Wi-Fi')
+
+  // Expired state keeps blurred QR frame with an explicit regenerate overlay and disabled copy button.
+  state.enabled = true
+  const expiredEls = elements(renderTree(true))
+  const expiredOverlay = expiredEls.find(({ props }) =>
+    String(props.className ?? '').includes('dsrc-qr-expired-overlay'),
+  )
+  expect(expiredOverlay).toBeTruthy()
+  const expiredCopy = expiredEls.find(({ props }) => String(props.className ?? '').includes('dsrc-qr-copy-btn'))
+  expect(expiredCopy?.props.disabled).toBe(true)
+
+  // Disabled state renders neither QR image, action buttons, nor Wi-Fi mode pill.
+  state.enabled = false
+  const unavailable = renderTree(false)
+  expect(elements(unavailable).some(({ type }) => type === 'img' || type === 'button')).toBe(false)
+  expect(textContent(unavailable)).not.toContain('Wi-Fi')
 })
 
 it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', () => {

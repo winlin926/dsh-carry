@@ -19,11 +19,14 @@ export function parseCustomPublicPort(value: unknown): number | undefined {
 }
 
 export const DEFAULT_PREFERENCES: Preferences = {
-  autoStart: false,
+  enabled: false,
+  keepAwake: false,
   mode: 'lan',
   line: 'lan',
   proxyMode: 'off',
 }
+
+type StoredPreferences = Partial<Preferences> & { autoStart?: unknown }
 
 export const isProxyMode = (value: unknown): value is ProxyMode =>
   value === 'system' || value === 'manual' || value === 'off'
@@ -39,15 +42,19 @@ export function resolveHostAlias(alias?: string): string {
   return sanitizeHostAlias(alias) ?? sanitizeHostAlias(hostname()) ?? 'DeepSeek Harness'
 }
 
-export function loadPreferences(prefsFile: string): { preferences: Preferences; error?: string } {
+export function loadPreferences(prefsFile: string): { preferences: Preferences; migrated?: boolean; error?: string } {
   if (!existsSync(prefsFile)) return { preferences: { ...DEFAULT_PREFERENCES } }
   try {
-    const stored = JSON.parse(readFileSync(prefsFile, 'utf8')) as Partial<Preferences>
+    const stored = JSON.parse(readFileSync(prefsFile, 'utf8')) as StoredPreferences
+    const hasLegacyAutoStart = Object.hasOwn(stored, 'autoStart')
+    const enabled = typeof stored.enabled === 'boolean' ? stored.enabled : stored.autoStart === true
     return {
       preferences: {
-        autoStart: stored.autoStart === true,
+        enabled,
+        keepAwake: stored.keepAwake === true,
         mode: stored.mode === 'public' ? 'public' : 'lan',
         line: stored.line === 'public' ? 'public' : 'lan',
+        ...(stored.quickProvider === 'tailscale' ? { quickProvider: 'tailscale' as const } : {}),
         proxy: typeof stored.proxy === 'string' ? stored.proxy : undefined,
         // An address typed before proxy modes existed is still an explicit manual choice.
         proxyMode: isProxyMode(stored.proxyMode) ? stored.proxyMode : stored.proxy ? 'manual' : 'off',
@@ -55,6 +62,7 @@ export function loadPreferences(prefsFile: string): { preferences: Preferences; 
         publicPort: isValidCustomPublicPort(stored.publicPort) ? stored.publicPort : undefined,
         hostAlias: sanitizeHostAlias(stored.hostAlias),
       },
+      migrated: hasLegacyAutoStart,
     }
   } catch {
     // A damaged preferences file must not keep the plugin from loading; device authorizations live elsewhere.

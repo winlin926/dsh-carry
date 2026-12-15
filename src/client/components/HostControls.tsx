@@ -1,7 +1,7 @@
-import type * as React from 'react'
+import * as React from 'react'
 import { resolveActivePublicChannel, type ClientLocale, type PublicNode, type Status } from '../model.js'
 import { NameEditor, useInlineEdit } from './InlineEdit.js'
-import { DeviceIcon, useText } from './Primitives.js'
+import { DeviceIcon, InfoIcon, useText } from './Primitives.js'
 
 interface HostControlsProps {
   state: Status
@@ -33,20 +33,57 @@ export function HostControls({
   const text = useText(locale)
   const name = state.hostAlias?.trim() || state.node.name
   const editor = useInlineEdit()
+  const [awakeTipOpen, setAwakeTipOpen] = React.useState(false)
+  const awakeTipRef = React.useRef<HTMLSpanElement>(null)
+
+  React.useEffect(() => {
+    if (!awakeTipOpen) return
+    const onOutsideClick = (event: MouseEvent) => {
+      if (awakeTipRef.current && event.target instanceof Node && awakeTipRef.current.contains(event.target)) return
+      setAwakeTipOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setAwakeTipOpen(false)
+      awakeTipRef.current?.querySelector('button')?.focus()
+    }
+    document.addEventListener('click', onOutsideClick, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('click', onOutsideClick, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [awakeTipOpen])
+
   const { enabled } = state
+  const keepAwake = Boolean(state.keepAwake)
+  const awakeUnsupported = state.keepAwakeState?.supported === false
+  const awakeError = state.keepAwakeState?.error
+  const awakeTone = keepAwake && enabled ? 'is-active' : keepAwake && !enabled ? 'is-armed' : ''
+
   const channel = resolveActivePublicChannel(state, currentNode, locale)
-  const online = state.devices.filter((device) => device.online).length
-  const route = channel?.short ?? text('局域网', 'LAN')
   const status =
     connectionState === 'busy'
       ? text('正在处理…', 'Working…')
       : connectionState === 'error'
         ? text('连接异常', 'Connection error')
         : enabled
-          ? text(`${route}已开启`, `${route} enabled`)
+          ? channel
+            ? channel.ms !== undefined
+              ? `${channel.short} · ${channel.ms} ms`
+              : channel.short
+            : text('局域网已就绪', 'LAN ready')
           : domainBlocked
             ? text('需要配置域名', 'Domain required')
             : text('连接已关闭', 'Connection off')
+
+  const baseTipText = text(
+    '默认关闭。开启后在连接运行期间防止电脑自动休眠断连，仍可正常熄屏与锁屏；合盖或关闭连接后自动恢复系统默认休眠策略。',
+    'Off by default. Prevents idle sleep while connected; screen still dims and locks normally. Closing the lid or turning off Remote Control restores default sleep.',
+  )
+  const tipText = awakeError ? `${baseTipText}\n${awakeError}` : baseTipText
 
   return (
     <section
@@ -100,31 +137,55 @@ export function HostControls({
             title={text('管理外网访问', 'Manage remote access')}
           >
             <span className="dsrc-dot" aria-hidden="true" />
-            <span>
-              {status}
-              {enabled && online > 0 ? text(` · ${online} 台在线`, ` · ${online} online`) : ''}
-            </span>
+            <span>{status}</span>
           </button>
         </div>
       </div>
       <div className="dsrc-host-actions">
-        <label
-          className="dsrc-switch-label"
-          title={text('下次启动 DSH 时自动开启远程连接', 'Turn on Remote Control when DSH starts')}
+        <div
+          className={awakeTone ? `dsrc-host-awake ${awakeTone}` : 'dsrc-host-awake'}
+          data-section="keep-awake"
+          data-active={keepAwake && enabled ? 'true' : 'false'}
         >
-          <span>{text('随 DSH 启动', 'Start with DSH')}</span>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-checked={state.autoStart}
-            checked={state.autoStart}
-            disabled={disabled}
-            onChange={(event) => {
-              void act('preferences', { autoStart: event.target.checked })
-            }}
-          />
-          <span className="dsrc-switch" aria-hidden="true" />
-        </label>
+          <span className="dsrc-host-awake-label">
+            <span>{keepAwake && !enabled ? text('防休眠 · 待命', 'Awake · Armed') : text('防休眠', 'Keep awake')}</span>
+          </span>
+          <span className="dsrc-awake-tip-wrap" ref={awakeTipRef}>
+            <button
+              type="button"
+              className="dsrc-awake-tip-btn"
+              aria-label={text('防休眠说明', 'About keep awake')}
+              aria-expanded={awakeTipOpen}
+              onClick={(event) => {
+                event.stopPropagation()
+                setAwakeTipOpen((open) => !open)
+              }}
+            >
+              <InfoIcon />
+            </button>
+            {awakeTipOpen ? (
+              <span className="dsrc-awake-popover" role="tooltip">
+                {tipText}
+              </span>
+            ) : null}
+          </span>
+          <label className="dsrc-switch-label" aria-label={text('防休眠开关', 'Toggle keep awake')}>
+            <input
+              type="checkbox"
+              role="switch"
+              data-action="toggle-keep-awake"
+              aria-checked={keepAwake}
+              checked={keepAwake}
+              disabled={disabled || awakeUnsupported}
+              onChange={(event) => {
+                setAwakeTipOpen(false)
+                void act('keepAwake', { enabled: event.target.checked })
+              }}
+            />
+            <span className="dsrc-switch" aria-hidden="true" />
+          </label>
+        </div>
+        <span className="dsrc-host-divider" aria-hidden="true" />
         <button
           type="button"
           className={enabled ? 'dsrc-button dsrc-power' : 'dsrc-button dsrc-power dsrc-primary'}

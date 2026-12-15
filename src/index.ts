@@ -113,7 +113,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     () => () => {
       disposed = true
       controller?.markDisposed()
-      return controller?.stop() ?? Promise.resolve()
+      return controller?.stop({ persist: false }) ?? Promise.resolve()
     },
     'remote-control cleanup',
   )
@@ -269,6 +269,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       'remote-control Desktop management',
     )
 
-    await activeController.maybeAutoStart()
+    await activeController.restoreConnection()
   })
 }

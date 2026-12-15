@@ -46,7 +46,7 @@ export const responsive = `
   --rc-top: 22px;
   --rc-inset: 24px;
   padding: var(--rc-top) var(--rc-inset) var(--rc-inset);
-  width: min(780px,calc(100vw - 32px));
+  width: min(728px,calc(100vw - 32px));
   max-height: calc(100dvh - 40px);
   overflow: auto;
   font: 13px/1.55 var(--dsh-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);
@@ -115,36 +115,24 @@ export const responsive = `
   }
 }
 
-@container (max-width:712px) {
-  .dsrc-tab { padding-inline: 10px; }
-  .dsrc-unified-home { grid-template-columns: 232px minmax(0,1fr); }
-  .dsrc-unified-left { padding: 18px 14px; }
-  .dsrc-unified-right, .dsrc-host { padding: 16px; }
-  .dsrc-host-actions { gap: 14px; }
-}
-
 @container (max-width:610px) {
-  .dsrc-desktop-head {
-    grid-template-columns: minmax(0,1fr) auto;
-    gap: 14px 8px;
-  }
-
-  .dsrc-tabs { grid-row: 2; grid-column: 1 / -1; }
-  .dsrc-tab { flex: 1 1 auto; padding-inline: 8px; }
-  .dsrc-unified-home { grid-template-columns: minmax(0,1fr); margin-top: 14px; }
-  .dsrc-unified-left { padding: 20px; }
-  .dsrc-unified-right { padding: 18px 20px; }
-  .dsrc-host { padding: 16px 20px; }
+  .dsrc-tabs-row { flex-wrap: wrap; gap: 8px; }
+  .dsrc-unified-home { grid-template-columns: minmax(0,1fr); margin-top: 12px; }
+  .dsrc-unified-left { min-height: 0; border-right: 0; border-bottom: 1px solid var(--rc-hairline); }
+  .dsrc-unified-right { height: auto; max-height: none; overflow: visible; }
+  .dsrc-right-devices { overflow: visible; }
+  .dsrc-device-card { overflow: visible; }
+  .dsrc-device-list { max-height: 256px; }
+  .dsrc-host { padding: 14px 16px; }
 }
 
 @container (max-width:540px) {
   .dsrc-host { flex-direction: column; align-items: stretch; gap: 12px; }
   .dsrc-host-actions { justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  .dsrc-host-actions .dsrc-switch-label { gap: 7px; }
-  .dsrc-host-actions .dsrc-power { min-width: 0; padding-inline: 9px; }
+  .dsrc-host-divider { display: none; }
+  .dsrc-host-actions .dsrc-power { min-width: 0; padding-inline: 10px; }
   .dsrc-host-identity { gap: 10px; }
-  .dsrc-qr-code { width: min(172px,100%); }
-  .dsrc-qr-cta-single { width: min(172px,100%); }
+  .dsrc-qr-code { width: min(168px,100%); height: auto; aspect-ratio: 1; }
 }
 
 @container (max-width:480px) {
@@ -153,10 +141,14 @@ export const responsive = `
     flex-wrap: wrap;
   }
 
-  .dsrc-host,
-  .dsrc-unified-left,
-  .dsrc-unified-right {
-    padding: 16px;
+  .dsrc-host {
+    padding: 14px 16px;
+  }
+
+  .dsrc-unified-left .dsrc-pairing,
+  .dsrc-right-public-bar,
+  .dsrc-right-devices {
+    padding-inline: 16px;
   }
 
   .dsrc-right-public-bar {
@@ -213,8 +205,10 @@ export const responsive = `
 
 @container (max-width:380px) {
   .dsrc-desktop-head h2 { font-size: 17px; }
-  .dsrc-tab { font-size: 13px; padding-inline: 5px; }
-  .dsrc-unified-right, .dsrc-host { padding: 14px; }
+  .dsrc-tab { font-size: 13px; padding-inline: 2px; }
+  .dsrc-host { padding: 12px 14px; }
+  .dsrc-unified-left .dsrc-pairing,
+  .dsrc-right-devices { padding-inline: 14px; }
   .dsrc-device-row { flex-wrap: wrap; gap: 6px; }
   .dsrc-device-left { flex-basis: 100%; }
   .dsrc-device-right { margin-inline-start: 44px; flex-wrap: wrap; }
@@ -278,6 +272,9 @@ export const responsive = `
 
   .dsrc-icon-ops:not([hidden]) {
     opacity: 1;
+    max-width: 76px;
+    margin-left: 6px;
+    pointer-events: auto;
   }
 
   .dsrc-icon-btn {
@@ -491,6 +488,11 @@ export const responsive = `
   gap: 14px;
   min-height: 44px;
   cursor: pointer;
+}
+
+.dsrc-mobile-toggle-row.is-disabled {
+  opacity: .56;
+  cursor: not-allowed;
 }
 
 .dsrc-mobile-toggle-row .dsrc-switch-label {

@@ -129,10 +129,12 @@ export function PublicTab({
   const renderRow = (
     id: PublicMethodRowId,
     title: string,
+    desc: string,
     hint: string,
     stateLabel: string,
     isOk: boolean,
     body: React.ReactNode,
+    recommended = false,
   ) => {
     const open = activeMethod === id
     const channelId = id === 'proxy' ? null : id
@@ -178,8 +180,12 @@ export function PublicTab({
             <span className="dsrc-net-row-main">
               <span className="dsrc-net-row-title">
                 <span>{title}</span>
+                {recommended && !isBest ? (
+                  <span className="dsrc-net-rec-tag">{text('推荐', 'Recommended')}</span>
+                ) : null}
                 {isBest ? <span className="dsrc-best-pill">{text('最快', 'Fastest')}</span> : null}
               </span>
+              <span className="dsrc-net-row-desc">{desc}</span>
             </span>
             <span className={`dsrc-net-row-right ${rightTone}`}>
               <span>{rightText}</span>
@@ -312,6 +318,7 @@ export function PublicTab({
       {renderRow(
         'tailscale',
         text('Tailscale 固定地址', 'Tailscale fixed tunnel'),
+        text('点对点加密直连，地址长期固定', 'Encrypted P2P with a stable URL'),
         text(
           '安装后自动分配固定 HTTPS 地址，适合长期稳定外网直连',
           'Persistent HTTPS address via local Tailscale Funnel',
@@ -335,11 +342,13 @@ export function PublicTab({
           act={act}
           locale={locale}
         />,
+        true,
       )}
 
       {renderRow(
         'cloudflared',
         text('Cloudflare 临时通道', 'Cloudflare temp tunnel'),
+        text('免注册，一键生成临时公网链接', 'Zero-signup instant temporary public URL'),
         text(
           '免费免账号一键拉起，适合临时外出使用（重启后地址会变）',
           'Free zero-account temporary tunnel (resets on restart)',
@@ -368,6 +377,7 @@ export function PublicTab({
       {renderRow(
         'domain',
         text('自定义域名', 'Custom domain'),
+        text('绑定自有 HTTPS 域名与反向代理', 'Use your own HTTPS domain & reverse proxy'),
         text(
           `将自有 https:// 域名转发到本机 127.0.0.1:${port}，例如：FRP（SakuraFrp / 自建 frp）、ZeroNews、cpolar、花生壳、Cloudflare 固定隧道、Caddy / Nginx 反代或家庭公网 DDNS`,
           `Forward any https:// domain to 127.0.0.1:${port}, e.g. FRP, ZeroNews, cpolar, Cloudflare Named Tunnel, Caddy / Nginx, or DDNS`,
@@ -397,6 +407,7 @@ export function PublicTab({
       {renderRow(
         'relay',
         text('自建服务器', 'Self-hosted server'),
+        text('通过私有中继节点转发远程连接', 'Route traffic through a self-hosted relay'),
         text('用自己的服务器中转连接，支持手机端切换多台电脑', 'Own relay server with multi-host switching'),
         relReady
           ? relMs !== undefined
@@ -420,6 +431,7 @@ export function PublicTab({
       {renderRow(
         'proxy',
         text('电脑出站代理', 'Outbound proxy'),
+        text('受限网络下为本机通道配置代理', 'Optional proxy for restricted networks'),
         text('用于检测域名、申请证书和发送手机通知', 'Used for domain checks, cert renewal & Web Push'),
         proxyLabel,
         false,

@@ -67,12 +67,14 @@ export function QuickPublicBar({
 
   if (failure) {
     return (
-      <InlineNotice
-        tone="warn"
-        action={{ label: text('检查外网', 'Review'), onClick: () => onOpenPublic(failure.provider) }}
-      >
-        {failure.reason}
-      </InlineNotice>
+      <div className="dsrc-right-public-notice">
+        <InlineNotice
+          tone="warn"
+          action={{ label: text('检查外网', 'Review'), onClick: () => onOpenPublic(failure.provider) }}
+        >
+          {failure.reason}
+        </InlineNotice>
+      </div>
     )
   }
 
@@ -262,10 +264,14 @@ export function ServicePairingsSection({
 export function AuthorizedDevicesSection({
   state,
   disabled,
+  workingAction = '',
+  workingNode = '',
   copy,
   act,
   locale,
 }: SharedSectionProps & {
+  workingAction?: string
+  workingNode?: string
   copy?: (value: string, target: string) => Promise<void>
 }): React.ReactElement {
   const text = useText(locale)
@@ -274,6 +280,10 @@ export function AuthorizedDevicesSection({
   const [menuOpen, setMenuOpen] = React.useState(false)
   const menuRef = React.useRef<HTMLDivElement>(null)
   const hasMenu = Boolean(state.node.fingerprintGroups || state.devices.length)
+  const directRequests = state.local ? state.requests : []
+  const servicePairings = state.local ? (state.serviceNode?.pendingPairings ?? []) : []
+  const pendingCount = directRequests.length + servicePairings.length
+  const hasAny = pendingCount > 0 || state.devices.length > 0
 
   React.useEffect(() => {
     if (!menuOpen) return
@@ -299,8 +309,11 @@ export function AuthorizedDevicesSection({
   return (
     <section className="dsrc-device-card" data-section="devices">
       <div className="dsrc-card-head">
-        <h3>{text('已授权设备', 'Authorized devices')}</h3>
+        <h3>{text('设备', 'Devices')}</h3>
         {state.devices.length ? <span className="dsrc-count-quiet">{String(state.devices.length)}</span> : null}
+        {pendingCount > 0 ? (
+          <span className="dsrc-pending-badge">{text(`${pendingCount} 待确认`, `${pendingCount} pending`)}</span>
+        ) : null}
         <span className="dsrc-spacer" aria-hidden="true" />
         {hasMenu ? (
           <div className="dsrc-menu-wrap" ref={menuRef}>
@@ -377,8 +390,108 @@ export function AuthorizedDevicesSection({
         </div>
       ) : null}
 
-      {state.devices.length ? (
+      {hasAny ? (
         <div className="dsrc-device-list">
+          {directRequests.map((request) => (
+            <div key={`req:${request.id}`} className="dsrc-device-row is-pending" data-pending-id={request.id}>
+              <div className="dsrc-device-left">
+                <span className="dsrc-dev-glyph is-pending" aria-hidden="true">
+                  <PhoneGlyphIcon />
+                  <span className="dsrc-dev-glyph-dot is-pending" />
+                </span>
+                <div className="dsrc-device-info dsrc-pending-info">
+                  <strong>{request.name}</strong>
+                  <span className="dsrc-pending-sub">
+                    {request.via === 'public'
+                      ? `${text('外网配对请求', 'Public pairing')} · ${
+                          request.nodeConfirmed
+                            ? text('手机已确认', 'Phone confirmed')
+                            : text('待手机确认', 'Waiting on phone')
+                        }`
+                      : text('同一 Wi-Fi 配对请求', 'Same Wi-Fi pairing')}
+                  </span>
+                  {request.via === 'public' && state.node.fingerprintGroups ? (
+                    <span className="dsrc-pending-fp" title={state.node.fingerprint}>
+                      {`${text('指纹', 'FP')} ${state.node.fingerprintGroups}`}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="dsrc-pending-ops">
+                <button
+                  type="button"
+                  className="dsrc-pending-btn"
+                  disabled={disabled}
+                  onClick={() => {
+                    void act('reject', { id: request.id })
+                  }}
+                >
+                  {text('拒绝', 'Decline')}
+                </button>
+                <button
+                  type="button"
+                  className="dsrc-pending-btn is-approve"
+                  disabled={disabled}
+                  onClick={() => {
+                    void act('approve', { id: request.id, name: request.name, fingerprint: state.node.fingerprint })
+                  }}
+                >
+                  {text('允许', 'Allow')}
+                </button>
+              </div>
+            </div>
+          ))}
+          {servicePairings.map((pairing) => (
+            <div
+              key={`svc:${pairing.requestId}`}
+              className="dsrc-device-row is-pending"
+              data-pending-id={pairing.requestId}
+            >
+              <div className="dsrc-device-left">
+                <span className="dsrc-dev-glyph is-pending" aria-hidden="true">
+                  <PhoneGlyphIcon />
+                  <span className="dsrc-dev-glyph-dot is-pending" />
+                </span>
+                <div className="dsrc-device-info dsrc-pending-info">
+                  <strong>{pairing.deviceName}</strong>
+                  <span className="dsrc-pending-sub">{text('自建服务器配对请求', 'Self-hosted pairing')}</span>
+                  {state.node.fingerprintGroups ? (
+                    <span className="dsrc-pending-fp" title={state.node.fingerprint}>
+                      {`${text('指纹', 'FP')} ${state.node.fingerprintGroups}`}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div className="dsrc-pending-ops">
+                <button
+                  type="button"
+                  className="dsrc-pending-btn"
+                  disabled={disabled}
+                  aria-label={text(`拒绝设备 ${pairing.deviceName}`, `Decline ${pairing.deviceName}`)}
+                  onClick={() => {
+                    void act('rejectServicePairing', { id: pairing.requestId })
+                  }}
+                >
+                  {workingNode === pairing.requestId && workingAction === 'rejectServicePairing'
+                    ? text('拒绝中…', 'Declining…')
+                    : text('拒绝', 'Decline')}
+                </button>
+                <button
+                  type="button"
+                  className="dsrc-pending-btn is-approve"
+                  disabled={disabled}
+                  aria-label={text(`确认设备 ${pairing.deviceName}`, `Approve ${pairing.deviceName}`)}
+                  onClick={() => {
+                    void act('approveServicePairing', { id: pairing.requestId })
+                  }}
+                >
+                  {workingNode === pairing.requestId && workingAction === 'approveServicePairing'
+                    ? text('确认中…', 'Approving…')
+                    : text('允许', 'Allow')}
+                </button>
+              </div>
+            </div>
+          ))}
           {state.devices.map((device) => (
             <DeviceRow key={device.id} device={device} disabled={disabled} act={act} locale={locale} />
           ))}

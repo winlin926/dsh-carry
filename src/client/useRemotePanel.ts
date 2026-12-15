@@ -108,10 +108,12 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const [workingNode, setWorkingNode] = React.useState('')
   const [toast, setToast] = React.useState('')
   const [copyFallback, setCopyFallback] = React.useState<string | null>(null)
+  const [copiedMainLink, setCopiedMainLink] = React.useState(false)
   const [feedback, setFeedback] = React.useState<{ target: string; text: string } | null>(null)
   const [activeTab, setActiveTab] = React.useState<Tab>('connect')
 
   const toastTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const copiedTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const showToast = React.useCallback((message: string, durationMs = 2600) => {
     clearTimeout(toastTimer.current)
     setToast(message)
@@ -208,6 +210,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       mounted.current = false
       revision.current++
       clearTimeout(toastTimer.current)
+      clearTimeout(copiedTimer.current)
       clearTimeout(feedbackTimer.current)
       clearTimeout(refreshTimer.current)
       clearInterval(timer)
@@ -245,7 +248,23 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       const data = await command({ action, ...fields }, locale)
       if (!mounted.current || ticket !== revision.current) return false
       if (data.links) updateStatus(data)
-      if (action === 'certificate')
+      if (action === 'start') {
+        showToast(text('远程连接已开启', 'Remote connection enabled'))
+      } else if (action === 'keepAwake') {
+        if (fields.enabled === true) {
+          if (data.keepAwakeState?.error) {
+            showToast(data.keepAwakeState.error, 4200)
+          } else {
+            showToast(
+              data.enabled
+                ? text('防休眠已开启', 'Keep awake on')
+                : text('防休眠已待命 · 连接开启后生效', 'Keep awake armed'),
+            )
+          }
+        } else {
+          showToast(text('防休眠已关闭', 'Keep awake off'))
+        }
+      } else if (action === 'certificate')
         showToast(
           text('证书申请或续期已开始，状态会自动更新。', 'Certificate request started; status updates automatically.'),
         )
@@ -393,17 +412,23 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     const copied = await copyText(value)
     if (!mounted.current) return
     if (copied) {
+      if (target === 'main-url') {
+        setCopiedMainLink(true)
+        clearTimeout(copiedTimer.current)
+        copiedTimer.current = setTimeout(() => {
+          if (mounted.current) setCopiedMainLink(false)
+        }, 1600)
+        return
+      }
       if (target === 'diagnostics') confirmAction(target, text('已复制', 'Copied'))
       const message =
-        target === 'main-url'
-          ? text('已复制配对链接', 'Pairing link copied')
-          : target === 'fingerprint'
-            ? text('已复制安全指纹', 'Fingerprint copied')
-            : target === 'diagnostics'
-              ? text('已复制诊断摘要', 'Diagnostics copied')
-              : target.startsWith('pub-')
-                ? text('已复制外网地址', 'Public URL copied')
-                : text('已复制', 'Copied')
+        target === 'fingerprint'
+          ? text('已复制安全指纹', 'Fingerprint copied')
+          : target === 'diagnostics'
+            ? text('已复制诊断摘要', 'Diagnostics copied')
+            : target.startsWith('pub-')
+              ? text('已复制外网地址', 'Public URL copied')
+              : text('已复制', 'Copied')
       showToast(message, 2200)
       return
     }
@@ -484,6 +509,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     toast,
     showToast,
     copyFallback,
+    copiedMainLink,
     feedback,
     workingAction,
     workingNode,

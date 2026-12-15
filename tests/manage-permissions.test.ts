@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MANAGE_PATH } from '../src/gateway.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import { HostController } from '../src/host/controller.js'
+import type { KeepAwakeController, KeepAwakeStatus } from '../src/host/keep-awake.js'
 import { createManageHandler } from '../src/host/manage.js'
 import { probePublicRoutes } from '../src/host/route-probe.js'
 import type { PushBridge } from '../src/host/types.js'
@@ -49,6 +50,20 @@ async function createTestHarness() {
     privateKey: keyPair.privateKey,
   }
 
+  const awakeCalls: boolean[] = []
+  let awakeActive = false
+  const fakeKeepAwake = {
+    status: (): KeepAwakeStatus => ({ supported: true, active: awakeActive }),
+    sync: async (shouldInhibit: boolean): Promise<KeepAwakeStatus> => {
+      awakeCalls.push(shouldInhibit)
+      awakeActive = shouldInhibit
+      return { supported: true, active: awakeActive }
+    },
+    dispose: async () => {
+      awakeActive = false
+    },
+  } as unknown as KeepAwakeController
+
   let controller!: HostController
   const manage = createManageHandler(() => controller)
   controller = new HostController({
@@ -73,6 +88,7 @@ async function createTestHarness() {
     authentication: { register: () => () => {} },
     upstreamOrigin: loopbackOrigin(upstreamPort),
     onManage: manage,
+    keepAwake: fakeKeepAwake,
   })
   await controller.init()
   cleanups.push(async () => {
@@ -152,7 +168,7 @@ async function createTestHarness() {
     }
   }
 
-  return { controller, manage, base, pairPhone, pushCalls, storage }
+  return { controller, manage, base, pairPhone, pushCalls, awakeCalls, storage }
 }
 
 describe('manage action permission matrix (local vs remote)', () => {
@@ -215,6 +231,8 @@ describe('manage action permission matrix (local vs remote)', () => {
       { action: 'preferences', proxy: 'http://evil.proxy:8080' },
       { action: 'preferences', proxyMode: 'manual' },
       { action: 'preferences', autoStart: true },
+      { action: 'preferences', enabled: true },
+      { action: 'preferences', keepAwake: true },
       { action: 'preferences', mode: 'public' },
       { action: 'preferences', publicUrl: 'https://evil.example.com' },
       { action: 'preferences', hostAlias: 'Spoofed Host' },
@@ -235,9 +253,69 @@ describe('manage action permission matrix (local vs remote)', () => {
     expect(localStatus.line).toBe('public')
     expect(localStatus.proxyConfigured).toBe(false)
     expect(localStatus.proxyMode).toBe('off')
-    expect(localStatus.autoStart).toBe(false)
+    expect(localStatus.autoStart).toBeUndefined()
+    expect(localStatus.keepAwake).toBe(false)
     expect(localStatus.mode).toBe('lan')
     expect(localStatus.publicUrl).toBeNull()
+  })
+
+  it('syncs keepAwake bidirectionally between desktop and authorized phones while blocking unauthorized callers', async () => {
+    const { manage, base, pairPhone, awakeCalls } = await createTestHarness()
+    const phoneA = await pairPhone('iPhone')
+    const phoneB = await pairPhone('Android')
+
+    // Unpaired HTTP request without device cookie is rejected by gateway (401/403).
+    const unauthHttp = await fetch(`${base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'keepAwake', enabled: true }),
+    })
+    expect([401, 403]).toContain(unauthHttp.status)
+
+    // Remote manage call without callerDeviceId is rejected (403).
+    await expect(manage({ action: 'keepAwake', enabled: true }, false)).rejects.toMatchObject({
+      code: 'CALLER_DEVICE_REQUIRED',
+      status: 403,
+    })
+
+    // Non-boolean input is rejected (400).
+    const invalid = await phoneA.call({ action: 'keepAwake', enabled: 'yes' })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body.code).toBe('INVALID_INPUT')
+
+    // Authorized phoneA toggles keepAwake ON -> host activates inhibitor and desktop + phoneB see it.
+    const onFromPhone = await phoneA.call({ action: 'keepAwake', enabled: true })
+    expect(onFromPhone.status).toBe(200)
+    expect(onFromPhone.body).toMatchObject({
+      keepAwake: true,
+      keepAwakeState: { supported: true, active: true },
+    })
+    expect(awakeCalls).toEqual([true])
+
+    const desktopAfterPhone = (await manage({ action: 'status' }, true)) as Record<string, unknown>
+    expect(desktopAfterPhone).toMatchObject({
+      keepAwake: true,
+      keepAwakeState: { supported: true, active: true },
+    })
+    const phoneBAfterPhone = await phoneB.call({ action: 'status' })
+    expect(phoneBAfterPhone.body).toMatchObject({
+      keepAwake: true,
+      keepAwakeState: { supported: true, active: true },
+    })
+
+    // Desktop toggles keepAwake OFF -> phoneA sees updated host source-of-truth state.
+    const offFromDesktop = (await manage({ action: 'keepAwake', enabled: false }, true)) as Record<string, unknown>
+    expect(offFromDesktop).toMatchObject({
+      keepAwake: false,
+      keepAwakeState: { supported: true, active: false },
+    })
+    expect(awakeCalls).toEqual([true, false])
+
+    const phoneAAfterDesktop = await phoneA.call({ action: 'status' })
+    expect(phoneAAfterDesktop.body).toMatchObject({
+      keepAwake: false,
+      keepAwakeState: { supported: true, active: false },
+    })
   })
 
   it('restricts unpairSelf and renameSelf strictly to callerDeviceId and requires callerDeviceId', async () => {

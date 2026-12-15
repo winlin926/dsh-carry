@@ -52,7 +52,7 @@ it('creates a private HTTP adapter for a carrier-only Host and handles trusted D
       await new Promise((resolve) => setTimeout(resolve, 10))
     }
     expect(result?.status).toBe(200)
-    expect(await result!.json()).toMatchObject({ local: true, enabled: false, autoStart: false })
+    expect(await result!.json()).toMatchObject({ local: true, enabled: false, keepAwake: false })
     expect(ctx.get('webServer')?.host).toBe('127.0.0.1')
     const port = ctx.get('webServer')!.port
     expect((await fetch(`http://127.0.0.1:${port}${MANAGE_PATH}`, { method: 'POST' })).status).toBe(401)
@@ -159,7 +159,7 @@ it('keeps the running LAN entry and QR while saving a different mode or proxy', 
   withHost(async (command) => {
     await command('preferences', { mode: 'lan' })
     const started = await command('start')
-    const selected = await command('preferences', { mode: 'public', proxy: 'http://127.0.0.1:7890', autoStart: true })
+    const selected = await command('preferences', { mode: 'public', proxy: 'http://127.0.0.1:7890' })
     expect(selected).toMatchObject({
       enabled: true,
       mode: 'public',
@@ -979,4 +979,25 @@ it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission
     else process.env.DSH_HOME = previous
     rmSync(folder, { recursive: true, force: true })
   }
+})
+
+it('migrates legacy autoStart to remembered enabled state and updates preferences on start/stop', async () => {
+  await withHost(
+    async (command) => {
+      await vi.waitFor(async () => expect(await command('status')).toMatchObject({ enabled: true, busy: false }))
+      const prefsPath = join(process.env.DSH_HOME!, 'dsh-remote-connect', 'default', 'preferences.json')
+      expect(await command('stop')).toMatchObject({ status: 200, stopped: true })
+      expect(await command('status')).toMatchObject({ status: 200, enabled: false })
+      expect(JSON.parse(readFileSync(prefsPath, 'utf8'))).toMatchObject({ enabled: false, keepAwake: false })
+      expect(await command('start')).toMatchObject({ status: 200, enabled: true })
+      expect(JSON.parse(readFileSync(prefsPath, 'utf8'))).toMatchObject({ enabled: true })
+    },
+    {},
+    (folder) => {
+      writeFileSync(
+        join(folder, 'dsh-remote-connect', 'default', 'preferences.json'),
+        JSON.stringify({ version: 1, mode: 'lan', autoStart: true }),
+      )
+    },
+  )
 })
