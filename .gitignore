@@ -6,7 +6,11 @@ test-results/
 output/
 package-manifest.json
 .mnemon/
+.agent/
 .agents/
+_agent/
+_agents/
+.antigravity/
 .mimosa/
 .cursor/
 .codex/
@@ -14,9 +18,13 @@ package-manifest.json
 .gemini/
 .workbuddy/
 .workbuddy-ai/
+.mobile-review/
+.playwright-mcp/
+.superpowers/
 agentworkrecords/
 AGENTS.md
 CLAUDE.md
+GEMINI.md
 lib/
 coverage/
 .env
@@ -24,3 +32,5 @@ coverage/
 !.env.example
 *.log
 *.tsbuildinfo
+.DS_Store
+Thumbs.db
