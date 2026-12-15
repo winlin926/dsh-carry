@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import { connect } from 'node:net'
@@ -7,6 +8,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import { ServiceNode } from '../src/service-node.js'
+import { loopbackOrigin } from '../src/upstream-http.js'
 import {
   SERVICE_NODES_FILE,
   ServiceNodeError,
@@ -182,5 +184,51 @@ describe('service-node credentials', () => {
     await expect(node.issueTicket()).rejects.toBeInstanceOf(ServiceNodeError)
     expect(target.registrations).toHaveLength(0)
     expect(await readFile(file, 'utf8')).toBe(corrupt)
+  })
+
+  it('does not write a credential registered in flight after the node was stopped', async () => {
+    const storage = await storageFolder()
+    const identity = hostIdentity()
+    const arrived = Promise.withResolvers<void>()
+    let release!: () => void
+    const responseGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/hosts') {
+        req.resume()
+        req.on('end', () => {
+          arrived.resolve()
+          void responseGate.then(() => {
+            res.writeHead(201, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ credential: 'late-credential', host: { hostId: identity.hostId } }))
+          })
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const port = await listen(server)
+    const node = new ServiceNode({
+      origin: `http://127.0.0.1:${port}`,
+      storage,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      clientVersion: '1.0.0',
+      upstreamOrigin: loopbackOrigin(1),
+      upstreamCookie: () => '',
+      reconnect: { baseDelayMs: 20, maxDelayMs: 40, jitter: () => 0 },
+    })
+    cleanups.push(() => node.stop())
+    const starting = node.start()
+    await arrived.promise
+    await node.stop()
+    release()
+    await starting
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    const file = join(storage, SERVICE_NODES_FILE)
+    expect(existsSync(file)).toBe(false)
+    expect(node.status().connected).toBe(false)
   })
 })

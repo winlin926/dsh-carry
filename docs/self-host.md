@@ -149,7 +149,7 @@ docker compose up -d --build
 - 电脑端面板的「删除此设备」改的是 Host 本机配对状态，不经过节点；如要连同节点上的注册一起清掉，用上面的接口或重新注册。
 - 在电脑面板删除某个自托管节点时，插件会先调用 `DELETE /v1/hosts/:hostId`（Host Bearer，只允许删除自己）
   撤销该 Host 在节点上的注册并级联清理设备、关系、会话、票据与资源；撤销失败不阻断本地删除，面板会提示
-  「节点上的主机注册可能仍在…」，此时在节点上执行 `npm run admin:reset -- <hostId>` 直接删库再重试添加。
+  「节点上的主机注册可能仍在…」，此时建议先停止中继，在节点上执行 `npm run admin:reset -- <hostId>` 后重启中继，再重试添加；重启可确保该 Host 的在线隧道与设备会话立即断开。
 - 彻底下线：`docker compose down`（保留数据卷）或 `docker compose down -v`（同时删除数据，不可恢复）。
 
 ## 8. 安全说明

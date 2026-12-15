@@ -126,8 +126,12 @@ describe('public node probe', () => {
       failure: 'unreachable',
       error: PUBLIC_UNREACHABLE_MESSAGE,
     })
-    // A tunnel error page or a wrong origin answers with an HTTP error instead of the node document.
-    for (const answer of [new Response('Bad gateway', { status: 502 }), new Response('not json', { status: 200 })]) {
+    // A tunnel error page or a wrong origin answers with an HTTP error instead of the node document;
+    // the probe keeps the unreachable class but passes the readable reason through.
+    for (const [answer, expected] of [
+      [new Response('Bad gateway', { status: 502 }), '节点发现接口返回 HTTP 502。'],
+      [new Response('not json', { status: 200 }), '节点发现接口没有返回有效的 JSON。'],
+    ] as const) {
       vi.stubGlobal(
         'fetch',
         vi.fn(async () => answer),
@@ -135,11 +139,11 @@ describe('public node probe', () => {
       expect(await value.checkDomain()).toMatchObject({
         reachable: false,
         failure: 'unreachable',
-        error: PUBLIC_UNREACHABLE_MESSAGE,
+        error: expected,
       })
     }
     // A document that answers 200 but is not a node document at all: something else lives at this domain.
-    for (const body of [{ service: 'another-service' }, node({ kind: 'service' }), node({ protocol: 2 })]) {
+    for (const body of [node({ kind: 'service' }), node({ protocol: 2 })]) {
       vi.stubGlobal(
         'fetch',
         vi.fn(async () => Response.json(body)),
@@ -186,6 +190,29 @@ describe('public node probe', () => {
     )
     expect(await value.checkDomain()).toMatchObject({ reachable: true, status: 200, failure: null, error: null })
     expect(urls).toEqual(['https://dsh.example.com/.well-known/dsh-remote'])
+  })
+  it('reports incompatible protocol, capability or kind with the concrete reason instead of a fingerprint mismatch', async () => {
+    const value = await configured()
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ service: 'another-service' }, '节点协议版本无效：只支持 1 和 2。'],
+      [node({ protocol: 3 }), '节点协议版本无效：只支持 1 和 2。'],
+      [node({ capabilities: ['pairing', 'unsupported'] }), '节点能力列表包含未知能力：unsupported。'],
+      [node({ kind: 'unsupported-kind' }), '节点类型无效：只能是 gateway 或 service。'],
+    ]
+    for (const [body, expected] of cases) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json(body)),
+      )
+      const check = await value.checkDomain()
+      expect(check).toMatchObject({
+        reachable: false,
+        failure: 'incompatible',
+        error: expected,
+      })
+      expect(check.error).not.toContain('节点指纹与这台电脑不一致')
+      expect(check.error).not.toBe(PUBLIC_IDENTITY_MESSAGE)
+    }
   })
   it('probes the node document once with one timeout and never stores a stale result', async () => {
     const value = await configured()

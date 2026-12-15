@@ -22,8 +22,8 @@ export const FRPC_CERTIFICATE_DIR = join(
   'FrpcWorkingDirectory',
 )
 
-/** The three ways a public entry can fail, each with the line the panel shows. */
-export type PublicUrlFailure = 'unreachable' | 'identity' | 'tls'
+/** The ways a public entry can fail, each with the line the panel shows. */
+export type PublicUrlFailure = 'unreachable' | 'identity' | 'tls' | 'incompatible'
 export const PUBLIC_UNREACHABLE_MESSAGE = '公网节点不可达，请确认隧道客户端正在运行，或检查域名配置。'
 export const PUBLIC_IDENTITY_MESSAGE = '公网入口不是本机：节点指纹与这台电脑不一致，请检查域名或隧道是否指向这台电脑。'
 export const PUBLIC_TLS_MESSAGE = '公网入口的证书或域名错误，请检查 HTTPS 证书和域名解析。'
@@ -227,8 +227,25 @@ export class PublicAccess {
       // Something answered with an HTTP error (a tunnel error page, the wrong origin, a 404): the
       // public node is not reachable, and retrying once the tunnel is fixed is the right advice.
       case 'bad-response':
-        return { at, reachable: false, status: null, failure: 'unreachable', error: PUBLIC_UNREACHABLE_MESSAGE }
-      // Something answered, but not this gateway: another Host, another service, a wrong protocol.
+        return {
+          at,
+          reachable: false,
+          status: null,
+          failure: 'unreachable',
+          error: detection.message?.trim() || PUBLIC_UNREACHABLE_MESSAGE,
+        }
+      // Something answered, but this plugin or host cannot use it: do not blame the fingerprint.
+      case 'bad-protocol':
+      case 'bad-capability':
+      case 'bad-kind':
+        return {
+          at,
+          reachable: false,
+          status: null,
+          failure: 'incompatible',
+          error: detection.message?.trim() || '公网节点的协议、能力或类型与本插件不兼容，请更新插件或节点后重试。',
+        }
+      // A malformed identity document, or a node document that is not this gateway.
       default:
         return { at, reachable: false, status: null, failure: 'identity', error: PUBLIC_IDENTITY_MESSAGE }
     }

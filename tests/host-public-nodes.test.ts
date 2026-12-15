@@ -5,7 +5,7 @@ import * as Plugin from '../src/index.js'
 import { Gateway, MANAGE_PATH } from '../src/gateway.js'
 import { PUBLIC_PORT } from '../src/public-access.js'
 import { ServiceNode } from '../src/service-node.js'
-import { TUNNEL_PATH, encodeTunnelFrame, type TunnelFrame } from '../src/remote/tunnel-protocol.js'
+import { TUNNEL_PATH, decodeTunnelFrame, encodeTunnelFrame, type TunnelFrame } from '../src/remote/tunnel-protocol.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import type { PublicNodeIdentity } from '../src/public-node.js'
 import { randomBytes, generateKeyPairSync } from 'node:crypto'
@@ -216,6 +216,17 @@ async function startFakeServiceNode(
       sockets.add(ws)
       ws.on('error', () => {})
       ws.on('close', () => sockets.delete(ws))
+      // Like the real relay: answer Host pings with pong once the tunnel is accepted.
+      ws.on('message', (data, isBinary) => {
+        if (!isBinary) return
+        try {
+          const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)
+          const { frame } = decodeTunnelFrame(buffer)
+          if (frame.t === 'ping') ws.send(encodeTunnelFrame({ t: 'pong', at: frame.at }))
+        } catch {
+          /* tests send only valid frames */
+        }
+      })
     })
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))

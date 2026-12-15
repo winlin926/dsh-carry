@@ -112,16 +112,48 @@ export async function writeNodes(file: string, nodes: Record<string, StoredNode>
   await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODES_VERSION, nodes }), { mode: 0o600 })
 }
 
+const nodeFileQueues = new Map<string, Promise<void>>()
+
+/** Per-file serialized read-modify-write, so independent writers never overwrite each other's entries. */
+export function updateNodes(
+  file: string,
+  update: (nodes: Record<string, StoredNode>) => boolean,
+): Promise<Record<string, StoredNode>> {
+  const previous = nodeFileQueues.get(file) ?? Promise.resolve()
+  const run = previous.then(
+    async () => {
+      const nodes = await readNodes(file)
+      if (update(nodes)) await writeNodes(file, nodes)
+      return nodes
+    },
+    async () => {
+      const nodes = await readNodes(file)
+      if (update(nodes)) await writeNodes(file, nodes)
+      return nodes
+    },
+  )
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  nodeFileQueues.set(file, tail)
+  void tail.then(() => {
+    if (nodeFileQueues.get(file) === tail) nodeFileQueues.delete(file)
+  })
+  return run
+}
+
 /**
  * Delete one node's saved credential without a running tunnel, e.g. after the user removes that
  * node from the list. A missing file or entry is a no-op.
  */
 export async function forgetServiceNode(storage: string, origin: string): Promise<void> {
   const file = join(storage, SERVICE_NODES_FILE)
-  const nodes = await readNodes(file)
-  if (!(origin in nodes)) return
-  delete nodes[origin]
-  await writeNodes(file, nodes)
+  await updateNodes(file, (nodes) => {
+    if (!(origin in nodes)) return false
+    delete nodes[origin]
+    return true
+  })
 }
 
 /**
@@ -178,8 +210,13 @@ export async function unregisterServiceNode(
   if (!stored) return
   if (identity && stored.hostId !== identity.hostId) return
   await deleteHostRegistration(origin, stored.hostId, stored.credential, resolveProxy)
-  delete nodes[origin]
-  await writeNodes(file, nodes)
+  await updateNodes(file, (current) => {
+    const latest = current[origin]
+    if (!latest) return false
+    if (identity && latest.hostId !== identity.hostId) return false
+    delete current[origin]
+    return true
+  })
 }
 
 export async function registerHostOnNode(options: {

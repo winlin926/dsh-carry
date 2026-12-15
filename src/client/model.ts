@@ -110,7 +110,7 @@ export interface Status {
     at: number
     reachable: boolean
     status: number | null
-    failure: 'unreachable' | 'identity' | 'tls' | null
+    failure: 'unreachable' | 'identity' | 'tls' | 'incompatible' | null
     error: string | null
   }
   certificate?: {

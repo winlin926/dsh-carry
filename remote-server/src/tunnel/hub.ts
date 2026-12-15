@@ -158,6 +158,7 @@ export class TunnelHub {
   sendHostFrame(hostId: string, frame: TunnelFrame, payload?: Uint8Array): boolean {
     const connection = this.hosts.get(hostId)
     if (!connection || connection.ws.readyState !== WebSocket.OPEN) return false
+    if (!this.ensureHostRecord(hostId)) return false
     let encoded: Buffer
     try {
       encoded = encodeTunnelFrame(frame, payload)
@@ -195,6 +196,7 @@ export class TunnelHub {
   ): Promise<boolean> {
     const connection = this.hosts.get(hostId)
     if (!connection || signal.aborted) return false
+    if (!this.ensureHostRecord(hostId)) return false
     const { ws } = connection
     if (ws.bufferedAmount >= TUNNEL_BACKPRESSURE_HIGH_WATER) {
       const deadline = Date.now() + DRAIN_TIMEOUT_MS
@@ -287,6 +289,8 @@ export class TunnelHub {
       return
     }
 
+    if (!this.ensureHostRecord(connection.hostId)) return
+
     if (!connection.authenticated) {
       if (frame.t !== 'hello') {
         this.deps.logger.warn({ event: 'tunnel.frame.rejected', hostId: connection.hostId, reason: 'HELLO_REQUIRED' })
@@ -371,6 +375,7 @@ export class TunnelHub {
         this.sendHostFrame(connection.hostId, { t: 'pair.revoked', clientDeviceId })
       }
     }
+    this.deps.pairing.replayPending(connection.hostId)
     this.deps.logger.info({ event: 'tunnel.authenticated', hostId: connection.hostId })
   }
 
@@ -468,6 +473,7 @@ export class TunnelHub {
     if (this.closed) return
     const now = Date.now()
     for (const connection of [...this.hosts.values()]) {
+      if (!this.ensureHostRecord(connection.hostId)) continue
       if (now - connection.lastActivity > TUNNEL_HEARTBEAT_TIMEOUT_MS) {
         this.deps.logger.warn({ event: 'tunnel.heartbeat.timeout', hostId: connection.hostId })
         this.abort(connection, 1001, 'heartbeat timeout')
@@ -475,6 +481,14 @@ export class TunnelHub {
       }
       this.sendHostFrame(connection.hostId, { t: 'ping', at: now })
     }
+  }
+
+  /** A Host row removed outside the process (admin:reset) must not keep an authenticated tunnel alive. */
+  private ensureHostRecord(hostId: string): boolean {
+    if (this.deps.repos.findHostById(hostId)) return true
+    this.deps.logger.warn({ event: 'tunnel.host.deleted', hostId })
+    this.disconnectHost(hostId, 'host deleted')
+    return false
   }
 
   private cleanup(connection: HostConnection): void {

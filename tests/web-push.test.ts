@@ -1,5 +1,5 @@
 import { createECDH, randomBytes } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -584,6 +584,55 @@ describe('SessionPushObserver & WebPushService', () => {
     service.onEphemeralCleared(['dev-b'])
     expect(service.status('dev-b').subscription).toBeUndefined()
     service.dispose()
+  })
+
+  it('keeps subscription memory identical to the persisted state when a write fails', () => {
+    const file = join(tempDir, 'push-subscriptions.json')
+    const store = new SubscriptionStore(file)
+    const payload = (name: string) => {
+      const client = createClientSubscription(`https://fcm.googleapis.com/fcm/send/${name}`)
+      return { endpoint: client.endpoint, keys: client.keys }
+    }
+    const now = 1_750_000_000_000
+    store.subscribe('dev-a', payload('a'), now)
+    store.subscribe('dev-b', payload('b'), now)
+    store.subscribe('dev-c', payload('c'), now)
+    store.recordHeartbeat('dev-a', true, now)
+    store.recordHeartbeat('dev-b', false, now)
+    const persistedBefore = readFileSync(file, 'utf8')
+    const snapshot = () => ({
+      a: store.get('dev-a'),
+      b: store.get('dev-b'),
+      c: store.get('dev-c'),
+      missing: store.get('dev-new'),
+      foregroundA: store.isForeground('dev-a', now + 1_000),
+      backgroundB: store.isForeground('dev-b', now + 1_000),
+      size: store.size,
+    })
+    const before = snapshot()
+    expect(before.a?.endpoint).toContain('/a')
+    expect(before.foregroundA).toBe(true)
+
+    // Occupy the destination path with a directory so every atomic rename fails.
+    rmSync(file, { force: true })
+    mkdirSync(file)
+    expect(() => store.subscribe('dev-new', payload('new'), now + 1)).toThrow()
+    expect(snapshot()).toEqual(before)
+    expect(() => store.unsubscribe('dev-a')).toThrow()
+    expect(snapshot()).toEqual(before)
+    expect(() => store.updatePreferences('dev-b', { taskComplete: false }, now + 1)).toThrow()
+    expect(snapshot()).toEqual(before)
+    expect(() => store.removeMany(['dev-b', 'dev-c'])).toThrow()
+    expect(snapshot()).toEqual(before)
+
+    // The previous persisted file is still the single source of truth for a reload.
+    rmSync(file, { recursive: true, force: true })
+    writeFileSync(file, persistedBefore)
+    const reloaded = new SubscriptionStore(file)
+    expect(reloaded.get('dev-a')).toEqual(before.a)
+    expect(reloaded.get('dev-b')).toEqual(before.b)
+    expect(reloaded.get('dev-c')).toEqual(before.c)
+    expect(reloaded.get('dev-new')).toBeUndefined()
   })
 
   it('isolates errors inside observer without disrupting waterfall or host', async () => {

@@ -2,7 +2,7 @@ import { loopbackOrigin } from '../src/upstream-http.js'
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
 import { HostController } from '../src/host/controller.js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
 import { statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -148,6 +148,8 @@ interface FakeNodeOptions {
   unregister?: (attempt: number) => RegistrationAnswer
   /** Answer for `GET /v1/tunnel`; false refuses the credential with HTTP 401. */
   authorize?: (req: IncomingMessage) => boolean
+  /** Reply to Host pings like a real relay after hello is accepted. */
+  autoPong?: boolean
   tunnel?: (peer: TunnelPeer, index: number) => void
 }
 
@@ -235,6 +237,17 @@ async function startFakeNode(options: FakeNodeOptions = {}) {
       ws.on('close', () => sockets.delete(ws))
       const peer = new TunnelPeer(ws, req.headers.authorization)
       tunnels.push(peer)
+      if (options.autoPong !== false) {
+        ws.on('message', (data: unknown, isBinary: boolean) => {
+          if (!isBinary) return
+          try {
+            const decoded = decodeTunnelFrame(toBuffer(data))
+            if (decoded.frame.t === 'ping') peer.send({ t: 'pong', at: decoded.frame.at })
+          } catch {
+            /* malformed frames are asserted by the tests that send them */
+          }
+        })
+      }
       options.tunnel?.(peer, tunnels.length)
     })
   })
@@ -413,6 +426,43 @@ describe('service node tunnel', () => {
     // Node on Windows cannot express POSIX modes; the mode is only meaningful elsewhere.
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(fixture.node.status().lastError).toBeUndefined()
+  })
+
+  it('does not resurrect another node deleted from service-nodes.json when touching lastConnectedAt', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port)
+    const file = join(storage, SERVICE_NODES_FILE)
+    const other = 'https://other.example.com'
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        nodes: {
+          [fake.origin]: {
+            credential: 'credential-existing',
+            hostId: fixture.identity.hostId,
+            registeredAt: 1,
+            lastConnectedAt: null,
+          },
+          [other]: { credential: 'other-credential', hostId: 'B'.repeat(43), registeredAt: 1, lastConnectedAt: null },
+        },
+      }),
+    )
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    // Another writer removes the other node while this instance still caches both in memory.
+    const snapshot = JSON.parse(await readFile(file, 'utf8')) as { nodes: Record<string, unknown> }
+    delete snapshot.nodes[other]
+    writeFileSync(file, JSON.stringify(snapshot))
+    await (fixture.node as any).touchConnectedAt()
+    const saved = JSON.parse(await readFile(file, 'utf8')) as {
+      nodes: Record<string, { lastConnectedAt?: number | null }>
+    }
+    expect(saved.nodes[other]).toBeUndefined()
+    expect(saved.nodes[fake.origin]?.lastConnectedAt).toEqual(expect.any(Number))
   })
 
   it('refuses a credential whose fingerprint is not this Host', async () => {
@@ -812,6 +862,93 @@ describe('service node tunnel', () => {
     const reject = await tunnel.waitFrame('pair.reject')
     expect(reject.frame).toMatchObject({ requestId: 'pair-2' })
     expect(fixture.node.status().pendingPairings).toEqual([])
+  })
+
+  it('waits for the first authenticated node frame before marking connected or resetting backoff', async () => {
+    const storage = await folder()
+    const onConnected = vi.fn()
+    const fake = await startFakeNode({
+      autoPong: false,
+      tunnel: (peer) => {
+        peer.socket.on('message', (data: unknown, isBinary: boolean) => {
+          if (!isBinary) return
+          try {
+            const { frame } = decodeTunnelFrame(toBuffer(data))
+            if (frame.t === 'hello') peer.socket.close(4001, 'host id mismatch')
+          } catch {
+            /* not a valid frame */
+          }
+        })
+      },
+    })
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port, {
+      onConnected,
+      reconnect: { baseDelayMs: 60, maxDelayMs: 480, jitter: () => 0 },
+    })
+    const touch = vi.spyOn(fixture.node as any, 'touchConnectedAt')
+    await fixture.start()
+    await waitFor(() => fixture.node.status().lastError, '首帧认证前被拒的错误')
+    const firstAttempts = (fixture.node as any).attempts as number
+    expect(firstAttempts).toBeGreaterThanOrEqual(1)
+    await waitFor(() => ((fixture.node as any).attempts >= firstAttempts + 1 ? true : undefined), '退避计数递增')
+    await fake.waitTunnel(2, 2000)
+    expect(fixture.node.status().connected).toBe(false)
+    expect(onConnected).not.toHaveBeenCalled()
+    expect(touch).not.toHaveBeenCalled()
+    const saved = JSON.parse(await readFile(join(storage, SERVICE_NODES_FILE), 'utf8')) as {
+      nodes: Record<string, { lastConnectedAt: number | null }>
+    }
+    expect(saved.nodes[fake.origin]?.lastConnectedAt).toBeNull()
+    touch.mockRestore()
+  })
+
+  it('queues pairing decisions and revocations while offline and flushes them after reconnect', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port, {
+      reconnect: { baseDelayMs: 180, maxDelayMs: 600, jitter: () => 0 },
+    })
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    const first = await fake.waitTunnel()
+    const pairingRequest = (id: string, name: string) => ({
+      t: 'pair.request' as const,
+      requestId: id,
+      clientDeviceId: `device-${id}`,
+      clientName: name,
+      clientIdentityKey: 'spki-key',
+      verificationCode: '123456',
+      expiresAt: Date.now() + 60_000,
+    })
+    first.send(pairingRequest('pair-a', 'Pixel A'))
+    first.send(pairingRequest('pair-b', 'Pixel B'))
+    await waitFor(() => (fixture.node.status().pendingPairings.length === 2 ? true : undefined), '两个待确认请求')
+
+    first.close()
+    await waitFor(() => (fixture.node.status().connected ? undefined : true), '断线')
+    fixture.node.approvePairing('pair-a')
+    fixture.node.rejectPairing('pair-b')
+    fixture.node.notifyDeviceRevoked('client-x')
+    fixture.node.notifyDeviceRevoked('client-x')
+    expect(fixture.node.status().pendingPairings).toEqual([])
+
+    const second = await fake.waitTunnel(2)
+    expect((await second.waitFrame('pair.approve')).frame).toMatchObject({ requestId: 'pair-a' })
+    expect((await second.waitFrame('pair.reject')).frame).toMatchObject({ requestId: 'pair-b' })
+    expect((await second.waitFrame('pair.revoked')).frame).toMatchObject({ clientDeviceId: 'client-x' })
+    expect(second.framesOf('pair.revoked')).toHaveLength(1)
+    await waitFor(() => fixture.node.status().connected, '重连认证')
+
+    // Replayed requests are idempotent by requestId, and an already decided request is not shown again.
+    second.send(pairingRequest('pair-c', 'Pixel C'))
+    second.send(pairingRequest('pair-c', 'Pixel C'))
+    second.send(pairingRequest('pair-a', 'Pixel A'))
+    await waitFor(() => fixture.node.status().pendingPairings.find((entry) => entry.requestId === 'pair-c'), '重放请求')
+    expect(fixture.node.status().pendingPairings).toEqual([
+      { requestId: 'pair-c', deviceName: 'Pixel C', expiresAt: expect.any(Number) },
+    ])
   })
 
   it('never logs the credential or the Host cookie', async () => {

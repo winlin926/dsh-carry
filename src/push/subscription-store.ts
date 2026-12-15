@@ -99,10 +99,10 @@ export class SubscriptionStore {
     }
   }
 
-  private save(): void {
+  private save(subscriptions: Map<string, StoredPushSubscription> = this.subscriptions): void {
     const payload: StoredSubscriptionsFile = {
       version: SUBSCRIPTIONS_FILE_VERSION,
-      subscriptions: Object.fromEntries(this.subscriptions.entries()),
+      subscriptions: Object.fromEntries(subscriptions.entries()),
     }
     writeFileAtomicSync(this.file, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
   }
@@ -130,18 +130,28 @@ export class SubscriptionStore {
       taskComplete: typeof payload.taskComplete === 'boolean' ? payload.taskComplete : (existing?.taskComplete ?? true),
       updatedAt: now,
     }
+    // Persist first: a failed write must leave memory identical to the file on disk.
+    const next = new Map(this.subscriptions)
+    next.set(id, entry)
+    this.save(next)
     this.subscriptions.set(id, entry)
-    this.save()
     return { ...entry, keys: { ...entry.keys } }
   }
 
   unsubscribe(deviceId: string): boolean {
     const id = deviceId.trim()
+    if (!this.subscriptions.has(id)) {
+      this.lastForegroundAt.delete(id)
+      this.explicitlyBackgrounded.delete(id)
+      return false
+    }
+    const next = new Map(this.subscriptions)
+    next.delete(id)
+    this.save(next)
+    this.subscriptions.delete(id)
     this.lastForegroundAt.delete(id)
     this.explicitlyBackgrounded.delete(id)
-    const removed = this.subscriptions.delete(id)
-    if (removed) this.save()
-    return removed
+    return true
   }
 
   remove(deviceId: string): boolean {
@@ -149,18 +159,23 @@ export class SubscriptionStore {
   }
 
   removeMany(deviceIds: Iterable<string>): number {
-    let removedCount = 0
+    const ids = new Set<string>()
     for (const rawId of deviceIds) {
       const id = rawId.trim()
-      if (!id) continue
+      if (id) ids.add(id)
+    }
+    const removed = [...ids].filter((id) => this.subscriptions.has(id))
+    if (removed.length > 0) {
+      const next = new Map(this.subscriptions)
+      for (const id of removed) next.delete(id)
+      this.save(next)
+      for (const id of removed) this.subscriptions.delete(id)
+    }
+    for (const id of ids) {
       this.lastForegroundAt.delete(id)
       this.explicitlyBackgrounded.delete(id)
-      if (this.subscriptions.delete(id)) {
-        removedCount += 1
-      }
     }
-    if (removedCount > 0) this.save()
-    return removedCount
+    return removed.length
   }
 
   updatePreferences(
@@ -179,8 +194,10 @@ export class SubscriptionStore {
       taskComplete: typeof patch.taskComplete === 'boolean' ? patch.taskComplete : existing.taskComplete,
       updatedAt: now,
     }
+    const next = new Map(this.subscriptions)
+    next.set(id, updated)
+    this.save(next)
     this.subscriptions.set(id, updated)
-    this.save()
     return { ...updated, keys: { ...updated.keys } }
   }
 

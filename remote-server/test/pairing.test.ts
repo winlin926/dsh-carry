@@ -437,6 +437,65 @@ test('claim accepts 43-64 character device names and rejects blank or overlong n
   }
 })
 
+test('replays unexpired pending pairing requests after the Host tunnel reconnects', async () => {
+  const node = await startNode()
+  const host = await registerHost(node, hostRegistration())
+  const clients: TestHost[] = []
+  try {
+    const first = await TestHost.connect(node, host)
+    clients.push(first)
+    const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
+    assert.equal(ticket.status, 201)
+    const client = {
+      deviceId: randomDeviceId(),
+      name: '重连手机',
+      platform: 'ios',
+      identityKey: randomIdentityKey(),
+    }
+    const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+      body: claimBodyFor(node, ticket.json.ticket, client),
+    })
+    assert.equal(claim.status, 201)
+    const original = await first.nextOfType('pair.request')
+    assert.equal(original.frame.requestId, claim.json.requestId)
+    first.close()
+    await first.waitOffline()
+
+    const second = await TestHost.connect(node, host)
+    clients.push(second)
+    const replay = await second.nextOfType('pair.request')
+    assert.equal(replay.frame.requestId, claim.json.requestId)
+    assert.equal(replay.frame.clientDeviceId, client.deviceId)
+    assert.equal(replay.frame.clientName, client.name)
+    assert.equal(replay.frame.expiresAt, claim.json.expiresAt)
+
+    // The phone has confirmed but the desktop still has not decided: the request still needs the Host.
+    const confirmed = await api(node.baseUrl, 'POST', `/v1/pairings/${claim.json.requestId}/confirm`, {
+      headers: { 'x-pairing-token': claim.json.pairingToken },
+    })
+    assert.equal(confirmed.status, 200)
+    assert.equal(confirmed.json.state, 'client_approved')
+    second.close()
+    await second.waitOffline()
+    const third = await TestHost.connect(node, host)
+    clients.push(third)
+    assert.equal((await third.nextOfType('pair.request')).frame.requestId, claim.json.requestId)
+
+    // Expired requests are not replayed.
+    node.app.db
+      .prepare('UPDATE pairing_requests SET expires_at = ? WHERE request_id = ?')
+      .run(Date.now() - 1_000, claim.json.requestId)
+    third.close()
+    await third.waitOffline()
+    const afterExpiry = await TestHost.connect(node, host)
+    clients.push(afterExpiry)
+    await assert.rejects(afterExpiry.nextOfType('pair.request', 250), /timed out/u)
+  } finally {
+    for (const client of clients) client.close()
+    await node.stop()
+  }
+})
+
 test('reusing a paired device id with another identity key fails closed', async () => {
   const node = await startNode()
   const paired = await completePairing(node)

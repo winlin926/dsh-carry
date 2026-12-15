@@ -1348,3 +1348,40 @@ it('keeps one heartbeat in flight, ignores superseded responses and seeds histor
     vi.unstubAllGlobals()
   }
 })
+
+it('sends foreground pushHeartbeat through the active direct link instead of the failing entry', async () => {
+  const link = {
+    ready: true,
+    line: 'direct',
+    start: vi.fn(async () => {}),
+    fetch: vi.fn(async () => Response.json({ pendingAttention: { approvals: 0, questions: 0 } })),
+    invalidateUpstream: vi.fn(),
+    probe: vi.fn(async () => {}),
+    preferDirectForWrite: vi.fn(async () => true),
+  }
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      store: storage(new Map([['dsh-rc-push-enabled', '1']])),
+      context: { direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      link,
+    },
+  )
+  await new Promise((resolve) => setImmediate(resolve))
+  const beats = () => link.fetch.mock.calls.filter(([, init]) => String(init?.body).includes('pushHeartbeat'))
+  expect(beats()).toHaveLength(1)
+  const init = link.fetch.mock.calls[0]![1] as RequestInit
+  expect(link.fetch.mock.calls[0]![0]).toBe('/api/dsh-remote-connect/manage')
+  expect(JSON.parse(String(init.body))).toEqual({ action: 'pushHeartbeat', visible: true })
+  expect(init.signal).toBeInstanceOf(AbortSignal)
+  expect(init.signal?.aborted).toBe(false)
+  expect(init.keepalive).toBeUndefined()
+  // The original entry never received the heartbeat (it is unreachable), yet the direct line delivered it.
+  expect(f.requests.filter((row) => row.body?.includes('pushHeartbeat'))).toHaveLength(0)
+
+  f.advance(30_000)
+  await new Promise((resolve) => setImmediate(resolve))
+  expect(beats()).toHaveLength(2)
+  expect(f.requests.filter((row) => row.body?.includes('pushHeartbeat'))).toHaveLength(0)
+})

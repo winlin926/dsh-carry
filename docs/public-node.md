@@ -341,7 +341,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 3. 返回 v2 `kind: "service"` 文档：`protocol: 2`、`node` 三项齐全、**不带**扁平 `hostId`/`fingerprint`；`200`、`application/json; charset=utf-8`、`cache-control: no-store`、`content-length`；不允许 3xx。
 4. `/healthz` 返回 `200 {ok:true,version}`；`/v1/config` 返回公开配置（`protocol`、`kind`、`name`、`version`、`capabilities`）及 `pairingKey` 公钥，不含任何私钥。
 5. `POST /v1/hosts` 无令牌、默认开放；保留限流与 SPKI DER 校验；注册只产生该主机自己的凭据。
-6. `DELETE /v1/hosts/:hostId`（Host Bearer）注销自己并级联清理；`npm run admin:reset -- <hostId>` 保留为运维兜底。
+6. `DELETE /v1/hosts/:hostId`（Host Bearer）注销自己并级联清理；`npm run admin:reset -- <hostId>` 保留为运维兜底（建议先停止中继再执行并重启；运行中执行时 Hub 在下次帧或心跳校验会断开已删除的 Host）。
 7. `web/index.html` 配对页不显示 8 位比较码；`pair.request` 帧仍可携带 `verificationCode` 作 v1 传输兼容，页面与新判定逻辑不读取。
 8. 响应体只含公开字段；不返回设备列表、端口、内部路径、配对状态、构建信息。
 9. 该端点**不校验** Cookie、Authorization、Referer；不得写入 Cookie。

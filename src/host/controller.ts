@@ -118,6 +118,8 @@ export class HostController {
   private error: string | undefined
   private readonly routeProbes = new RouteProbes(() => this.routeTargets())
   private readonly keepAwake: KeepAwakeController
+  private readonly pendingPushRemovals = new Set<string>()
+  private pushCleanupTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly options: HostControllerOptions) {
     this.pushBridge = options.pushBridge
@@ -145,7 +147,7 @@ export class HostController {
         this.disconnectRevoked(id, relayClientId, fromRelay)
       },
       onEphemeralCleared: (ids) => {
-        this.pushBridge?.onEphemeralCleared(ids)
+        for (const id of ids) this.cleanupRevokedPush(id)
       },
       isOnline: (id) => this.gateway?.onlineIds().includes(id) ?? false,
     })
@@ -281,6 +283,8 @@ export class HostController {
 
   disposeResources(): void {
     this.stopMonitor()
+    if (this.pushCleanupTimer) clearTimeout(this.pushCleanupTimer)
+    this.pushCleanupTimer = undefined
     clearInterval(this.credentialTimer)
     this.upstreamAuth.dispose()
     void this.keepAwake.dispose()
@@ -430,10 +434,47 @@ export class HostController {
 
   private disconnectRevoked(id: string, relayClientId?: string, fromRelay = false): void {
     this.gateway?.revoke(id)
-    this.pushBridge?.onDeviceRevoked(id)
+    this.cleanupRevokedPush(id)
     if (!fromRelay && id.startsWith('relay-')) {
       this.serviceCoordinator.notifyDeviceRevoked(id, relayClientId)
     }
+  }
+
+  /** Push cleanup is bookkeeping after a revocation: report and retry a failed subscription write. */
+  private cleanupRevokedPush(id: string): void {
+    if (!this.pushBridge) return
+    try {
+      this.pushBridge.onDeviceRevoked(id)
+      this.pendingPushRemovals.delete(id)
+    } catch (failure) {
+      this.pendingPushRemovals.add(id)
+      this.options.logWarn?.(
+        `[push-cleanup] 撤销设备后清理推送订阅失败（${id}）：${failure instanceof Error ? failure.message : String(failure)}，稍后重试。`,
+      )
+      this.schedulePushCleanupRetry()
+    }
+  }
+
+  private schedulePushCleanupRetry(): void {
+    if (this.pushCleanupTimer || this.disposed) return
+    this.pushCleanupTimer = setTimeout(() => {
+      this.pushCleanupTimer = undefined
+      this.retryPendingPushCleanup()
+    }, 30_000)
+    this.pushCleanupTimer.unref?.()
+  }
+
+  private retryPendingPushCleanup(): void {
+    if (this.disposed || !this.pushBridge) return
+    for (const id of [...this.pendingPushRemovals]) {
+      try {
+        this.pushBridge.onDeviceRevoked(id)
+        this.pendingPushRemovals.delete(id)
+      } catch {
+        /* still unwritable: the next timer retries again */
+      }
+    }
+    if (this.pendingPushRemovals.size) this.schedulePushCleanupRetry()
   }
 
   private stopMonitor(): void {

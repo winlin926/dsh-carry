@@ -338,6 +338,23 @@ export class PairingService {
     this.notifier().sendToHost(hostId, frame)
   }
 
+  /** Re-send requests still waiting for this Host after its tunnel (re)authenticates. */
+  replayPending(hostId: string): void {
+    const now = this.clock()
+    for (const request of this.repos.listPendingPairingRequests(hostId, now)) {
+      this.push(hostId, {
+        t: 'pair.request',
+        requestId: request.request_id,
+        clientDeviceId: request.client_device_id,
+        clientName: request.client_name,
+        clientIdentityKey: request.client_identity_key,
+        // The legacy comparison code is not persisted; current Hosts identify the request by requestId.
+        verificationCode: '',
+        expiresAt: request.expires_at,
+      })
+    }
+  }
+
   /** Delete long-expired pairing material. */
   sweep(): number {
     return this.repos.sweepPairing(this.clock())

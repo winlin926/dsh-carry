@@ -278,12 +278,13 @@ export function runRemoteBoot(context: BootContext | null): void {
     heartbeat = request
     const timeout = setTimeout(() => request.abort(), 15_000)
     try {
-      const res = await originalFetch('/api/dsh-remote-connect/manage', {
+      const res = await routedFetch('/api/dsh-remote-connect/manage', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action: 'pushHeartbeat', visible: !document.hidden }),
-        keepalive: true,
+        // Keepalive is an HTTP-entry optimisation; the direct DataChannel carries the same request itself.
+        ...(link?.ready && link.line === 'direct' ? {} : { keepalive: true }),
         signal: request.signal,
       })
       const data = res.ok ? await res.json() : null

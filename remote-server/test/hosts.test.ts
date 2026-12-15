@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
@@ -16,11 +17,74 @@ import {
   randomIdentityKey,
   registerHost,
   startNode,
+  TestHost,
 } from './helpers.ts'
 
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
+
+test('a Host row deleted out-of-process loses its live tunnel and forwarded access on the next heartbeat or frame', async () => {
+  const node = await startNode()
+  const paired = await completePairing(node)
+  const fresh = await registerHost(node, hostRegistration())
+  const frameClient = await TestHost.connect(node, fresh)
+  try {
+    // Heartbeat path: an operator deleted this Host directly from SQLite while it was online.
+    node.app.db.prepare('DELETE FROM hosts WHERE host_id = ?').run(paired.hostId)
+    ;(node.app.services.tunnel as any).heartbeatTick()
+    const closed = await paired.hostClient.waitClose()
+    assert.equal(closed.code, 4001)
+    assert.equal(closed.reason, 'host deleted')
+    assert.equal(node.app.services.tunnel.isHostOnline(paired.hostId), false)
+    const forwarded = await api(node.baseUrl, 'GET', '/api/private', { cookie: paired.cookie })
+    assert.ok(
+      [401, 503].includes(forwarded.status),
+      `deleted Host must not receive requests (HTTP ${forwarded.status})`,
+    )
+
+    // Frame path: the Host sends any frame after deletion and is disconnected before it is processed.
+    node.app.db.prepare('DELETE FROM hosts WHERE host_id = ?').run(fresh.host.hostId)
+    frameClient.send({ t: 'ping', at: Date.now() })
+    const frameClosed = await frameClient.waitClose()
+    assert.equal(frameClosed.code, 4001)
+    assert.equal(frameClosed.reason, 'host deleted')
+    assert.equal(node.app.services.tunnel.isHostOnline(fresh.host.hostId), false)
+  } finally {
+    frameClient.close()
+    paired.hostClient.close()
+    await node.stop()
+  }
+})
+
+test('a phone GET after an out-of-process Host row deletion never reaches the Host tunnel and disconnects it', async () => {
+  const node = await startNode()
+  const paired = await completePairing(node)
+  try {
+    // A raw SQLite connection has foreign keys off, so only the Host row disappears and the phone session stays.
+    const raw = new DatabaseSync(join(node.dataDir, 'remote-server.sqlite'), { enableForeignKeyConstraints: false })
+    try {
+      raw.exec('PRAGMA busy_timeout = 5000')
+      raw.prepare('DELETE FROM hosts WHERE host_id = ?').run(paired.hostId)
+    } finally {
+      raw.close()
+    }
+    assert.equal(node.app.services.tunnel.isHostOnline(paired.hostId), true)
+
+    // No heartbeat and no Host-originated frame: the phone's plain GET must be stopped in sendHostFrame.
+    const responsePromise = api(node.baseUrl, 'GET', '/api/private', { cookie: paired.cookie })
+    const closed = await paired.hostClient.waitClose()
+    assert.equal(closed.code, 4001)
+    assert.equal(closed.reason, 'host deleted')
+    const response = await responsePromise
+    assert.notEqual(response.status, 200)
+    assert.equal(paired.hostClient.count('http.request'), 0, 'the GET must not reach the Host tunnel')
+    assert.equal(node.app.services.tunnel.isHostOnline(paired.hostId), false)
+  } finally {
+    paired.hostClient.close()
+    await node.stop()
+  }
+})
 
 test('host registration returns a one-time credential and persists only its hash', async () => {
   const node = await startNode()

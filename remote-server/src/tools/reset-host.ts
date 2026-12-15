@@ -28,6 +28,9 @@ function main(): void {
     }
     const deleted = repos.deleteHost(hostId)
     process.stdout.write(`${JSON.stringify({ hostId, deleted }, null, 2)}\n`)
+    process.stderr.write(
+      '提示：如果中继正在运行，建议先停止中继，再执行 admin:reset 并重启中继，以立即断开该 Host 的在线隧道和全部设备会话。运行中执行时，中继会在该 Host 下一次发送帧或下次心跳校验时自动断开它。\n',
+    )
   } catch (failure) {
     fail(`删除主机失败：${failure instanceof Error ? failure.message : String(failure)}`, 1)
   } finally {

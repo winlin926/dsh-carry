@@ -135,6 +135,31 @@ describe('gateway admission and transport', () => {
     ).toBe(403)
     expect(f.calls()).toBe(0)
   })
+  it('accepts a Host header without :80 when the plain-HTTP gateway listens on port 80', async () => {
+    const f = await fixture()
+    const actualPort = f.gateway.port
+    ;(f.gateway as unknown as { port: number }).port = 80
+    f.gateway.allowAuthority('127.0.0.1:80')
+    f.gateway.allowAuthority('localhost:80')
+    const statusFor = (host: string) =>
+      new Promise<number | undefined>((resolve) => {
+        const req = request(
+          { hostname: '127.0.0.1', port: actualPort, path: '/api/data', headers: { host, cookie: f.cookie } },
+          (response) => {
+            response.resume()
+            resolve(response.statusCode)
+          },
+        )
+        req.end()
+      })
+    expect(await statusFor('127.0.0.1')).toBe(200)
+    expect(await statusFor('127.0.0.1:80')).toBe(200)
+    expect(await statusFor('localhost')).toBe(200)
+    expect(f.calls()).toBe(3)
+    expect(await statusFor('evil.example')).toBe(403)
+    expect(await statusFor('127.0.0.1:81')).toBe(403)
+    expect(f.calls()).toBe(3)
+  })
   it('never forwards device cookies or returns Host cookies', async () => {
     const f = await fixture()
     const response = await fetch(`${f.base}/api/data`, {

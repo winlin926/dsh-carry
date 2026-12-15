@@ -139,10 +139,17 @@ export class Gateway {
     if (!host) return false
     if (this.lanTls) return host === new URL(this.lanTls.origin).host
     const publicHost = this.options.public?.()?.domain
+    // Browsers omit the default HTTP port from Host, so :80 must compare equal to the bare name.
+    const withoutHttpDefaultPort = (value: string): string =>
+      this.port === 80 && value.endsWith(':80') ? value.slice(0, -3) : value
+    const hostKey = withoutHttpDefaultPort(host)
     return (
-      this.authorities.has(host) ||
-      (publicHost !== null && publicHost !== undefined && host === new URL(publicHost).host.toLowerCase()) ||
-      (this.options.addresses?.().some((address) => host === `${address}:${this.port}`) ?? false)
+      [...this.authorities].some((authority) => withoutHttpDefaultPort(authority) === hostKey) ||
+      (publicHost !== null &&
+        publicHost !== undefined &&
+        withoutHttpDefaultPort(new URL(publicHost).host.toLowerCase()) === hostKey) ||
+      (this.options.addresses?.().some((address) => withoutHttpDefaultPort(`${address}:${this.port}`) === hostKey) ??
+        false)
     )
   }
   async listen(host: '127.0.0.1' | '0.0.0.0', port = 0): Promise<number> {

@@ -285,6 +285,17 @@ export class Repositories {
       | undefined
   }
 
+  /** Non-expired requests still waiting for the Host's decision, oldest first, for replay on reconnect. */
+  listPendingPairingRequests(hostId: string, now: number): PairingRequestRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM pairing_requests
+         WHERE host_id = ? AND state IN ('pending', 'client_approved') AND expires_at > ?
+         ORDER BY created_at ASC, request_id ASC`,
+      )
+      .all(hostId, now) as unknown as PairingRequestRow[]
+  }
+
   /**
    * Advance a pairing decision with a single conditional UPDATE so concurrent
    * client/host confirmations can never both create a session. Returns the
