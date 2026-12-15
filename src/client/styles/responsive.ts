@@ -123,11 +123,6 @@ export const responsive = `
   .dsrc-host-actions { gap: 14px; }
 }
 
-@container (max-width:654px) {
-  .dsrc-version-full { display: none; }
-  .dsrc-version-short { display: inline; }
-}
-
 @container (max-width:610px) {
   .dsrc-desktop-head {
     grid-template-columns: minmax(0,1fr) auto;

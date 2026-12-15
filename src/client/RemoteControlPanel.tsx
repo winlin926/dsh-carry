@@ -8,7 +8,7 @@ import {
   QuickPublicBar,
   ServicePairingsSection,
 } from './components/PairingAndDevices.js'
-import { PanelHeader } from './components/PanelHeader.js'
+import { PanelFooter, PanelHeader } from './components/PanelHeader.js'
 import { InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
 import { routeName, type ClientLocale } from './model.js'
@@ -239,6 +239,12 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             />
           </div>
         )}
+        <PanelFooter
+          version={state?.version}
+          store={state?.local ? update : null}
+          showToast={showToast}
+          locale={locale}
+        />
       </div>
     </div>
   )

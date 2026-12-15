@@ -4,9 +4,9 @@ import { beginRender, reset } from './fixtures/panel-hooks.js'
 import { handleEditKey, NameEditor, useInlineEdit } from '../src/client/components/InlineEdit.js'
 import { AuthorizedDevicesSection, DeviceRow, QuickPublicBar } from '../src/client/components/PairingAndDevices.js'
 import { HostControls } from '../src/client/components/HostControls.js'
-import { ConfirmDialog, InlineNotice } from '../src/client/components/Primitives.js'
+import { ConfirmDialog, FeedbackIcon, GitHubIcon, InlineNotice } from '../src/client/components/Primitives.js'
 import { PluginUpdate } from '../src/client/plugin-update.js'
-import { PanelHeader, VersionButton } from '../src/client/components/PanelHeader.js'
+import { PanelFooter, PanelHeader } from '../src/client/components/PanelHeader.js'
 import { CustomDomainDrawer, QuickTunnelDrawer } from '../src/client/components/PublicChannelDrawers.js'
 import { PublicTab } from '../src/client/components/PublicTab.js'
 import { activeAtLabel, resolveActivePublicChannel, type PublicNode, type Status } from '../src/client/model.js'
@@ -299,7 +299,9 @@ it.each(['zh', 'en'] as const)(
         locale,
       })
     const header = PanelHeader({ store: null, showToast: () => {}, locale })
-    expect(textOf(header)).toBe(language === 'zh' ? '远程控制' : 'Remote Control')
+    expect(findElements(header, (el) => el.type === 'h2').map(textOf)).toEqual([
+      language === 'zh' ? '远程控制' : 'Remote Control',
+    ])
     expect(findElements(header, (el) => el.type === 'input')).toHaveLength(0)
     const tree = render(true)
     const byClass = (root: React.ReactElement, value: string) =>
@@ -320,6 +322,88 @@ it.each(['zh', 'en'] as const)(
     ;(byClass(off, 'dsrc-power').props.onClick as () => void)()
     expect(start).toHaveBeenCalledOnce()
     expect(byClass(render(false, true), 'dsrc-power').props.disabled).toBe(true)
+  },
+)
+
+function createUpdateStore(nextVersion?: string) {
+  const updateBundle = vi.fn(async () => ({
+    ok: true as const,
+    value: { result: { changed: true, application: 'restart-required' as const } },
+  }))
+  const store = new PluginUpdate({
+    packageName: 'carry',
+    manager: () => ({
+      listBundles: async () => ({
+        ok: true,
+        value: [{ name: 'carry', installed: true, version: '1.0.1', update: 'registry' }],
+      }),
+      listVersions: async () => ({
+        ok: true,
+        value: {
+          status: 'listed',
+          versions: nextVersion ? [{ version: nextVersion, bundle: true, prerelease: false }] : [],
+        },
+      }),
+      updateBundle,
+    }),
+  })
+  return { store, updateBundle }
+}
+
+it.each([
+  ['zh', 'GitHub', '问题反馈', 'v1.0.1 · 检查更新'],
+  ['en', 'GitHub', 'Feedback', 'v1.0.1 · Check updates'],
+] as const)(
+  'keeps the header quiet and puts version and links in the footer in %s',
+  async (language, github, feedback, currentLabel) => {
+    const locale = {
+      resolveText: (text: { zh: string; en: string }) => text[language],
+      getSnapshot: () => ({ revision: 0 }),
+      subscribe: () => () => {},
+    }
+    const { store } = createUpdateStore()
+    await store.check()
+    expect(store.snapshot().phase).toBe('current')
+    const header = PanelHeader({ version: '1.0.1', store, showToast: () => {}, locale })
+    expect(textOf(header)).toBe(language === 'zh' ? '远程控制' : 'Remote Control')
+    expect(findElements(header, (el) => el.type === 'button')).toHaveLength(0)
+    expect(findElements(header, (el) => el.type === 'a')).toHaveLength(0)
+
+    const footer = PanelFooter({ version: '1.0.1', store, showToast: () => {}, locale })
+    expect(findElements(footer, (el) => el.props.className === 'dsrc-meta-footer')).toHaveLength(1)
+    const buttons = findElements(footer, (el) => el.type === 'button')
+    expect(buttons).toHaveLength(1)
+    const versionButton = buttons[0]!
+    expect(versionButton.props.className).toBe('dsrc-meta-ver')
+    expect(versionButton.props['data-phase']).toBe('current')
+    expect(textOf(versionButton)).toBe(currentLabel)
+    const check = vi.spyOn(store, 'check')
+    ;(versionButton.props.onClick as () => void)()
+    expect(check).toHaveBeenCalledWith(true)
+
+    const links = findElements(footer, (el) => el.type === 'a')
+    expect(links.map((link) => link.props)).toMatchObject([
+      {
+        href: 'https://github.com/winlin926/dsh-carry',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'aria-label': github,
+        title: github,
+      },
+      {
+        href: 'https://github.com/winlin926/dsh-carry/issues',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'aria-label': feedback,
+        title: feedback,
+      },
+    ])
+    expect(links.map((link) => link.props.children[0].type)).toEqual([GitHubIcon, FeedbackIcon])
+    for (const icon of [GitHubIcon, FeedbackIcon]) {
+      const svg = icon({})
+      expect(svg.props['aria-hidden']).toBe('true')
+      expect(React.Children.count(svg.props.children)).toBeGreaterThan(0)
+    }
   },
 )
 
@@ -483,45 +567,69 @@ it('links a failed one-click tunnel to its setup and clears the warning on recov
   expect(textOf(render())).toContain('一键开启外网')
 })
 
-it('requires a separate confirmation before installing a plugin update and keeps the restart reminder', async () => {
-  const updateBundle = vi.fn(async () => ({
-    ok: true as const,
-    value: { result: { changed: true, application: 'restart-required' as const } },
-  }))
-  const store = new PluginUpdate({
-    packageName: 'carry',
-    manager: () => ({
-      listBundles: async () => ({
-        ok: true,
-        value: [{ name: 'carry', installed: true, version: '1.0.1', update: 'registry' }],
-      }),
-      listVersions: async () => ({
-        ok: true,
-        value: { status: 'listed', versions: [{ version: '1.1.0', bundle: true, prerelease: false }] },
-      }),
-      updateBundle,
-    }),
-  })
+it('shows a bare header hint for an available update and only one confirmation dialog in the footer', async () => {
+  const { store, updateBundle } = createUpdateStore('1.1.0')
   const checking = store.check()
   const showToast = vi.fn()
-  const render = () => VersionButton({ store, showToast })
-  const button = () => findElements(render(), (el) => el.type === 'button')[0]!
-  const dialog = () => findElements(render(), (el) => el.type === ConfirmDialog)[0]!
-  expect(button().props.disabled).toBe(true)
-  expect(button().props['data-phase']).toBe('checking')
+  const render = () => {
+    const header = PanelHeader({ version: '1.0.1', store, showToast })
+    const footer = PanelFooter({ version: '1.0.1', store, showToast })
+    return { header, footer, page: React.createElement(React.Fragment, null, header, footer) }
+  }
+  const byClass = (root: React.ReactElement, value: string) =>
+    findElements(root, (el) => el.props.className === value)[0]!
+  expect(byClass(render().footer, 'dsrc-meta-ver').props.disabled).toBe(true)
+  expect(textOf(byClass(render().footer, 'dsrc-meta-ver'))).toBe('正在检查更新…')
   await checking
-  expect(button().props['aria-label']).toBe('更新到 v1.1.0 · 当前版本 v1.0.1')
-  ;(button().props.onClick as () => void)()
-  expect(dialog().props.open).toBe(true)
-  ;(dialog().props.onCancel as () => void)()
-  expect(dialog().props.open).toBe(false)
+  const ready = render()
+  const hint = byClass(ready.header, 'dsrc-ver-bare')
+  expect(hint.props['data-phase']).toBe('available')
+  expect(textOf(hint)).toBe('更新 v1.1.0')
+  expect(findElements(ready.header, (el) => el.type === 'button')).toHaveLength(1)
+  expect(findElements(ready.header, (el) => el.type === ConfirmDialog)).toHaveLength(0)
+  expect(findElements(ready.header, (el) => el.type === 'a')).toHaveLength(0)
+  const metaButton = byClass(ready.footer, 'dsrc-meta-ver')
+  expect(metaButton.props['aria-label']).toBe('发现新版本 v1.1.0 · 点击更新 · 当前版本 v1.0.1')
+  expect(textOf(metaButton)).toBe('发现新版本 v1.1.0 · 点击更新')
+
+  const en = {
+    resolveText: ({ en }: { zh: string; en: string }) => en,
+    getSnapshot: () => ({ revision: 0 }),
+    subscribe: () => () => {},
+  }
+  expect(textOf(byClass(PanelHeader({ version: '1.0.1', store, showToast, locale: en }), 'dsrc-ver-bare'))).toBe(
+    'Update v1.1.0',
+  )
+  expect(textOf(byClass(PanelFooter({ version: '1.0.1', store, showToast, locale: en }), 'dsrc-meta-ver'))).toBe(
+    'Update available: v1.1.0',
+  )
+
+  ;(hint.props.onClick as () => void)()
+  expect(store.snapshot()).toMatchObject({ confirm: true, statusCode: 'confirm' })
+  const opened = render()
+  const dialogs = findElements(opened.page, (el) => el.type === ConfirmDialog)
+  expect(dialogs).toHaveLength(1)
+  expect(dialogs[0]!.props.open).toBe(true)
+  ;(dialogs[0]!.props.onCancel as () => void)()
+  expect(store.snapshot().confirm).toBe(false)
   expect(updateBundle).not.toHaveBeenCalled()
-  ;(button().props.onClick as () => void)()
-  ;(dialog().props.onConfirm as () => void)()
-  expect(button().props.disabled).toBe(true)
-  await vi.waitFor(() => expect(button().props['aria-label']).toContain('重启 DSH 后生效'))
+  ;(byClass(render().footer, 'dsrc-meta-ver').props.onClick as () => void)()
+  expect(store.snapshot().confirm).toBe(true)
+  const dialog = findElements(render().page, (el) => el.type === ConfirmDialog)[0]!
+  ;(dialog.props.onConfirm as () => void)()
+  expect(store.snapshot().busy).toBe(true)
+  await vi.waitFor(() => expect(store.snapshot().statusCode).toBe('installed-restart'))
   expect(updateBundle).toHaveBeenCalledOnce()
   expect(showToast).toHaveBeenCalledWith(expect.stringContaining('1.1.0'), expect.any(Number))
+
+  const restarted = render()
+  const restartHint = byClass(restarted.header, 'dsrc-ver-bare')
+  expect(restartHint.props['data-phase']).toBe('installed-restart')
+  expect(textOf(restartHint)).toBe('需重启')
+  expect(textOf(byClass(restarted.footer, 'dsrc-meta-ver'))).toBe('已更新到 1.1.0，重启 DSH 后生效')
+  showToast.mockClear()
+  ;(restartHint.props.onClick as () => void)()
+  expect(showToast).toHaveBeenCalledWith('已更新到 1.1.0，重启 DSH 后生效', 4200)
 })
 
 it('offers remote access and shows the active route, device controls and pairing date', () => {
