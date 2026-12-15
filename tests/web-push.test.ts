@@ -7,6 +7,7 @@ import { PREVIEW_WORKER_PATH, previewWorkerScript } from '../src/preview-worker.
 import {
   type CordisLikeContext,
   createVapidAuthHeader,
+  DEFAULT_FOREGROUND_GRACE_MS,
   decryptWebPushPayload,
   encryptWebPushPayload,
   loadOrCreateVapidKeys,
@@ -20,6 +21,7 @@ import {
   type WebPushNotificationPayload,
   WebPushService,
 } from '../src/push/index.js'
+import { PUSH_FOREGROUND_GRACE_MS, PUSH_HEARTBEAT_INTERVAL_MS } from '../src/shared/push-timing.js'
 import { PWA_WORKER_PATH, pwaWorkerScript } from '../src/pwa.js'
 
 interface TestClientSubscription {
@@ -337,6 +339,65 @@ describe('SessionPushObserver & WebPushService', () => {
     await resultPromise
     await service.observer.flush()
     expect(deliveries).toHaveLength(0)
+    service.dispose()
+  })
+
+  it('keeps foreground suppression across heartbeat cycles and delivers after the shared grace window', async () => {
+    expect(PUSH_HEARTBEAT_INTERVAL_MS).toBe(30_000)
+    expect(PUSH_FOREGROUND_GRACE_MS).toBe(45_000)
+    expect(DEFAULT_FOREGROUND_GRACE_MS).toBe(PUSH_FOREGROUND_GRACE_MS)
+    const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/phone-cycle')
+    const clients = new Map([[client.endpoint, client]])
+    const { fetchImpl, deliveries } = createDecryptingFetch(clients)
+    const service = new WebPushService({
+      storageDir: tempDir,
+      fetchImpl,
+      lookup: async () => [{ address: '142.250.190.78', family: 4 }],
+      approvalDelayMs: 3_000,
+    })
+    service.subscribe('phone-cycle', { endpoint: client.endpoint, keys: client.keys })
+    const ctx = new MockCordisContext()
+    service.attach(ctx)
+    const waitForApproval = (callId: string) => {
+      const pending = Promise.withResolvers<string>()
+      const result = ctx.waterfall('approval/request', { toolName: 'bash', callId }, () => pending.promise)
+      return { result, resolve: () => pending.resolve('allowed') }
+    }
+
+    service.heartbeat('phone-cycle', true) // t=0
+    await vi.advanceTimersByTimeAsync(22_000) // t=22s
+    const first = waitForApproval('cycle-25s')
+    await vi.advanceTimersByTimeAsync(3_100) // t=25.1s
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(0)
+    first.resolve()
+    expect(await first.result).toBe('allowed')
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(4_900) // t=30s
+    service.heartbeat('phone-cycle', true)
+    await vi.advanceTimersByTimeAsync(7_000) // t=37s
+    const second = waitForApproval('cycle-40s')
+    await vi.advanceTimersByTimeAsync(3_100) // t=40.1s
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(0)
+    second.resolve()
+    expect(await second.result).toBe('allowed')
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(0)
+
+    await vi.advanceTimersByTimeAsync(36_900) // t=77s
+    const third = waitForApproval('cycle-80s')
+    await vi.advanceTimersByTimeAsync(3_100) // t=80.1s: grace since t=30s has expired
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(1)
+    expect(deliveries[0]!.payload.tag).toBe('dsh-approval:cycle-80s')
+    third.resolve()
+    expect(await third.result).toBe('allowed')
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(2)
+    expect(deliveries[1]!.payload.kind).toBe('dismiss')
     service.dispose()
   })
 

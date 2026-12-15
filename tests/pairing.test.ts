@@ -190,6 +190,7 @@ function openPairing(
   fetch: (path: string, input: { body: string }) => Promise<Response>,
   hash = '#pair=scan-token',
   phoneTime = Date.now(),
+  session = new Map<string, string>(),
 ) {
   const element = () => ({
     textContent: '',
@@ -243,6 +244,13 @@ function openPairing(
       getItem: (key: string) => stored.get(key),
       setItem: (key: string, value: string) => stored.set(key, value),
     },
+    sessionStorage: {
+      getItem: (key: string) => session.get(key) ?? null,
+      setItem: (key: string, value: string) => session.set(key, value),
+      removeItem: (key: string) => {
+        session.delete(key)
+      },
+    },
     URLSearchParams,
     atob,
     crypto: webcrypto,
@@ -262,7 +270,7 @@ function openPairing(
     document.hidden = hidden
     visibility.get('visibilitychange')?.()
   }
-  return { elements, document, location, stored, timers, ready, setHidden }
+  return { elements, document, location, stored, sessionStored: session, timers, ready, setHidden }
 }
 
 const unpaired = () => Response.json({ code: 'unpaired' }, { status: 403 })
@@ -288,6 +296,157 @@ it('keeps the QR ticket across a reload after preflight fails, then removes it o
   await retry.ready
   expect(submitted).toEqual([{ token: 'scan-token', model: '' }])
   expect(retry.location.hash).toBe('')
+})
+
+it('restores a pending claim after a reload without a hash token and completes pairing', async () => {
+  const page = pairingPage({
+    name: 'DSH',
+    kind: 'gateway',
+    fingerprint: 'a'.repeat(32),
+    fingerprintGroups: 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-1111',
+    protocol: 2,
+  })
+  const now = 1_700_000_000_000
+  const session = new Map<string, string>()
+  const first = openPairing(
+    page,
+    async (path, input) => {
+      if (path.endsWith('/manage')) return unpaired()
+      if (path.endsWith('/request')) {
+        expect(JSON.parse(input.body)).toEqual({ token: 'scan-token', model: '', fingerprint: 'a'.repeat(32) })
+        return Response.json({ id: 'pending-reload', key: 'claim-key', expiresAt: now + 300_000 })
+      }
+      return Response.json({ state: 'pending' })
+    },
+    '#pair=scan-token',
+    now,
+    session,
+  )
+  await first.ready
+  expect(first.elements.confirm.disabled).toBe(false)
+  await first.elements.confirm.onclick!()
+  expect([...session]).toEqual([
+    ['dsh-rc-pending-claim', JSON.stringify({ id: 'pending-reload', key: 'claim-key', expiresAt: now + 300_000 })],
+  ])
+
+  // Reload in the same tab: no hash token remains, only sessionStorage survives.
+  const paths: string[] = []
+  const claims: unknown[] = []
+  const reloaded = openPairing(
+    page,
+    async (path, input) => {
+      paths.push(path)
+      if (path.endsWith('/manage')) return unpaired()
+      if (path.endsWith('/request')) throw new Error('the stored claim must be reused')
+      if (path.endsWith('/claim')) {
+        claims.push(JSON.parse(input.body))
+        return Response.json({ state: 'approved' })
+      }
+      throw new Error('unexpected path')
+    },
+    '',
+    now,
+    session,
+  )
+  await reloaded.ready
+  expect(paths).toEqual(['/rc/pair/claim'])
+  expect(claims).toEqual([{ id: 'pending-reload', key: 'claim-key' }])
+  expect(reloaded.elements.confirm.hidden).toBe(true)
+  expect(reloaded.elements.progress.hidden).toBe(false)
+  expect(reloaded.location.replaced).toBe('/')
+  expect(session.has('dsh-rc-pending-claim')).toBe(false)
+})
+
+it('clears expired or corrupt stored claims and prefers a fresh QR token over a cached claim', async () => {
+  const page = pairingPage()
+  const now = 1_700_000_000_000
+  const expired = new Map([
+    ['dsh-rc-pending-claim', JSON.stringify({ id: 'old-claim', key: 'old-key', expiresAt: now })],
+  ])
+  const paths: string[] = []
+  const view = openPairing(
+    page,
+    async (path) => {
+      paths.push(path)
+      if (path.endsWith('/manage')) return unpaired()
+      throw new Error('must not claim an expired request')
+    },
+    '',
+    now,
+    expired,
+  )
+  await view.ready
+  expect(paths).toEqual(['/api/dsh-remote-connect/manage'])
+  expect(view.elements.state.textContent).toContain('二维码已失效')
+  expect(expired.has('dsh-rc-pending-claim')).toBe(false)
+
+  const corrupt = new Map([['dsh-rc-pending-claim', '{not-json']])
+  const corruptView = openPairing(
+    page,
+    async (path) => {
+      if (path.endsWith('/manage')) return unpaired()
+      throw new Error('must not claim corrupt data')
+    },
+    '',
+    now,
+    corrupt,
+  )
+  await corruptView.ready
+  expect(corrupt.has('dsh-rc-pending-claim')).toBe(false)
+
+  const session = new Map([
+    ['dsh-rc-pending-claim', JSON.stringify({ id: 'stale-claim', key: 'stale-key', expiresAt: now + 300_000 })],
+  ])
+  const submitted: Array<{ token: string }> = []
+  const claims: unknown[] = []
+  const fresh = openPairing(
+    page,
+    async (path, input) => {
+      if (path.endsWith('/manage')) return unpaired()
+      if (path.endsWith('/request')) {
+        submitted.push(JSON.parse(input.body))
+        return Response.json({ id: 'fresh-claim', key: 'fresh-key', expiresAt: now + 300_000 })
+      }
+      claims.push(JSON.parse(input.body))
+      return Response.json({ state: 'pending' })
+    },
+    '#pair=new-token',
+    now,
+    session,
+  )
+  await fresh.ready
+  expect(submitted.map((item) => item.token)).toEqual(['new-token'])
+  expect(claims).toEqual([{ id: 'fresh-claim', key: 'fresh-key' }])
+  expect(JSON.parse(session.get('dsh-rc-pending-claim')!)).toEqual({
+    id: 'fresh-claim',
+    key: 'fresh-key',
+    expiresAt: now + 300_000,
+  })
+})
+
+it.each([
+  ['rejected', () => Response.json({ state: 'rejected' })],
+  ['expired', () => Response.json({ code: 'claim_invalid' }, { status: 400 })],
+] as const)('clears the stored claim when pairing ends in %s', async (_outcome, reply) => {
+  const now = 1_700_000_000_000
+  const session = new Map([
+    ['dsh-rc-pending-claim', JSON.stringify({ id: 'pending-terminal', key: 'claim-key', expiresAt: now + 300_000 })],
+  ])
+  const view = openPairing(
+    pairingPage(),
+    async (path) => {
+      if (path.endsWith('/manage')) return unpaired()
+      if (path.endsWith('/claim')) return reply()
+      throw new Error('unexpected path')
+    },
+    '',
+    now,
+    session,
+  )
+  await view.ready
+  expect(session.has('dsh-rc-pending-claim')).toBe(false)
+  expect(view.elements.enter.hidden).toBe(true)
+  expect(view.elements.state.textContent).not.toBe('')
 })
 
 it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confirmation with %s', async (scenario) => {

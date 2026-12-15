@@ -31,6 +31,48 @@ export function pairingScript(
     running = false,
     finished = false
   const inFlight = new Set()
+  const CLAIM_STORAGE_KEY = 'dsh-rc-pending-claim'
+  function clearStoredClaim() {
+    try {
+      sessionStorage.removeItem(CLAIM_STORAGE_KEY)
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }
+  function readStoredClaim() {
+    try {
+      const raw = sessionStorage.getItem(CLAIM_STORAGE_KEY)
+      if (!raw) return undefined
+      const data = JSON.parse(raw)
+      if (
+        data &&
+        typeof data.id === 'string' &&
+        data.id &&
+        typeof data.key === 'string' &&
+        data.key &&
+        typeof data.expiresAt === 'number' &&
+        Number.isFinite(data.expiresAt) &&
+        data.expiresAt > Date.now()
+      )
+        return { id: data.id, key: data.key }
+      clearStoredClaim()
+    } catch {
+      clearStoredClaim()
+    }
+    return undefined
+  }
+  function storeClaim(next) {
+    try {
+      sessionStorage.setItem(CLAIM_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }
+  if (token) clearStoredClaim()
+  else {
+    const saved = readStoredClaim()
+    if (saved) claim = saved
+  }
   function render() {
     const copy = words[language]
     if (state.textContent !== copy[status]) state.textContent = copy[status]
@@ -71,6 +113,7 @@ export function pairingScript(
   }
   function finish(next) {
     finished = true
+    clearStoredClaim()
     token = null
     claim = undefined
     clearTimeout(timer)
@@ -142,6 +185,7 @@ export function pairingScript(
         )
           return finish('unknown')
         claim = { id: data.id, key: data.key }
+        storeClaim({ id: data.id, key: data.key, expiresAt: data.expiresAt })
         token = null
         submitting = false
       }

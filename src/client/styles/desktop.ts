@@ -277,76 +277,8 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   background: var(--rc-accent);
 }
 
-.dsrc-meta-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin-top: 14px;
-  padding: 2px 2px 0;
-  font-size: 12px;
-  color: var(--rc-muted);
-}
-
-.dsrc-meta-ver,
-.dsrc-meta-links a {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  opacity: .72;
-  font-size: inherit;
-  font-weight: inherit;
-  line-height: 1.5;
-  text-decoration: none;
-  white-space: nowrap;
-  transition: color .15s,opacity .15s;
-}
-
-.dsrc-meta-ver {
-  padding: 2px 0;
-}
-
-.dsrc-meta-ver[data-phase=available] {
-  color: var(--rc-accent-text);
-}
-
-.dsrc-meta-ver[data-phase=available]::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--rc-accent);
-}
-
-.dsrc-meta-ver:hover:not(:disabled),
-.dsrc-meta-links a:hover {
-  color: var(--rc-ink);
-  opacity: 1;
-}
-
-.dsrc-meta-ver svg,
-.dsrc-meta-links a svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-}
-
-.dsrc-meta-ver[data-phase=checking] svg,
-.dsrc-meta-ver[data-phase=updating] svg,
 .dsrc-refresh-qr[aria-busy=true] svg {
   animation: dsrc-spin 1s linear infinite;
-}
-
-.dsrc-meta-links {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-left: auto;
 }
 
 /* Unified Cohesive Sheet */

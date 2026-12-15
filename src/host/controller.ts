@@ -486,6 +486,7 @@ export class HostController {
   async stop(options: { persist?: boolean } = {}): Promise<void> {
     const persist = options.persist !== false && !this.disposed
     ++this.generation
+    this.error = undefined
     await this.quickCoordinator.abortActive('stop')
     await this.stopGateway()
     this.preferredLanBase = undefined

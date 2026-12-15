@@ -353,6 +353,90 @@ test('rejections issue no cookie and are visible to both sides', async () => {
   }
 })
 
+test('phone rejection notifies the Host once and skips complete or already rejected requests', async () => {
+  const node = await startNode()
+  const host = await registerHost(node, hostRegistration())
+  const hostClient = await TestHost.connect(node, host)
+  try {
+    const claimAs = async (name: string) => {
+      const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
+      const client = { deviceId: randomDeviceId(), name, platform: 'ios', identityKey: randomIdentityKey() }
+      const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+        body: claimBodyFor(node, ticket.json.ticket, client),
+      })
+      assert.equal(claim.status, 201)
+      const pairRequest = await hostClient.nextOfType('pair.request')
+      assert.equal(pairRequest.frame.requestId, claim.json.requestId)
+      return claim.json
+    }
+    const reject = (claim: any) =>
+      api(node.baseUrl, 'POST', `/v1/pairings/${claim.requestId}/reject`, {
+        headers: { 'x-pairing-token': claim.pairingToken },
+      })
+
+    const first = await claimAs('手机A')
+    const phoneReject = await reject(first)
+    assert.equal(phoneReject.status, 200)
+    assert.equal(phoneReject.json.state, 'rejected')
+    const rejectFrame = await hostClient.nextOfType('pair.reject')
+    assert.equal(rejectFrame.frame.requestId, first.requestId)
+
+    // A second rejection of the same request must not send another Host frame.
+    const repeated = await reject(first)
+    assert.equal(repeated.status, 200)
+    assert.equal(repeated.json.state, 'rejected')
+    await assert.rejects(hostClient.nextOfType('pair.reject', 250), /timed out/u)
+
+    // A completed pairing has no pending prompt left to close.
+    const second = await claimAs('手机B')
+    const confirm = await api(node.baseUrl, 'POST', `/v1/pairings/${second.requestId}/confirm`, {
+      headers: { 'x-pairing-token': second.pairingToken },
+    })
+    assert.equal(confirm.status, 200)
+    hostClient.send({ t: 'pair.approve', requestId: second.requestId })
+    await hostClient.nextOfType('pair.complete')
+    const lateReject = await reject(second)
+    assert.equal(lateReject.status, 200)
+    assert.equal(lateReject.json.state, 'complete')
+    await assert.rejects(hostClient.nextOfType('pair.reject', 250), /timed out/u)
+  } finally {
+    hostClient.close()
+    await node.stop()
+  }
+})
+
+test('claim accepts 43-64 character device names and rejects blank or overlong names', async () => {
+  const node = await startNode()
+  const host = await registerHost(node, hostRegistration())
+  const hostClient = await TestHost.connect(node, host)
+  try {
+    const claimName = async (name: string) => {
+      const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
+      const client = { deviceId: randomDeviceId(), name, platform: 'web', identityKey: randomIdentityKey() }
+      const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+        body: claimBodyFor(node, ticket.json.ticket, client),
+      })
+      if (claim.status === 201) await hostClient.nextOfType('pair.request')
+      return claim
+    }
+
+    for (const name of ['中'.repeat(43), '中'.repeat(64), '😀'.repeat(64)]) {
+      const accepted = await claimName(name)
+      assert.equal(accepted.status, 201, `expected ${[...name].length}-character name to be accepted`)
+      assert.equal(accepted.json.host.hostId, host.host.hostId)
+    }
+
+    for (const name of ['中'.repeat(65), '   ']) {
+      const refused = await claimName(name)
+      assert.equal(refused.status, 400)
+      assert.equal(refused.json.error.code, 'INVALID_REQUEST')
+    }
+  } finally {
+    hostClient.close()
+    await node.stop()
+  }
+})
+
 test('reusing a paired device id with another identity key fails closed', async () => {
   const node = await startNode()
   const paired = await completePairing(node)
@@ -927,4 +1011,128 @@ test('pairing.js regenerates a legacy identity without a private key and keeps t
   assert.equal(again.deviceId, identity.deviceId, 'the regenerated identity must be reused')
   assert.equal(again.identityKey, identity.identityKey)
   assert.equal(again.privateKey, identity.privateKey)
+})
+
+test('pairing.js rejects an invalid device name before clearing the QR hash and maps INVALID_REQUEST clearly', async () => {
+  const html = await fetchPairingPage()
+  const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
+  assert.ok(script)
+  const hostKey = randomIdentityKey()
+  const ticket = randomToken()
+  const relay = generateKeyPairSync('x25519')
+  const relayPublicKey = relay.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+  const keys = generateKeyPairSync('x25519')
+  const identity = {
+    deviceId: '01JABCDEF0123456789ABCDEFG',
+    identityKey: keys.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'),
+    privateKey: keys.privateKey.export({ format: 'der', type: 'pkcs8' }).toString('base64url'),
+  }
+  const storage = new Map<string, string>([
+    ['dsh-pairing-identity', JSON.stringify(identity)],
+    ['dsh-pairing-device-name', '中'.repeat(65)],
+  ])
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        hidden: false,
+        className: '',
+        lang: '',
+        dataset: {},
+        addEventListener: () => {},
+      })
+    }
+    return elements.get(id)
+  }
+  const originalHash = `#v=1&ticket=${ticket}&key=${hostKey}`
+  const location = { hash: originalHash, pathname: '/pair', search: '', replace: () => {} }
+  let cleared = 0
+  const calls: Array<{ path: string; body?: any }> = []
+  const fetchMock = async (path: string, init: any = {}) => {
+    calls.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
+    if (path === '/v1/config') return Response.json({ name: 'Test relay', kind: 'service', pairingKey: relayPublicKey })
+    if (path === '/v1/pairings/claim')
+      return Response.json({ error: { code: 'INVALID_REQUEST', message: 'bad name' } }, { status: 400 })
+    throw new Error(`Unexpected request ${path}`)
+  }
+  const sandbox: any = {
+    document: Object.assign(new EventTarget(), {
+      documentElement: { lang: '' },
+      hidden: false,
+      getElementById: get,
+      querySelectorAll: () => [],
+    }),
+    window: new EventTarget(),
+    location,
+    URLSearchParams,
+    AbortController,
+    crypto,
+    atob,
+    btoa,
+    TextEncoder,
+    navigator: { language: 'zh-CN', userAgent: '', maxTouchPoints: 0 },
+    history: {
+      replaceState: () => {
+        cleared += 1
+        location.hash = ''
+      },
+    },
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value)
+      },
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    fetch: fetchMock,
+  }
+  runInNewContext(`${script}\n;globalThis.__pairingTest = { connect, deviceNameIssue, resultMessage, copy }`, sandbox)
+  const waitFor = async (predicate: () => boolean) => {
+    for (let attempt = 0; attempt < 200 && !predicate(); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    assert.equal(predicate(), true, 'timed out waiting for the pairing page state')
+  }
+  const claimCalls = () => calls.filter((call) => call.path === '/v1/pairings/claim')
+
+  await waitFor(() => get('status').textContent.includes('64'))
+  assert.equal(claimCalls().length, 0, 'an overlong name must be rejected before claim')
+  assert.equal(location.hash, originalHash, 'the QR hash must survive client-side validation failure')
+  assert.equal(cleared, 0)
+  assert.equal(get('retry').hidden, false)
+  assert.equal(get('idle').hidden, false)
+  assert.equal(get('confirm').hidden, true)
+  assert.equal(get('status').textContent, '设备名称不能超过 64 个字符。')
+
+  get('device-name').value = '中'.repeat(64)
+  get('retry').onclick?.()
+  await waitFor(() => claimCalls().length === 1)
+  await waitFor(() => get('status').textContent.includes('无效'))
+  assert.equal(cleared, 1, 'the QR hash is cleared only after client validation passes')
+  assert.equal(location.hash, '')
+  assert.equal(claimCalls()[0]!.body.client.name, '中'.repeat(64))
+  assert.equal(get('status').textContent, '设备名称或配对参数无效，请检查后重试。')
+  assert.doesNotMatch(get('status').textContent, /未收到配对结果/u)
+  assert.equal(sandbox.__pairingTest.deviceNameIssue(''), 'deviceNameEmpty')
+  assert.equal(sandbox.__pairingTest.deviceNameIssue('中'.repeat(64)), null)
+  assert.equal(sandbox.__pairingTest.deviceNameIssue('中'.repeat(65)), 'deviceNameTooLong')
+  assert.equal(sandbox.__pairingTest.resultMessage({ code: 'INVALID_REQUEST' }), 'invalidRequest')
+  assert.match(sandbox.__pairingTest.copy.deviceNameEmpty[1], /Enter a device name/u)
+  assert.match(sandbox.__pairingTest.copy.deviceNameTooLong[1], /at most 64 characters/u)
+  assert.match(sandbox.__pairingTest.copy.invalidRequest[1], /Invalid device name/u)
+
+  // Clearing the name is a client-side input error too: keep the hash for correction and do not claim.
+  const clearedBeforeBlank = cleared
+  location.hash = originalHash
+  get('device-name').value = '   '
+  await sandbox.__pairingTest.connect({ ticket, hostIdentityKey: hostKey })
+  assert.equal(get('status').textContent, '请输入设备名称。')
+  assert.equal(location.hash, originalHash)
+  assert.equal(cleared, clearedBeforeBlank)
+  assert.equal(claimCalls().length, 1)
 })

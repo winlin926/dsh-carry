@@ -93,7 +93,7 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
     return {
       candidates: ['/usr/bin/systemd-inhibit', 'systemd-inhibit'],
       args: [
-        '--what=idle',
+        '--what=idle:sleep',
         '--who=dsh-carry',
         '--why=Remote control session active',
         '--mode=block',

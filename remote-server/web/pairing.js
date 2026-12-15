@@ -91,6 +91,12 @@ const copy = {
     '未收到配对结果。请在电脑上检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。',
     'No pairing result arrived. On your computer, decline this pending request if it appears, then refresh and scan the QR code.',
   ],
+  deviceNameEmpty: ['请输入设备名称。', 'Enter a device name.'],
+  deviceNameTooLong: ['设备名称不能超过 64 个字符。', 'Device name must be at most 64 characters.'],
+  invalidRequest: [
+    '设备名称或配对参数无效，请检查后重试。',
+    'Invalid device name or pairing parameters. Check them and try again.',
+  ],
   sessionMissing: [
     '双方已确认，但浏览器未取得这台电脑的访问权限。请在电脑上生成新二维码后扫描。',
     'Both devices approved pairing, but this browser could not access the computer. Generate a new QR code on your computer and scan it.',
@@ -126,6 +132,24 @@ function initialLanguage() {
 
 let language = initialLanguage()
 const t = (key) => copy[key][language === 'zh-CN' ? 0 : 1]
+const DEVICE_NAME_MAX_CHARS = 64
+const DEVICE_NAME_MAX_BYTES = 256
+
+function utf8ByteLength(value) {
+  let bytes = 0
+  for (const char of value) {
+    const point = char.codePointAt(0)
+    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4
+  }
+  return bytes
+}
+
+function deviceNameIssue(value) {
+  if (!value) return 'deviceNameEmpty'
+  if ([...value].length > DEVICE_NAME_MAX_CHARS || utf8ByteLength(value) > DEVICE_NAME_MAX_BYTES)
+    return 'deviceNameTooLong'
+  return null
+}
 
 function detectDeviceName() {
   const ua = typeof navigator?.userAgent === 'string' ? navigator.userAgent : ''
@@ -159,10 +183,9 @@ function detectDeviceName() {
 
 function currentDeviceName() {
   const input = $('device-name')
-  const typed = typeof input?.value === 'string' ? input.value.trim() : ''
-  if (typed) return typed.slice(0, 64)
+  if (typeof input?.value === 'string') return input.value.trim()
   const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
-  if (saved) return saved.slice(0, 64)
+  if (saved) return saved
   return detectDeviceName() || t('browser')
 }
 
@@ -174,7 +197,7 @@ function initDeviceNameField() {
   input.value = saved || detected || t('browser')
   if (typeof input.addEventListener === 'function') {
     input.addEventListener('input', () => {
-      const value = input.value.trim().slice(0, 64)
+      const value = input.value.trim()
       if (value) writeStorage(DEVICE_NAME_STORAGE, value)
       const confirmDevice = $('confirm-device')
       if (confirmDevice) confirmDevice.textContent = currentDeviceName()
@@ -356,6 +379,7 @@ const resultMessages = {
   DEVICE_IDENTITY_MISMATCH: 'deviceMismatch',
   INVALID_IDENTITY_KEY: 'identityUnavailable',
   PAIRING_PROOF_INVALID: 'proofInvalid',
+  INVALID_REQUEST: 'invalidRequest',
 }
 
 function resultMessage(error) {
@@ -532,10 +556,20 @@ async function connect(context) {
     showFailure('identityUnavailable')
     return
   }
+  const deviceName = currentDeviceName()
+  const nameIssue = deviceNameIssue(deviceName)
+  if (nameIssue) {
+    showFailure(nameIssue)
+    retry.hidden = false
+    retry.onclick = () => {
+      retry.hidden = true
+      void connect(context)
+    }
+    return
+  }
   $('idle').hidden = true
   $('confirm').hidden = false
   $('host-fp').textContent = target.fingerprint.toUpperCase().match(/.{4}/g).join('-')
-  const deviceName = currentDeviceName()
   const confirmDevice = $('confirm-device')
   if (confirmDevice) confirmDevice.textContent = deviceName
   setStatus('requesting')

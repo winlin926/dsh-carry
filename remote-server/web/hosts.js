@@ -358,6 +358,7 @@ function openModal(modal, trigger) {
 
 function closeModal(modal, restoreFocus = true) {
   if (!modal) return
+  if (modal.id === 'revokeModal') pendingRevokeId = null
   modal.classList.remove('open')
   if (activeModal !== modal) return
   activeModal = null

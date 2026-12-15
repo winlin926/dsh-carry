@@ -801,7 +801,7 @@ function hostsPageSource(): string {
   const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../web/hosts.js'), 'utf8')
   return (
     source +
-    '\n;globalThis.__hostsTest = { apiJson, openModal, closeModal, loadHosts, getState: () => ({ busy, unpairedState, polling: pollTimer !== null, activeModalId: activeModal ? activeModal.id : null }) }'
+    '\n;globalThis.__hostsTest = { apiJson, openModal, closeModal, loadHosts, getState: () => ({ busy, unpairedState, polling: pollTimer !== null, activeModalId: activeModal ? activeModal.id : null, pendingRevokeId }) }'
   )
 }
 
@@ -1176,6 +1176,90 @@ test('hosts.js modals trap Tab, close on Escape, restore focus and mark the back
   assert.equal(active, btnCloseAdd)
   sandbox.__hostsTest.closeModal(addModal)
   assert.equal(trigger.focused, true)
+})
+
+test('Escape from the revoke confirmation clears pendingRevokeId and lets silent polling continue', async () => {
+  const source = hostsPageSource()
+  const makeButton = (id: string) => ({ id, addEventListener: () => {}, focus: () => {} })
+  const btnCancel = makeButton('btnCancelRevoke')
+  const btnConfirm = makeButton('btnConfirmRevoke')
+  const trigger = makeButton('btnManage')
+  const makeModal = (id: string, buttons: any[]) => {
+    const classes = new Set<string>()
+    const listeners = new Map<string, (event: any) => void>()
+    return {
+      id,
+      classList: {
+        add: (name: string) => classes.add(name),
+        remove: (name: string) => classes.delete(name),
+        contains: (name: string) => classes.has(name),
+      },
+      addEventListener: (type: string, fn: (event: any) => void) => {
+        listeners.set(type, fn)
+      },
+      querySelectorAll: () => buttons,
+      dispatch: (type: string, event: any) => listeners.get(type)?.(event),
+    }
+  }
+  const revokeModal = makeModal('revokeModal', [btnCancel, btnConfirm])
+  const addModal = makeModal('addModal', [])
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (id === 'revokeModal') return revokeModal
+    if (id === 'addModal') return addModal
+    if (id === 'btnCancelRevoke') return btnCancel
+    if (id === 'btnConfirmRevoke') return btnConfirm
+    if (id === 'btnManage') return trigger
+    if (!elements.has(id)) elements.set(id, hostsPageElement(id))
+    return elements.get(id)!
+  }
+  let fetchCalls = 0
+  const fetchMock = async () => {
+    fetchCalls += 1
+    return {
+      status: 200,
+      ok: true,
+      json: async () => ({
+        deviceId: 'dev-1',
+        currentHostId: 'host-a',
+        hosts: [{ hostId: 'host-a', name: 'Home PC', fingerprint: '1111222233334444', online: true, current: true }],
+      }),
+    }
+  }
+  const document: any = hostsPageDocument(get, { body: {} })
+  const sandbox: any = {
+    document,
+    window: { matchMedia: () => ({ matches: false }) },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    location: { host: 'relay.example.com', origin: 'https://relay.example.com', assign: () => {} },
+    navigator: { language: 'zh-CN' },
+    fetch: fetchMock,
+    AbortController,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  }
+  vm.runInNewContext(source, sandbox)
+  await flushMicrotasks()
+  assert.equal(fetchCalls, 1)
+
+  get('hostList').dispatch('click', {
+    target: {
+      closest: (selector: string) =>
+        selector === '[data-revoke]'
+          ? { getAttribute: (name: string) => (name === 'data-revoke' ? 'host-a' : null) }
+          : null,
+    },
+  })
+  assert.equal(sandbox.__hostsTest.getState().pendingRevokeId, 'host-a')
+  assert.equal(revokeModal.classList.contains('open'), true)
+
+  revokeModal.dispatch('keydown', { key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} })
+  assert.equal(sandbox.__hostsTest.getState().pendingRevokeId, null)
+  assert.equal(revokeModal.classList.contains('open'), false)
+  assert.equal(trigger.focus !== undefined, true)
+
+  await sandbox.__hostsTest.loadHosts({ silent: true })
+  assert.equal(fetchCalls, 2, 'silent polling must continue after Escape closes the revoke modal')
 })
 
 test('hosts.css makes the hidden attribute win over inline-flex buttons', () => {

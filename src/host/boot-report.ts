@@ -92,9 +92,11 @@ export function appendBootReport(
       const kept = truncateBootReports(previous)
       await writeFileAtomic(file, kept + line, { mode: 0o600 })
     })
-  const tracked = next.finally(() => {
-    if (writeQueues.get(file) === tracked) writeQueues.delete(file)
-  })
+  const tracked = next
+    .catch(() => undefined)
+    .finally(() => {
+      if (writeQueues.get(file) === tracked) writeQueues.delete(file)
+    })
   writeQueues.set(file, tracked)
   return next
 }

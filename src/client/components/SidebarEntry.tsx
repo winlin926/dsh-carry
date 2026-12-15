@@ -4,7 +4,7 @@ import { RemoteControlPanel, type PanelProps } from '../RemoteControlPanel.js'
 import { isRemotePanelMounted, subscribeRemotePanelMounted } from '../useRemotePanel.js'
 import { PanelIcon, useText } from './Primitives.js'
 
-interface Waiting {
+export interface Waiting {
   enabled: boolean
   node: { name: string; fingerprint: string; fingerprintGroups: string }
   requests: Array<{ id: string; name: string; via: 'lan' | 'public'; nodeConfirmed: boolean; expiresAt: number }>
@@ -75,7 +75,7 @@ export function notifyPendingPairings(
 }
 
 /** Pairing requests pop up on the computer as they arrive, so they are not missed while the panel is closed. */
-function PairingPrompt({
+export function PairingPrompt({
   waiting,
   onDone,
   locale,
@@ -86,23 +86,55 @@ function PairingPrompt({
 }): React.ReactElement {
   const text = useText(locale)
   const dialog = React.useRef<HTMLDialogElement>(null)
-  const approveButton = React.useRef<HTMLButtonElement>(null)
+  const title = React.useRef<HTMLHeadingElement>(null)
   const [working, setWorking] = React.useState(false)
   const [error, setError] = React.useState('')
-  const request = waiting.requests[0]
-  const servicePairing = request ? undefined : waiting.servicePairings?.[0]
-  const totalWaiting = waiting.requests.length + (waiting.servicePairings?.length ?? 0)
+  const [ignoredKeys, setIgnoredKeys] = React.useState<ReadonlySet<string>>(() => new Set())
+  const servicePairings = waiting.servicePairings ?? []
+  // Prefer a request the operator has not dismissed yet; a newer request may follow an ignored one.
+  const request = waiting.requests.find((item) => !ignoredKeys.has(`direct:${item.id}`))
+  const servicePairing = request
+    ? undefined
+    : servicePairings.find((item) => !ignoredKeys.has(`service:${item.requestId}`))
+  const totalWaiting = waiting.requests.length + servicePairings.length
   const activeKey = request ? `direct:${request.id}` : servicePairing ? `service:${servicePairing.requestId}` : ''
+
+  React.useEffect(() => {
+    const pending = new Set<string>([
+      ...waiting.requests.map((item) => `direct:${item.id}`),
+      ...(waiting.servicePairings ?? []).map((item) => `service:${item.requestId}`),
+    ])
+    setIgnoredKeys((previous) => {
+      if (!previous.size) return previous
+      let changed = false
+      const next = new Set<string>()
+      for (const key of previous) {
+        if (pending.has(key)) next.add(key)
+        else changed = true
+      }
+      return changed ? next : previous
+    })
+  }, [waiting.requests, waiting.servicePairings])
 
   React.useEffect(() => {
     const element = dialog.current
     if (!element) return
-    if (activeKey && !element.open) {
-      element.showModal()
-      approveButton.current?.focus()
-    }
-    if (!activeKey && element.open) element.close()
+    if (activeKey) {
+      setError('')
+      if (!element.open) element.showModal()
+      title.current?.focus()
+    } else if (element.open) element.close()
   }, [activeKey])
+
+  const dismiss = () => {
+    if (!activeKey) return
+    setIgnoredKeys((previous) => {
+      if (previous.has(activeKey)) return previous
+      const next = new Set(previous)
+      next.add(activeKey)
+      return next
+    })
+  }
 
   const answer = async (decision: 'approve' | 'reject') => {
     if (!request && !servicePairing) return
@@ -140,11 +172,14 @@ function PairingPrompt({
       className="dsrc-dialog dsrc-prompt"
       ref={dialog}
       aria-labelledby="dsrc-pairing-title"
-      onCancel={(event) => event.preventDefault()}
+      onCancel={(event) => {
+        if (working) event.preventDefault()
+        else dismiss()
+      }}
     >
       {request || servicePairing ? (
         <div className="dsrc">
-          <h2 id="dsrc-pairing-title" tabIndex={-1}>
+          <h2 id="dsrc-pairing-title" tabIndex={-1} ref={title}>
             {text('新的配对请求', 'New pairing request')}
           </h2>
           <p className="dsrc-prompt-device">{request ? request.name : servicePairing?.deviceName}</p>
@@ -182,8 +217,10 @@ function PairingPrompt({
             >
               {text('拒绝', 'Decline')}
             </button>
+            <button type="button" className="dsrc-button" disabled={working} onClick={dismiss}>
+              {text('稍后处理', 'Later')}
+            </button>
             <button
-              ref={approveButton}
               type="button"
               className="dsrc-button dsrc-primary"
               disabled={working}

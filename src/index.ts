@@ -142,14 +142,21 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       }
       return cachedPushProxy.client.fetch(url, init)
     }
-    const pushService = new WebPushService({
-      storageDir: storage,
-      fetchImpl: pushFetch,
-      onError: (failure) =>
-        ready.logger?.warn?.(
-          `web push delivery warning: ${failure instanceof Error ? failure.message : String(failure)}`,
-        ),
-    })
+    let pushService: WebPushService | undefined
+    try {
+      pushService = new WebPushService({
+        storageDir: storage,
+        fetchImpl: pushFetch,
+        onError: (failure) =>
+          ready.logger?.warn?.(
+            `web push delivery warning: ${failure instanceof Error ? failure.message : String(failure)}`,
+          ),
+      })
+    } catch (failure) {
+      ready.logger?.warn?.(
+        `web push disabled after initialization failure: ${failure instanceof Error ? failure.message : String(failure)}`,
+      )
+    }
     const manage = createManageHandler(() => activeController)
     activeController = new HostController({
       storage,
@@ -219,10 +226,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     }
 
     ready.effect(() => {
-      const detachPush = pushService.attach(ready)
+      const detachPush = pushService?.attach(ready)
       return () => {
-        detachPush()
-        pushService.dispose()
+        detachPush?.()
+        pushService?.dispose()
         const proxy = cachedPushProxy?.client
         cachedPushProxy = undefined
         if (proxy) void proxy.close().catch(() => undefined)

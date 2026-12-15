@@ -111,7 +111,7 @@ describe('KeepAwakeController', () => {
     }
   })
 
-  it('uses Linux systemd-inhibit --what=idle and gracefully degrades when D-Bus/logind is unavailable', async () => {
+  it('uses Linux systemd-inhibit --what=idle:sleep and gracefully degrades when D-Bus/logind is unavailable', async () => {
     const calls: Array<{ file: string; args: string[] }> = []
     const spawn: KeepAwakeSpawn = (file, args) => {
       calls.push({ file, args })
@@ -132,7 +132,7 @@ describe('KeepAwakeController', () => {
     })
     try {
       const status = await controller.sync(true)
-      expect(calls[0]?.args).toContain('--what=idle')
+      expect(calls[0]?.args).toContain('--what=idle:sleep')
       expect(calls[0]?.args).toContain('--who=dsh-carry')
       expect(status.active).toBe(false)
       expect(status.supported).toBe(false)

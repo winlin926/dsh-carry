@@ -251,6 +251,36 @@ it('explicitly switches entries, invalidates the old entry, and can retry a fail
     expect((await command('start')).activeMode).toBe('public')
   }))
 
+it('clears the previous start failure when the connection is stopped', async () =>
+  withHost(async (command) => {
+    vi.spyOn(Gateway.prototype, 'listen').mockRejectedValueOnce(new Error('test address unavailable'))
+    const failed = await command('start')
+    expect(failed.status).toBe(400)
+    expect(await command('status')).toMatchObject({ enabled: false, phase: 'error', error: 'test address unavailable' })
+
+    const stopped = await command('stop')
+    expect(stopped).toMatchObject({ status: 200, stopped: true })
+    const status = await command('status')
+    expect(status).toMatchObject({ enabled: false, phase: 'off' })
+    expect(status.error).toBeUndefined()
+  }))
+
+it('keeps remote control available when the Web Push key file is corrupt', async () =>
+  withHost(
+    async (command) => {
+      const status = await command('status')
+      expect(status.status).toBe(200)
+      expect(status.push).toBeUndefined()
+      const started = await command('start')
+      expect(started.status).toBe(200)
+      expect(started.enabled).toBe(true)
+    },
+    {},
+    (folder) => {
+      writeFileSync(join(folder, 'dsh-remote-connect', 'default', 'vapid.json'), '{not-json')
+    },
+  ))
+
 it('confirms the public node on both ends before issuing a device cookie', async () =>
   withHost(async (command) => {
     await command('preferences', { mode: 'public', publicUrl: 'https://dsh.example.com' })

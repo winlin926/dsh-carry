@@ -1,5 +1,6 @@
 /** Runs before the remote app and the Host's client modules. No device or Host credential is embedded. */
 import type { PushPendingAttention } from '../shared/manage-contract.js'
+import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installFileLinkInterceptor } from './file-links.js'
@@ -11,7 +12,6 @@ const WAKELOCK_STORAGE_KEY = 'dsh-rc-wakelock'
 const PUSH_STORAGE_KEY = 'dsh-rc-push-enabled'
 const LOCAL_NOTIFY_STORAGE_KEY = 'dsh-rc-local-notify'
 const HTTP_ALERTS_STORAGE_KEY = 'dsh-rc-http-alerts'
-const HEARTBEAT_INTERVAL_MS = 30_000
 const LOCAL_NOTIFY_INTERVAL_MS = 6_000
 const ATTENTION_TITLE_PREFIX = /^● \(\d+\) (?:待确认|Attention) · /
 
@@ -296,7 +296,7 @@ export function runRemoteBoot(context: BootContext | null): void {
         heartbeat = undefined
         const pulse = shouldLocalNotify() || httpAlertsActive()
         if (shouldHeartbeat() && (pulse || !document.hidden)) {
-          heartbeatTimer = setTimeout(sendHeartbeat, pulse ? LOCAL_NOTIFY_INTERVAL_MS : HEARTBEAT_INTERVAL_MS)
+          heartbeatTimer = setTimeout(sendHeartbeat, pulse ? LOCAL_NOTIFY_INTERVAL_MS : PUSH_HEARTBEAT_INTERVAL_MS)
         }
       }
     }

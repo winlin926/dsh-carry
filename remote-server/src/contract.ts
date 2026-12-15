@@ -97,9 +97,9 @@ const hostDeviceIdSchema = z
   )
 const utf8Length = (value: string): number => new TextEncoder().encode(value).byteLength
 const deviceNameSchema = z.string().refine((value) => {
-  const length = utf8Length(value)
-  return length >= 1 && length <= 128 && value.trim().length > 0
-}, 'Device name must be 1-128 UTF-8 bytes of visible text.')
+  if (value.trim().length === 0) return false
+  return [...value].length <= 64 && utf8Length(value) <= 256
+}, 'Device name must be 1-64 characters of visible text.')
 const platformSchema = z
   .string()
   .min(1)

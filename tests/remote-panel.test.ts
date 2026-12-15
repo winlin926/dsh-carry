@@ -5,9 +5,9 @@ import { handleEditKey, NameEditor, useInlineEdit } from '../src/client/componen
 import { AuthorizedDevicesSection, DeviceRow, QuickPublicBar } from '../src/client/components/PairingAndDevices.js'
 import { PairingOnboardingIllustration } from '../src/client/components/PairingOnboardingIllustration.js'
 import { HostControls } from '../src/client/components/HostControls.js'
-import { ConfirmDialog, FeedbackIcon, GitHubIcon, InlineNotice } from '../src/client/components/Primitives.js'
+import { ConfirmDialog, InlineNotice } from '../src/client/components/Primitives.js'
 import { PluginUpdate } from '../src/client/plugin-update.js'
-import { PanelFooter, PanelHeader } from '../src/client/components/PanelHeader.js'
+import { PanelHeader } from '../src/client/components/PanelHeader.js'
 import { CustomDomainDrawer, QuickTunnelDrawer } from '../src/client/components/PublicChannelDrawers.js'
 import { PublicTab } from '../src/client/components/PublicTab.js'
 import {
@@ -375,77 +375,41 @@ function createUpdateStore(nextVersion?: string) {
 }
 
 it.each([
-  ['zh', 'GitHub', '问题反馈', 'v1.0.1 · 检查更新'],
-  ['en', 'GitHub', 'Feedback', 'v1.0.1 · Check updates'],
-] as const)(
-  'shows compact version pill and GitHub link in the two-row header in %s',
-  async (language, github, feedback, currentLabel) => {
-    const locale = {
-      resolveText: (text: { zh: string; en: string }) => text[language],
-      getSnapshot: () => ({ revision: 0 }),
-      subscribe: () => () => {},
-    }
-    const { store } = createUpdateStore()
-    await store.check()
-    expect(store.snapshot().phase).toBe('current')
-    const header = PanelHeader({
-      version: '1.0.1',
-      store,
-      globalStatus: { cls: 'is-live', text: language === 'zh' ? '1 台设备在线' : '1 online' },
-      showToast: () => {},
-      locale,
-    })
-    expect(findElements(header, (el) => el.type === 'h2').map(textOf)).toEqual([
-      language === 'zh' ? '远程控制' : 'Remote Control',
-    ])
-    const verButton = findElements(header, (el) => String(el.props.className).includes('dsrc-ver-pill'))[0]!
-    expect(textOf(verButton)).toBe('v1.0.1')
-    const check = vi.spyOn(store, 'check').mockResolvedValue(store.snapshot())
-    ;(verButton.props.onClick as () => void)()
-    expect(check).toHaveBeenCalledWith(true)
-    const ghLink = findElements(header, (el) => el.type === 'a')[0]!
-    expect(ghLink.props).toMatchObject({
-      href: 'https://github.com/winlin926/dsh-carry',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      'aria-label': github,
-      title: github,
-    })
-
-    const footer = PanelFooter({ version: '1.0.1', store, showToast: () => {}, locale })
-    expect(findElements(footer, (el) => el.props.className === 'dsrc-meta-footer')).toHaveLength(1)
-    const buttons = findElements(footer, (el) => el.type === 'button')
-    expect(buttons).toHaveLength(1)
-    const versionButton = buttons[0]!
-    expect(versionButton.props.className).toBe('dsrc-meta-ver')
-    expect(versionButton.props['data-phase']).toBe('current')
-    expect(textOf(versionButton)).toBe(currentLabel)
-
-    const links = findElements(footer, (el) => el.type === 'a')
-    expect(links.map((link) => link.props)).toMatchObject([
-      {
-        href: 'https://github.com/winlin926/dsh-carry',
-        target: '_blank',
-        rel: 'noopener noreferrer',
-        'aria-label': github,
-        title: github,
-      },
-      {
-        href: 'https://github.com/winlin926/dsh-carry/issues',
-        target: '_blank',
-        rel: 'noopener noreferrer',
-        'aria-label': feedback,
-        title: feedback,
-      },
-    ])
-    expect(links.map((link) => link.props.children[0].type)).toEqual([GitHubIcon, FeedbackIcon])
-    for (const icon of [GitHubIcon, FeedbackIcon]) {
-      const svg = icon({})
-      expect(svg.props['aria-hidden']).toBe('true')
-      expect(React.Children.count(svg.props.children)).toBeGreaterThan(0)
-    }
-  },
-)
+  ['zh', 'GitHub'],
+  ['en', 'GitHub'],
+] as const)('shows compact version pill and GitHub link in the two-row header in %s', async (language, github) => {
+  const locale = {
+    resolveText: (text: { zh: string; en: string }) => text[language],
+    getSnapshot: () => ({ revision: 0 }),
+    subscribe: () => () => {},
+  }
+  const { store } = createUpdateStore()
+  await store.check()
+  expect(store.snapshot().phase).toBe('current')
+  const header = PanelHeader({
+    version: '1.0.1',
+    store,
+    globalStatus: { cls: 'is-live', text: language === 'zh' ? '1 台设备在线' : '1 online' },
+    showToast: () => {},
+    locale,
+  })
+  expect(findElements(header, (el) => el.type === 'h2').map(textOf)).toEqual([
+    language === 'zh' ? '远程控制' : 'Remote Control',
+  ])
+  const verButton = findElements(header, (el) => String(el.props.className).includes('dsrc-ver-pill'))[0]!
+  expect(textOf(verButton)).toBe('v1.0.1')
+  const check = vi.spyOn(store, 'check').mockResolvedValue(store.snapshot())
+  ;(verButton.props.onClick as () => void)()
+  expect(check).toHaveBeenCalledWith(true)
+  const ghLink = findElements(header, (el) => el.type === 'a')[0]!
+  expect(ghLink.props).toMatchObject({
+    href: 'https://github.com/winlin926/dsh-carry',
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    'aria-label': github,
+    title: github,
+  })
+})
 
 it.each([
   ['host', '电脑名称', 64],

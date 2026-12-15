@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { writeFileAtomicSync } from '../shared/atomic-file.js'
 import type { PushSubscriptionPayload, PushSubscriptionPreferences } from '../shared/manage-contract.js'
+import { PUSH_FOREGROUND_GRACE_MS } from '../shared/push-timing.js'
 import { validatePushEndpoint, validateSubscriptionKeys } from './web-push-crypto.js'
 
 const SUBSCRIPTIONS_FILE_VERSION = 1
-export const DEFAULT_FOREGROUND_GRACE_MS = 10_000
+export const DEFAULT_FOREGROUND_GRACE_MS = PUSH_FOREGROUND_GRACE_MS
 
 export interface StoredPushSubscription extends PushSubscriptionPreferences {
   endpoint: string

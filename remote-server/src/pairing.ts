@@ -203,7 +203,10 @@ export class PairingService {
   clientReject(requestId: string, pairingToken: string): PairingStatus {
     const request = this.requireRequestForClient(requestId, pairingToken)
     this.assertNotExpired(request, this.clock())
-    if (request.state !== 'complete') this.repos.setPairingRejected(requestId)
+    if (request.state !== 'complete' && request.state !== 'rejected') {
+      this.repos.setPairingRejected(requestId)
+      this.push(request.host_id, { t: 'pair.reject', requestId })
+    }
     return this.status(requestId)
   }
 
