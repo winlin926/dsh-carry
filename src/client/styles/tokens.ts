@@ -1,24 +1,24 @@
 const light = `
-  --rc-ink: var(--dsw-alias-label-primary,#1f1d1a);
-  --rc-muted: var(--dsw-alias-label-secondary,#6e6a63);
-  --rc-line: var(--dsw-alias-border-l2,#e4e1d8);
-  --rc-paper: var(--dsw-alias-background-primary,#ffffff);
-  --rc-frame-bg: #f4f3ee;
-  --rc-dialog-border: rgba(31,29,26,.08);
-  --rc-sheet-shadow: 0 1px 2px rgba(31,29,26,.045),0 6px 20px rgba(31,29,26,.03);
-  --rc-popover-shadow: 0 12px 34px rgba(31,29,26,.14),0 0 0 1px color-mix(in srgb,var(--rc-ink) 7%,transparent);
-  --rc-hint-bg: color-mix(in srgb,#1f1d1a 92%,transparent);
+  --rc-ink: var(--dsw-alias-label-primary,#0f1115);
+  --rc-muted: var(--dsw-alias-label-secondary,#61666b);
+  --rc-line: var(--dsw-alias-border-l2,rgba(0,0,0,.1));
+  --rc-paper: var(--dsw-alias-bg-layer-2,#ffffff);
+  --rc-frame-bg: var(--dsw-alias-bg-base,#ffffff);
+  --rc-dialog-border: var(--dsw-alias-border-l2,rgba(0,0,0,.09));
+  --rc-sheet-shadow: 0 1px 2px rgba(15,17,21,.04),0 4px 14px rgba(15,17,21,.025);
+  --rc-popover-shadow: 0 12px 34px rgba(15,17,21,.14),0 0 0 1px color-mix(in srgb,var(--rc-ink) 7%,transparent);
+  --rc-hint-bg: color-mix(in srgb,#181a1f 94%,transparent);
   --rc-hint-border: transparent;
-  --rc-hairline: rgba(31,29,26,.085);
-  --rc-fill: rgba(31,29,26,.042);
+  --rc-hairline: rgba(15,17,21,.08);
+  --rc-fill: var(--dsw-alias-bg-module-platform,#f5f6f7);
   --rc-toast-bg: #ffffff;
-  --rc-toast-ink: #1f1d1a;
-  --rc-toast-border: rgba(31,29,26,.085);
-  --rc-toast-shadow: 0 6px 20px rgba(31,29,26,.09),0 1px 3px rgba(31,29,26,.06);
-  --rc-cta-bg: rgba(196,88,54,.09);
+  --rc-toast-ink: #0f1115;
+  --rc-toast-border: rgba(15,17,21,.09);
+  --rc-toast-shadow: 0 6px 20px rgba(15,17,21,.09),0 1px 3px rgba(15,17,21,.06);
+  --rc-cta-bg: rgba(196,88,54,.08);
   --rc-cta-border: rgba(196,88,54,.24);
   --rc-cta-ink: #b84d2c;
-  --rc-cta-hover-bg: rgba(196,88,54,.15);
+  --rc-cta-hover-bg: rgba(196,88,54,.14);
   --rc-cta-hover-border: rgba(196,88,54,.36);
   --rc-cta-hover-ink: #a64021;
   --rc-rec-bg: rgba(196,88,54,.1);
@@ -29,8 +29,8 @@ const light = `
   --rc-violet: #7050c8;
   --rc-warm: #a75d19;
   --rc-slate: #5d6b7a;
-  --rc-danger: var(--dsw-alias-color-error,#B34337);
-  --rc-success: var(--dsw-alias-color-success,#177654);
+  --rc-danger: var(--dsw-alias-state-error-primary,#B34337);
+  --rc-success: var(--dsw-alias-state-success-primary,#177654);
   --rc-warning: var(--rc-warm);
   --rc-indigo-soft: color-mix(in srgb,var(--rc-indigo) 8%,var(--rc-paper));
   --rc-teal-soft: color-mix(in srgb,var(--rc-teal) 8%,var(--rc-paper));
@@ -39,22 +39,22 @@ const light = `
 `
 
 const dark = `
-  --rc-ink: var(--dsw-alias-label-primary,#f2efe9);
-  --rc-muted: var(--dsw-alias-label-secondary,#a49e93);
-  --rc-line: var(--dsw-alias-border-l2,#34312b);
-  --rc-paper: var(--dsw-alias-background-primary,#21201d);
+  --rc-ink: var(--dsw-alias-label-primary,#f9fafb);
+  --rc-muted: var(--dsw-alias-label-secondary,#cfd3d6);
+  --rc-line: var(--dsw-alias-border-l2,rgba(255,255,255,.12));
+  --rc-paper: var(--dsw-alias-bg-layer-2,#2c2c2e);
   --rc-accent-text: #f3a385;
-  --rc-frame-bg: #171614;
-  --rc-dialog-border: rgba(242,239,233,.085);
+  --rc-frame-bg: var(--dsw-alias-bg-layer-1,#232324);
+  --rc-dialog-border: var(--dsw-alias-border-l2,rgba(255,255,255,.1));
   --rc-sheet-shadow: 0 2px 18px rgba(0,0,0,.28);
-  --rc-popover-shadow: 0 14px 36px rgba(0,0,0,.45),0 0 0 1px rgba(242,239,233,.09);
-  --rc-hint-bg: color-mix(in srgb,#38352f 96%,transparent);
-  --rc-hint-border: rgba(242,239,233,.1);
-  --rc-hairline: rgba(242,239,233,.09);
-  --rc-fill: rgba(242,239,233,.06);
-  --rc-toast-bg: #2b2925;
-  --rc-toast-ink: #f2efe9;
-  --rc-toast-border: rgba(242,239,233,.12);
+  --rc-popover-shadow: 0 14px 36px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.09);
+  --rc-hint-bg: color-mix(in srgb,#2c2c2e 96%,transparent);
+  --rc-hint-border: rgba(255,255,255,.1);
+  --rc-hairline: rgba(255,255,255,.09);
+  --rc-fill: var(--dsw-alias-bg-module-platform,#353638);
+  --rc-toast-bg: #2c2c2e;
+  --rc-toast-ink: #f9fafb;
+  --rc-toast-border: rgba(255,255,255,.12);
   --rc-toast-shadow: 0 10px 28px rgba(0,0,0,.44),0 1px 3px rgba(0,0,0,.28);
   --rc-cta-bg: rgba(217,119,87,.15);
   --rc-cta-border: rgba(217,119,87,.34);
@@ -69,8 +69,8 @@ const dark = `
   --rc-violet: #b7a5f5;
   --rc-warm: #e4ae75;
   --rc-slate: #9aa7b4;
-  --rc-danger: var(--dsw-alias-color-error,#EF9181);
-  --rc-success: var(--dsw-alias-color-success,#83d2a6);
+  --rc-danger: var(--dsw-alias-state-error-primary,#EF9181);
+  --rc-success: var(--dsw-alias-state-success-primary,#83d2a6);
   --rc-indigo-soft: color-mix(in srgb,var(--rc-indigo) 10%,var(--rc-paper));
   --rc-teal-soft: color-mix(in srgb,var(--rc-teal) 10%,var(--rc-paper));
   --rc-violet-soft: color-mix(in srgb,var(--rc-violet) 10%,var(--rc-paper));
@@ -95,7 +95,7 @@ export const tokens = `
   }
 }
 
-:is([data-theme="dark"],.dark) :is(.dsrc,.dsrc-dialog,.dsrc-confirm-dialog) {
+:is([data-theme="dark"],.dark,[data-ds-dark-theme]) :is(.dsrc,.dsrc-dialog,.dsrc-confirm-dialog) {
   color-scheme: dark;
   ${dark}
 }

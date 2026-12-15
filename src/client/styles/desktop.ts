@@ -3,9 +3,9 @@ export const desktop = `
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 10px;
+  gap: 8px;
   padding: 0 2px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .dsrc-head-top {
@@ -244,6 +244,12 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   scrollbar-width: thin;
 }
 
+.dsrc-dialog .dsrc-desktop-body > .dsrc-inline-notice,
+.dsrc-dialog .dsrc-desktop-body > .dsrc-panel-message {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
 .dsrc-ver-bare {
   display: inline-flex;
   align-items: center;
@@ -349,9 +355,9 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   grid-template-columns: 248px minmax(0,1fr);
   align-items: stretch;
   gap: 0;
-  margin-top: 14px;
+  margin-top: 0;
   background: var(--rc-paper);
-  border: 1px solid var(--rc-hairline);
+  border: 1px solid var(--rc-line);
   border-radius: 16px;
   box-shadow: var(--rc-sheet-shadow);
   overflow: hidden;

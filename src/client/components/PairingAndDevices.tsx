@@ -12,6 +12,7 @@ import {
   type Status,
 } from '../model.js'
 import { NameEditor, useInlineEdit } from './InlineEdit.js'
+import { PairingOnboardingIllustration } from './PairingOnboardingIllustration.js'
 import {
   ConfirmDialog,
   GlobeIcon,
@@ -496,6 +497,8 @@ export function AuthorizedDevicesSection({
             <DeviceRow key={device.id} device={device} disabled={disabled} act={act} locale={locale} />
           ))}
         </div>
+      ) : state.enabled ? (
+        <PairingOnboardingIllustration locale={locale} />
       ) : (
         <div className="dsrc-empty-centered">
           <span className="dsrc-empty-icon">

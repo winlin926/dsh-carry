@@ -3,13 +3,20 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { beginRender, reset } from './fixtures/panel-hooks.js'
 import { handleEditKey, NameEditor, useInlineEdit } from '../src/client/components/InlineEdit.js'
 import { AuthorizedDevicesSection, DeviceRow, QuickPublicBar } from '../src/client/components/PairingAndDevices.js'
+import { PairingOnboardingIllustration } from '../src/client/components/PairingOnboardingIllustration.js'
 import { HostControls } from '../src/client/components/HostControls.js'
 import { ConfirmDialog, FeedbackIcon, GitHubIcon, InlineNotice } from '../src/client/components/Primitives.js'
 import { PluginUpdate } from '../src/client/plugin-update.js'
 import { PanelFooter, PanelHeader } from '../src/client/components/PanelHeader.js'
 import { CustomDomainDrawer, QuickTunnelDrawer } from '../src/client/components/PublicChannelDrawers.js'
 import { PublicTab } from '../src/client/components/PublicTab.js'
-import { activeAtLabel, resolveActivePublicChannel, type PublicNode, type Status } from '../src/client/model.js'
+import {
+  activeAtLabel,
+  resolveActivePublicChannel,
+  type ClientLocale,
+  type PublicNode,
+  type Status,
+} from '../src/client/model.js'
 import {
   isConnectionAction,
   isRemotePanelMounted,
@@ -730,6 +737,95 @@ it('offers remote access and shows the active route, device controls and pairing
     String(el.props.className ?? '').includes('dsrc-device-time'),
   )[0]!
   expect(String(offlineTimeEl.props.title ?? '')).toContain('配对于')
+})
+
+it('shows zero-state pairing onboarding illustration only when enabled and empty, with interactive step pinning', () => {
+  const enLocale: ClientLocale = {
+    resolveText: ({ en }) => en,
+    getSnapshot: () => ({ revision: 1 }),
+    subscribe: () => () => {},
+  }
+  const renderSection = (override: Partial<Status>, locale?: ClientLocale) => {
+    beginRender()
+    return AuthorizedDevicesSection({
+      state: { ...status, devices: [], requests: [], ...override },
+      disabled: false,
+      copy: async () => {},
+      act: async () => true,
+      locale,
+    })
+  }
+
+  // 1. Disabled connection -> keeps quiet static phone placeholder.
+  const disabledTree = renderSection({ enabled: false })
+  expect(findElements(disabledTree, (el) => el.type === PairingOnboardingIllustration)).toHaveLength(0)
+  expect(findElements(disabledTree, (el) => el.props.className === 'dsrc-empty-centered')).toHaveLength(1)
+  expect(textOf(disabledTree)).toContain('尚未配对手机')
+
+  // 2. Enabled connection & zero devices/requests -> renders PairingOnboardingIllustration.
+  const enabledEmptyTree = renderSection({ enabled: true })
+  expect(findElements(enabledEmptyTree, (el) => el.type === PairingOnboardingIllustration)).toHaveLength(1)
+  expect(findElements(enabledEmptyTree, (el) => el.props.className === 'dsrc-empty-centered')).toHaveLength(0)
+
+  // Verify PairingOnboardingIllustration content, SVG tokens, zh/en copy, and interactive step pinning.
+  reset()
+  const renderOnboard = (locale?: ClientLocale) => {
+    beginRender()
+    return PairingOnboardingIllustration({ locale })
+  }
+  const zhBoard = renderOnboard()
+  expect(zhBoard.props['data-onboard']).toBe('true')
+  expect(zhBoard.props['data-pin']).toBeUndefined()
+  expect(findElements(zhBoard, (el) => el.type === 'svg')).toHaveLength(1)
+  expect(textOf(zhBoard)).toContain('1手机扫码')
+  expect(textOf(zhBoard)).toContain('2电脑允许')
+  expect(textOf(zhBoard)).toContain('3浏览器续聊')
+  expect(textOf(zhBoard)).toContain('无需安装 App，配对后设备会显示在这里')
+
+  // Clicking a step pill pins that beat; clicking the same pill again unpins.
+  const stepTwo = findElements(zhBoard, (el) => el.type === 'button' && el.props['data-beat'] === 2)[0]!
+  ;(stepTwo.props.onClick as () => void)()
+  const pinnedBoard = renderOnboard()
+  expect(pinnedBoard.props['data-pin']).toBe(2)
+  expect(
+    findElements(pinnedBoard, (el) => el.type === 'button' && el.props['data-beat'] === 2)[0]!.props['aria-pressed'],
+  ).toBe(true)
+  ;(
+    findElements(pinnedBoard, (el) => el.type === 'button' && el.props['data-beat'] === 2)[0]!.props
+      .onClick as () => void
+  )()
+  expect(renderOnboard().props['data-pin']).toBeUndefined()
+
+  // English labels.
+  const enBoard = renderOnboard(enLocale)
+  expect(textOf(enBoard)).toContain('1Scan QR')
+  expect(textOf(enBoard)).toContain('2Allow on PC')
+  expect(textOf(enBoard)).toContain('3Chat in Browser')
+  expect(textOf(enBoard)).toContain('No app required')
+
+  // 3. Pending direct request, service pairing request, OR paired device immediately hides onboarding illustration.
+  reset()
+  const withRequest = renderSection({
+    enabled: true,
+    requests: [{ id: 'req-1', name: 'Pixel', via: 'lan', nodeConfirmed: true, expiresAt: now + 5_000 }],
+  })
+  expect(findElements(withRequest, (el) => el.type === PairingOnboardingIllustration)).toHaveLength(0)
+
+  const withServicePairing = renderSection({
+    enabled: true,
+    serviceNode: {
+      origin: 'https://relay.example.com',
+      connected: true,
+      pendingPairings: [{ requestId: 'sp-1', deviceName: 'Pixel', expiresAt: now + 5_000 }],
+    },
+  })
+  expect(findElements(withServicePairing, (el) => el.type === PairingOnboardingIllustration)).toHaveLength(0)
+
+  const withDevice = renderSection({
+    enabled: true,
+    devices: [{ id: 'dev-1', name: 'iPhone', createdAt: 1, lastSeenAt: 1, online: false }],
+  })
+  expect(findElements(withDevice, (el) => el.type === PairingOnboardingIllustration)).toHaveLength(0)
 })
 
 it('keeps Cancel clickable during quickPublic startup even while state.busy is true', () => {

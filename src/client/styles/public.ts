@@ -1,7 +1,7 @@
 export const publicToolbar = `
 .dsrc-net-panel {
-  margin-top: 14px;
-  border: 1px solid var(--rc-hairline);
+  margin-top: 0;
+  border: 1px solid var(--rc-line);
   border-radius: 16px;
   background: var(--rc-paper);
   box-shadow: var(--rc-sheet-shadow);

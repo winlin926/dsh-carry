@@ -24,4 +24,12 @@ describe('client base styles', () => {
     expect(CSS).toMatch(/\.dsrc-meta-ver svg,\n\.dsrc-meta-links a svg \{\n {2}width: 13px;\n {2}height: 13px;/)
     expect(CSS).toContain('padding: 0 var(--rc-inset) 18px;')
   })
+
+  it('defines reduced-motion static states and token-based colors for pairing onboarding', () => {
+    expect(CSS).toContain('.dsrc-onboard')
+    expect(CSS).toContain('cubic-bezier(.22,1,.36,1)')
+    expect(CSS).toContain('.dsrc-onboard:not([data-pin]) .ob-scan-beam { opacity: 0; }')
+    expect(CSS).toContain('.dsrc-onboard:not([data-pin]) .ob-allow-card { opacity: 1; transform: none; }')
+    expect(CSS).toContain('.dsrc-onboard:not([data-pin]) .ob-chat-pill { opacity: 1; transform: none; }')
+  })
 })
