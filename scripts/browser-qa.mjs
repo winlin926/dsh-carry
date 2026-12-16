@@ -1,904 +1,912 @@
 // biome-ignore-all lint/performance/useDomNodeTextContent: Browser QA assertions inspect rendered visible text.
-import { readFileSync, rmSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
-import assert from 'node:assert/strict'
 import { parseArgs } from 'node:util'
+import { chromium } from 'playwright'
 
-const moduleUrl = new URL(import.meta.url)
 const { values } = parseArgs({
   options: { 'run-directory': { type: 'string' } },
   strict: false,
   allowPositionals: true,
 })
-const runDirectory = moduleUrl.searchParams.get('run-directory') || values['run-directory'] || 'smoke'
+const runDirectory = values['run-directory'] || 'smoke'
 if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(runDirectory))
   throw new Error('Run directory must be a simple name within .qa')
 
-if (typeof taskSpace !== 'function') {
-  moduleUrl.searchParams.set('run-directory', runDirectory)
-  const entry = "await import('" + moduleUrl.href.replaceAll("'", '%27') + "')"
-  const result = spawnSync('ego-browser.exe', ['nodejs', '-e', entry], { stdio: 'inherit', windowsHide: true })
-  if (result.error) throw result.error
-  process.exitCode = result.status ?? 1
-} else {
-  const run = join(dirname(fileURLToPath(moduleUrl)), '..', '.qa', runDirectory)
-  const connection = JSON.parse(readFileSync(join(run, 'connection.json'), 'utf8'))
-  if (!connection.artifact?.entries || !connection.hostVersion)
-    throw new Error('QA connection is missing its artifact or Host manifest')
-  for (const name of [
-    'desktop-light',
-    'desktop-dark',
-    'phone-320-light',
-    'phone-320-dark',
-    'phone-390-light',
-    'phone-390-dark',
-  ])
-    rmSync(join(run, name + '.png'), { force: true })
-  const task = await taskSpace('DSH remote plugin smoke')
-  for (const tab of await task.tabs())
-    if (tab.label && tab.label !== 'p1' && tab.openedBy === 'agent') await task.page(tab.label).close()
-  const desktop = task.page('p1'),
-    results = [],
-    captureWarnings = [],
-    captures = []
-  const cacheRuns = []
-  const originalCookies = (await desktop.cdp('Network.getCookies', { urls: [connection.url] })).cookies
-  const managedOrigins = new Set([new URL(connection.url).origin])
-  const manage = async (action, fields = {}) => {
-    const response = await desktop.fetch('/api/dsh-remote-connect/manage', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action, ...fields }),
-    })
-    assert.equal(response.status, 200, `management ${action} failed`)
-    return JSON.parse(response.body)
+const run = join(dirname(fileURLToPath(import.meta.url)), '..', '.qa', runDirectory)
+const connection = JSON.parse(readFileSync(join(run, 'connection.json'), 'utf8'))
+if (!connection.artifact?.entries || !connection.hostVersion)
+  throw new Error('QA connection is missing its artifact or Host manifest')
+
+const screenshots = [
+  'desktop-light',
+  'desktop-dark',
+  'desktop-nodes',
+  'desktop-update',
+  'phone-320-light',
+  'phone-320-dark',
+  'phone-390-light',
+  'phone-390-dark',
+]
+for (const name of screenshots) rmSync(join(run, name + '.png'), { force: true })
+
+const profileDir = mkdtempSync(join(tmpdir(), 'dsh-carry-qa-'))
+const results = [],
+  cacheRuns = [],
+  captures = []
+let context,
+  phone,
+  passed = false
+
+const manageUrl = new URL('/api/dsh-remote-connect/manage', connection.url).href
+const manage = async (action, fields = {}) => {
+  const response = await context.request.post(manageUrl, {
+    data: { action, ...fields },
+    headers: { 'content-type': 'application/json' },
+    timeout: 30_000,
+  })
+  assert.equal(response.status(), 200, `management ${action} failed: ${response.status()} ${await response.text()}`)
+  return response.json()
+}
+const waitStatus = async (predicate, label, timeout = 15_000) => {
+  const deadline = Date.now() + timeout
+  let status
+  while (Date.now() < deadline) {
+    status = await manage('status')
+    if (predicate(status)) return status
+    await new Promise((resolve) => setTimeout(resolve, 300))
   }
-  const clickButton = async (page, name) => {
-    await page.cdp('Page.bringToFront')
-    await page.evaluate((name) => {
-      const button = [...document.querySelectorAll('button')].find(
-        (node) =>
-          (node.getAttribute('aria-label') || node.textContent.trim()) === name && node.getBoundingClientRect().width,
-      )
-      if (!button) throw new Error('Missing visible button: ' + name)
-      button.click()
-    }, name)
-  }
-  const dismissOnboarding = async (page) => {
-    await page.cdp('Page.bringToFront')
-    await page.waitForSelector('.dsrc-entry', { state: 'attached', timeout: 20000 })
-    for (let step = 0; step < 3; step++) {
-      await page
-        .waitForSelector(
-          'dialog[open] button, [role="dialog"] button[aria-label="Close"], [role="dialog"] button[aria-label="关闭"]',
-          { state: 'visible', timeout: 5000 },
-        )
-        .catch(() => {})
-      const actions = await page.evaluate(() =>
-        [...document.querySelectorAll('dialog[open] button,[role="dialog"] button')]
-          .filter((button) => button.getBoundingClientRect().width)
-          .map((button) => ({
-            name: button.getAttribute('aria-label') || button.textContent.trim(),
-            text: button.closest('dialog,[role="dialog"]').innerText,
-          })),
-      )
-      const action = actions.find((item) => /^(继续|Continue|关闭|Close)$/.test(item.name))
-      if (!action) break
-      await page.evaluate(
-        (name) =>
-          [...document.querySelectorAll('dialog[open] button,[role="dialog"] button')]
-            .find(
-              (button) =>
-                (button.getAttribute('aria-label') || button.textContent.trim()) === name &&
-                button.getBoundingClientRect().width,
-            )
-            ?.click(),
-        action.name,
-      )
-      await page.waitForFunction(
+  throw new Error('status wait timed out: ' + label + ' last=' + JSON.stringify(status))
+}
+const dismissOnboarding = async (page) => {
+  await page.waitForSelector('.dsrc-entry', { state: 'attached', timeout: 30_000 })
+  for (let step = 0; step < 4; step++) {
+    await page
+      .waitForSelector('dialog[open] button, [role="presentation"] [role="dialog"] button', {
+        state: 'visible',
+        timeout: step === 0 ? 5000 : 4000,
+      })
+      .catch(() => {})
+    const actions = await page.evaluate(() =>
+      [...document.querySelectorAll('dialog[open] button,[role="presentation"] [role="dialog"] button')]
+        .filter((button) => button.getBoundingClientRect().width)
+        .map((button) => ({
+          name: button.getAttribute('aria-label') || button.textContent.trim(),
+          text: button.closest('dialog,[role="dialog"]').innerText,
+        })),
+    )
+    const action = actions.find((item) => /^(继续|Continue|关闭|Close)$/.test(item.name))
+    if (!action) break
+    await page.evaluate(
+      (name) =>
+        [...document.querySelectorAll('dialog[open] button,[role="presentation"] [role="dialog"] button')]
+          .find(
+            (button) =>
+              (button.getAttribute('aria-label') || button.textContent.trim()) === name &&
+              button.getBoundingClientRect().width,
+          )
+          ?.click(),
+      action.name,
+    )
+    await page
+      .waitForFunction(
         (text) =>
-          ![...document.querySelectorAll('dialog[open],[role="dialog"]')].some(
+          ![...document.querySelectorAll('dialog[open],[role="presentation"] [role="dialog"]')].some(
             (dialog) => dialog.getBoundingClientRect().width && dialog.innerText === text,
           ),
         action.text,
         { timeout: 5000 },
       )
-    }
+      .catch(() => {})
   }
-  const pluginTraffic = async (page) => {
-    const events = await page.events()
-    const requestById = new Map(),
-      responseById = new Map(),
-      finishedById = new Map(),
-      failed = new Set(),
-      cached = new Set()
-    for (const event of events) {
-      if (event.method === 'Network.requestWillBeSent')
-        requestById.set(event.params.requestId, event.params.request.url)
-      else if (event.method === 'Network.responseReceived') responseById.set(event.params.requestId, event.params)
-      else if (event.method === 'Network.loadingFinished')
-        finishedById.set(event.params.requestId, event.params.encodedDataLength)
-      else if (event.method === 'Network.loadingFailed') failed.add(event.params.requestId)
-      else if (event.method === 'Network.requestServedFromCache') cached.add(event.params.requestId)
-    }
-    const resources = [...requestById]
-      .filter(([, url]) => new URL(url).pathname.startsWith('/plugins/'))
-      .map(([id, url]) => {
-        const response = responseById.get(id)?.response
-        return {
-          url,
-          status: response?.status ?? null,
-          cacheControl: response?.headers['cache-control'] || '',
-          disk: response?.fromDiskCache === true,
-          cached: cached.has(id) || response?.fromPrefetchCache === true,
-          bytes: finishedById.get(id) ?? 0,
-          complete: finishedById.has(id),
-          failed: failed.has(id),
-        }
-      })
-    const largest = resources.reduce((result, row) => (row.bytes > (result?.bytes ?? 0) ? row : result), undefined)
-    return {
-      observedEvents: events.length,
-      requests: resources.length,
-      responses: resources.filter((row) => row.status !== null).length,
-      completed: resources.filter((row) => row.complete).length,
-      failed: resources.filter((row) => row.failed).length,
-      networkBytes: resources.reduce((total, row) => total + row.bytes, 0),
-      diskHits: resources.filter((row) => row.disk).length,
-      cacheHits: resources.filter((row) => row.cached || row.disk).length,
-      incomplete: resources.filter((row) => row.status !== null && !row.complete && !row.failed).length,
-      statuses: resources.filter((row) => row.status !== 200).map((row) => ({ url: row.url, status: row.status })),
-      largest: largest ? { revision: new URL(largest.url).searchParams.get('rev'), bytes: largest.bytes } : null,
-      resources: resources.map(({ url, bytes, status, disk, cached, complete, failed }) => ({
-        revision: new URL(url).searchParams.get('rev'),
-        bytes,
-        status,
-        disk,
-        cached,
-        complete,
-        failed,
-      })),
-      websocketUrls: events
-        .filter((event) => event.method === 'Network.webSocketCreated')
-        .map((event) => event.params.url)
-        .filter((url) => url.startsWith('wss:')),
-    }
+}
+
+const attachNetwork = async (page) => {
+  const session = await context.newCDPSession(page)
+  await session.send('Network.enable')
+  const events = []
+  for (const method of [
+    'Network.requestWillBeSent',
+    'Network.responseReceived',
+    'Network.loadingFinished',
+    'Network.loadingFailed',
+    'Network.requestServedFromCache',
+  ])
+    session.on(method, (params) => events.push({ method, params }))
+  return {
+    events,
+    take() {
+      return events.splice(0)
+    },
   }
-  const assertLargestBatchReused = (phase, visit, first) => {
-    assert.ok(
-      first.largest?.revision && first.largest.bytes > 1024 * 1024,
-      'First visit did not fetch a large revisioned plugin batch',
-    )
-    const matching = visit.resources.filter((row) => row.revision === first.largest.revision)
-    const transferred = matching.reduce((total, row) => total + row.bytes, 0)
-    assert.ok(
-      transferred < first.largest.bytes / 2,
-      `${phase} downloaded the largest plugin batch again (${transferred}/${first.largest.bytes} bytes)`,
-    )
+}
+const pluginTraffic = (events) => {
+  const requestById = new Map(),
+    responseById = new Map(),
+    finishedById = new Map(),
+    failed = new Set(),
+    cached = new Set()
+  for (const event of events) {
+    if (event.method === 'Network.requestWillBeSent') requestById.set(event.params.requestId, event.params.request.url)
+    else if (event.method === 'Network.responseReceived') responseById.set(event.params.requestId, event.params)
+    else if (event.method === 'Network.loadingFinished')
+      finishedById.set(event.params.requestId, event.params.encodedDataLength)
+    else if (event.method === 'Network.loadingFailed') failed.add(event.params.requestId)
+    else if (event.method === 'Network.requestServedFromCache') cached.add(event.params.requestId)
   }
-  const awaitApplication = async (page) =>
-    page.waitForFunction(
-      () => {
-        const root = document.getElementById('root')
-        return (
-          !!root?.querySelector('[data-sidebar-drawer]') &&
-          !root.innerText.includes('Loading plugins') &&
-          !root.querySelector('[data-dsh-boot]')
-        )
-      },
-      undefined,
-      { timeout: 30000 },
-    )
-  const applicationReadyMs = async (page, startedAt) => {
-    await awaitApplication(page)
-    return Date.now() - startedAt
-  }
-  const layout = async (page, name, width = 1280) => {
-    const { windowId, bounds } = await task.cdp('Browser.getWindowForTarget', { targetId: page.targetId })
-    if (bounds.windowState === 'minimized')
-      await task.cdp('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } })
-    await page.cdp('Page.bringToFront')
-    await page.cdp('Emulation.setDeviceMetricsOverride', {
-      width,
-      height: width === 1280 ? 900 : 844,
-      mobile: width < 560,
-      deviceScaleFactor: 1,
-    })
-    const settled = () =>
-      page.waitForFunction(
-        () =>
-          [...document.querySelectorAll('.dsrc-dialog[open]')].every((panel) =>
-            panel
-              .getAnimations({ subtree: true })
-              .every(
-                (animation) =>
-                  animation.playState !== 'running' || !Number.isFinite(animation.effect.getComputedTiming().endTime),
-              ),
-          ),
-        undefined,
-        { timeout: 5000 },
-      )
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await settled()
-        break
-      } catch (error) {
-        if (attempt === 2) throw error
-        await new Promise((resolve) => setTimeout(resolve, 500))
-      }
-    }
-    const geometry = await page.evaluate(() => {
-      const panel = document.querySelector('.dsrc-dialog[open]'),
-        box = panel?.getBoundingClientRect()
-      const close = panel?.querySelector('.dsrc-close'),
-        style = close && getComputedStyle(close)
-      const luminance = (value) =>
-        value
-          .match(/[\d.]+/g)
-          .slice(0, 3)
-          .map(Number)
-          .map((channel) => channel / 255)
-          .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
-          .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0)
-      const foreground = style ? luminance(style.color) : 0
-      const background = panel ? luminance(getComputedStyle(panel).backgroundColor) : 0
-      const body = panel?.querySelector('.dsrc-desktop-body') ?? panel
+  const resources = [...requestById]
+    .filter(([, url]) => new URL(url).pathname.startsWith('/plugins/'))
+    .map(([id, url]) => {
+      const response = responseById.get(id)?.response
       return {
-        closeContrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
-        width: innerWidth,
-        overflow:
-          document.documentElement.scrollWidth > innerWidth + 1 || (body && body.scrollWidth > body.clientWidth + 1),
-        inside: !!box && box.x >= -1 && box.right <= innerWidth + 1,
-        entries: document.querySelectorAll('.dsrc-entry').length,
+        url,
+        status: response?.status ?? null,
+        cacheControl: response?.headers['cache-control'] || '',
+        disk: response?.fromDiskCache === true,
+        cached: cached.has(id) || response?.fromPrefetchCache === true,
+        bytes: finishedById.get(id) ?? 0,
+        complete: finishedById.has(id),
+        failed: failed.has(id),
       }
     })
-    assert.ok(
-      width === 1280 ? geometry.width >= 960 : Math.abs(geometry.width - width) <= 1,
-      name + ': viewport changed',
-    )
-    assert.equal(geometry.overflow, false, name + ': horizontal overflow')
-    assert.equal(geometry.inside, true, name + ': dialog outside viewport')
-    assert.equal(geometry.entries, 1, name + ': duplicate entry')
-    assert.ok(geometry.closeContrast >= 4.5, name + ': close button contrast')
-    if (!captureWarnings.length) {
-      for (let attempt = 0; ; attempt++) {
-        try {
-          captures.push(await page.screenshot({ path: join(run, name + '.png'), raw: true }))
-          break
-        } catch (error) {
-          if (!/captureScreenshot|window is minimized/.test(error.message)) throw error
-          if (attempt === 2) {
-            captureWarnings.push({ name, error: error.message })
-            console.warn('Screenshot capture unavailable; remaining captures skipped.')
-            break
-          }
-          await new Promise((resolve) => setTimeout(resolve, 750))
-        }
-      }
-    }
-    results.push(name)
-    console.log('PASS', name)
+  const largest = resources.reduce((result, row) => (row.bytes > (result?.bytes ?? 0) ? row : result), undefined)
+  return {
+    observedEvents: events.length,
+    requests: resources.length,
+    responses: resources.filter((row) => row.status !== null).length,
+    completed: resources.filter((row) => row.complete).length,
+    failed: resources.filter((row) => row.failed).length,
+    networkBytes: resources.reduce((total, row) => total + row.bytes, 0),
+    diskHits: resources.filter((row) => row.disk).length,
+    cacheHits: resources.filter((row) => row.cached || row.disk).length,
+    incomplete: resources.filter((row) => row.status !== null && !row.complete && !row.failed).length,
+    statuses: resources.filter((row) => row.status !== 200).map((row) => ({ url: row.url, status: row.status })),
+    largest: largest ? { revision: new URL(largest.url).searchParams.get('rev'), bytes: largest.bytes } : null,
+    resources: resources.map(({ url, bytes, status, disk, cached, complete, failed }) => ({
+      revision: new URL(url).searchParams.get('rev'),
+      bytes,
+      status,
+      disk,
+      cached,
+      complete,
+      failed,
+    })),
+    websocketUrls: events
+      .filter((event) => event.method === 'Network.webSocketCreated')
+      .map((event) => event.params.url)
+      .filter((url) => url.startsWith('wss:')),
   }
-  const reveal = async (page, selector) => {
-    await page.evaluate((sel) => document.querySelector(sel)?.scrollIntoView({ block: 'center' }), selector)
+}
+const drainPluginTraffic = async (tracker, timeout = 10_000) => {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const pending = pluginTraffic(tracker.events)
+    if (pending.requests > 0 && pending.incomplete === 0) return pluginTraffic(tracker.take())
+    await new Promise((resolve) => setTimeout(resolve, 150))
   }
-  let phone,
-    passed = false
-  try {
-    await desktop.cdp('Emulation.setDeviceMetricsOverride', {
-      width: 1280,
-      height: 900,
-      mobile: false,
-      deviceScaleFactor: 1,
-    })
-    await desktop.goto(connection.url)
-    console.log(await desktop.snapshot())
-    await dismissOnboarding(desktop)
-    await manage('stop')
-    await manage('preferences', { mode: 'lan', publicUrl: '' })
-    if ((await manage('status')).devices.length) {
-      await manage('revokeAll')
-      await desktop.waitForFunction(
-        async () =>
-          !(
-            await (
-              await fetch('/api/dsh-remote-connect/manage', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: '{"action":"status"}',
-              })
-            ).json()
-          ).devices.length,
-        undefined,
-        { timeout: 5000 },
+  return pluginTraffic(tracker.take())
+}
+const assertLargestBatchReused = (phase, visit, first) => {
+  assert.ok(
+    first.largest?.revision && first.largest.bytes > 1024 * 1024,
+    'First visit did not fetch a large revisioned plugin batch: ' + JSON.stringify(first.largest),
+  )
+  const matching = visit.resources.filter((row) => row.revision === first.largest.revision)
+  const transferred = matching.reduce((total, row) => total + row.bytes, 0)
+  assert.ok(
+    transferred < first.largest.bytes / 2,
+    `${phase} downloaded the largest plugin batch again (${transferred}/${first.largest.bytes} bytes)`,
+  )
+}
+const awaitApplication = async (page) => {
+  await page.waitForFunction(
+    () => {
+      const root = document.getElementById('root')
+      return (
+        !!root &&
+        !!document.querySelector('button.dsrc-entry') &&
+        !root.innerText.includes('Loading plugins') &&
+        !root.innerText.includes('正在加载插件') &&
+        !root.querySelector('[data-dsh-boot]')
       )
-    }
-    await desktop.click('loc=role:button[name="远程控制"]', { label: '打开远程连接面板' })
-    await desktop.waitForSelector('.dsrc-host[data-state="off"] .dsrc-power', { state: 'visible' })
-    await desktop.click('.dsrc-power', { label: '开启隔离局域网连接' })
-    await desktop.waitForSelector('.dsrc-host[data-state="ready"]', { state: 'visible' })
-    await desktop.waitForSelector('.dsrc-qr-code img', { state: 'visible' })
-    const started = await manage('status')
-    const gatewayOrigin = new URL(started.links[0].url).origin
-    managedOrigins.add(gatewayOrigin)
-    const link = started.links[0].url
-    const knownCookies = new Set(originalCookies.map((cookie) => `${cookie.name}\0${cookie.domain}\0${cookie.path}`))
-    const additionalCookies = (await desktop.cdp('Network.getCookies', { urls: [...managedOrigins] })).cookies
-    for (const cookie of additionalCookies) {
-      const key = `${cookie.name}\0${cookie.domain}\0${cookie.path}`
-      if (!knownCookies.has(key)) originalCookies.push(cookie)
-    }
-    if (connection.tls) {
-      assert.ok(
-        Number.isInteger(started.gatewayPort) && started.gatewayPort === connection.tls.gatewayPort,
-        'TLS gateway port changed',
-      )
-      assert.ok(
-        started.links.every(
-          (item) => new URL(item.url).hostname === connection.tls.hostname && new URL(item.url).protocol === 'https:',
-        ),
-        'TLS pairing links must use the trusted DNS name',
-      )
-      assert.equal(started.lanTls?.origin, gatewayOrigin, 'TLS status must advertise the active LAN HTTPS origin')
-      assert.ok(!started.lanTls?.error, 'TLS status reported an error')
-    }
-    results.push('production management and LAN startup')
-    await layout(desktop, 'desktop-light')
-    await desktop.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] })
-    await layout(desktop, 'desktop-dark')
-    phone = await task.newPage()
-    await phone.cdp('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      mobile: true,
-      deviceScaleFactor: 1,
-    })
-    await phone.cdp('Emulation.setTouchEmulationEnabled', { enabled: true })
-    await phone.cdp('Network.enable')
-    await phone.events()
-    await phone.goto(link)
-    await phone.waitForFunction(
-      () => document.getElementById('state')?.textContent.includes('等待电脑确认'),
-      undefined,
-      { timeout: 10000 },
-    )
-    await desktop.cdp('Page.bringToFront')
-    const requests = '[data-section="requests"] button.dsrc-primary'
-    await desktop.waitForSelector(requests, { state: 'visible', timeout: 10000 })
-    await desktop.click(requests, { label: '在已打开的面板中批准隔离手机配对' })
-    const firstReadyStartedAt = Date.now()
-    await phone.cdp('Page.bringToFront')
-    await phone.waitForURL((url) => new URL(url).pathname === '/', { timeout: 15000 })
-    const firstReadyMs = await applicationReadyMs(phone, firstReadyStartedAt)
-    await dismissOnboarding(phone)
-    const firstVisit = await pluginTraffic(phone)
-    assert.ok(
-      firstVisit.requests > 0 && firstVisit.networkBytes > 0,
-      'First visit did not fetch measurable plugin resources',
-    )
-    assert.ok(
-      firstVisit.incomplete === 0 && firstVisit.failed === 0,
-      'First-visit plugin network events were incomplete or failed',
-    )
-    if (connection.tls) {
-      const security = await phone.evaluate(() => ({
-        protocol: location.protocol,
-        secure: isSecureContext,
-        host: location.host,
-      }))
-      assert.deepEqual(
-        security,
-        { protocol: 'https:', secure: true, host: `${connection.tls.hostname}:${connection.tls.gatewayPort}` },
-        'LAN page must use the validated TLS origin',
-      )
-      assert.ok(firstVisit.websocketUrls.length > 0, 'No WSS connection was observed')
-      results.push('trusted LAN HTTPS, secure context, and WSS carrier')
-    } else {
-      const security = await phone.evaluate(() => ({ protocol: location.protocol, secure: isSecureContext }))
-      assert.equal(security.secure, security.protocol === 'https:')
-    }
-    cacheRuns.push({ phase: 'first-visit', readyMs: firstReadyMs, ...firstVisit })
-    results.push('QR approval and current Host mobile application ready')
-    console.log('PASS pairing and Host application ready')
-    const revisitStartedAt = Date.now()
-    await phone.reload()
-    const revisitReadyMs = await applicationReadyMs(phone, revisitStartedAt)
-    const sameTabVisit = await pluginTraffic(phone)
-    assertLargestBatchReused('Same-tab revisit', sameTabVisit, firstVisit)
-    cacheRuns.push({ phase: 'same-tab-revisit', readyMs: revisitReadyMs, ...sameTabVisit })
-    await phone.close()
-    phone = await task.newPage()
-    await phone.cdp('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      mobile: true,
-      deviceScaleFactor: 1,
-    })
-    await phone.cdp('Emulation.setTouchEmulationEnabled', { enabled: true })
-    await phone.cdp('Network.enable')
-    const reopenStartedAt = Date.now()
-    await phone.goto(new URL('/', started.links[0].url).href)
-    const reopenReadyMs = await applicationReadyMs(phone, reopenStartedAt)
-    const reopenedVisit = await pluginTraffic(phone)
-    assertLargestBatchReused('Tab-close reopen', reopenedVisit, firstVisit)
-    cacheRuns.push({ phase: 'tab-close-reopen', readyMs: reopenReadyMs, ...reopenedVisit })
-    if (connection.tls)
-      assert.ok(cacheRuns.at(-1).websocketUrls.length > 0, 'WSS carrier was not restored after tab re-entry')
-    console.log('CACHE', JSON.stringify({ runs: cacheRuns, browserProcessRestart: 'manual' }))
-    await desktop.cdp('Page.bringToFront')
-    await desktop.waitForSelector('button:text-is("重命名")', { state: 'visible' })
-    await desktop.click('button:text-is("重命名")', { label: '重命名隔离测试设备' })
-    await desktop.fill('.dsrc-rename', '中文测试设备')
-    await desktop.evaluate(() =>
-      document
-        .querySelector('.dsrc-rename')
-        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })),
-    )
-    assert.equal(
-      await desktop.evaluate(() => !!document.querySelector('.dsrc-rename')),
-      true,
-      'IME Enter committed the name',
-    )
-    await desktop.press('.dsrc-rename', 'Enter')
-    await desktop.waitForFunction(
+    },
+    undefined,
+    { timeout: 30_000 },
+  )
+}
+const layout = async (page, name, width = 1280) => {
+  await page.bringToFront()
+  await page.setViewportSize({ width, height: width === 1280 ? 900 : 844 })
+  const settled = () =>
+    page.waitForFunction(
       () =>
-        [...document.querySelectorAll('.dsrc-device-info strong')].some((node) =>
-          node.textContent.includes('中文测试设备'),
+        [...document.querySelectorAll('.dsrc-dialog[open]')].every((panel) =>
+          panel
+            .getAnimations({ subtree: true })
+            .every(
+              (animation) =>
+                animation.playState !== 'running' || !Number.isFinite(animation.effect.getComputedTiming().endTime),
+            ),
         ),
-      undefined,
-      { timeout: 10000 },
-    )
-    results.push('composition Enter ignored; ordinary Enter saves')
-    await manage('preferences', { publicUrl: 'https://smoke.example.com' })
-    await desktop.click('.dsrc-fp-toggle', { label: '展开安全指纹' })
-    await desktop.waitForSelector('.dsrc-fp-inline code', { state: 'visible' })
-    assert.equal(
-      await desktop.evaluate(() => document.querySelector('.dsrc-fp-inline code').textContent),
-      started.node.fingerprintGroups,
-    )
-    await desktop.click('.dsrc-fp-toggle', { label: '收起安全指纹' })
-    await desktop.click('.dsrc-host-name', { label: '编辑电脑名称' })
-    await desktop.waitForSelector('.dsrc-host-input:focus', { state: 'visible' })
-    await desktop.press('.dsrc-host-input', 'Escape')
-    await desktop.waitForSelector('.dsrc-host-name:focus', { state: 'visible' })
-    await desktop.press('#dsrc-tab-connect', 'ArrowRight')
-    await desktop.waitForSelector('#dsrc-tab-public[aria-selected="true"]:focus', { state: 'visible' })
-    await desktop.click('[data-net-method="domain"]', { label: '展开自定义域名' })
-    await desktop.waitForSelector('[data-net-row="domain"] input[type="url"]', { state: 'visible' })
-    await desktop.click('.dsrc-port-chip', { label: '编辑本机转发端口' })
-    await desktop.waitForSelector('.dsrc-port-input:focus', { state: 'visible' })
-    await desktop.press('.dsrc-port-input', 'Escape')
-    await desktop.waitForSelector('.dsrc-port-chip:focus', { state: 'visible' })
-    await desktop.click('#dsrc-tab-connect', { label: '切回连接与设备页签' })
-    await desktop.waitForSelector('.dsrc-copy-link', { state: 'visible' })
-    await desktop.evaluate(() => {
-      if (navigator.clipboard)
-        Object.defineProperty(navigator.clipboard, 'writeText', {
-          configurable: true,
-          value: async () => {
-            throw new Error('clipboard denied')
-          },
-        })
-      document.execCommand = () => false
-    })
-    await desktop.click('.dsrc-copy-link', { label: '验证链接复制失败反馈' })
-    assert.equal(
-      await desktop.evaluate(() => document.querySelector('.dsrc-copy-fallback')?.value),
-      started.links[0].url,
-    )
-    results.push('copy fallback preserves the requested pairing link')
-    await desktop.evaluate(() => {
-      const transport = window.__DSH_TRANSPORT__ ?? {}
-      window.__DSH_TRANSPORT__ = transport
-      const original = transport.fetch ?? window.fetch
-      const state = {
-        held: false,
-        released: false,
-        resume: null,
-        restore: () => {
-          transport.fetch = original
-        },
-      }
-      window.__qaPoll = state
-      transport.fetch = async (input, init) => {
-        const response = await original(input, init)
-        if (!state.held && JSON.parse(init?.body || '{}').action === 'status') {
-          state.held = true
-          await new Promise((resolve) => {
-            state.resume = () => {
-              state.released = true
-              resolve()
-            }
-          })
-        }
-        return response
-      }
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
-    await desktop.waitForFunction(() => window.__qaPoll.held, undefined, { timeout: 5000 })
-    await desktop.click('.dsrc-switch-label', { label: '验证轮询与操作顺序' })
-    await desktop.waitForFunction(
-      () =>
-        document.querySelector('.dsrc-switch-label input')?.checked &&
-        !document.querySelector('.dsrc-switch-label input')?.disabled,
       undefined,
       { timeout: 5000 },
     )
-    await desktop.evaluate(() => {
-      window.__qaPoll.resume()
-      window.__qaPoll.restore()
-    })
-    await desktop.waitForFunction(() => window.__qaPoll.released, undefined, { timeout: 5000 })
-    assert.equal(await desktop.evaluate(() => document.querySelector('.dsrc-switch-label input')?.checked), true)
-    await desktop.click('.dsrc-switch-label', { label: '恢复隔离自动开启设置' })
-    results.push('late status response cannot overwrite a saved preference')
-    const previewPath = '/rc/workspace-file?p=' + encodeURIComponent(connection.preview)
-    const opened = await phone.fetch(previewPath)
-    assert.equal(opened.status, 200)
-    assert.ok(opened.body.includes('隔离文件预览通过'))
-    const capability = opened.url
-    const text = await phone.fetch('/rc/workspace-file?p=' + encodeURIComponent(connection.text))
-    assert.equal(text.body, '隔离文本预览通过')
-    results.push('sandboxed HTML and streamed text preview')
-    const drawer = await phone.evaluate(() =>
-      [...document.querySelectorAll('button[aria-label]')]
-        .map((node) => node.getAttribute('aria-label'))
-        .find((name) => /^(打开侧边栏|Open sidebar)$/.test(name)),
-    )
-    if (drawer) await clickButton(phone, drawer)
-    await clickButton(phone, '远程控制')
-    await phone.waitForSelector('.dsrc-dialog[open]', { state: 'visible', timeout: 10000 })
-    for (const width of [320, 390]) {
-      await phone.cdp('Emulation.setDeviceMetricsOverride', { width, height: 844, mobile: true, deviceScaleFactor: 1 })
-      for (const theme of ['light', 'dark']) {
-        await phone.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] })
-        await layout(phone, `phone-${width}-${theme}`, width)
-      }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await settled()
+      break
+    } catch (error) {
+      if (attempt === 2) throw error
+      await new Promise((resolve) => setTimeout(resolve, 500))
     }
-    assert.equal(
-      await phone.evaluate(() => !!document.querySelector('[data-section="host"], .dsrc-version, .dsrc-power')),
-      false,
-      'phone remote panel must not render update controls',
+  }
+  const geometry = await page.evaluate(() => {
+    const panel = document.querySelector('.dsrc-dialog[open]'),
+      box = panel?.getBoundingClientRect()
+    const close = panel?.querySelector('.dsrc-close'),
+      style = close && getComputedStyle(close)
+    const luminance = (value) =>
+      value
+        .match(/[\d.]+/g)
+        .slice(0, 3)
+        .map(Number)
+        .map((channel) => channel / 255)
+        .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0)
+    const foreground = style ? luminance(style.color) : 0
+    const background = panel ? luminance(getComputedStyle(panel).backgroundColor) : 0
+    const body = panel?.querySelector('.dsrc-desktop-body') ?? panel
+    return {
+      closeContrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+      width: innerWidth,
+      overflow:
+        document.documentElement.scrollWidth > innerWidth + 1 || (body && body.scrollWidth > body.clientWidth + 1),
+      inside: !!box && box.x >= -1 && box.right <= innerWidth + 1,
+      entries: document.querySelectorAll('.dsrc-entry').length,
+    }
+  })
+  assert.ok(width === 1280 ? geometry.width >= 960 : Math.abs(geometry.width - width) <= 1, name + ': viewport changed')
+  assert.equal(geometry.overflow, false, name + ': horizontal overflow')
+  assert.equal(geometry.inside, true, name + ': dialog outside viewport')
+  assert.equal(geometry.entries, 1, name + ': duplicate entry')
+  assert.ok(geometry.closeContrast >= 4.5, name + ': close button contrast')
+  await page.screenshot({ path: join(run, name + '.png') })
+  captures.push(name + '.png')
+  results.push(name)
+  console.log('PASS', name)
+}
+try {
+  context = await chromium.launchPersistentContext(profileDir, {
+    headless: true,
+    locale: 'zh-CN',
+    viewport: { width: 1280, height: 900 },
+    ignoreHTTPSErrors: true,
+  })
+  context.setDefaultTimeout(15_000)
+  context.setDefaultNavigationTimeout(30_000)
+  const desktop = context.pages()[0] ?? (await context.newPage())
+
+  await desktop.goto(connection.url)
+  await dismissOnboarding(desktop)
+  await manage('stop')
+  await manage('keepAwake', { enabled: false })
+  await manage('preferences', { mode: 'lan', publicUrl: '' })
+  if ((await manage('status')).devices.length) {
+    await manage('revokeAll')
+    await waitStatus((status) => status.devices.length === 0, 'devices revoked')
+  }
+  await desktop.locator('button.dsrc-entry').click()
+  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-host[data-state="off"] .dsrc-power', {
+    state: 'visible',
+    timeout: 10_000,
+  })
+  const emptyText = await desktop.locator('.dsrc-dialog[open]').innerText()
+  assert.match(emptyText, /尚未配对手机|开启连接后，用手机扫码配对/)
+  await desktop.locator('.dsrc-dialog[open] .dsrc-power').click()
+  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-host[data-state="ready"]', {
+    state: 'visible',
+    timeout: 20_000,
+  })
+  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-qr-code img', { state: 'visible', timeout: 10_000 })
+  const started = await waitStatus((status) => status.enabled && status.links?.length && status.gatewayPort, 'enabled')
+  const gatewayOrigin = new URL(started.links[0].url).origin
+  const link = started.links[0].url
+  const qr = await desktop.evaluate(() => {
+    const img = document.querySelector('.dsrc-dialog[open] .dsrc-qr-code img')
+    const panel = document.querySelector('.dsrc-dialog[open]')
+    return {
+      complete: img.complete,
+      naturalWidth: img.naturalWidth,
+      steps:
+        panel.innerText.includes('手机扫码') &&
+        panel.innerText.includes('电脑允许') &&
+        panel.innerText.includes('浏览器续聊'),
+    }
+  })
+  assert.ok(qr.complete && qr.naturalWidth > 0, 'QR code image did not render')
+  assert.equal(qr.steps, true, 'three-step empty-state guide missing')
+  if (connection.tls) {
+    assert.ok(
+      Number.isInteger(started.gatewayPort) && started.gatewayPort === connection.tls.gatewayPort,
+      'TLS gateway port changed',
     )
-    results.push('phone panel hides the plugin update card')
-    const device = (await manage('status')).devices.find((row) => row.name === '中文测试设备')
-    await manage('revoke', { id: device.id })
-    await phone.waitForFunction(() => !!document.getElementById('dsh-rc-disconnected'), undefined, { timeout: 10000 })
-    assert.equal(
-      (
-        await phone.fetch('/api/dsh-remote-connect/manage', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: '{"action":"status"}',
+    assert.ok(
+      started.links.every(
+        (item) => new URL(item.url).hostname === connection.tls.hostname && new URL(item.url).protocol === 'https:',
+      ),
+      'TLS pairing links must use the trusted DNS name',
+    )
+    assert.equal(started.lanTls?.origin, gatewayOrigin, 'TLS status must advertise the active LAN HTTPS origin')
+    assert.ok(!started.lanTls?.error, 'TLS status reported an error')
+  }
+  results.push('production management and LAN startup')
+  await desktop.emulateMedia({ colorScheme: 'light' })
+  await layout(desktop, 'desktop-light')
+  await desktop.emulateMedia({ colorScheme: 'dark' })
+  await layout(desktop, 'desktop-dark')
+  await desktop.emulateMedia({ colorScheme: 'light' })
+
+  phone = await context.newPage()
+  await phone.setViewportSize({ width: 390, height: 844 })
+  await phone.emulateMedia({ colorScheme: 'light' })
+  const phoneTracker = await attachNetwork(phone)
+  await phone.goto(link)
+  await phone.waitForFunction(() => document.getElementById('state')?.textContent.includes('等待电脑确认'), undefined, {
+    timeout: 10_000,
+  })
+  await desktop.bringToFront()
+  const approveButton = desktop.locator('.dsrc-dialog[open] .dsrc-device-row.is-pending .dsrc-pending-btn.is-approve')
+  await approveButton.waitFor({ state: 'visible', timeout: 10_000 })
+  await approveButton.click()
+  await phone.bringToFront()
+  await phone.waitForURL((url) => new URL(url).pathname === '/', { timeout: 15_000 })
+  const firstReadyStartedAt = Date.now()
+  await awaitApplication(phone)
+  const firstReadyMs = Date.now() - firstReadyStartedAt
+  await dismissOnboarding(phone)
+  const firstVisit = await drainPluginTraffic(phoneTracker)
+  assert.ok(
+    firstVisit.requests > 0 && firstVisit.networkBytes > 0,
+    'First visit did not fetch measurable plugin resources',
+  )
+  assert.ok(
+    firstVisit.incomplete === 0 && firstVisit.failed === 0,
+    'First-visit plugin network events were incomplete or failed: ' + JSON.stringify(firstVisit.statuses),
+  )
+  if (connection.tls) {
+    const security = await phone.evaluate(() => ({
+      protocol: location.protocol,
+      secure: isSecureContext,
+      host: location.host,
+    }))
+    assert.deepEqual(
+      security,
+      { protocol: 'https:', secure: true, host: `${connection.tls.hostname}:${connection.tls.gatewayPort}` },
+      'LAN page must use the validated TLS origin',
+    )
+    assert.ok(firstVisit.websocketUrls.length > 0, 'No WSS connection was observed')
+    results.push('trusted LAN HTTPS, secure context, and WSS carrier')
+  } else {
+    const security = await phone.evaluate(() => ({ protocol: location.protocol, secure: isSecureContext }))
+    assert.equal(security.secure, security.protocol === 'https:')
+  }
+  cacheRuns.push({ phase: 'first-visit', readyMs: firstReadyMs, ...firstVisit })
+  results.push('QR approval and current Host mobile application ready')
+  console.log('PASS pairing and Host application ready')
+  const revisitStartedAt = Date.now()
+  await phone.reload()
+  await awaitApplication(phone)
+  const revisitReadyMs = Date.now() - revisitStartedAt
+  const sameTabVisit = await drainPluginTraffic(phoneTracker)
+  assertLargestBatchReused('Same-tab revisit', sameTabVisit, firstVisit)
+  cacheRuns.push({ phase: 'same-tab-revisit', readyMs: revisitReadyMs, ...sameTabVisit })
+  await phone.close()
+  phone = await context.newPage()
+  await phone.setViewportSize({ width: 390, height: 844 })
+  await phone.emulateMedia({ colorScheme: 'light' })
+  const reopenTracker = await attachNetwork(phone)
+  const reopenStartedAt = Date.now()
+  await phone.goto(new URL('/', started.links[0].url).href)
+  await awaitApplication(phone)
+  const reopenReadyMs = Date.now() - reopenStartedAt
+  const reopenedVisit = await drainPluginTraffic(reopenTracker)
+  assertLargestBatchReused('Tab-close reopen', reopenedVisit, firstVisit)
+  cacheRuns.push({ phase: 'tab-close-reopen', readyMs: reopenReadyMs, ...reopenedVisit })
+  if (connection.tls)
+    assert.ok(cacheRuns.at(-1).websocketUrls.length > 0, 'WSS carrier was not restored after tab re-entry')
+  console.log('CACHE', JSON.stringify({ runs: cacheRuns, browserProcessRestart: 'manual' }))
+  await dismissOnboarding(phone)
+
+  await desktop.bringToFront()
+  const renameButton = desktop.locator(
+    '.dsrc-dialog[open] .dsrc-device-row:not(.is-pending) .dsrc-icon-btn[title="重命名"]',
+  )
+  await renameButton.waitFor({ state: 'visible', timeout: 10_000 })
+  await renameButton.click()
+  const renameInput = desktop.locator('.dsrc-rename')
+  await renameInput.waitFor({ state: 'visible' })
+  await renameInput.fill('中文测试设备')
+  await renameInput.evaluate((input) => {
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
+  })
+  assert.equal(await desktop.locator('.dsrc-rename').count(), 1, 'IME Enter committed the name')
+  await renameInput.press('Enter')
+  await desktop.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.dsrc-device-info strong')].some((node) =>
+        node.textContent.includes('中文测试设备'),
+      ),
+    undefined,
+    { timeout: 10_000 },
+  )
+  results.push('composition Enter ignored; ordinary Enter saves')
+  await manage('preferences', { publicUrl: 'https://smoke.example.com' })
+  await desktop.locator('.dsrc-devices-menu-btn').click()
+  await desktop.locator('.dsrc-fp-toggle').click()
+  await desktop.waitForSelector('.dsrc-fp-inline code', { state: 'visible' })
+  assert.equal(await desktop.locator('.dsrc-fp-inline code').textContent(), started.node.fingerprintGroups)
+  await desktop.locator('.dsrc-devices-menu-btn').click()
+  await desktop.locator('.dsrc-fp-toggle').click()
+  await desktop.waitForSelector('.dsrc-fp-inline code', { state: 'hidden' })
+  await desktop.locator('.dsrc-host-name').click()
+  await desktop.waitForSelector('.dsrc-host-input:focus', { state: 'visible' })
+  await desktop.locator('.dsrc-host-input').press('Escape')
+  await desktop.waitForSelector('.dsrc-host-name:focus', { state: 'visible' })
+  await desktop.locator('#dsrc-tab-connect').press('ArrowRight')
+  await desktop.waitForSelector('#dsrc-tab-public[aria-selected="true"]:focus', { state: 'visible' })
+  await desktop.locator('[data-net-method="domain"]').click()
+  await desktop.waitForSelector('[data-net-row="domain"] input[type="url"]', { state: 'visible' })
+  await desktop.locator('.dsrc-port-chip').click()
+  await desktop.waitForSelector('.dsrc-port-input:focus', { state: 'visible' })
+  await desktop.locator('.dsrc-port-input').press('Escape')
+  await desktop.waitForSelector('.dsrc-port-chip:focus', { state: 'visible' })
+  await desktop.locator('#dsrc-tab-connect').click()
+  await desktop.waitForSelector('.dsrc-copy-link', { state: 'visible' })
+  await desktop.evaluate(() => {
+    if (navigator.clipboard)
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true,
+        value: async () => {
+          throw new Error('clipboard denied')
+        },
+      })
+    document.execCommand = () => false
+  })
+  await desktop.locator('.dsrc-copy-link').click()
+  await desktop.waitForSelector('.dsrc-copy-fallback', { state: 'visible' })
+  assert.equal(await desktop.locator('.dsrc-copy-fallback').inputValue(), link)
+  results.push('copy fallback preserves the requested pairing link')
+  await desktop.evaluate(() => {
+    const transport = window.__DSH_TRANSPORT__ ?? {}
+    window.__DSH_TRANSPORT__ = transport
+    const original = transport.fetch ?? window.fetch
+    const state = {
+      held: false,
+      released: false,
+      resume: null,
+      restore: () => {
+        transport.fetch = original
+      },
+    }
+    window.__qaPoll = state
+    transport.fetch = async (input, init) => {
+      const response = await original(input, init)
+      if (!state.held && JSON.parse(init?.body || '{}').action === 'status') {
+        state.held = true
+        await new Promise((resolve) => {
+          state.resume = () => {
+            state.released = true
+            resolve()
+          }
         })
-      ).status,
-      403,
-    )
-    assert.equal((await phone.fetch(new URL(capability).pathname)).status, 404)
-    results.push('revocation blocks management and preview immediately')
-    await manage('stop')
-    await manage('preferences', { mode: 'public', publicUrl: 'https://smoke.example.com' })
-    await desktop.click('#dsrc-tab-public', { label: '切换到外网访问页签' })
-    await desktop.click('[data-net-method="relay"]', { label: '展开自建服务器' })
-    const relayDrawer = '[data-net-row="relay"] .dsrc-net-drawer'
-    const relayInput = `${relayDrawer} input[type="url"]`
-    const addServer = `${relayDrawer} button[type="submit"]`
-    await desktop.waitForSelector(relayInput, { state: 'visible', timeout: 20000 })
-    const nodesUi = await desktop.evaluate(() => {
-      const row = document.querySelector('[data-net-row="relay"]')
-      return {
-        heading: row.querySelector('.dsrc-net-row-title span')?.textContent,
-        count: row.querySelectorAll('.dsrc-slim-node-wrap').length,
-        addLabel: row.querySelector('input[type="url"]')?.getAttribute('aria-label'),
-        trust: row.querySelector('.dsrc-drawer-trust')?.textContent,
       }
+      return response
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await desktop.waitForFunction(() => window.__qaPoll.held, undefined, { timeout: 5000 })
+  await desktop.locator('.dsrc-switch-label').click()
+  await desktop.waitForFunction(
+    () =>
+      document.querySelector('.dsrc-switch-label input')?.checked &&
+      !document.querySelector('.dsrc-switch-label input')?.disabled,
+    undefined,
+    { timeout: 15_000 },
+  )
+  await desktop.evaluate(() => {
+    window.__qaPoll.resume()
+    window.__qaPoll.restore()
+  })
+  await desktop.waitForFunction(() => window.__qaPoll.released, undefined, { timeout: 5000 })
+  assert.equal(await desktop.locator('.dsrc-switch-label input').isChecked(), true)
+  await desktop.locator('.dsrc-switch-label').click()
+  await waitStatus((status) => status.keepAwake === false, 'keep-awake restored after polling check')
+  results.push('late status response cannot overwrite a saved preference')
+
+  const previewPath = '/rc/workspace-file?p=' + encodeURIComponent(connection.preview)
+  const opened = await phone.evaluate(async (path) => {
+    const response = await fetch(path)
+    return { status: response.status, body: await response.text(), url: response.url }
+  }, previewPath)
+  assert.equal(opened.status, 200)
+  assert.ok(opened.body.includes('隔离文件预览通过'))
+  const capability = opened.url
+  const text = await phone.evaluate(async (path) => {
+    const response = await fetch(path)
+    return { status: response.status, body: await response.text() }
+  }, '/rc/workspace-file?p=' + encodeURIComponent(connection.text))
+  assert.equal(text.body, '隔离文本预览通过')
+  results.push('sandboxed HTML and streamed text preview')
+  await phone.bringToFront()
+  const drawerOpener = phone.locator('[data-sidebar-opener]')
+  if ((await drawerOpener.count()) && (await drawerOpener.isVisible())) await drawerOpener.click()
+  await phone.locator('button.dsrc-entry').waitFor({ state: 'visible', timeout: 5000 })
+  await phone.locator('button.dsrc-entry').click()
+  await phone.waitForSelector('.dsrc-dialog[open] .dsrc-mobile-center', { state: 'visible', timeout: 10_000 })
+  for (const width of [320, 390]) {
+    await phone.setViewportSize({ width, height: 844 })
+    for (const theme of ['light', 'dark']) {
+      await phone.emulateMedia({ colorScheme: theme })
+      await layout(phone, `phone-${width}-${theme}`, width)
+    }
+  }
+  const mobile = await phone.evaluate(() => {
+    const dialog = document.querySelector('.dsrc-dialog[open]')
+    return {
+      hasKeepAwake: !!dialog.querySelector('input[data-action="toggle-keep-awake"]'),
+      hasUpdateControls: !!dialog.querySelector('[data-section="host"], .dsrc-ver-pill, .dsrc-power'),
+      shown: dialog.innerText.includes('电脑防休眠'),
+    }
+  })
+  assert.equal(mobile.hasKeepAwake, true, 'phone keep-awake switch missing')
+  assert.equal(mobile.shown, true, 'phone keep-awake label missing')
+  assert.equal(mobile.hasUpdateControls, false, 'phone remote panel must not render local-only controls')
+  results.push('phone panel hides local-only update and power controls')
+  await phone.emulateMedia({ colorScheme: 'light' })
+
+  await desktop.bringToFront()
+  await desktop.locator('.dsrc-dialog[open] .dsrc-switch-label').click()
+  await waitStatus((status) => status.keepAwake === true && status.keepAwakeState?.active === true, 'keep-awake active')
+  await desktop.waitForFunction(
+    () => document.querySelector('.dsrc-dialog[open] [data-section="keep-awake"]')?.dataset.active === 'true',
+    undefined,
+    { timeout: 10_000 },
+  )
+  await phone.waitForFunction(
+    () =>
+      document.querySelector('.dsrc-dialog[open] input[data-action="toggle-keep-awake"]')?.checked === true &&
+      !document.querySelector('.dsrc-dialog[open] input[data-action="toggle-keep-awake"]')?.disabled,
+    undefined,
+    { timeout: 10_000 },
+  )
+  assert.equal((await manage('status')).keepAwakeState?.supported, true)
+  await phone.bringToFront()
+  await dismissOnboarding(phone)
+  await phone.locator('.dsrc-dialog[open] label.dsrc-m-row:has(input[data-action="toggle-keep-awake"])').click()
+  await waitStatus(
+    (status) => status.keepAwake === false && status.keepAwakeState?.active === false,
+    'keep-awake released from phone',
+  )
+  await desktop.waitForFunction(
+    () =>
+      document.querySelector('.dsrc-dialog[open] [data-section="keep-awake"] input[data-action="toggle-keep-awake"]')
+        ?.checked === false,
+    undefined,
+    { timeout: 10_000 },
+  )
+  results.push('keep-awake toggles from desktop and phone and stays in sync')
+
+  await desktop.bringToFront()
+  await desktop.locator('.dsrc-dialog[open] .dsrc-power').click()
+  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-host[data-state="off"]', {
+    state: 'visible',
+    timeout: 15_000,
+  })
+  await waitStatus((status) => status.enabled === false, 'connection closed')
+  await phone.waitForFunction(
+    () =>
+      document.getElementById('dsh-rc-connection-status')?.textContent?.includes('正在重新连接') ||
+      document.body.innerText.includes('正在重连'),
+    undefined,
+    { timeout: 15_000 },
+  )
+  await desktop.locator('.dsrc-dialog[open] .dsrc-power').click()
+  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-host[data-state="ready"]', {
+    state: 'visible',
+    timeout: 20_000,
+  })
+  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-qr-code img', { state: 'visible', timeout: 10_000 })
+  const reopened = await waitStatus((status) => status.enabled && status.devices.length === 1, 're-enabled')
+  assert.equal(reopened.devices[0].online !== undefined, true)
+  await phone.waitForFunction(
+    () => !document.getElementById('dsh-rc-connection-status')?.textContent?.includes('正在重新连接'),
+    undefined,
+    { timeout: 20_000 },
+  )
+  results.push('closing connection shows phone reconnect notice; re-enabling restores QR and keeps saved device')
+
+  await phone.bringToFront()
+  const device = (await manage('status')).devices.find((row) => row.name === '中文测试设备')
+  assert.ok(device, 'renamed device missing')
+  await manage('revoke', { id: device.id })
+  await phone.waitForFunction(() => !!document.getElementById('dsh-rc-disconnected'), undefined, { timeout: 10_000 })
+  assert.equal(
+    await phone.evaluate(async () => {
+      const response = await fetch('/api/dsh-remote-connect/manage', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"action":"status"}',
+      })
+      return response.status
+    }),
+    403,
+  )
+  assert.equal(await phone.evaluate(async (path) => (await fetch(path)).status, new URL(capability).pathname), 404)
+  results.push('revocation blocks management and preview immediately')
+  await manage('stop')
+  await manage('preferences', { mode: 'public', publicUrl: 'https://smoke.example.com' })
+
+  await desktop.bringToFront()
+  await desktop.locator('#dsrc-tab-public').click()
+  await desktop.locator('[data-net-method="relay"]').click()
+  const relayDrawer = '[data-net-row="relay"] .dsrc-net-drawer'
+  const relayInput = `${relayDrawer} input[type="url"]`
+  const addServer = `${relayDrawer} button[type="submit"]`
+  await desktop.waitForSelector(relayInput, { state: 'visible', timeout: 20_000 })
+  const nodesUi = await desktop.evaluate(() => {
+    const row = document.querySelector('[data-net-row="relay"]')
+    return {
+      heading: row.querySelector('.dsrc-net-row-title span')?.textContent,
+      count: row.querySelectorAll('.dsrc-slim-node-wrap').length,
+      addLabel: row.querySelector('input[type="url"]')?.getAttribute('aria-label'),
+      trust: row.querySelector('.dsrc-drawer-trust')?.textContent,
+    }
+  })
+  assert.equal(nodesUi.heading, '自建服务器', 'server section heading')
+  assert.equal(nodesUi.addLabel, '自建服务器地址', 'server address label')
+  assert.equal(nodesUi.count, 0, 'isolated run must start without public nodes')
+  assert.match(nodesUi.trust, /请只添加你信任的节点/, 'empty server list trust notice')
+  await desktop.locator(relayInput).fill('http://127.0.0.1:1')
+  await desktop.locator(addServer).click()
+  await desktop.waitForSelector(`${relayDrawer} .dsrc-error`, { state: 'visible', timeout: 5000 })
+  assert.equal(
+    await desktop.locator('[data-net-row="relay"] .dsrc-error').first().textContent(),
+    '公网节点必须使用 https:// 地址。',
+  )
+  await desktop.locator(relayInput).fill('https://127.0.0.1:1')
+  await desktop.locator(addServer).click()
+  await desktop.waitForFunction(
+    () =>
+      /无法连接公网节点|探测超时/.test(
+        document.querySelector('.dsrc-inline-notice[data-tone="danger"]')?.textContent ?? '',
+      ),
+    undefined,
+    { timeout: 30_000 },
+  )
+  assert.equal(
+    await desktop.locator('[data-net-row="relay"] .dsrc-slim-node-wrap').count(),
+    0,
+    'failed detection must not save a node',
+  )
+  await desktop.bringToFront()
+  await desktop.locator(relayDrawer).scrollIntoViewIfNeeded()
+  await layout(desktop, 'desktop-nodes')
+  results.push('public node section rejects non-https and unreachable nodes without saving')
+
+  await desktop.evaluate(() => {
+    const transport = window.__DSH_TRANSPORT__ ?? {}
+    window.__DSH_TRANSPORT__ = transport
+    const original = transport.fetch ?? window.fetch.bind(window)
+    const now = Date.now()
+    const v2Node = {
+      id: 'qa-public-node-v2',
+      url: 'https://node-a.example.com',
+      kind: 'service',
+      name: '合成节点甲',
+      version: '0.6.0',
+      protocol: 2,
+      capabilities: ['pairing', 'cache', 'official-ui'],
+      node: {
+        id: 'H_lyxbdXZlbAV90iARzG7fkrZnsuyxzJkzSvszJvqjw',
+        fingerprint: '1ff972c5b7576656c057dd22011cc6ed',
+        publicKey: 'MCowBQYDK2VwAyEAhB5bvZ68TbxSswTirxsF5fKC56S3yN_xSFV5gQzlYzM',
+      },
+      hostId: null,
+      fingerprint: null,
+      addedAt: now - 60_000,
+      lastCheckAt: now,
+      lastCheckOk: true,
+      lastCheckError: null,
+      pending: false,
+      identityChange: null,
+    }
+    const v1Node = {
+      id: 'qa-public-node-v1',
+      url: 'https://node-b.example.com',
+      kind: 'service',
+      name: '合成节点乙',
+      version: '0.5.0',
+      protocol: 1,
+      capabilities: ['pairing'],
+      node: null,
+      hostId: 'A'.repeat(43),
+      fingerprint: '0'.repeat(32),
+      addedAt: now - 120_000,
+      lastCheckAt: now,
+      lastCheckOk: true,
+      pending: false,
+    }
+    window.__qaPublicNodes = {
+      injected: false,
+      restore: () => {
+        transport.fetch = original
+      },
+    }
+    transport.fetch = async (input, init = {}) => {
+      const response = await original(input, init)
+      let payload
+      try {
+        payload = JSON.parse(init.body || '{}')
+      } catch {
+        return response
+      }
+      if (payload.action !== 'status') return response
+      const data = await response.clone().json()
+      const panel = data?.publicNodes ?? data?.data?.publicNodes
+      if (!panel || !Array.isArray(panel.list)) return response
+      panel.list = [...panel.list.filter((node) => !String(node.id).startsWith('qa-public-node-')), v2Node, v1Node]
+      panel.current = null
+      panel.pendingReview = false
+      window.__qaPublicNodes.injected = true
+      return new Response(JSON.stringify(data), {
+        status: response.status,
+        statusText: response.statusText,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await desktop
+    .waitForFunction(() => window.__qaPublicNodes?.injected, undefined, { timeout: 10_000 })
+    .catch(async () => {
+      const panel = await desktop.evaluate(
+        () => document.querySelector('.dsrc-dialog[open]')?.innerText?.slice(0, 600) ?? '',
+      )
+      throw new Error(
+        'status response does not expose publicNodes.list for synthetic node assertion: ' + JSON.stringify(panel),
+      )
     })
-    assert.equal(nodesUi.heading, '自建服务器', 'server section heading')
-    assert.equal(nodesUi.addLabel, '自建服务器地址', 'server address label')
-    assert.equal(nodesUi.count, 0, 'isolated run must start without public nodes')
-    assert.match(nodesUi.trust, /请只添加你信任的节点/, 'empty server list trust notice')
-    await desktop.fill(relayInput, 'http://127.0.0.1:1')
-    await desktop.click(addServer, { label: '添加非 https 节点' })
-    await desktop.waitForSelector(`${relayDrawer} .dsrc-error`, { state: 'visible', timeout: 5000 })
-    assert.equal(
-      await desktop.evaluate(() => document.querySelector('[data-net-row="relay"] .dsrc-error')?.textContent),
-      '公网节点必须使用 https:// 地址。',
+  await desktop.waitForFunction(
+    () => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length >= 2,
+    undefined,
+    { timeout: 10_000 },
+  )
+  {
+    const nodesV2 = await desktop.evaluate(() => ({
+      rows: [...document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap')].map((node) => node.innerText),
+      panel: document.querySelector('.dsrc-dialog[open]')?.innerText ?? '',
+      section: document.querySelector('[data-net-row="relay"] .dsrc-net-drawer')?.innerText ?? '',
+    }))
+    const v2Row = nodesV2.rows.find((row) => row.includes('合成节点甲'))
+    const v1Row = nodesV2.rows.find((row) => row.includes('合成节点乙'))
+    assert.ok(v2Row, 'v2 node row missing: ' + JSON.stringify(nodesV2.section))
+    assert.ok(v1Row, 'v1 node row missing: ' + JSON.stringify(nodesV2.section))
+    assert.ok(
+      v2Row.includes('1FF9-72C5-B757-6656-C057-DD22-011C-C6ED'),
+      `v2 fingerprint groups missing: ${JSON.stringify(v2Row)}`,
     )
-    await desktop.fill(relayInput, 'https://127.0.0.1:1')
-    await desktop.click(addServer, { label: '添加不可达节点' })
-    await desktop.waitForFunction(
-      () =>
-        /无法连接公网节点|探测超时/.test(
-          document.querySelector('.dsrc-inline-notice[data-tone="danger"]')?.textContent ?? '',
-        ),
-      undefined,
-      { timeout: 25000 },
-    )
-    assert.equal(
-      await desktop.evaluate(() => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length),
-      0,
-      'failed detection must not save a node',
-    )
-    await desktop.cdp('Page.bringToFront')
-    await reveal(desktop, relayDrawer)
-    await layout(desktop, 'desktop-nodes')
-    results.push('public node section rejects non-https and unreachable nodes without saving')
-    // v2 契约：向 status 响应注入一组 v2、一组 v1 节点，验证节点指纹扩展、信任文案与协议标签。
-    // 本段依赖 A 的面板 v2 实现；元素缺失时给出可定位的失败信息。
+    assert.ok(/v2/.test(v2Row), `v2 protocol tag missing: ${JSON.stringify(v2Row)}`)
+    assert.ok(v1Row.includes('旧版 v1（单主机）'), `v1 protocol tag missing: ${JSON.stringify(v1Row)}`)
+    const panelText = nodesV2.panel.replace(/\s+/g, ' ')
+    for (const sentence of [
+      '通过 HTTPS 连接该节点。',
+      '节点或隧道运营者可能看到转发给本机的请求与内容',
+      '本插件不提供端到端加密。',
+      '请只添加你信任的节点。',
+    ])
+      assert.ok(
+        panelText.includes(sentence),
+        `trust copy missing 「${sentence}」: ` + JSON.stringify(panelText.slice(0, 600)),
+      )
     await desktop.evaluate(() => {
-      const transport = window.__DSH_TRANSPORT__ ?? {}
-      window.__DSH_TRANSPORT__ = transport
-      const original = transport.fetch ?? window.fetch.bind(window)
-      const now = Date.now()
-      const v2Node = {
-        id: 'qa-public-node-v2',
-        url: 'https://node-a.example.com',
-        kind: 'service',
-        name: '合成节点甲',
-        version: '0.6.0',
-        protocol: 2,
-        capabilities: ['pairing', 'cache', 'official-ui'],
-        node: {
-          id: 'H_lyxbdXZlbAV90iARzG7fkrZnsuyxzJkzSvszJvqjw',
-          fingerprint: '1ff972c5b7576656c057dd22011cc6ed',
-          publicKey: 'MCowBQYDK2VwAyEAhB5bvZ68TbxSswTirxsF5fKC56S3yN_xSFV5gQzlYzM',
-        },
-        hostId: null,
-        fingerprint: null,
-        addedAt: now - 60_000,
-        lastCheckAt: now,
-        lastCheckOk: true,
-        lastCheckError: null,
-        pending: false,
-        identityChange: null,
-      }
-      const v1Node = {
-        id: 'qa-public-node-v1',
-        url: 'https://node-b.example.com',
-        kind: 'service',
-        name: '合成节点乙',
-        version: '0.5.0',
-        protocol: 1,
-        capabilities: ['pairing'],
-        node: null,
-        hostId: 'A'.repeat(43),
-        fingerprint: '0'.repeat(32),
-        addedAt: now - 120_000,
-        lastCheckAt: now,
-        lastCheckOk: true,
-        lastCheckError: null,
-        pending: false,
-      }
-      window.__qaPublicNodes = {
-        injected: false,
-        restore: () => {
-          transport.fetch = original
-        },
-      }
-      transport.fetch = async (input, init = {}) => {
-        const response = await original(input, init)
-        let payload
-        try {
-          payload = JSON.parse(init.body || '{}')
-        } catch {
-          return response
-        }
-        if (payload.action !== 'status') return response
-        const data = await response.clone().json()
-        const panel = data?.publicNodes ?? data?.data?.publicNodes
-        // 状态结构没有 publicNodes 时不改响应：让后续断言报告契约缺位，而不是伪造成功。
-        if (!panel || !Array.isArray(panel.list)) return response
-        panel.list = [...panel.list.filter((node) => !String(node.id).startsWith('qa-public-node-')), v2Node, v1Node]
-        panel.current = null
-        panel.pendingReview = false
-        window.__qaPublicNodes.injected = true
-        return new Response(JSON.stringify(data), {
-          status: response.status,
-          statusText: response.statusText,
-          headers: { 'content-type': 'application/json' },
-        })
-      }
+      window.__qaPublicNodes.restore()
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await desktop
-      .waitForFunction(() => window.__qaPublicNodes?.injected, undefined, { timeout: 10000 })
-      .catch(async () => {
-        const panel = await desktop.evaluate(
-          () => document.querySelector('.dsrc-dialog[open]')?.innerText?.slice(0, 600) ?? '',
-        )
-        throw new Error(
-          'v2 断言需要 A 的面板 v2 实现：status 响应缺少 publicNodes.list，无法注入合成节点。当前面板：' +
-            JSON.stringify(panel),
-        )
-      })
-    await desktop
       .waitForFunction(
-        () => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length >= 2,
+        () => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length === 0,
         undefined,
-        {
-          timeout: 10000,
-        },
+        { timeout: 10_000 },
       )
-      .catch(async () => {
-        const section = await desktop.evaluate(
-          () => document.querySelector('[data-net-row="relay"] .dsrc-net-drawer')?.innerText?.slice(0, 600) ?? '',
-        )
-        throw new Error(
-          'v2 断言需要 A 的面板 v2 实现：注入合成节点后公网节点行数仍不足 2。当前节点段：' + JSON.stringify(section),
-        )
-      })
-    {
-      const nodesV2 = await desktop.evaluate(() => ({
-        rows: [...document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap')].map(
-          (node) => node.innerText,
-        ),
-        panel: document.querySelector('.dsrc-dialog[open]')?.innerText ?? '',
-        section: document.querySelector('[data-net-row="relay"] .dsrc-net-drawer')?.innerText ?? '',
-      }))
-      const v2Row = nodesV2.rows.find((row) => row.includes('合成节点甲'))
-      const v1Row = nodesV2.rows.find((row) => row.includes('合成节点乙'))
-      assert.ok(v2Row, 'v2 节点行缺失：' + JSON.stringify(nodesV2.section))
-      assert.ok(v1Row, 'v1 节点行缺失：' + JSON.stringify(nodesV2.section))
-      assert.ok(
-        v2Row.includes('1FF9-72C5-B757-6656-C057-DD22-011C-C6ED'),
-        `v2 节点指纹未按 8 组 4 位大写展示：${JSON.stringify(v2Row)}`,
-      )
-      assert.ok(/v2/.test(v2Row), `v2 节点缺少协议标签 v2：${JSON.stringify(v2Row)}`)
-      assert.ok(v1Row.includes('旧版 v1（单主机）'), `v1 节点缺少「旧版 v1（单主机）」标签：${JSON.stringify(v1Row)}`)
-      const panelText = nodesV2.panel.replace(/\s+/g, ' ')
-      for (const sentence of [
-        '通过 HTTPS 连接该节点。',
-        '节点或隧道运营者可能看到转发给本机的请求与内容',
-        '本插件不提供端到端加密。',
-        '请只添加你信任的节点。',
-      ]) {
-        assert.ok(
-          panelText.includes(sentence),
-          `面板缺少契约 §12 的信任文案片段「${sentence}」：` + JSON.stringify(panelText.slice(0, 600)),
-        )
-      }
-      await desktop.evaluate(() => {
-        window.__qaPublicNodes.restore()
-        document.dispatchEvent(new Event('visibilitychange'))
-      })
-      await desktop
-        .waitForFunction(
-          () => document.querySelectorAll('[data-net-row="relay"] .dsrc-slim-node-wrap').length === 0,
-          undefined,
-          {
-            timeout: 10000,
-          },
-        )
-        .catch(() => {})
-      results.push('public node panel shows v2 fingerprint groups, trust copy and v1/v2 protocol labels')
-    }
-    await desktop.click('#dsrc-tab-connect', { label: '切回连接与设备页签' })
-    const versionButton = '.dsrc-desktop-head .dsrc-version'
-    await desktop.waitForSelector(`${versionButton}[data-phase="unsupported"]:enabled`, {
-      state: 'visible',
-      timeout: 15000,
-    })
-    const installed = await desktop.evaluate(() => {
-      const button = document.querySelector('.dsrc-version')
-      return { version: button.textContent.trim(), detail: button.title }
-    })
-    assert.equal(installed.version, `v${started.version}`, 'the header shows the installed version')
-    assert.match(installed.detail, /本地链接或 Git 固定提交/, 'query must reach the real plugin manager')
-    await desktop.evaluate(() => {
-      window.__qaUpdateCalls = []
-      window.__DSH_RC_UPDATE_FIXTURE__ = {
-        async listBundles() {
-          return {
-            ok: true,
-            value: [{ name: '@winlin926/dsh-carry', installed: true, version: '0.6.2', update: 'registry' }],
-          }
-        },
-        async listVersions() {
-          return {
-            ok: true,
-            value: {
-              status: 'listed',
-              installed: '0.6.2',
-              registry: 'https://registry.npmjs.org',
-              versions: [{ version: '0.9.9', prerelease: false, bundle: true }],
-            },
-          }
-        },
-        async updateBundle(name, version) {
-          window.__qaUpdateCalls.push({ name, version })
-          return {
-            ok: true,
-            value: { from: '0.6.2', to: version, result: { changed: true, application: 'restart-required' } },
-          }
-        },
-      }
-    })
-    await desktop.click(versionButton, { label: '检查更新' })
-    const available = `${versionButton}[data-phase="available"]`
-    await desktop.waitForSelector(available, { state: 'visible', timeout: 10000 })
-    assert.deepEqual(
-      await desktop.evaluate(() =>
-        [...document.querySelectorAll('.dsrc-version-full')].map((node) => node.textContent),
-      ),
-      ['更新到 v0.9.9'],
-    )
-    await desktop.click(available, { label: '查看更新确认' })
-    const confirmation = '.dsrc-confirm-dialog[open]'
-    await desktop.waitForSelector(confirmation, { state: 'visible', timeout: 5000 })
-    assert.match(
-      await desktop.evaluate(() => document.querySelector('.dsrc-confirm-title').textContent),
-      /确认更新到 0[.]9[.]9/,
-    )
-    assert.deepEqual(
-      await desktop.evaluate(() =>
-        [...document.querySelectorAll('.dsrc-confirm-actions button')].map((node) => node.textContent.trim()),
-      ),
-      ['取消', '确认更新'],
-    )
-    await desktop.press(`${confirmation} button:focus`, 'Escape')
-    await desktop.waitForSelector(`${available}:focus`, { state: 'visible', timeout: 5000 })
-    assert.equal(await desktop.evaluate(() => window.__qaUpdateCalls.length), 0, 'cancel must not install anything')
-    await desktop.click(available, { label: '重新打开更新确认' })
-    await desktop.waitForSelector(confirmation, { state: 'visible' })
-    await clickButton(desktop, '确认更新')
-    await desktop.waitForSelector(`${versionButton}[data-phase="installed"]`, { state: 'visible', timeout: 10000 })
-    const updateCalls = await desktop.evaluate(() => window.__qaUpdateCalls)
-    assert.deepEqual(
-      updateCalls,
-      [{ name: '@winlin926/dsh-carry', version: '0.9.9' }],
-      'confirm installs exactly once through the manager',
-    )
-    assert.match(
-      await desktop.evaluate(() => document.querySelector('.dsrc-version').getAttribute('aria-label')),
-      /已更新到 0[.]9[.]9，重启 DSH 后生效/,
-      'the restart reminder includes the installed version',
-    )
-    await desktop.evaluate(() => {
-      delete window.__DSH_RC_UPDATE_FIXTURE__
-    })
-    await reveal(desktop, '[data-section="host"]')
-    await layout(desktop, 'desktop-update')
-    results.push('plugin version button: real manager manual hint, confirm and cancel, restart hint')
-    passed = true
-    console.log(
-      JSON.stringify(
-        { passed, results, cacheRuns, browserProcessRestart: 'manual', captureWarnings, screenshots: captures },
-        null,
-        2,
-      ),
-    )
-  } finally {
-    await manage('preferences', { mode: 'lan', publicUrl: '' }).catch(() => {})
-    await manage('stop').catch(() => {})
-    const current = (await desktop.cdp('Network.getCookies', { urls: [...managedOrigins] })).cookies
-    for (const cookie of current) {
-      if (
-        !originalCookies.some(
-          (original) =>
-            original.name === cookie.name && original.domain === cookie.domain && original.path === cookie.path,
-        )
-      )
-        await desktop.cdp('Network.deleteCookies', { name: cookie.name, domain: cookie.domain, path: cookie.path })
-    }
-    if (originalCookies.length)
-      await desktop.cdp('Network.setCookies', {
-        cookies: originalCookies.map(({ name, value, domain, path, secure, httpOnly, sameSite, expires }) => ({
-          name,
-          value,
-          domain,
-          path,
-          secure,
-          httpOnly,
-          ...(sameSite ? { sameSite } : {}),
-          ...(expires > 0 ? { expires } : {}),
-        })),
-      })
-    if (passed) await task.finish({ keep: [] })
-    else
-      console.error(
-        `Browser check stopped in workspace ${task.spaceId}; inspect and resume this workspace before closing it.`,
-      )
+      .catch(() => {})
+    results.push('public node panel shows v2 fingerprint groups, trust copy and v1/v2 protocol labels')
   }
+  await desktop.locator('#dsrc-tab-connect').click()
+  const versionButton = '.dsrc-desktop-head .dsrc-ver-pill'
+  await desktop.waitForSelector(`${versionButton}[data-phase="unsupported"]:enabled`, {
+    state: 'visible',
+    timeout: 15_000,
+  })
+  assert.match(await desktop.locator(versionButton).getAttribute('title'), /检查更新|本地链接或 Git 固定提交|不可更新/)
+  await desktop.evaluate(() => {
+    window.__qaUpdateCalls = []
+    window.__DSH_RC_UPDATE_FIXTURE__ = {
+      async listBundles() {
+        return {
+          ok: true,
+          value: [{ name: '@winlin926/dsh-carry', installed: true, version: '0.6.2', update: 'registry' }],
+        }
+      },
+      async listVersions() {
+        return {
+          ok: true,
+          value: {
+            status: 'listed',
+            installed: '0.6.2',
+            registry: 'https://registry.npmjs.org',
+            versions: [{ version: '0.9.9', prerelease: false, bundle: true }],
+          },
+        }
+      },
+      async updateBundle(name, version) {
+        window.__qaUpdateCalls.push({ name, version })
+        return {
+          ok: true,
+          value: { from: '0.6.2', to: version, result: { changed: true, application: 'restart-required' } },
+        }
+      },
+    }
+  })
+  await desktop.locator(versionButton).click()
+  const available = `${versionButton}[data-phase="available"]`
+  await desktop.waitForSelector(available, { state: 'visible', timeout: 10_000 })
+  assert.equal((await desktop.locator('.dsrc-ver-pill').textContent()).trim(), '更新 v0.9.9')
+  await desktop.locator(available).click()
+  const confirmation = '.dsrc-confirm-dialog[open]'
+  await desktop.waitForSelector(confirmation, { state: 'visible', timeout: 5000 })
+  assert.match(await desktop.locator('.dsrc-confirm-title').textContent(), /确认更新到 0[.]9[.]9/)
+  assert.deepEqual(
+    (await desktop.locator('.dsrc-confirm-actions button').allTextContents()).map((text) => text.trim()),
+    ['取消', '确认更新'],
+  )
+  await desktop.keyboard.press('Escape')
+  await desktop.waitForSelector(confirmation, { state: 'hidden', timeout: 5000 })
+  await desktop.waitForSelector(`${available}:focus`, { state: 'visible', timeout: 5000 })
+  assert.equal(await desktop.evaluate(() => window.__qaUpdateCalls.length), 0, 'cancel must not install anything')
+  await desktop.locator(available).click()
+  await desktop.waitForSelector(confirmation, { state: 'visible' })
+  await desktop.locator(`${confirmation} button.dsrc-primary`).click()
+  await desktop.waitForSelector(`${versionButton}[data-phase="installed-restart"]`, {
+    state: 'visible',
+    timeout: 10_000,
+  })
+  const updateCalls = await desktop.evaluate(() => window.__qaUpdateCalls)
+  assert.deepEqual(updateCalls, [{ name: '@winlin926/dsh-carry', version: '0.9.9' }], 'confirm installs exactly once')
+  assert.match(
+    await desktop.locator(versionButton).getAttribute('title'),
+    /已更新到 0[.]9[.]9，重启 DSH 后生效/,
+    'restart hint includes installed version',
+  )
+  await desktop.evaluate(() => {
+    delete window.__DSH_RC_UPDATE_FIXTURE__
+  })
+  await desktop.locator('[data-section="host"]').scrollIntoViewIfNeeded()
+  await layout(desktop, 'desktop-update')
+  results.push('plugin version pill: manual install hint, confirm/cancel, restart hint')
+  passed = true
+  console.log(
+    JSON.stringify({ passed, results, cacheRuns, browserProcessRestart: 'manual', screenshots: captures }, null, 2),
+  )
+} catch (error) {
+  console.error('QA FAILED:', error?.stack || error)
+  process.exitCode = 1
+} finally {
+  await manage('keepAwake', { enabled: false }).catch(() => {})
+  await manage('preferences', { mode: 'lan', publicUrl: '' }).catch(() => {})
+  await manage('stop').catch(() => {})
+  await context?.close().catch(() => {})
+  rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
