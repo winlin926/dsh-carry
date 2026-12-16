@@ -38,7 +38,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 (lsof -nP -iTCP:43128 -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | grep ':43128' || true)
 ```
 
-> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, requires Node.js `^24.22.3 || >=26.13.1`. If additional profiles exist (such as `web`), run `dsh plugin --profile <profile> list` to check whether `@winlin926/dsh-carry` is already installed.
+> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, `0.3.0-rc.2`, and `0.3.0-rc.3`, requires Node.js `^24.22.3 || >=26.13.1`. If additional profiles exist (such as `web`), run `dsh plugin --profile <profile> list` to check whether `@winlin926/dsh-carry` is already installed.
 
 ## Step 2: Report in plain language and recommend the shortest path
 
