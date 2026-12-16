@@ -452,9 +452,15 @@ it('shows the full-screen startup scene outside the root and leaves pointer inpu
   const style = f.document.head.children.find((node) => node.id === 'dsh-rc-boot-style')!.textContent
   expect(style).toContain('position:fixed;inset:0')
   expect(style).toContain('background:Canvas;color:CanvasText')
-  expect(style).toContain("mask:url('/favicon.svg')")
+  expect(style).toContain('color:CanvasText')
   expect(style).toContain('color-scheme:light dark')
   expect(style).toContain('pointer-events:none')
+  // The logo is inlined: a blocked, slow or unpaired /favicon.svg must not blank the boot screen.
+  expect(style).not.toContain('/favicon.svg')
+  const whale = byClass(screenOf(f), 'whale')!
+  expect(whale.innerHTML).toMatch(
+    /<svg viewBox="0 0 50 50" fill="currentColor" aria-hidden="true"[^>]*><path d="M48\.8354 10\.0479[^"]+Z"\/><\/svg>/,
+  )
   f.mountBoot()
   expect(lines(f).screen!.parentElement).toBe(f.document.body)
   expect(f.root.children).toHaveLength(1)

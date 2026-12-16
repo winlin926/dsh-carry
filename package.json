@@ -1,6 +1,6 @@
 {
   "name": "@winlin926/dsh-carry",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "icon": "assets/logo.png",
   "description": "免装 App · 免注册账号 · 零第三方云的 DSH 开源远控插件：手机浏览器扫码续聊、审批工具、预览 HTML 与文件。 | No app, no account, zero third-party cloud: self-hosted remote control plugin for DeepSeek Harness (DSH) from any phone browser.",
   "type": "module",

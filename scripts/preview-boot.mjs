@@ -1,11 +1,6 @@
-import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
-import { createBootScreen } from '../src/boot-screen.ts'
+import { createBootScreen, WHALE_SVG } from '../src/boot-screen.ts'
 
-const require = createRequire(import.meta.url)
-const dshRequire = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))
-const whale = readFileSync(dshRequire.resolve('@deepseek-ai/dsh-web-frontend/dist/favicon.svg'))
 const html = `<!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
@@ -23,6 +18,7 @@ const html = `<!doctype html>
 <option>检查插件</option><option>检查结论</option><option selected>加载模块</option><option>初始化插件</option><option>启动完成</option>
 </select></label>
 <script>
+const WHALE_SVG = ${JSON.stringify(WHALE_SVG)};
 const screen = (${createBootScreen.toString()})();
 const frames = [
   { stage: '正在检查插件变化…', detail: '正在读取插件清单…', progress: 'pending' },
@@ -42,10 +38,7 @@ render();
 </body></html>`
 
 const server = createServer((req, res) => {
-  if (req.url === '/favicon.svg') {
-    res.writeHead(200, { 'content-type': 'image/svg+xml' })
-    res.end(whale)
-  } else if (req.url === '/') {
+  if (req.url === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     res.end(html)
   } else {
