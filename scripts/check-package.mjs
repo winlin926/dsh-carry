@@ -9,6 +9,19 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const expected = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const server = JSON.parse(readFileSync(join(root, 'remote-server', 'package.json'), 'utf8'))
 if (server.version !== expected.version) throw new Error('Plugin and service-node versions must match')
+const releaseNotes = readFileSync(join(root, 'docs', 'release-notes.md'), 'utf8')
+  .trim()
+  .split(/\r?\n/)
+if (releaseNotes[0] !== `# v${expected.version}`)
+  throw new Error(`docs/release-notes.md must start with "# v${expected.version}"`)
+if (!releaseNotes.slice(2).join('\n').trim()) throw new Error('docs/release-notes.md must include release notes')
+const changelogVersion = /^#{2,3}\s+v([0-9A-Za-z.+-]+)/m.exec(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'))?.[1]
+if (changelogVersion !== expected.version) throw new Error(`CHANGELOG.md latest version must be v${expected.version}`)
+for (const language of ['zh', 'en']) {
+  const description = JSON.parse(readFileSync(join(root, 'locale', `${language}.json`), 'utf8')).meta?.description
+  if (typeof description !== 'string' || !description || !expected.description.includes(description))
+    throw new Error(`locale/${language}.json meta.description must be included in package.json description`)
+}
 const entries = ['lib/index.js', 'lib/client.js', 'lib/boot.js']
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
