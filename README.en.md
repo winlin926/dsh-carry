@@ -34,7 +34,7 @@
 
 ## 📦 Install and pair your phone
 
-> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, `0.3.0-rc.2`, and `0.3.0-rc.3`, requires Node.js `^24.22.3 || >=26.13.1`.
+> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, and `0.3.0-rc.4`, requires Node.js `^24.22.3 || >=26.13.1`.
 
 ### Option 1: Let your local AI set it up (recommended)
 
