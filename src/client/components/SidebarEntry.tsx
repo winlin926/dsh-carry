@@ -188,7 +188,7 @@ export function PairingPrompt({
               ? request.via === 'public'
                 ? `${text('公网入口', 'Public entry')} · ${text('主机指纹', 'Host fingerprint')} ${waiting.node.fingerprintGroups} · ${request.nodeConfirmed ? text('手机已确认本机', 'Confirmed on the phone') : text('手机尚未确认本机', 'Waiting for phone confirmation')}`
                 : text('局域网配对请求', 'Local network pairing request')
-              : `${text('自托管公网节点', 'Self-hosted public node')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0, locale)}`}
+              : `${text('自建服务器', 'Self-hosted server')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0, locale)}`}
           </p>
           <p className="dsrc-note">
             {text(

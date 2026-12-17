@@ -813,11 +813,11 @@ it('keeps the panel usable when the node list file is damaged', () =>
       expect(action.error).toBe(state.error)
       expect(await command('approveServicePairing', { id: 'pair-1' })).toMatchObject({
         status: 400,
-        error: '当前没有连接自托管公网节点。',
+        error: '当前没有连接自建服务器。',
       })
       expect(await command('rejectServicePairing', {})).toMatchObject({
         status: 400,
-        error: '当前没有连接自托管公网节点。',
+        error: '当前没有连接自建服务器。',
       })
     },
     (storage) => writeFileSync(join(storage, 'public-nodes.json'), '{not json'),

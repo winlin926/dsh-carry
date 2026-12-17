@@ -56,10 +56,10 @@ Once confirmed, read and follow the exact guide for the chosen path rather than 
 
 | Use case | Recommended path | Guide |
 | --- | --- | --- |
-| Same-Wi‑Fi LAN only | Install plugin, enable Remote Control, scan QR | No extra guide needed (see command below) |
+| Same-Wi‑Fi LAN only | Install plugin, click Enable, then scan the QR code | No extra guide needed (see command below) |
 | No domain or VPS (one-click) | Tailscale Funnel (recommended) or `cloudflared` quick tunnel | [Tailscale guide](public-access-tailscale.en.md) |
 | Existing Cloudflare domain | Cloudflare Tunnel (`cloudflared` fixed domain) | [Cloudflare Tunnel guide](public-access-cloudflare.en.md) |
-| Existing cloud server (VPS) | Caddy auto-HTTPS reverse proxy or self-hosted `remote-server` | [Caddy VPS guide](public-access-caddy.en.md) / [Self-hosting guide](self-host.en.md) |
+| Existing cloud server (VPS) | Caddy auto-HTTPS reverse proxy or deploy `remote-server` (self-hosted server) | [Caddy VPS guide](public-access-caddy.en.md) / [Self-hosted server guide](self-host.en.md) |
 | Mainland China without VPS | SakuraFrp tunnel | [SakuraFrp guide](public-access-sakura.en.md) |
 
 **Key constraints (must follow):**
@@ -79,6 +79,6 @@ Once confirmed, read and follow the exact guide for the chosen path rather than 
 ## Step 5: Post-install verification checklist
 
 Ask the user to confirm all three items:
-1. After restarting DSH, **Remote Control** appears in the sidebar and generates a pairing QR code when enabled.
-2. For LAN: scanning on the same Wi‑Fi prompts device approval on the computer and opens the session.
-3. For public access: **Remote Access** shows **Ready**, and scanning over cellular opens the **host fingerprint verification** page with matching fingerprints on both screens.
+1. After restarting DSH, **Remote Control** appears in the sidebar and generates a pairing QR code after clicking **Enable**.
+2. For LAN: scan on the same Wi‑Fi, verify the device name under **Devices** on the computer, and click **Allow** to open the session.
+3. For public access: **Remote Access** shows **Ready**; back in **Connection & Devices**, the pairing card shows **Public** above the QR code. Scanning over cellular opens the **host fingerprint verification** page with matching fingerprints on both screens.

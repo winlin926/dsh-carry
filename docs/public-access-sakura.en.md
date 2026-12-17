@@ -49,19 +49,19 @@ In your DNS provider, create a `CNAME` record for `dsh2.yourdomain.com` pointing
 ## Step 4: Set the Domain and Request Certificate in DSH
 
 1. Open **Remote Control** in DSH on your computer.
-2. Under **Remote Access → Custom domain**, enter `https://dsh2.yourdomain.com` without a path.
+2. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh2.yourdomain.com` without a path.
 3. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
 4. Click **Renew** beside the certificate status. The plugin uses the HTTP tunnel for the Let's Encrypt HTTP-01 challenge and writes the certificate to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default. If issuance fails, check the tunnels, CNAME and forwarding port.
 5. When prompted that the certificate has been deployed, **reload the HTTPS tunnel** in the SakuraFrp launcher so `frpc` loads the new certificate.
 
 ## Step 5: Verify From Your Phone
 
-1. Click **Check** again in DSH and verify it passes.
-2. In **Connection & Devices**, scan the code marked **Scan from any network**. Use cellular data to verify access from another network.
-3. Match the **host fingerprint** on both screens, confirm on your phone, then check the device name and click **Allow** on your computer.
+1. Click **Check** again in DSH and verify the reachability check passes.
+2. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Public** above it. Use cellular data to verify access from another network.
+3. Match the **host fingerprint** on both screens, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 4. When DSH reports that it has renewed the certificate, reload the HTTPS tunnel in the SakuraFrp launcher.
 
 ## Security & Cost Boundary
 
-- A paired browser has near-local control of DSH; approve only devices you trust and revoke devices anytime under **Authorized devices**.
+- A paired browser has near-local control of DSH; approve only devices you trust and revoke devices anytime under **Devices**.
 - Because the FRP node terminates TLS and forwards traffic, FRP operators can inspect forwarded requests; this plugin does not add end-to-end encryption above TLS. Use providers you control or trust. Domain and FRP fees/quotas are set by each provider.

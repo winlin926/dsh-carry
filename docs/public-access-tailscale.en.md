@@ -69,7 +69,7 @@ Funnel requires permission in your tailnet policy. Open [Tailscale Admin Console
 2. Click **Enable remote access**. If you have just installed Tailscale, expand **Tailscale fixed tunnel** and click **Check again** when offered.
 3. Follow the three steps **Check → Connect → Verify**.
 4. Confirm that **Remote status** reads **Ready** and the active entry is Tailscale. The panel shows your fixed `https://<machine>.<your-tailnet>.ts.net` address.
-5. Back in **Connection & Devices**, scan the QR code when the connection method reads **Scan from any network**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow** on your computer.
+5. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Public** above it. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 
 > **Troubleshooting one-click errors**
 > - **If Tailscale is not running or signed in**: Open the desktop Tailscale app, confirm it is signed in and connected, then return to **Tailscale fixed tunnel** and click **Enable**.
@@ -257,5 +257,5 @@ function main(config) {
 
 ## Security Boundary
 
-- `tailscale serve` limits access strictly to devices authenticated on your tailnet. `tailscale funnel` exposes an internet-reachable HTTPS URL protected by `dsh-carry` host-fingerprint pairing and `Secure` device cookies—approve only your own devices and revoke unused ones under **Authorized devices**.
+- `tailscale serve` limits access strictly to devices authenticated on your tailnet. `tailscale funnel` exposes an internet-reachable HTTPS URL protected by `dsh-carry` host-fingerprint pairing and `Secure` device cookies—approve only your own devices and revoke unused ones under **Devices**.
 - Keep auth keys secret and revoke reusable keys once enrolled.

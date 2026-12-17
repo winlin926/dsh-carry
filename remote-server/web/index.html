@@ -26,18 +26,18 @@
     <main>
       <section class="card" id="idle">
         <h2 data-text="scanTitle">等待配对二维码</h2>
-        <p data-text="scan">请在电脑的「远程控制」面板生成二维码，再用手机扫描。</p>
+        <p data-text="scan">请在电脑的「远程控制 → 外网访问 → 自建服务器」中连接此服务器，等二维码上方显示「外网入口」后扫描配对二维码。</p>
         <p data-text="once">二维码在有效期内只能使用一次。</p>
         <div class="field">
           <label for="device-name" data-text="deviceNameLabel">设备名称</label>
           <input id="device-name" type="text" maxlength="64" autocomplete="off" />
-          <p class="field-hint" data-text="deviceNameHint">配对后将显示在电脑端的已连接设备列表中。</p>
+          <p class="field-hint" data-text="deviceNameHint">配对后将显示在电脑端「设备」列表中。</p>
         </div>
       </section>
 
       <section class="card" id="confirm" hidden>
         <h2 data-text="confirmTitle">确认配对</h2>
-        <p data-text="compare">请核对指纹与电脑端显示的一致。手机确认后，还须在电脑端批准。</p>
+        <p data-text="compare">请核对指纹与电脑端显示的一致。手机确认后，还须在电脑端点击「允许」。</p>
         <div class="host">
           <dl>
             <dt data-text="node">公网节点</dt><dd id="confirm-name"></dd>

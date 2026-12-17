@@ -12,9 +12,9 @@ Phone Browser ──HTTPS/WSS──▶ Cloudflare Edge ──Tunnel (QUIC/HTTP2:
 
 > **Prefer not to buy a domain and still want a free stable address?** Start with the [3-minute Tailscale beginner guide](public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access) and Enable remote access.
 >
-> **`*.trycloudflare.com` quick tunnels are for temporary trials only.** The panel's one-click public entry opens one when Tailscale is not installed, but its address changes on every start, its pairings live in memory only (cookie lifetime at most 24 hours), and it must be paired again after closing Remote Control or restarting DSH. For a long-lived entry, create a **Named Tunnel** attached to your own domain as described below.
+> **`*.trycloudflare.com` quick tunnels are for temporary trials only.** The panel's one-click public entry opens one when Tailscale is not installed, but its address changes on every start, its pairings live in memory only (cookie lifetime at most 24 hours), and it must be paired again after turning off Remote Control or restarting DSH. For a long-lived entry, create a **Named Tunnel** attached to your own domain as described below.
 >
-> **Do not click "Renew" in DSH.** Cloudflare handles TLS automatically at its edge and forwards HTTP to `127.0.0.1:43128`. In DSH, simply save your `https://` origin and click **Check**.
+> **Do not click "Renew" in DSH.** Cloudflare handles TLS automatically at its edge and forwards HTTP to `127.0.0.1:43128`. In DSH, simply add your `https://` origin and click **Check**.
 
 ## Prerequisites
 
@@ -78,7 +78,7 @@ ingress:
 1. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh.example.com` without a path.
 2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
 3. Click **Check**. `dsh-carry` probes `https://dsh.example.com/.well-known/dsh-remote` and confirms the responding host fingerprint matches your computer.
-4. In **Connection & Devices**, scan the code marked **Scan from any network**. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, confirm on your phone, then click **Allow** on your computer.
+4. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Public** above it. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 
 ## Troubleshooting & Network Notes
 
@@ -98,5 +98,5 @@ ingress:
 
 ## Security Boundary
 
-- Never point your tunnel `service` to DSH's unauthenticated internal UI port (`52728`); always point to `http://127.0.0.1:43128`. Approve only phones you own and revoke old devices under **Authorized devices**.
+- Never point your tunnel `service` to DSH's unauthenticated internal UI port (`52728`); always point to `http://127.0.0.1:43128`. Approve only phones you own and revoke old devices under **Devices**.
 - Cloudflare terminates and re-encrypts TLS at its edge; this plugin does not add end-to-end encryption above TLS. Safeguard your Cloudflare account and tunnel credentials/tokens.

@@ -120,7 +120,7 @@ describe('nodeHost', () => {
 describe('nodeKindLabel', () => {
   it('maps the protocol kinds to the panel wording', () => {
     expect(nodeKindLabel('gateway')).toBe('隧道网关')
-    expect(nodeKindLabel('service')).toBe('自托管服务')
+    expect(nodeKindLabel('service')).toBe('自建服务器')
     expect(nodeKindLabel(null)).toBe('待确认')
   })
 })
@@ -312,7 +312,7 @@ describe('pairing page', () => {
 
   it('shows the node type without any short verification code', () => {
     expect(page).toContain('隧道网关')
-    expect(page).toContain('自托管服务')
+    expect(page).toContain('自建服务器')
     expect(page).not.toContain('verificationCode')
     expect(page).not.toContain('8 位')
     expect(page).not.toContain('短码')
@@ -516,10 +516,8 @@ describe('command', () => {
   })
 
   it('keeps the HTTP error wording and prefers localized errors when present', async () => {
-    respond({ error: '当前没有连接自托管公网节点。' }, 400)
-    await expect(command({ action: 'approveServicePairing', id: 'pair-1' })).rejects.toThrow(
-      '当前没有连接自托管公网节点。',
-    )
+    respond({ error: '当前没有连接自建服务器。' }, 400)
+    await expect(command({ action: 'approveServicePairing', id: 'pair-1' })).rejects.toThrow('当前没有连接自建服务器。')
 
     const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
     respond(
@@ -613,7 +611,7 @@ describe('client locale localization', () => {
       error: 'Public nodes must use https://.',
     })
     expect(nodeKindLabel('gateway', en)).toBe('Tunnel gateway')
-    expect(nodeKindLabel('service', en)).toBe('Self-hosted relay')
+    expect(nodeKindLabel('service', en)).toBe('Self-hosted server')
     expect(nodeKindLabel(null, en)).toBe('Unverified')
     expect(nodeFingerprintGroups(null, en)).toBe('Not reported')
     expect(publicNodeProtocolLabel(1, en)).toBe('Legacy v1 (single host)')

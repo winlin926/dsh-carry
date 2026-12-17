@@ -19,7 +19,7 @@
 
 - **Scan and go, no native app required**: Pair once in your mobile browser and optionally add it to your Home Screen for a full-screen PWA experience.
 - **One-click remote access & route latency probing**: Start free remote access via Tailscale Funnel (persistent HTTPS) or `cloudflared` (zero-account temporary tunnel), or save multiple custom domains (FRP / ZeroNews / cpolar / Caddy / DDNS), test latency in parallel, and switch to the fastest route in one click.
-- **Dedicated mobile control center & synced Keep Awake**: Switch LAN/public route preference, toggle **Keep computer awake** and **Keep phone screen awake** (bidirectional sync, allows screen dimming and locking), rename or unpair only the current phone, and receive away notifications for approvals and completed tasks.
+- **Dedicated mobile control center & dual-device keep-awake**: Switch LAN/public route preference, toggle **Keep computer awake** and **Keep phone screen awake** (synced both ways, allows screen dimming and locking), rename or unpair only the current phone, and receive alerts for approvals and completed tasks.
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
 
 <p align="center">
@@ -59,7 +59,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 Pair in three steps:
 
-1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click the **Same Wi-Fi** dropdown above the top-right of the QR code to switch addresses).
+1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click the **Same Wi-Fi** dropdown above the QR code to switch addresses).
 2. For access outside your Wi‑Fi, click **Enable remote** or open **Remote Access** to configure Tailscale, Cloudflare, custom domains, or a self-hosted relay.
 3. Scan the QR code from your phone and click **Allow** on your computer (confirm matching fingerprints on both screens for first-time public pairing). Use your browser menu's **Add to Home Screen** for instant full-screen access.
 
@@ -112,10 +112,10 @@ Choose a connection under **Remote Access** and click **Test latency**. Only ver
 | --- | --- | --- |
 | **One-click remote access (Recommended)** | Zero domain or VPS setup | Uses Tailscale Funnel for a persistent free HTTPS URL when signed in, or falls back to a zero-account `cloudflared` temporary tunnel. [Tailscale 3-minute guide](docs/public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access) |
 | **Custom domains (Multi-domain)** | FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | Forward to `127.0.0.1:43128` (click the port to customize per DSH profile and avoid multi-instance conflicts); save multiple domains, probe latency in parallel, and auto-renew ACME certificates. [Cloudflare](docs/public-access-cloudflare.en.md) · [Caddy](docs/public-access-caddy.en.md) · [SakuraFrp](docs/public-access-sakura.en.md) |
-| **Self-hosted server (`remote-server`)** | Your own VPS or switching across multiple computers | One-command Docker Compose setup on your own VPS or server with `/hosts` multi-host switching. [Self-hosting guide](docs/self-host.en.md) |
+| **Self-hosted server (`remote-server`)** | Your own VPS or switching across multiple computers | One-command Docker Compose setup on your own VPS or server with `/hosts` multi-host switching. [Self-hosted server guide](docs/self-host.en.md) |
 
 <details>
-<summary><strong>Self-hosted relay quick start (Docker Compose)</strong></summary>
+<summary><strong>Self-hosted server quick start (Docker Compose)</strong></summary>
 
 Requires Docker Engine 24+ and Compose v2 with TCP `80`/`443` open:
 
@@ -125,7 +125,7 @@ cp .env.example .env   # set SITE_ADDRESS, PUBLIC_ORIGIN (https://...), and ACME
 docker compose up -d --build
 ```
 
-> Starting with 1.1.0, the relay tunnel protocol is v2 and pairing claims require a device possession proof; upgrade the desktop plugin and `remote-server` to `1.1.0` or later together. See [Self-Hosting](docs/self-host.en.md#6-upgrade) for upgrade and backup notes.
+> Starting with 1.1.0, the relay tunnel protocol is v2 and pairing claims require a device possession proof; upgrade the desktop plugin and `remote-server` to `1.1.0` or later together. See [Self-Hosted Server guide](docs/self-host.en.md#6-upgrade) for upgrade and backup notes.
 
 </details>
 

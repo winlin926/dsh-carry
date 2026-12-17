@@ -2,9 +2,9 @@
   <a href="self-host.md">简体中文</a> · English
 </p>
 
-# Self-Hosting a Public Relay Node (`remote-server`)
+# Self-Hosted Server Guide (`remote-server`)
 
-`remote-server/` is a self-hostable public relay node that pairs your phones with your desktop DSH instances and relays encrypted-in-transit HTTP, SSE, and WebSocket traffic across networks without opening any inbound ports on your desktop.
+`remote-server/` is the self-hosted server (public relay) bundled with `dsh-carry`. It pairs your phones with your desktop DSH instances and relays encrypted-in-transit HTTP, SSE, and WebSocket traffic across networks without opening any inbound ports on your desktop.
 
 **Trust boundary:** HTTPS/WSS protects traffic between your phone and the relay, and between your computer and the relay. Because the relay terminates TLS to proxy requests, whoever operates the relay server can inspect forwarded payloads. This plugin does not provide end-to-end encryption on top of the relay, and the project maintainers host no public nodes.
 
@@ -70,19 +70,19 @@ curl -fsS https://relay.example.com/.well-known/dsh-remote
 
 ## 4. Connect Your Computer and Phone
 
-1. Open **Remote Control → Remote Access → Self-hosted server** in DSH. Enter `https://relay.example.com`, click **Add**, and verify that the displayed node fingerprint matches your relay.
-2. Click **Connect** beside the relay. When the relay is ready, **Connection & Devices** shows a public QR code (`https://relay.example.com/pair#v=1&ticket=...&key=...`).
-3. Scan the code over cellular data or another Wi‑Fi network. Match the **target computer fingerprint** on both devices, tap **Confirm this computer** on your phone, then verify the device name and click **Allow** on your computer. Both confirmations must arrive before the ticket expires (≤5 minutes). If your connection drops, stay on the pairing page to retry.
+1. Open **Remote Control → Remote Access → Self-hosted server** in DSH. Enter `https://relay.example.com` under **Self-hosted server URL**, click **Add**, and verify that the displayed node fingerprint matches your relay.
+2. Click **Connect** beside the server. Once ready, go back to **Connection & Devices**; the pairing card shows **Public** above the QR code (`https://relay.example.com/pair#v=1&ticket=...&key=...`).
+3. Scan the code over cellular data or another Wi‑Fi network. Match the **target computer fingerprint** on the phone page with the fingerprint shown in the pending request under **Devices** on your computer. Tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer. Both confirmations must arrive before the ticket expires (≤5 minutes). If your connection drops, stay on the pairing page to retry.
 
 Multiple computers can share the same `remote-server` instance; each Host's devices, pairings, and tunnel traffic remain strictly isolated.
 
 ### Multi-host switcher (`/hosts`)
 
-Once the same phone is paired with multiple computers on the same relay, visit `https://relay.example.com/hosts` directly or tap **Settings → Remote Control → Switch host** on your phone to switch to another online computer in one tap. If your currently bound computer is offline and you have other paired computers on the relay, opening `/` automatically redirects to `/hosts`.
+Once the same phone is paired with multiple computers on the same relay, visit `https://relay.example.com/hosts` directly, or open **Settings → Remote Control** on your phone and tap **Switch computer →** under **Computer** to switch to another online computer. If your currently bound computer is offline and you have other paired computers on the relay, opening `/` automatically redirects to `/hosts`.
 
 In a phone browser that supports this feature, open the relay page and choose **Add to Home Screen** from the browser menu. Shortcuts added from the pairing page or `/hosts` launch the relay root `/`; the page shown there depends on the device's pairing and host-binding state. To add from the relay pairing page or `/hosts`, upgrade and rebuild `remote-server` to `0.11.0` or later (see §6); existing node data, fingerprints, and pairings are preserved.
 
-<p align="center"><img src="../assets/relay-hosts.png" width="360" alt="Self-hosted relay /hosts multi-host switcher on mobile" /></p>
+<p align="center"><img src="../assets/relay-hosts.png" width="360" alt="Self-hosted server /hosts multi-host switcher on mobile" /></p>
 
 ## 5. Backup & Restore
 
@@ -106,12 +106,12 @@ docker compose up -d --build
 
 Your existing `data` volume (`node-identity.json` and SQLite database) and `caddy_data` certificates are preserved, so **upgrading does not change your node fingerprint**. Database migrations run automatically and idempotently on startup.
 
-**Upgrading to 1.1.0:** the relay tunnel protocol is now v2 and pairing claims require a device possession proof. Upgrade the `dsh-carry` plugin and `remote-server` to `1.1.0` together and rebuild the container; old plugins or old relays are not interoperable (connections fail or report an unsupported protocol). Existing `node-identity.json`, `pairing-key.json`, and `remote-server.sqlite` stay in the data volume, so node fingerprints, pairings, and settings are preserved.
+**Upgrading to 1.1.0:** the relay tunnel protocol is now v2 and pairing claims require a device possession proof. Upgrade the `dsh-carry` plugin and `remote-server` to `1.1.0` or later together and rebuild the container; old plugins or old relays are not interoperable (connections fail or report an unsupported protocol). Existing `node-identity.json`, `pairing-key.json`, and `remote-server.sqlite` stay in the data volume, so node fingerprints, pairings, and settings are preserved.
 
 ## 7. Revoking Devices & Unregistering
 
-- **Revoke a phone**: Removing the host on the phone (`DELETE /v1/hosts/:hostId/devices/:deviceId`) drops its relay session and closes active tunneled connections immediately (close code `4004`). Revoking in DSH's desktop panel terminates that device locally as well.
-- **Remove a relay from DSH**: The plugin calls `DELETE /v1/hosts/:hostId` using the Host's bearer credential to cascade-delete its devices, sessions, and pairing requests. If the relay was temporarily unreachable and re-adding hits `409 HOST_ALREADY_REGISTERED`, stop the relay, purge that host row (then restart the relay):
+- **Revoke a phone**: On the phone, open **Remote Control → This Phone**, tap **Disconnect & unpair this phone**, then **Unpair**; or on the computer, open **Devices** in Remote Control and click the revoke action for that device. Revoking immediately disconnects the device and notifies the self-hosted server to drop the corresponding node relationship. The node API `DELETE /v1/hosts/:hostId/devices/:deviceId` (device cookie) lets a device revoke its own relationship with a Host.
+- **Remove a self-hosted server from DSH**: The plugin calls `DELETE /v1/hosts/:hostId` using the Host's bearer credential to cascade-delete its devices, sessions, and pairing requests. If the relay was temporarily unreachable and re-adding hits `409 HOST_ALREADY_REGISTERED`, stop the relay, purge that host row (then restart the relay):
   ```sh
   docker compose stop remote-server
   docker compose run --rm remote-server npm run admin:reset -- <hostId>

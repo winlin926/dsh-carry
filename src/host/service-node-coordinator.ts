@@ -171,13 +171,13 @@ export class ServiceNodeCoordinator {
   }
 
   approvePairing(id: string): void {
-    if (!this.serviceNode) throw new Error('当前没有连接自托管公网节点。')
+    if (!this.serviceNode) throw new Error('当前没有连接自建服务器。')
     if (!id) throw new Error('缺少要处理的配对请求。')
     this.serviceNode.approvePairing(id)
   }
 
   rejectPairing(id: string): void {
-    if (!this.serviceNode) throw new Error('当前没有连接自托管公网节点。')
+    if (!this.serviceNode) throw new Error('当前没有连接自建服务器。')
     if (!id) throw new Error('缺少要处理的配对请求。')
     this.serviceNode.rejectPairing(id)
   }

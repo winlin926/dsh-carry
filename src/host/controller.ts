@@ -706,7 +706,7 @@ export class HostController {
         } catch (failure) {
           this.logServiceNode('service-node-error', {
             origin: plan.kind === 'service' ? plan.origin : '',
-            message: failure instanceof Error ? failure.message : '自托管节点启动失败。',
+            message: failure instanceof Error ? failure.message : '自建服务器启动失败。',
           })
         }
       } catch (failure) {

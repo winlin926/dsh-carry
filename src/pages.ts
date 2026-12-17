@@ -33,12 +33,12 @@ const zh = {
   eyebrow: 'DSH · 远程',
   heading: '连接你的电脑',
   lan: '请让手机和电脑保持在同一局域网，再在电脑上确认这次配对。',
-  public: '核对下方指纹与电脑面板上的一致后，先在手机点「确认是本机」，再到电脑上批准。',
+  public: '核对下方指纹与电脑面板上的一致后，先在手机点「确认是本机」，再到电脑上点「允许」。',
   authority: '授权后，这台设备与本机拥有相同的操作权限。你可以随时在远程控制面板撤销设备。',
   name: '节点名称',
   kind: '类型',
   gateway: '隧道网关',
-  service: '自托管服务',
+  service: '自建服务器',
   fingerprint: '目标主机指纹',
   protocol: '协议版本',
   confirm: '确认是本机',
@@ -70,7 +70,7 @@ const pairingCopy: Record<PageLanguage, typeof zh> = {
     name: 'Node name',
     kind: 'Type',
     gateway: 'Tunnel gateway',
-    service: 'Self-hosted service',
+    service: 'Self-hosted server',
     fingerprint: 'Host fingerprint',
     protocol: 'Protocol version',
     confirm: 'This is my computer',
@@ -126,7 +126,7 @@ export function deniedPage(reason?: string, language: PageLanguage = 'zh'): stri
       : '这台设备尚未配对，授权已过期，或已被撤销。'
   const note = en
     ? 'Paired devices can keep using their fixed public address after a restart.'
-    : '固定公网域名不会随重启改变。已授权设备可以继续使用原地址。'
+    : '固定公网域名不会随重启改变。已配对的设备可以继续使用原地址。'
   return (
     head(en ? 'Device not authorized' : '设备尚未授权', language) +
     `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><p>${next}</p><small>${note}</small></main></body></html>`

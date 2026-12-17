@@ -37,8 +37,8 @@ const copy = {
   fingerprintSummary: ['安全指纹', 'Fingerprint'],
   addModalTitle: ['添加另一台电脑', 'Add another computer'],
   addModalBody: [
-    '在要接入的电脑上打开 DSH「远程控制 → 网络与公网 → 自托管中继」，填入同一个中继地址并连接，然后用手机扫描那台电脑的二维码即可自动加入列表。',
-    'On the computer you want to add, open DSH "Remote Control → Public & Network → Self-hosted relay", enter the same relay URL, connect, and scan its QR code from this device.',
+    '在要接入的电脑上打开 DSH「远程控制 → 外网访问 → 自建服务器」，填入同一个自建服务器地址并点击「连接」，然后用手机扫描那台电脑的二维码即可自动加入列表。',
+    'On the computer you want to add, open DSH "Remote Control → Remote Access → Self-hosted server", enter the same server URL, click "Connect", then scan its QR code from this device.',
   ],
   ok: ['好', 'OK'],
   revokeModalTitle: ['解除配对', 'Remove computer'],

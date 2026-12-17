@@ -19,7 +19,7 @@ If you have a cloud VPS with a public IP and a domain (`A`/`AAAA` DNS pointing t
 
 This repository includes `remote-server/compose.yaml` and `remote-server/Caddyfile`. Running `docker compose up -d --build` deploys both Caddy (automatic HTTPS) and the relay server, so your desktop needs no `ssh` or `frpc` tunnel process.
 
-See the full walkthrough: [**Self-Hosting Guide (`self-host.en.md`)**](self-host.en.md).
+See the full walkthrough: [**Self-hosted server guide (`self-host.en.md`)**](self-host.en.md).
 
 ---
 
@@ -73,9 +73,9 @@ sudo systemctl reload caddy
 1. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh.example.com` without a path.
 2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
 3. Click **Check** to confirm `GET https://dsh.example.com/.well-known/dsh-remote` returns your computer's fingerprint.
-4. In **Connection & Devices**, scan the code marked **Scan from any network**. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, confirm on your phone, then click **Allow** on your computer.
+4. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Public** above it. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 
 ## Security Boundary
 
-- A paired browser has near-local access to your DSH sessions and workspace; approve only devices you control and revoke devices anytime under **Authorized devices**.
+- A paired browser has near-local access to your DSH sessions and workspace; approve only devices you control and revoke devices anytime under **Devices**.
 - Caddy terminates TLS on your VPS before forwarding traffic through your tunnel (`SSH -R` / WireGuard keeps the VPS-to-desktop hop encrypted as well); this plugin does not add end-to-end encryption above TLS.

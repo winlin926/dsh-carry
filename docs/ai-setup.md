@@ -56,10 +56,10 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 
 | 使用场景 | 推荐路线 | 参考文档 |
 | --- | --- | --- |
-| 仅同 Wi‑Fi 局域网 | 直接安装插件并开启远程连接扫码 | 无需额外文档（见下文安装命令） |
+| 仅同 Wi‑Fi 局域网 | 直接安装插件，点击「开启连接」后扫码 | 无需额外文档（见下文安装命令） |
 | 免域名免服务器一键公网 | Tailscale Funnel（推荐）或 `cloudflared` 临时隧道 | [Tailscale 教程](public-access-tailscale.md) |
 | 已有 Cloudflare 域名 | Cloudflare Tunnel（`cloudflared` 固定域名） | [Cloudflare Tunnel 教程](public-access-cloudflare.md) |
-| 已有云服务器（VPS） | Caddy 自动 HTTPS 反代，或部署 `remote-server` 自托管中继 | [Caddy VPS 教程](public-access-caddy.md) / [自托管指南](self-host.md) |
+| 已有云服务器（VPS） | Caddy 自动 HTTPS 反代，或部署 `remote-server` 自建服务器 | [Caddy VPS 教程](public-access-caddy.md) / [自建服务器指南](self-host.md) |
 | 国内网络且无 VPS | SakuraFrp 内网穿透 | [SakuraFrp 教程](public-access-sakura.md) |
 
 **关键约束（务必遵守）：**
@@ -79,6 +79,6 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 ## 第五步：装完验收清单
 
 完成后引导用户核对以下 3 项：
-1. 重启 DSH 后，侧栏出现「**远程控制**」，且能开启连接生成二维码。
-2. 若仅用局域网：手机连同一 Wi‑Fi 扫码，电脑端核对设备名后点击「允许连接」即可进入会话。
-3. 若配置了公网入口：「外网访问」显示「已就绪」，手机切换蜂窝网络扫码可打开**主机指纹核对页**，双端指纹一致。
+1. 重启 DSH 后，侧栏出现「**远程控制**」；点击「开启连接」即可生成配对二维码。
+2. 若仅用局域网：手机连同一 Wi‑Fi 扫码，电脑端「设备」里核对设备名后点击「允许」即可进入会话。
+3. 若配置了公网入口：「外网访问」显示「已就绪」；回到「连接与设备」，待二维码上方显示「外网入口」后扫码，手机切换蜂窝网络可打开**主机指纹核对页**，双端指纹一致。
