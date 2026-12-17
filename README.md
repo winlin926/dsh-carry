@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
-<p align="center"><strong>免装 App · 免注册账号 · 零第三方云 · 开源自控——电脑上的 DSH 会话，拿起手机接着用。</strong></p>
+<p align="center"><strong>开箱即用的 DSH 远程控制插件：手机扫码，任何网络直连官方原生 Web 界面，自带双端防休眠。</strong></p>
 <p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>

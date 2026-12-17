@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
-<p align="center"><strong>No app · No account · Zero third-party cloud · Self-hosted — pick up your DSH session on your phone.</strong></p>
+<p align="center"><strong>Ready-to-use DSH remote control plugin: scan from your phone on any network and go straight into the official native Web UI, with dual-device keep-awake built in.</strong></p>
 <p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
