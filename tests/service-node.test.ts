@@ -4,7 +4,7 @@ import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarde
 import { HostController } from '../src/host/controller.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
-import { statSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -452,7 +452,18 @@ describe('service node tunnel', () => {
     )
     await fixture.start()
     await waitFor(() => fixture.node.status().connected, '隧道已连接')
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    // Wait for the connect-time bookkeeping write itself to land instead of guessing how long a
+    // loaded Windows runner needs; otherwise editing the file below races that stale write.
+    await waitFor(() => {
+      try {
+        const snapshot = JSON.parse(readFileSync(file, 'utf8')) as {
+          nodes?: Record<string, { lastConnectedAt?: number | null }>
+        }
+        return typeof snapshot.nodes?.[fake.origin]?.lastConnectedAt === 'number'
+      } catch {
+        return false
+      }
+    }, '连接后的 lastConnectedAt 写入')
     // Another writer removes the other node while this instance still caches both in memory.
     const snapshot = JSON.parse(await readFile(file, 'utf8')) as { nodes: Record<string, unknown> }
     delete snapshot.nodes[other]
