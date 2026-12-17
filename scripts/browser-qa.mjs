@@ -67,7 +67,7 @@ const dismissOnboarding = async (page) => {
     await page
       .waitForSelector('dialog[open] button, [role="presentation"] [role="dialog"] button', {
         state: 'visible',
-        timeout: step === 0 ? 5000 : 4000,
+        timeout: step === 0 ? 15_000 : 4000,
       })
       .catch(() => {})
     const actions = await page.evaluate(() =>
