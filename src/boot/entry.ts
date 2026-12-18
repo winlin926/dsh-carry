@@ -1,5 +1,6 @@
 /** Runs before the remote app and the Host's client modules. No device or Host credential is embedded. */
 import type { PushPendingAttention } from '../shared/manage-contract.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
@@ -343,14 +344,34 @@ export function runRemoteBoot(context: BootContext | null): void {
   const syncWakeLock = (): void => {
     const wanted = readStorageFlag(WAKELOCK_STORAGE_KEY)
     const active = wanted && !document.hidden && runtime.api.getSnapshot().phase !== 'blocked'
+    const native = getNativeBridge()
     if (!active) {
       const current = wakeSentinel
       wakeSentinel = null
       if (current && !current.released) {
         void current.release().catch(() => {})
       }
+      if (native) {
+        try {
+          native.setKeepScreenOn(false)
+        } catch {
+          /* Native keep-screen-on is best-effort. */
+        }
+      }
       if (wakeLockState.active) publishWakeLockState({ active: false })
       return
+    }
+    if (native) {
+      let enabled = false
+      try {
+        enabled = native.setKeepScreenOn(true) === true
+      } catch {
+        enabled = false
+      }
+      if (enabled) {
+        publishWakeLockState({ active: true })
+        return
+      }
     }
     if (wakeSentinel || wakeAcquiring) return
     const wakeLockApi = (

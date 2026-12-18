@@ -1,0 +1,70 @@
+package com.winlin926.dshcarry.net
+
+import android.util.Log
+import com.winlin926.dshcarry.data.HostStore
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+
+/** Fetches public, non-secret discovery metadata. Never logs URLs, cookies, or response bodies. */
+class DiscoveryClient(private val store: HostStore) {
+
+    fun discover(rawOrigin: String): Boolean {
+        val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return false
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL("$origin/.well-known/dsh-remote")
+            connection = url.openConnection() as? HttpURLConnection ?: return false
+            connection.connectTimeout = TIMEOUT_MS
+            connection.readTimeout = TIMEOUT_MS
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.requestMethod = "GET"
+            connection.setRequestProperty("Accept", "application/json")
+            // Deliberately keep the platform default TLS socket factory and hostname verifier.
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
+            val body = readLimited(connection.inputStream, MAX_BYTES) ?: return false
+            val json = JSONObject(body)
+            val name = json.optString("name", "")
+                .takeIf { it.isNotBlank() && it.length <= 80 && it.none { c -> c.isISOControl() } }
+            val kind = json.optString("kind", "").takeIf { it == "gateway" || it == "service" }
+            val nodeFingerprint = json.optJSONObject("node")?.optString("fingerprint", "")?.takeIf { it.isNotBlank() }
+            val flatFingerprint = json.optString("fingerprint", "").takeIf { it.isNotBlank() }
+            val fingerprint = (nodeFingerprint ?: flatFingerprint)
+                ?.takeIf { it.length <= 128 && it.none { c -> c.isISOControl() } }
+            if (name == null && kind == null && fingerprint == null) return false
+            store.applyDiscovery(origin, name, kind, fingerprint) != null
+        } catch (e: Exception) {
+            // Silent degradation for the UI; only the exception type is logged (never the URL).
+            Log.w(TAG, "Discovery unavailable (${e.javaClass.simpleName})")
+            false
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun readLimited(input: InputStream, maxBytes: Int): String? {
+        input.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > maxBytes) return null
+                out.write(buffer, 0, count)
+            }
+            return out.toString(StandardCharsets.UTF_8.name())
+        }
+    }
+
+    companion object {
+        const val TIMEOUT_MS = 5000
+        private const val MAX_BYTES = 64 * 1024
+        private const val TAG = "DshCarryDiscovery"
+    }
+}

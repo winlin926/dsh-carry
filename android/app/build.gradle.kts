@@ -1,0 +1,86 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+// Optional CI signing: ANDROID_KEYSTORE_PATH / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD.
+// When unset, AGP injected signing (-Pandroid.injected.signing.*) still works; otherwise release is unsigned.
+val envKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
+val envKeystorePassword: String? = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val envKeyAlias: String? = System.getenv("ANDROID_KEY_ALIAS")
+val envKeyPassword: String? = System.getenv("ANDROID_KEY_PASSWORD")
+val hasEnvSigning = listOf(envKeystorePath, envKeystorePassword, envKeyAlias, envKeyPassword).all { !it.isNullOrBlank() }
+
+// Optional version override (used by publish.yml for signed releases).
+val defaultVersionName = "0.1.0"
+val defaultVersionCode = 1
+val appVersionName: String = System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultVersionName
+val appVersionCode: Int = System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+    val parsed = raw.toIntOrNull()
+    require(parsed != null && parsed > 0) { "ANDROID_VERSION_CODE must be a positive integer, got '$raw'" }
+    parsed
+} ?: defaultVersionCode
+
+android {
+    namespace = "com.winlin926.dshcarry"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.winlin926.dshcarry"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = appVersionName
+    }
+
+    signingConfigs {
+        if (hasEnvSigning) {
+            create("release") {
+                storeFile = file(envKeystorePath!!)
+                storePassword = envKeystorePassword
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasEnvSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.1"
+    }
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.0")
+    implementation("androidx.webkit:webkit:1.11.0")
+    implementation("androidx.activity:activity-compose:1.8.0")
+    implementation(platform("androidx.compose:compose-bom:2024.04.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    testImplementation("junit:junit:4.13.2")
+}

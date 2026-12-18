@@ -72,3 +72,123 @@ jobs:
           TITLE=$(sed -n '1s/^# //p' docs/release-notes.md)
           NOTES=$(awk 'NR > 2 && /^# / { exit } NR > 2 { print }' docs/release-notes.md)
           gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag --title "${TITLE:-$GITHUB_REF_NAME}" --notes "$NOTES"
+  android-release:
+    if: ${{ github.event_name == 'push' }}
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check Android signing secrets
+        id: signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Android release skipped: missing signing secrets: ${missing[*]}. Configure all four repository secrets to publish a signed APK."
+            echo "Android release skipped: missing signing secrets: ${missing[*]}." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "All Android signing secrets are configured; building signed release APK."
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout release source
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+      - name: Set up JDK 21
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Gradle
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        uses: gradle/actions/setup-gradle@v4
+      - name: Decode signing keystore
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > "$RUNNER_TEMP/dsh-carry-release.keystore"
+          test -s "$RUNNER_TEMP/dsh-carry-release.keystore"
+          echo "Decoded release keystore into RUNNER_TEMP."
+      - name: Compute Android version from package.json
+        id: version
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        run: |
+          VERSION_LINE=$(node -e '
+            const version = require("./package.json").version;
+            const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version);
+            if (!match) { console.error(`Invalid package.json version: ${version}`); process.exit(1); }
+            const major = Number(match[1]), minor = Number(match[2]), patch = Number(match[3]);
+            if (minor > 99 || patch > 99) { console.error(`versionCode formula requires minor and patch <= 99, got ${version}`); process.exit(1); }
+            const code = major * 10000 + minor * 100 + patch;
+            if (!Number.isSafeInteger(code) || code <= 0 || code > 2147483647) { console.error(`Invalid Android versionCode ${code} for ${version}`); process.exit(1); }
+            process.stdout.write(`${version} ${code}`);
+          ') || { echo "::error::Failed to compute Android version from package.json"; exit 1; }
+          read -r ANDROID_VERSION_NAME ANDROID_VERSION_CODE <<< "$VERSION_LINE"
+          if [ -z "$ANDROID_VERSION_NAME" ] || [ -z "$ANDROID_VERSION_CODE" ]; then
+            echo "::error::Failed to compute Android version from package.json"
+            exit 1
+          fi
+          echo "Android versionName=$ANDROID_VERSION_NAME versionCode=$ANDROID_VERSION_CODE"
+          echo "name=$ANDROID_VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$ANDROID_VERSION_CODE" >> "$GITHUB_OUTPUT"
+      - name: Build signed release APK
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        working-directory: android
+        # android/app/build.gradle.kts reads these env vars to configure release signing.
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/dsh-carry-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease
+      - name: Verify release APK signature
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Expected signed release APK not found at $APK"
+            ls -la android/app/build/outputs/apk/release || true
+            exit 1
+          fi
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          echo "Using $APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK"
+      - name: Upload signed APK to GitHub Release
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          ASSET="dsh-carry-v${VERSION}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk "$ASSET"
+          sha256sum --binary "$ASSET" > "$ASSET.sha256"
+          sha256sum --check "$ASSET.sha256"
+          gh release upload "$RELEASE_TAG" "$ASSET" "$ASSET.sha256" --clobber
+      - name: Clean up signing files
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/dsh-carry-release.keystore" "$RUNNER_TEMP/dsh-carry-signing.properties"

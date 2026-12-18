@@ -202,6 +202,7 @@ function bootPage(
     link?: object
     language?: string
     navigator?: Record<string, unknown>
+    native?: Record<string, unknown>
     onWindowEvent?: (event: Event) => void
   } = {},
 ) {
@@ -242,6 +243,7 @@ function bootPage(
     __DSH_BOOT__: session.boot,
     __ModuleLoader__: session.loader,
     localStorage: session.store,
+    dshCarryNative: session.native,
     ...(session.link ? { __DSH_TEST_DIRECT__: session.link } : {}),
     matchMedia: (query: string) => ({
       matches: query === '(prefers-reduced-motion: reduce)' && !!session.reducedMotion,
@@ -1445,4 +1447,149 @@ it('rolls back the saved wake lock and publishes failure when the screen request
     active: false,
     error: 'unsupported',
   })
+})
+
+const nativeBridge = (overrides: Record<string, unknown> = {}) => ({
+  getBridgeVersion: () => 1,
+  getPlatform: () => 'android',
+  getAppVersion: () => '1.2.2',
+  setKeepScreenOn: () => true,
+  ...overrides,
+})
+
+it('delegates keep-screen-on to the native bridge and skips browser wake lock', () => {
+  const flags = new Map([['dsh-rc-wakelock', '1']])
+  const events: Event[] = []
+  const request = vi.fn()
+  const setKeepScreenOn = vi.fn((enabled: boolean) => enabled)
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      store: storage(flags),
+      navigator: { wakeLock: { request } },
+      native: nativeBridge({ setKeepScreenOn }),
+      onWindowEvent: (event) => events.push(event),
+    },
+  )
+  const wakeEvents = () =>
+    events.filter((event) => event.type === 'dsh-rc-wakelock-state') as CustomEvent<{ active: boolean }>[]
+  expect(setKeepScreenOn).toHaveBeenLastCalledWith(true)
+  expect(request).not.toHaveBeenCalled()
+  expect(f.window.__DSH_RC_WAKELOCK_STATE__).toEqual({ active: true })
+  expect(wakeEvents().at(-1)?.detail).toEqual({ active: true })
+  expect(flags.get('dsh-rc-wakelock')).toBe('1')
+
+  events.length = 0
+  f.document.hidden = true
+  f.fire('visibilitychange', new Event('visibilitychange'))
+  expect(setKeepScreenOn).toHaveBeenLastCalledWith(false)
+  expect(request).not.toHaveBeenCalled()
+  expect(f.window.__DSH_RC_WAKELOCK_STATE__).toEqual({ active: false })
+  expect(wakeEvents().at(-1)?.detail).toEqual({ active: false })
+
+  events.length = 0
+  f.document.hidden = false
+  f.fire('visibilitychange', new Event('visibilitychange'))
+  expect(setKeepScreenOn).toHaveBeenLastCalledWith(true)
+  expect(request).not.toHaveBeenCalled()
+  expect(f.window.__DSH_RC_WAKELOCK_STATE__).toEqual({ active: true })
+  expect(wakeEvents().at(-1)?.detail).toEqual({ active: true })
+})
+
+it.each(['declines', 'throws'] as const)(
+  'falls back to browser wake lock when the native bridge %s keep-screen-on',
+  async (mode) => {
+    const flags = new Map([['dsh-rc-wakelock', '1']])
+    const sentinel = {
+      released: false,
+      release: vi.fn(async () => {
+        sentinel.released = true
+      }),
+      addEventListener: vi.fn(),
+    }
+    const request = vi.fn(async () => sentinel)
+    const setKeepScreenOn = vi.fn(() => {
+      if (mode === 'throws') throw new Error('native bridge failed')
+      return false
+    })
+    const f = bootPage(
+      undefined,
+      {},
+      {
+        store: storage(flags),
+        navigator: { wakeLock: { request } },
+        native: nativeBridge({ getPlatform: () => 'ios', setKeepScreenOn }),
+      },
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(setKeepScreenOn).toHaveBeenCalledWith(true)
+    expect(request).toHaveBeenCalledWith('screen')
+    expect(f.window.__DSH_RC_WAKELOCK_STATE__).toEqual({ active: true })
+    expect(flags.get('dsh-rc-wakelock')).toBe('1')
+
+    f.document.hidden = true
+    f.fire('visibilitychange', new Event('visibilitychange'))
+    expect(setKeepScreenOn).toHaveBeenLastCalledWith(false)
+    expect(sentinel.release).toHaveBeenCalledTimes(1)
+    expect(f.window.__DSH_RC_WAKELOCK_STATE__).toEqual({ active: false })
+  },
+)
+
+const previewUrl = 'https://rc.example/rc/workspace-file?p=%2Fworkspace%2Fpreview.html'
+
+it('hands non-direct HTML previews to the native bridge with the full URL', async () => {
+  const openPreview = vi.fn(() => true)
+  const f = bootPage(undefined, {}, { native: nativeBridge({ openPreview }) })
+  f.window.open = vi.fn(() => null)
+  clickHtmlFile(f)
+  await settle()
+  expect(openPreview).toHaveBeenCalledExactlyOnceWith(previewUrl)
+  expect(f.window.open).not.toHaveBeenCalled()
+  expect(f.document.getElementById('dsh-rc-notice')).toBeNull()
+})
+
+it.each(['returns false', 'throws'] as const)(
+  'keeps the browser preview window when native openPreview %s',
+  async (mode) => {
+    const openPreview = vi.fn(() => {
+      if (mode === 'throws') throw new Error('no native viewer')
+      return false
+    })
+    const f = bootPage(undefined, {}, { native: nativeBridge({ openPreview }) })
+    const body = f.createElement('body')
+    const preview = { document: { body, createElement: f.createElement }, location: { replace: vi.fn() } }
+    f.window.open = vi.fn(() => preview)
+    clickHtmlFile(f)
+    await settle()
+    expect(openPreview).toHaveBeenCalledExactlyOnceWith(previewUrl)
+    expect(f.window.open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank')
+    expect(preview.location.replace).toHaveBeenCalledExactlyOnceWith(previewUrl)
+  },
+)
+
+it('keeps direct HTML previews on the direct link even when a native bridge exists', async () => {
+  const openPreview = vi.fn(() => true)
+  const response = Promise.withResolvers<Response>()
+  const link = { line: 'direct', fetch: vi.fn(() => response.promise) }
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { direct: { signal: '/rc/direct/signal', preference: 'public' } },
+      link,
+      native: nativeBridge({ openPreview }),
+    },
+  )
+  Object.assign(f.browser, { serviceWorker: { controller: {} } })
+  const body = f.createElement('body')
+  const preview = { document: { body, createElement: f.createElement }, location: { replace: vi.fn() } }
+  f.window.open = vi.fn(() => preview)
+  clickHtmlFile(f)
+  expect(openPreview).not.toHaveBeenCalled()
+  expect(f.window.open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank')
+  expect(link.fetch).toHaveBeenCalledExactlyOnceWith('/rc/workspace-file?p=%2Fworkspace%2Fpreview.html&preview=1')
+  response.resolve(new Response(null, { status: 404 }))
+  await settle()
+  expect(body.children[0]?.textContent).toContain('文件不存在')
 })

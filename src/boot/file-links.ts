@@ -1,6 +1,7 @@
 import { openRemoteFile } from '../boot-file.js'
 import type { remoteDirect } from '../boot-direct.js'
 import { localFilePath } from '../local-file.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
 
 export function showNotice(message: string): void {
@@ -33,6 +34,16 @@ export function installFileLinkInterceptor(options: {
     const address = `/rc/workspace-file?p=${encodeURIComponent(path)}`
     if (/\.html?$/i.test(path) || /\.svg$/i.test(path)) {
       // These documents keep the gateway's sandbox CSP. A blob would drop that header.
+      const native = link?.line === 'direct' ? null : getNativeBridge()
+      if (typeof native?.openPreview === 'function') {
+        let opened = false
+        try {
+          opened = native.openPreview(new URL(address, location.href).href) === true
+        } catch {
+          opened = false
+        }
+        if (opened) return
+      }
       const preview = window.open('about:blank', '_blank')
       if (!preview) {
         showNotice(

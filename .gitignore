@@ -34,3 +34,13 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
+keystore.properties
+android/.idea/

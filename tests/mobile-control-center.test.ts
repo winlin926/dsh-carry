@@ -153,6 +153,8 @@ function stubBrowserEnv(overrides: {
   userAgent?: string
   standalone?: boolean
   reprobe?: (line?: 'lan' | 'public') => void
+  native?: Record<string, unknown>
+  wakeLock?: boolean
 }) {
   const storage = new Map<string, string>()
   const dispatchEvent = vi.fn()
@@ -175,6 +177,7 @@ function stubBrowserEnv(overrides: {
     location: { origin: 'https://relay.example.com' },
     __DSH_RC_CONNECTION__: overrides.reprobe ? { reprobe: overrides.reprobe } : undefined,
     PushManager: {},
+    dshCarryNative: overrides.native,
   })
   vi.stubGlobal('navigator', {
     userAgent: overrides.userAgent ?? 'Mozilla/5.0 (Linux; Android 14) Chrome/126.0',
@@ -184,9 +187,7 @@ function stubBrowserEnv(overrides: {
       register: vi.fn(),
       ready: Promise.resolve({}),
     },
-    wakeLock: {
-      request: vi.fn(),
-    },
+    ...(overrides.wakeLock === false ? {} : { wakeLock: { request: vi.fn() } }),
   })
   return { storage, dispatchEvent }
 }
@@ -395,6 +396,166 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(switchLink).toBeDefined()
     expect(switchLink?.props.href).toBe('/hosts')
     expect(textOf(switchLink)).toContain('切换电脑')
+  })
+
+  it('keeps browser PWA install strip, push guidance and wake-lock detection without a native bridge', () => {
+    const props = {
+      state: makeMobileStatus({ node: { ...makeMobileStatus().node, kind: 'service' as const } }),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    }
+    stubBrowserEnv({ wakeLock: false })
+    reactHookState.beginRender()
+    const tree = MobileControlCenter(props)
+    const nodes = walk(tree)
+    expect(nodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(false)
+    expect(nodes.some((el) => el.props['data-action'] === 'toggle-push')).toBe(true)
+    expect(textOf(tree)).toContain('离席或锁屏时接收审批与任务提醒')
+    const switchLink = nodes.find((el) => el.props['data-action'] === 'switch-host')!
+    expect(switchLink.type).toBe('a')
+    expect(switchLink.props.href).toBe('/hosts')
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-wakelock')!.props.disabled).toBe(true)
+    expect(textOf(tree)).toContain('当前浏览器不支持屏幕常亮')
+
+    reactHookState.reset()
+    stubBrowserEnv({})
+    reactHookState.beginRender()
+    const withWakeLock = MobileControlCenter(props)
+    const wakeToggle = walk(withWakeLock).find((el) => el.props['data-action'] === 'toggle-wakelock')!
+    expect(wakeToggle.props.disabled).toBe(false)
+    expect(textOf(withWakeLock)).toContain('查看长任务进度时防止手机息屏')
+  })
+
+  it('uses the native bridge for PWA visibility, wake lock, host switching and push notice', () => {
+    const openHostList = vi.fn()
+    const native = {
+      getBridgeVersion: () => 1,
+      getPlatform: () => 'android',
+      getAppVersion: () => '1.2.2',
+      setKeepScreenOn: vi.fn(() => true),
+      openHostList,
+      openPreview: vi.fn(() => true),
+    }
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    }
+    expect(canOpenHostsPage(props.state)).toBe(false)
+    stubBrowserEnv({ native, wakeLock: false })
+    reactHookState.beginRender()
+    const tree = MobileControlCenter(props)
+    const nodes = walk(tree)
+    expect(nodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(true)
+    expect(textOf(tree)).toContain('App 后台锁屏推送将在后续版本支持（当前打开页面时可正常操作与审批）')
+    for (const banner of ['http-push-fallback', 'http-push-note', 'ios-push-guide', 'local-notify-mode']) {
+      expect(nodes.some((el) => el.props['data-banner'] === banner)).toBe(false)
+    }
+    for (const action of ['toggle-push', 'toggle-push-approvals', 'toggle-push-tasks']) {
+      expect(nodes.some((el) => el.props['data-action'] === action)).toBe(false)
+    }
+
+    const wakeToggle = nodes.find((el) => el.props['data-action'] === 'toggle-wakelock')!
+    expect(wakeToggle.props.disabled).toBe(false)
+    expect(textOf(tree)).toContain('查看长任务进度时防止手机息屏')
+
+    const switchHost = nodes.find((el) => el.props['data-action'] === 'switch-host')!
+    expect(switchHost.type).toBe('button')
+    expect(switchHost.props.href).toBeUndefined()
+    expect(textOf(switchHost)).toBe('切换电脑 →')
+    switchHost.props.onClick?.()
+    expect(openHostList).toHaveBeenCalledTimes(1)
+
+    // Native mode keeps the note instead of the HTTP fallback and iOS Home Screen guides.
+    reactHookState.reset()
+    stubBrowserEnv({
+      native,
+      wakeLock: false,
+      isSecureContext: false,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1',
+      standalone: false,
+    })
+    reactHookState.beginRender()
+    const httpNodes = walk(MobileControlCenter({ ...props, state: makeMobileStatus({ mode: 'lan', entry: 'lan' }) }))
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(true)
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'http-push-fallback')).toBe(false)
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'ios-push-guide')).toBe(false)
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
+
+    // English locale renders the matching note without Chinese leakage.
+    reactHookState.reset()
+    stubBrowserEnv({ native, wakeLock: false })
+    reactHookState.beginRender()
+    const enTree = MobileControlCenter({
+      ...props,
+      state: makeMobileStatus({ hostAlias: 'Workstation', devices: [], currentDeviceId: undefined }),
+      connectionLabel: 'Connected',
+      locale: enLocale,
+    })
+    expect(textOf(enTree)).toContain(
+      'Background lock-screen push in the App will be supported in a future version (you can operate and approve normally while this page is open)',
+    )
+    expect(textOf(enTree)).not.toMatch(/[\u4e00-\u9fff]/)
+    const enSwitch = walk(enTree).find((el) => el.props['data-action'] === 'switch-host')!
+    expect(textOf(enSwitch)).toBe('Switch computer →')
+  })
+
+  it('re-reads the native bridge on each render instead of caching it at module level', () => {
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act: vi.fn(async () => true),
+      locale: zhLocale,
+    }
+    stubBrowserEnv({ wakeLock: false })
+    reactHookState.beginRender()
+    expect(walk(MobileControlCenter(props)).some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+
+    stubBrowserEnv({
+      wakeLock: false,
+      native: {
+        getBridgeVersion: () => 1,
+        getPlatform: () => 'harmony',
+        getAppVersion: () => '1.2.2',
+        setKeepScreenOn: () => true,
+        openHostList: vi.fn(),
+      },
+    })
+    reactHookState.beginRender()
+    const nativeNodes = walk(MobileControlCenter(props))
+    expect(nativeNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
+    expect(nativeNodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(true)
+    expect(nativeNodes.find((el) => el.props['data-action'] === 'toggle-wakelock')!.props.disabled).toBe(false)
+    expect(nativeNodes.some((el) => el.props['data-action'] === 'switch-host')).toBe(true)
+
+    stubBrowserEnv({ wakeLock: false })
+    reactHookState.beginRender()
+    const backNodes = walk(MobileControlCenter(props))
+    expect(backNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+    expect(backNodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(false)
+    expect(backNodes.some((el) => el.props['data-action'] === 'switch-host')).toBe(false)
   })
 
   it('hides top diagnostics banner when connected and promotes it when reconnecting or blocked', () => {

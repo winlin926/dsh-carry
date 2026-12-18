@@ -1,0 +1,13 @@
+*.iml
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# Gradle wrapper is part of the project and must stay tracked.
+!gradle/wrapper/gradle-wrapper.jar

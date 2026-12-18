@@ -10,6 +10,7 @@ import {
   type Status,
 } from '../model.js'
 import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
+import { getNativeBridge } from '../../shared/native-bridge.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import {
   ActionFeedback,
@@ -182,9 +183,12 @@ export function MobileControlCenter({
   const secureContext = typeof globalThis.window === 'undefined' ? true : globalThis.window.isSecureContext !== false
   const standalone = isStandalonePwa()
   const iosRegularTab = isIosBrowser() && !standalone
+  const nativeBridge = getNativeBridge()
   const wakeLockSupported =
-    typeof globalThis.navigator !== 'undefined' &&
-    typeof (globalThis.navigator as Navigator & { wakeLock?: { request?: unknown } }).wakeLock?.request === 'function'
+    nativeBridge !== null ||
+    (typeof globalThis.navigator !== 'undefined' &&
+      typeof (globalThis.navigator as Navigator & { wakeLock?: { request?: unknown } }).wakeLock?.request ===
+        'function')
   const webPushApiAvailable =
     secureContext &&
     typeof globalThis.navigator !== 'undefined' &&
@@ -198,6 +202,8 @@ export function MobileControlCenter({
   const approvalsEnabled = state.push?.subscription?.approvals ?? true
   const taskCompleteEnabled = state.push?.subscription?.taskComplete ?? true
   const hostsAvailable = canOpenHostsPage(state)
+  const nativeOpenHostList = nativeBridge?.openHostList
+  const canOpenHostList = typeof nativeOpenHostList === 'function'
   const isHostOnline = Boolean(state.enabled && !statusError && (remote === null || remote.phase === 'connected'))
   const keepAwakeOn = Boolean(state.keepAwake)
   const keepAwakeUnsupported = state.keepAwakeState?.supported === false
@@ -563,7 +569,16 @@ export function MobileControlCenter({
       >
         <div className="dsrc-m-sec-head">
           <span>{text('电脑连接', 'Computer')}</span>
-          {hostsAvailable ? (
+          {canOpenHostList ? (
+            <button
+              type="button"
+              className="dsrc-m-sec-link"
+              data-action="switch-host"
+              onClick={() => nativeBridge?.openHostList?.()}
+            >
+              {text('切换电脑 →', 'Switch computer →')}
+            </button>
+          ) : hostsAvailable ? (
             <a href="/hosts" className="dsrc-m-sec-link" data-action="switch-host">
               {text('切换电脑 →', 'Switch computer →')}
             </a>
@@ -669,7 +684,14 @@ export function MobileControlCenter({
         {pushError ? <InlineNotice tone="danger">{pushError}</InlineNotice> : null}
 
         <div className="dsrc-m-group">
-          {!secureContext ? (
+          {nativeBridge ? (
+            <div className="dsrc-m-note-row" data-banner="native-push-note">
+              {text(
+                'App 后台锁屏推送将在后续版本支持（当前打开页面时可正常操作与审批）',
+                'Background lock-screen push in the App will be supported in a future version (you can operate and approve normally while this page is open)',
+              )}
+            </div>
+          ) : !secureContext ? (
             <div className="dsrc-m-push-group" data-banner="http-push-fallback">
               <label className="dsrc-m-row">
                 <div className="dsrc-m-copy">
@@ -811,7 +833,7 @@ export function MobileControlCenter({
         </div>
       </section>
 
-      {!standalone && !pwaDismissed ? (
+      {!standalone && !pwaDismissed && !nativeBridge ? (
         <div className="dsrc-m-pwa-strip" data-banner="pwa-install">
           <div className="dsrc-m-copy">
             <strong>{text('添加到主屏幕', 'Add to Home Screen')}</strong>
