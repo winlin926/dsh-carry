@@ -38,6 +38,12 @@
             android:windowSoftInputMode="adjustResize" />
 
         <activity
+            android:name=".ui.DshCaptureActivity"
+            android:exported="false"
+            android:theme="@style/Theme.DshCarry.Capture"
+            android:windowSoftInputMode="stateAlwaysHidden" />
+
+        <activity
             android:name=".ui.SessionWebViewActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode"
             android:exported="false"

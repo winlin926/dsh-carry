@@ -1,6 +1,9 @@
 package com.winlin926.dshcarry.net
 
 import java.net.HttpURLConnection
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -12,10 +15,18 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Outcome of one liveness probe. Timeouts are deliberately distinct from a confirmed offline host. */
+enum class ProbeOutcome { ONLINE, OFFLINE, UNKNOWN }
+
 /** Result of one liveness probe. [latencyMs] is non-null only when [online] is true. */
-data class ProbeResult(val online: Boolean, val latencyMs: Long?) {
+data class ProbeResult(
+    val online: Boolean,
+    val latencyMs: Long?,
+    val outcome: ProbeOutcome = if (online) ProbeOutcome.ONLINE else ProbeOutcome.OFFLINE,
+) {
     companion object {
-        val OFFLINE = ProbeResult(online = false, latencyMs = null)
+        val OFFLINE = ProbeResult(online = false, latencyMs = null, outcome = ProbeOutcome.OFFLINE)
+        val UNKNOWN = ProbeResult(online = false, latencyMs = null, outcome = ProbeOutcome.UNKNOWN)
     }
 }
 
@@ -27,14 +38,19 @@ interface ProbeCall {
 
 /** Opens probe calls. [origin] is always a normalized origin from [HostUrlPolicy]. */
 fun interface ProbeTransport {
-    fun open(origin: String, timeoutMs: Int): ProbeCall
+    fun open(origin: String, connectTimeoutMs: Int, readTimeoutMs: Int): ProbeCall
 }
 
 /**
  * GET {origin}/.well-known/dsh-remote with the platform default TLS validation and no redirects.
- * Any exception, non-2xx status (including 3xx), or rejected origin is simply offline.
+ * Timeouts and unexpected transport failures are [ProbeOutcome.UNKNOWN]; only confirmed refusals,
+ * non-2xx statuses (including 3xx) and rejected origins are [ProbeOutcome.OFFLINE].
  */
-internal class HttpProbeCall(private val origin: String, private val timeoutMs: Int) : ProbeCall {
+internal class HttpProbeCall(
+    private val origin: String,
+    private val connectTimeoutMs: Int,
+    private val readTimeoutMs: Int,
+) : ProbeCall {
     private val cancelled = AtomicBoolean(false)
 
     @Volatile
@@ -59,8 +75,8 @@ internal class HttpProbeCall(private val origin: String, private val timeoutMs: 
             active = opened
             connection = opened
             if (cancelled.get()) return ProbeResult.OFFLINE
-            opened.connectTimeout = timeoutMs
-            opened.readTimeout = timeoutMs
+            opened.connectTimeout = connectTimeoutMs
+            opened.readTimeout = readTimeoutMs
             opened.instanceFollowRedirects = false
             opened.useCaches = false
             opened.requestMethod = "GET"
@@ -74,8 +90,16 @@ internal class HttpProbeCall(private val origin: String, private val timeoutMs: 
                 code in 200..299 -> ProbeResult(online = true, latencyMs = elapsedMs)
                 else -> ProbeResult.OFFLINE
             }
-        } catch (_: Exception) {
+        } catch (_: SocketTimeoutException) {
+            // A slow public tunnel or cold TLS handshake does not prove the host is offline.
+            ProbeResult.UNKNOWN
+        } catch (_: ConnectException) {
             ProbeResult.OFFLINE
+        } catch (_: NoRouteToHostException) {
+            ProbeResult.OFFLINE
+        } catch (_: Exception) {
+            // DNS/TLS/protocol failures can be transient or caused by an intermediary; never dim as offline.
+            ProbeResult.UNKNOWN
         } finally {
             connection = null
             if (active != null) {
@@ -90,7 +114,8 @@ internal class HttpProbeCall(private val origin: String, private val timeoutMs: 
 }
 
 internal object HttpProbeTransport : ProbeTransport {
-    override fun open(origin: String, timeoutMs: Int): ProbeCall = HttpProbeCall(origin, timeoutMs)
+    override fun open(origin: String, connectTimeoutMs: Int, readTimeoutMs: Int): ProbeCall =
+        HttpProbeCall(origin, connectTimeoutMs, readTimeoutMs)
 }
 
 /**
@@ -100,7 +125,8 @@ internal object HttpProbeTransport : ProbeTransport {
  */
 class HostProbeClient(
     private val transport: ProbeTransport = HttpProbeTransport,
-    private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+    private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
+    private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
 ) : AutoCloseable {
     private val lifecycleLock = Any()
@@ -119,7 +145,7 @@ class HostProbeClient(
         if (closed.get()) return ProbeResult.OFFLINE
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return ProbeResult.OFFLINE
         val call = try {
-            transport.open(origin, timeoutMs)
+            transport.open(origin, connectTimeoutMs, readTimeoutMs)
         } catch (_: Exception) {
             return ProbeResult.OFFLINE
         }
@@ -194,7 +220,7 @@ class HostProbeClient(
                     return
                 }
                 val call = try {
-                    transport.open(origin, timeoutMs)
+                    transport.open(origin, connectTimeoutMs, readTimeoutMs)
                 } catch (_: Exception) {
                     deliver(raw, ProbeResult.OFFLINE)
                     return
@@ -264,7 +290,9 @@ class HostProbeClient(
     }
 
     companion object {
-        const val DEFAULT_TIMEOUT_MS = 2500
+        /** Public tunnels can take several seconds for DNS + TLS + a cold request. */
+        const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
+        const val DEFAULT_READ_TIMEOUT_MS = 10_000
         const val DEFAULT_MAX_CONCURRENCY = 4
     }
 }

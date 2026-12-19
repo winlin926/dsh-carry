@@ -18,8 +18,8 @@ class DiscoveryClient(private val store: HostStore) {
         return try {
             val url = URL("$origin/.well-known/dsh-remote")
             connection = url.openConnection() as? HttpURLConnection ?: return false
-            connection.connectTimeout = TIMEOUT_MS
-            connection.readTimeout = TIMEOUT_MS
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
             connection.instanceFollowRedirects = false
             connection.useCaches = false
             connection.requestMethod = "GET"
@@ -63,7 +63,9 @@ class DiscoveryClient(private val store: HostStore) {
     }
 
     companion object {
-        const val TIMEOUT_MS = 5000
+        const val CONNECT_TIMEOUT_MS = 5000
+        /** Discovery shares the public tunnel's latency tail with the host list; allow a slower response. */
+        const val READ_TIMEOUT_MS = 10000
         private const val MAX_BYTES = 64 * 1024
         private const val TAG = "DshCarryDiscovery"
     }

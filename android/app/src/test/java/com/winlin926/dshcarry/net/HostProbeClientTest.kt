@@ -12,6 +12,7 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class HostProbeClientTest {
 
@@ -189,7 +190,7 @@ class HostProbeClientTest {
     @Test
     fun invalidOriginsAreRejectedBeforeAnyTransportCall() {
         val opened = AtomicInteger(0)
-        val transport = ProbeTransport { _, _ ->
+        val transport = ProbeTransport { _, _, _ ->
             opened.incrementAndGet()
             object : ProbeCall {
                 override fun execute(): ProbeResult = ProbeResult(online = true, latencyMs = 1L)
@@ -230,7 +231,7 @@ class HostProbeClientTest {
     @Test
     fun refusedConnectionIsOffline() {
         val port = ServerSocket(0).use { it.localPort }
-        val client = HostProbeClient(timeoutMs = 1000)
+        val client = HostProbeClient(connectTimeoutMs = 1000, readTimeoutMs = 1000)
         try {
             val result = client.probe("http://127.0.0.1:$port")
             assertFalse(result.online)
@@ -241,18 +242,19 @@ class HostProbeClientTest {
     }
 
     @Test
-    fun silentServerTimesOutAsOffline() {
+    fun silentServerTimesOutAsUnknown() {
         withServer({
             Thread.sleep(1200)
             RawResponse(200, body = "{}")
         }) { origin ->
-            val client = HostProbeClient(timeoutMs = 250)
+            val client = HostProbeClient(readTimeoutMs = 250)
             try {
                 val startedAt = System.nanoTime()
                 val result = client.probe(origin)
                 val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
                 assertFalse(result.online)
                 assertNull(result.latencyMs)
+                assertEquals(ProbeOutcome.UNKNOWN, result.outcome)
                 assertTrue("probe should give up near its timeout, took ${elapsedMs}ms", elapsedMs < 1100)
             } finally {
                 client.close()
@@ -261,11 +263,52 @@ class HostProbeClientTest {
     }
 
     @Test
+    fun defaultTimeoutAllowsSlowPublicTunnelResponse() {
+        withServer({
+            // Public tunnel + cold TLS was measured at 1.5-8.1s from a phone; the old 2.5s default failed here.
+            Thread.sleep(2800)
+            RawResponse(200, body = "{\"name\":\"slow-public-host\"}")
+        }) { origin ->
+            val client = HostProbeClient()
+            try {
+                val result = client.probe(origin)
+                assertTrue("2.8s response must stay online with default budgets", result.online)
+                assertEquals(ProbeOutcome.ONLINE, result.outcome)
+                assertNotNull(result.latencyMs)
+                assertTrue("measured latency should include the slow response", result.latencyMs!! >= 2500L)
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test
+    fun defaultBudgetsAreFiveSecondsConnectAndTenSecondsRead() {
+        assertEquals(5000, HostProbeClient.DEFAULT_CONNECT_TIMEOUT_MS)
+        assertEquals(10000, HostProbeClient.DEFAULT_READ_TIMEOUT_MS)
+        val seen = AtomicReference<Pair<Int, Int>>()
+        val transport = ProbeTransport { _, connectMs, readMs ->
+            seen.set(connectMs to readMs)
+            object : ProbeCall {
+                override fun execute(): ProbeResult = ProbeResult(online = true, latencyMs = 1L)
+                override fun cancel() = Unit
+            }
+        }
+        val client = HostProbeClient(transport = transport, connectTimeoutMs = 4321, readTimeoutMs = 8765)
+        try {
+            assertTrue(client.probe("https://example.com").online)
+            assertEquals(4321 to 8765, seen.get())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun batchProbesConcurrentlyWithBoundedParallelismAndNormalizedOrigins() {
         val active = AtomicInteger(0)
         val maxActive = AtomicInteger(0)
         val seenOrigins = Collections.synchronizedSet(HashSet<String>())
-        val transport = ProbeTransport { origin, _ ->
+        val transport = ProbeTransport { origin, _, _ ->
             seenOrigins.add(origin)
             object : ProbeCall {
                 override fun execute(): ProbeResult {
@@ -305,7 +348,7 @@ class HostProbeClientTest {
         val started = CountDownLatch(2)
         val release = CountDownLatch(1)
         val cancelCount = AtomicInteger(0)
-        val transport = ProbeTransport { _, _ ->
+        val transport = ProbeTransport { _, _, _ ->
             object : ProbeCall {
                 override fun execute(): ProbeResult {
                     started.countDown()
@@ -341,7 +384,7 @@ class HostProbeClientTest {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val cancelCount = AtomicInteger(0)
-        val transport = ProbeTransport { _, _ ->
+        val transport = ProbeTransport { _, _, _ ->
             object : ProbeCall {
                 override fun execute(): ProbeResult {
                     started.countDown()

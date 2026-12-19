@@ -59,7 +59,7 @@ private val DarkColors = darkColorScheme(
     onTertiary = Color(0xFF2B1E55),
     tertiaryContainer = Color(0xFF352C52),
     onTertiaryContainer = Color(0xFFD9CDFA),
-    background = Color(0xFF232324),
+    background = Color(0xFF151517),
     onBackground = Color(0xFFF9FAFB),
     surface = Color(0xFF2C2C2E),
     onSurface = Color(0xFFF9FAFB),
@@ -98,6 +98,6 @@ fun dshSwitchColors(): SwitchColors = SwitchDefaults.colors(
     checkedBorderColor = MaterialTheme.colorScheme.secondary,
 )
 
-/** DSH page canvas behind the edge-to-edge WebView: white in light, #232324 in dark. */
+/** DSH page canvas behind the edge-to-edge WebView: white in light, matching the pairing page in dark. */
 @Composable
-fun dshPageBackground(): Color = if (isSystemInDarkTheme()) Color(0xFF232324) else Color(0xFFFFFFFF)
+fun dshPageBackground(): Color = if (isSystemInDarkTheme()) Color(0xFF151517) else Color(0xFFFFFFFF)

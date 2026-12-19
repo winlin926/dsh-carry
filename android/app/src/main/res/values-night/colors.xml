@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="window_background">#232324</color>
+    <!-- Match the pairing page's dark canvas so WebView edges never show a mismatched band. -->
+    <color name="window_background">#151517</color>
 </resources>

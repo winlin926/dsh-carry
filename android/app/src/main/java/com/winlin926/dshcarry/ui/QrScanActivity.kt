@@ -80,6 +80,7 @@ class QrScanActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return
         try {
             val options = ScanOptions()
+                .setCaptureActivity(DshCaptureActivity::class.java)
                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                 .setPrompt(getString(R.string.qr_scan_prompt))
                 .setBeepEnabled(false)

@@ -3,4 +3,13 @@
     <style name="Theme.DshCarry" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
     </style>
+
+    <style name="Theme.DshCarry.Capture" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/scanner_surface</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/scanner_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
 </resources>
