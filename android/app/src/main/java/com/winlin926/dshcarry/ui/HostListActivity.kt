@@ -2,46 +2,63 @@ package com.winlin926.dshcarry.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,36 +68,92 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.net.HostProbeClient
+import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.update.ApkUpdateInstaller
+import com.winlin926.dshcarry.update.InstallError
+import com.winlin926.dshcarry.update.InstallResult
+import com.winlin926.dshcarry.update.UpdateCheckError
+import com.winlin926.dshcarry.update.UpdateCheckResult
+import com.winlin926.dshcarry.update.UpdateChecker
+import com.winlin926.dshcarry.update.UpdateManifest
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private sealed class ProbeUiState {
+    object Checking : ProbeUiState()
+    data class Online(val latencyMs: Long) : ProbeUiState()
+    object Offline : ProbeUiState()
+}
+
+private sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data object UpToDate : UpdateUiState
+    data object NoRelease : UpdateUiState
+    data class Available(val manifest: UpdateManifest) : UpdateUiState
+    data class Installing(val manifest: UpdateManifest, val progress: Int) : UpdateUiState
+    data class InstallFailed(val manifest: UpdateManifest, val message: String) : UpdateUiState
+    data class Failed(val message: String) : UpdateUiState
+}
+
 class HostListActivity : ComponentActivity() {
     private lateinit var store: HostStore
+    private lateinit var probeClient: HostProbeClient
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
+    private var probeStates by mutableStateOf<Map<String, ProbeUiState>>(emptyMap())
+    private var autoConnectLastHost by mutableStateOf(false)
+    private var activeBatch: ProbeBatch? = null
+    private var probeGeneration = 0L
+    private var autoConnectChecked = false
+    private var autoUpdateChecked = false
+    private var updateCheckRunning = false
+    private var pendingManualUpdateResult = false
+    private var installRunning = false
+    private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
+    private var showUpdateDialog by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         store = HostStore(applicationContext)
+        probeClient = HostProbeClient()
         hosts = store.getAll()
+        autoConnectLastHost = store.isAutoConnectLastHost()
+        // A restored instance already had its chance to auto-open; never bounce back after rotation.
+        autoConnectChecked = savedInstanceState != null
         setContent {
             DshCarryTheme {
                 HostListScreen(
                     hosts = hosts,
+                    probeStates = probeStates,
+                    autoConnectLastHost = autoConnectLastHost,
+                    updateState = updateUiState,
+                    showUpdateDialog = showUpdateDialog,
                     versionName = BuildConfig.VERSION_NAME,
+                    onRefresh = { refresh() },
+                    onAutoConnectChange = { enabled ->
+                        store.setAutoConnectLastHost(enabled)
+                        autoConnectLastHost = enabled
+                    },
                     onScan = { startActivity(Intent(this@HostListActivity, QrScanActivity::class.java)) },
                     onOpenHost = { host -> openOrigin(host.origin) },
                     onRename = { id, name ->
@@ -100,7 +173,15 @@ class HostListActivity : ComponentActivity() {
                                 .putExtra(SessionWebViewActivity.EXTRA_PAIRING_URL, url),
                         )
                     },
-                    onCheckUpdates = { openUpdates() },
+                    onCheckUpdates = { checkForUpdates(manual = true) },
+                    onDismissUpdateDialog = {
+                        if (updateUiState !is UpdateUiState.Checking && updateUiState !is UpdateUiState.Installing) {
+                            showUpdateDialog = false
+                        }
+                    },
+                    onRetryUpdateCheck = { checkForUpdates(manual = true) },
+                    onInstallUpdate = { manifest -> startInstall(manifest) },
+                    onOpenReleases = { openReleasesPage() },
                 )
             }
         }
@@ -108,11 +189,60 @@ class HostListActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::store.isInitialized) refresh()
+        if (!::store.isInitialized) return
+        if (!autoConnectChecked) {
+            autoConnectChecked = true
+            if (tryAutoConnect()) return
+        }
+        refresh()
+        if (!autoUpdateChecked) {
+            autoUpdateChecked = true
+            checkForUpdates(manual = false)
+        }
     }
 
+    /** Opens the most recently used host once on first launch when the user opted in. */
+    private fun tryAutoConnect(): Boolean {
+        if (intent?.getBooleanExtra(EXTRA_SKIP_AUTO_CONNECT, false) == true) return false
+        if (!store.isAutoConnectLastHost()) return false
+        val recent = store.getAll().firstOrNull() ?: return false
+        openOrigin(recent.origin)
+        return true
+    }
+
+    /** Reloads hosts and restarts the live probe batch (onResume, refresh button, rename/delete). */
     private fun refresh() {
+        reloadHosts()
+        startProbes()
+    }
+
+    private fun reloadHosts() {
         hosts = store.getAll()
+        autoConnectLastHost = store.isAutoConnectLastHost()
+    }
+
+    private fun startProbes() {
+        val generation = ++probeGeneration
+        activeBatch?.cancel()
+        activeBatch = null
+        val origins = hosts.map { it.origin }
+        if (origins.isEmpty()) {
+            probeStates = emptyMap()
+            return
+        }
+        probeStates = origins.associateWith { ProbeUiState.Checking }
+        activeBatch = probeClient.probeAll(origins) { origin, result ->
+            mainHandler.post {
+                // Stale callbacks from a cancelled/superseded batch are dropped here as well.
+                if (generation != probeGeneration) return@post
+                val state = if (result.online) {
+                    ProbeUiState.Online(result.latencyMs ?: 0L)
+                } else {
+                    ProbeUiState.Offline
+                }
+                probeStates = probeStates + (origin to state)
+            }
+        }
     }
 
     private fun openOrigin(origin: String) {
@@ -120,22 +250,144 @@ class HostListActivity : ComponentActivity() {
         val host = Uri.parse(normalized).host ?: normalized
         val defaultKind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
         store.upsertOrigin(normalized, defaultName = host, defaultKind = defaultKind)
-        refresh()
+        reloadHosts()
         startActivity(
             Intent(this, SessionWebViewActivity::class.java)
                 .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized),
         )
     }
 
-    private fun openUpdates() {
+    /** Manual checks always show a result dialog; automatic checks are silent unless an update exists. */
+    private fun checkForUpdates(manual: Boolean) {
+        if (installRunning) return
+        if (updateCheckRunning) {
+            if (manual) {
+                pendingManualUpdateResult = true
+                updateUiState = UpdateUiState.Checking
+                showUpdateDialog = true
+            }
+            return
+        }
+        updateCheckRunning = true
+        if (manual) {
+            pendingManualUpdateResult = true
+            updateUiState = UpdateUiState.Checking
+            showUpdateDialog = true
+        }
+        val appContext = applicationContext
+        Thread({
+            val result: UpdateCheckResult = try {
+                UpdateChecker(appContext).checkBlocking(force = manual)
+            } catch (_: Throwable) {
+                UpdateCheckResult.Error(UpdateCheckError.NETWORK)
+            }
+            mainHandler.post {
+                updateCheckRunning = false
+                if (isDestroyed) return@post
+                val reportResult = pendingManualUpdateResult
+                pendingManualUpdateResult = false
+                when (result) {
+                    is UpdateCheckResult.Available -> {
+                        updateUiState = UpdateUiState.Available(result.manifest)
+                        showUpdateDialog = true
+                    }
+                    is UpdateCheckResult.UpToDate -> if (reportResult) updateUiState = UpdateUiState.UpToDate
+                    UpdateCheckResult.NoPublishedRelease -> if (reportResult) updateUiState = UpdateUiState.NoRelease
+                    is UpdateCheckResult.Error -> if (reportResult) {
+                        updateUiState = UpdateUiState.Failed(updateCheckErrorMessage(result.code))
+                    }
+                    is UpdateCheckResult.Throttled -> if (reportResult) updateUiState = UpdateUiState.UpToDate
+                }
+            }
+        }, "dsh-update-check").start()
+    }
+
+    private fun updateCheckErrorMessage(code: UpdateCheckError): String = when (code) {
+        UpdateCheckError.TIMEOUT -> getString(R.string.update_check_error_timeout)
+        UpdateCheckError.NETWORK -> getString(R.string.update_check_error_network)
+        UpdateCheckError.HTTP -> getString(R.string.update_check_error_http)
+        UpdateCheckError.BLOCKED_URL, UpdateCheckError.TOO_MANY_REDIRECTS -> getString(R.string.update_check_error_blocked)
+        UpdateCheckError.INVALID_MANIFEST, UpdateCheckError.RESPONSE_TOO_LARGE -> getString(R.string.update_check_error_invalid)
+    }
+
+    private fun installErrorMessage(code: InstallError): String = when (code) {
+        InstallError.HASH_MISMATCH -> getString(R.string.update_install_error_checksum)
+        InstallError.SIGNER_MISMATCH, InstallError.INSTALLED_SIGNER_UNAVAILABLE,
+        InstallError.ARCHIVE_SIGNER_UNAVAILABLE -> getString(R.string.update_install_error_signer)
+        InstallError.TOO_LARGE -> getString(R.string.update_install_error_too_large)
+        InstallError.SIZE_MISMATCH -> getString(R.string.update_install_error_size)
+        InstallError.NETWORK -> getString(R.string.update_install_error_network)
+        InstallError.TIMEOUT -> getString(R.string.update_install_error_timeout)
+        InstallError.HTTP -> getString(R.string.update_install_error_http)
+        InstallError.BLOCKED_URL, InstallError.TOO_MANY_REDIRECTS -> getString(R.string.update_install_error_blocked)
+        InstallError.PROVIDER_UNAVAILABLE, InstallError.INSTALLER_UNAVAILABLE -> getString(R.string.update_install_error_installer)
+        InstallError.STORAGE -> getString(R.string.update_install_error_storage)
+    }
+
+    private fun startInstall(manifest: UpdateManifest) {
+        if (installRunning || updateCheckRunning) return
+        installRunning = true
+        showUpdateDialog = true
+        updateUiState = UpdateUiState.Installing(manifest, 0)
+        val appContext = applicationContext
+        Thread({
+            val result: InstallResult = try {
+                ApkUpdateInstaller(appContext).installBlocking(manifest) { progress ->
+                    mainHandler.post {
+                        if (!isDestroyed && updateUiState is UpdateUiState.Installing) {
+                            updateUiState = UpdateUiState.Installing(manifest, progress)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                InstallResult.Failed(InstallError.STORAGE)
+            }
+            mainHandler.post {
+                installRunning = false
+                if (isDestroyed) return@post
+                when (result) {
+                    is InstallResult.Started -> {
+                        updateUiState = UpdateUiState.Idle
+                        showUpdateDialog = false
+                        Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
+                    }
+                    is InstallResult.NeedsInstallPermission -> {
+                        updateUiState = UpdateUiState.Available(manifest)
+                        Toast.makeText(this, getString(R.string.update_install_permission_toast), Toast.LENGTH_LONG).show()
+                        try {
+                            startActivity(result.permissionIntent)
+                        } catch (_: Exception) {
+                            Toast.makeText(this, getString(R.string.update_install_settings_unavailable), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    is InstallResult.Failed -> {
+                        updateUiState = UpdateUiState.InstallFailed(manifest, installErrorMessage(result.code))
+                    }
+                }
+            }
+        }, "dsh-update-install").start()
+    }
+
+    private fun openReleasesPage() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "未找到浏览器 (No browser found)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_no_browser), Toast.LENGTH_SHORT).show()
         }
     }
 
+    override fun onDestroy() {
+        probeGeneration++
+        activeBatch?.cancel()
+        activeBatch = null
+        if (::probeClient.isInitialized) probeClient.close()
+        mainHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
     companion object {
+        /** Pass as true when returning to the list from a session so it never auto-opens the host again. */
+        const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
         private const val RELEASES_URL = "https://github.com/winlin926/dsh-carry/releases"
     }
 }
@@ -143,7 +395,13 @@ class HostListActivity : ComponentActivity() {
 @Composable
 private fun HostListScreen(
     hosts: List<HostRecord>,
+    probeStates: Map<String, ProbeUiState>,
+    autoConnectLastHost: Boolean,
+    updateState: UpdateUiState,
+    showUpdateDialog: Boolean,
     versionName: String,
+    onRefresh: () -> Unit,
+    onAutoConnectChange: (Boolean) -> Unit,
     onScan: () -> Unit,
     onOpenHost: (HostRecord) -> Unit,
     onRename: (String, String) -> Boolean,
@@ -151,8 +409,14 @@ private fun HostListScreen(
     onOpenOrigin: (String) -> Unit,
     onOpenPairing: (String) -> Unit,
     onCheckUpdates: () -> Unit,
+    onDismissUpdateDialog: () -> Unit,
+    onRetryUpdateCheck: () -> Unit,
+    onInstallUpdate: (UpdateManifest) -> Unit,
+    onOpenReleases: () -> Unit,
 ) {
     var showManual by rememberSaveable { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var actionTarget by remember { mutableStateOf<HostRecord?>(null) }
     var renameTarget by remember { mutableStateOf<HostRecord?>(null) }
     var deleteTarget by remember { mutableStateOf<HostRecord?>(null) }
 
@@ -163,25 +427,80 @@ private fun HostListScreen(
             .systemBarsPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            if (hosts.isEmpty()) {
-                EmptyContent(
-                    modifier = Modifier.weight(1f),
-                    onScan = onScan,
-                    onManual = { showManual = true },
-                )
-            } else {
-                HostListContent(
-                    modifier = Modifier.weight(1f),
-                    hosts = hosts,
-                    onScan = onScan,
-                    onManual = { showManual = true },
-                    onOpenHost = onOpenHost,
-                    onRename = { renameTarget = it },
-                    onDelete = { deleteTarget = it },
-                )
+            HostListTopBar(
+                hostCount = hosts.size,
+                onRefresh = onRefresh,
+                onSettings = { showSettings = true },
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                // 112dp tail keeps the footer clear of the bottom-right FAB at max scroll.
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (hosts.isEmpty()) {
+                    item(key = "empty") { EmptyContent() }
+                } else {
+                    items(hosts, key = { it.id }) { host ->
+                        HostCard(
+                            host = host,
+                            probeState = probeStates[host.origin] ?: ProbeUiState.Checking,
+                            onClick = { onOpenHost(host) },
+                            onMore = { actionTarget = host },
+                        )
+                    }
+                }
+                item(key = "footer") {
+                    Footer(versionName = versionName, onCheckUpdates = onCheckUpdates)
+                }
             }
-            Footer(versionName = versionName, onCheckUpdates = onCheckUpdates)
         }
+        ExtendedFloatingActionButton(
+            onClick = onScan,
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_qr_scan),
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                stringResource(R.string.hostlist_scan_add),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+
+    actionTarget?.let { host ->
+        HostActionsSheet(
+            host = host,
+            onDismiss = { actionTarget = null },
+            onRename = {
+                actionTarget = null
+                renameTarget = host
+            },
+            onDelete = {
+                actionTarget = null
+                deleteTarget = host
+            },
+        )
+    }
+
+    if (showSettings) {
+        SettingsSheet(
+            autoConnectLastHost = autoConnectLastHost,
+            onAutoConnectChange = onAutoConnectChange,
+            onManualEntry = {
+                showSettings = false
+                showManual = true
+            },
+            onDismiss = { showSettings = false },
+        )
     }
 
     if (showManual) {
@@ -216,30 +535,45 @@ private fun HostListScreen(
             },
         )
     }
+
+    if (showUpdateDialog) {
+        UpdateDialog(
+            state = updateState,
+            onDismiss = onDismissUpdateDialog,
+            onRetryCheck = onRetryUpdateCheck,
+            onInstall = onInstallUpdate,
+            onOpenReleases = onOpenReleases,
+        )
+    }
 }
 
 @Composable
-private fun EmptyContent(modifier: Modifier = Modifier, onScan: () -> Unit, onManual: () -> Unit) {
+private fun EmptyContent(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 28.dp, vertical = 24.dp),
+            .padding(horizontal = 12.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        // The rounded logo sits directly on the canvas: no extra gray plate, card, or shadow.
         Image(
-            painter = painterResource(R.drawable.ic_dsh_logo),
-            contentDescription = "DSH Logo",
+            painter = painterResource(R.drawable.ic_dsh_logo_clean),
+            contentDescription = stringResource(R.string.hostlist_logo_content_description),
             modifier = Modifier
                 .size(104.dp)
                 .clip(RoundedCornerShape(26.dp)),
         )
         Spacer(Modifier.height(14.dp))
-        Text("DSH Carry", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Text(
+            stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
         Spacer(Modifier.height(6.dp))
         Text(
-            "把电脑上的 DeepSeek Harness 带到手机",
+            stringResource(R.string.hostlist_tagline),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -248,40 +582,28 @@ private fun EmptyContent(modifier: Modifier = Modifier, onScan: () -> Unit, onMa
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 0.dp,
-            shadowElevation = 1.dp,
+            shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                GuideStep("1", "在电脑上打开 DSH Carry，进入「连接与设备」")
-                GuideStep("2", "点击「扫码配对」，用手机扫描二维码")
-                GuideStep("3", "配对完成后，手机会自动进入你的会话")
+                GuideStep("1", stringResource(R.string.hostlist_guide_step_1))
+                GuideStep("2", stringResource(R.string.hostlist_guide_step_2))
+                GuideStep("3", stringResource(R.string.hostlist_guide_step_3))
             }
         }
-        Spacer(Modifier.height(28.dp))
-        Button(
-            onClick = onScan,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            Text("扫码连接电脑", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = onManual,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.55f)),
-        ) {
-            Text("手动输入地址")
-        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            stringResource(R.string.hostlist_empty_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        )
     }
 }
 
@@ -303,105 +625,289 @@ private fun GuideStep(number: String, text: String) {
 }
 
 @Composable
-private fun HostListContent(
-    modifier: Modifier = Modifier,
-    hosts: List<HostRecord>,
-    onScan: () -> Unit,
-    onManual: () -> Unit,
-    onOpenHost: (HostRecord) -> Unit,
-    onRename: (HostRecord) -> Unit,
-    onDelete: (HostRecord) -> Unit,
+private fun HostListTopBar(
+    hostCount: Int,
+    onRefresh: () -> Unit,
+    onSettings: () -> Unit,
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 0.dp,
+        ) {
+            Text(
+                pluralStringResource(R.plurals.hostlist_host_count, hostCount, hostCount),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onRefresh) {
+            Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = stringResource(R.string.action_refresh),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        IconButton(onClick = onSettings) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = stringResource(R.string.action_settings),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HostCard(
+    host: HostRecord,
+    probeState: ProbeUiState,
+    onClick: () -> Unit,
+    onMore: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onLongClickLabel = stringResource(R.string.hostlist_card_menu_description, host.name),
+                    onLongClick = onMore,
+                    onClick = onClick,
+                )
+                .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("DSH Carry", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text("${hosts.size} 台主机", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(
-                onClick = onManual,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-            ) { Text("手动输入") }
-            Spacer(Modifier.width(4.dp))
-            Button(onClick = onScan, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
-                Text("扫码添加")
-            }
-        }
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            items(hosts, key = { it.id }) { host ->
-                HostCard(
-                    host = host,
-                    onClick = { onOpenHost(host) },
-                    onRename = { onRename(host) },
-                    onDelete = { onDelete(host) },
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            host.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            host.origin,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    SourceBadge(host)
+                }
+                Spacer(Modifier.height(8.dp))
+                ProbeStatus(probeState)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    secondaryInfoText(host),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            item { Spacer(Modifier.height(8.dp)) }
+            // Separate click target: the overflow button opens the sheet without opening the host.
+            IconButton(onClick = onMore) {
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = stringResource(R.string.hostlist_card_menu_description, host.name),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+/** Shared Material 3 sheet chrome: pure white / #2C2C2E surface, 24dp top corners, no tonal tint. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DshBottomSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        content = content,
+    )
+}
+
+@Composable
+private fun SheetHeader(title: String, subtitle: String? = null) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 12.dp),
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
-private fun HostCard(host: HostRecord, onClick: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+private fun SheetRow(
+    iconRes: Int,
+    label: String,
+    modifier: Modifier = Modifier,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().height(52.dp).padding(horizontal = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        host.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        host.origin,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                SourceBadge(host)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "最近访问：${formatLastUsed(host.lastUsedAt)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = onRename,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                ) {
-                    Text("重命名")
-                }
-                TextButton(
-                    onClick = onDelete,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text("删除", color = MaterialTheme.colorScheme.error)
-                }
-            }
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = contentColor,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun HostActionsSheet(
+    host: HostRecord,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    DshBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp),
+        ) {
+            SheetHeader(title = host.name, subtitle = host.origin)
+            SheetRow(
+                iconRes = R.drawable.ic_edit,
+                label = stringResource(R.string.action_rename),
+                modifier = Modifier.clickable(onClick = onRename),
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 24.dp),
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            SheetRow(
+                iconRes = R.drawable.ic_delete,
+                label = stringResource(R.string.hostlist_delete_action),
+                modifier = Modifier.clickable(onClick = onDelete),
+                contentColor = MaterialTheme.colorScheme.error,
+            )
         }
+    }
+}
+
+@Composable
+private fun SettingsSheet(
+    autoConnectLastHost: Boolean,
+    onAutoConnectChange: (Boolean) -> Unit,
+    onManualEntry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    DshBottomSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp),
+        ) {
+            SheetHeader(title = stringResource(R.string.action_settings))
+            SheetRow(
+                iconRes = R.drawable.ic_link,
+                label = stringResource(R.string.hostlist_manual_entry_button),
+                modifier = Modifier.clickable(onClick = onManualEntry),
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 24.dp),
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            SheetRow(
+                iconRes = R.drawable.ic_auto_connect,
+                label = stringResource(R.string.hostlist_auto_connect_last_host),
+                modifier = Modifier.toggleable(
+                    value = autoConnectLastHost,
+                    role = Role.Switch,
+                    onValueChange = onAutoConnectChange,
+                ),
+                trailing = {
+                    Switch(checked = autoConnectLastHost, onCheckedChange = null)
+                },
+            )
+        }
+    }
+}
+
+
+@Composable
+private fun ProbeStatus(state: ProbeUiState) {
+    val text = when (state) {
+        ProbeUiState.Checking -> stringResource(R.string.hostlist_status_checking)
+        is ProbeUiState.Online -> stringResource(R.string.hostlist_status_online, state.latencyMs)
+        ProbeUiState.Offline -> stringResource(R.string.hostlist_status_offline)
+    }
+    // colorScheme.secondary is exactly #16845C in light and #52C997 in dark.
+    val color = if (state is ProbeUiState.Online) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(text = text, style = MaterialTheme.typography.bodySmall, color = color, fontWeight = FontWeight.Medium)
+}
+
+@Composable
+private fun secondaryInfoText(host: HostRecord): String {
+    val lastUsed = formatLastUsed(host.lastUsedAt)
+    val fingerprint = host.fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.take(8)?.uppercase(Locale.ROOT)
+    return if (fingerprint != null) {
+        stringResource(R.string.hostlist_last_used_with_fingerprint, lastUsed, fingerprint)
+    } else {
+        stringResource(R.string.hostlist_last_used, lastUsed)
     }
 }
 
@@ -410,21 +916,21 @@ private fun SourceBadge(host: HostRecord) {
     val hostName = Uri.parse(host.origin).host ?: ""
     val isPrivate = HostUrlPolicy.isPrivateOrLoopbackHost(hostName)
     val label: String
-    val container: androidx.compose.ui.graphics.Color
-    val contentColor: androidx.compose.ui.graphics.Color
+    val container: Color
+    val contentColor: Color
     when {
         host.kind == HostRecord.KIND_SERVICE -> {
-            label = "中继"
+            label = stringResource(R.string.hostlist_badge_relay)
             container = MaterialTheme.colorScheme.secondaryContainer
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
         }
         host.kind == HostRecord.KIND_LAN || isPrivate -> {
-            label = "局域网"
+            label = stringResource(R.string.hostlist_badge_lan)
             container = MaterialTheme.colorScheme.primaryContainer
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
         }
         else -> {
-            label = "公网"
+            label = stringResource(R.string.hostlist_badge_public)
             container = MaterialTheme.colorScheme.tertiaryContainer
             contentColor = MaterialTheme.colorScheme.onTertiaryContainer
         }
@@ -440,19 +946,23 @@ private fun SourceBadge(host: HostRecord) {
     }
 }
 
-private fun formatLastUsed(timestamp: Long): String {
-    if (timestamp <= 0L) return "尚未访问"
-    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
-}
+@Composable
+private fun formatLastUsed(timestamp: Long): String =
+    if (timestamp <= 0L) {
+        stringResource(R.string.hostlist_last_used_never)
+    } else {
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
+    }
 
 @Composable
 private fun Footer(versionName: String, onCheckUpdates: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
+        // Sits inside the LazyColumn's 16dp horizontal inset; 4dp more aligns with the 20dp top bar.
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 0.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            "DSH Carry v$versionName",
+            stringResource(R.string.hostlist_footer_version, versionName),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
@@ -460,7 +970,7 @@ private fun Footer(versionName: String, onCheckUpdates: () -> Unit) {
         TextButton(
             onClick = onCheckUpdates,
             colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-        ) { Text("检查更新") }
+        ) { Text(stringResource(R.string.hostlist_check_updates)) }
     }
 }
 
@@ -472,13 +982,16 @@ private fun ManualEntryDialog(
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    val resources = LocalContext.current.resources
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("连接主机") },
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(stringResource(R.string.hostlist_manual_dialog_title)) },
         text = {
             Column {
                 Text(
-                    "粘贴电脑上的完整 /pair 配对链接，或输入已配对的 HTTPS / 局域网地址。",
+                    stringResource(R.string.hostlist_manual_dialog_description),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -489,8 +1002,8 @@ private fun ManualEntryDialog(
                         input = it
                         error = null
                     },
-                    label = { Text("配对链接或主机地址") },
-                    placeholder = { Text("https://…/pair#pair=… 或 http://192.168.1.10:3000") },
+                    label = { Text(stringResource(R.string.hostlist_manual_dialog_label)) },
+                    placeholder = { Text(stringResource(R.string.hostlist_manual_dialog_placeholder)) },
                     isError = error != null,
                     singleLine = false,
                     maxLines = 4,
@@ -504,36 +1017,175 @@ private fun ManualEntryDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val message = submitManualInput(input, onOpenPairing, onOpenOrigin)
-                error = message
-            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) { Text("连接") }
+                error = submitManualInput(input, onOpenPairing, onOpenOrigin, resources)
+            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) {
+                Text(stringResource(R.string.action_connect))
+            }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Text("取消") }
+            ) { Text(stringResource(R.string.action_cancel)) }
         },
     )
 }
 
-/** Returns an error message, or null when the input was accepted and dispatched. */
+@Composable
+private fun UpdateDialog(
+    state: UpdateUiState,
+    onDismiss: () -> Unit,
+    onRetryCheck: () -> Unit,
+    onInstall: (UpdateManifest) -> Unit,
+    onOpenReleases: () -> Unit,
+) {
+    val resources = LocalContext.current.resources
+    var title: String
+    var body: String
+    var confirmLabel: String? = null
+    var confirmAction: (() -> Unit)? = null
+    var dismissLabel: String? = null
+    var dismissAction: (() -> Unit)? = null
+    var progress: Int? = null
+    when (state) {
+        UpdateUiState.Idle -> return
+        UpdateUiState.Checking -> {
+            title = stringResource(R.string.update_dialog_checking_title)
+            body = stringResource(R.string.update_dialog_checking_text)
+        }
+        UpdateUiState.UpToDate -> {
+            title = stringResource(R.string.update_dialog_up_to_date_title)
+            body = stringResource(R.string.update_up_to_date)
+            confirmLabel = stringResource(R.string.action_ok)
+            confirmAction = onDismiss
+        }
+        UpdateUiState.NoRelease -> {
+            title = stringResource(R.string.update_dialog_no_release_title)
+            body = stringResource(R.string.update_dialog_no_release_text)
+            confirmLabel = stringResource(R.string.update_dialog_open_releases)
+            confirmAction = {
+                onOpenReleases()
+                onDismiss()
+            }
+            dismissLabel = stringResource(R.string.action_close)
+            dismissAction = onDismiss
+        }
+        is UpdateUiState.Available -> {
+            val manifest = state.manifest
+            title = stringResource(R.string.update_available_title)
+            body = stringResource(
+                R.string.update_dialog_available_text,
+                manifest.versionName,
+                manifest.versionCode,
+                formatUpdateSize(manifest.size),
+            ) + "\n\n" + releaseNotesForCurrentLocale(resources, manifest)
+            confirmLabel = stringResource(R.string.update_dialog_install_action)
+            confirmAction = { onInstall(manifest) }
+            dismissLabel = stringResource(R.string.update_later_action)
+            dismissAction = onDismiss
+        }
+        is UpdateUiState.Installing -> {
+            val currentProgress = state.progress.coerceIn(0, 100)
+            progress = currentProgress
+            title = stringResource(R.string.update_install_progress_title)
+            body = if (currentProgress >= 100) {
+                stringResource(R.string.update_install_verifying_text)
+            } else {
+                stringResource(R.string.update_install_progress_text, state.manifest.versionName, currentProgress)
+            }
+        }
+        is UpdateUiState.InstallFailed -> {
+            title = stringResource(R.string.update_failed_title)
+            body = state.message
+            confirmLabel = stringResource(R.string.action_retry)
+            confirmAction = { onInstall(state.manifest) }
+            dismissLabel = stringResource(R.string.action_close)
+            dismissAction = onDismiss
+        }
+        is UpdateUiState.Failed -> {
+            title = stringResource(R.string.update_check_failed_title)
+            body = state.message
+            confirmLabel = stringResource(R.string.action_retry)
+            confirmAction = onRetryCheck
+            dismissLabel = stringResource(R.string.action_close)
+            dismissAction = onDismiss
+        }
+    }
+    val busy = state is UpdateUiState.Checking || state is UpdateUiState.Installing
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(title, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column {
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0, 100) / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                }
+                Text(
+                    body,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            val label = confirmLabel
+            val action = confirmAction
+            if (label != null && action != null) {
+                TextButton(
+                    onClick = action,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                ) { Text(label) }
+            }
+        },
+        dismissButton = {
+            val label = dismissLabel
+            val action = dismissAction
+            if (label != null && action != null) {
+                TextButton(
+                    onClick = action,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                ) { Text(label) }
+            }
+        },
+    )
+}
+
+private fun formatUpdateSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KiB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+private fun releaseNotesForCurrentLocale(resources: Resources, manifest: UpdateManifest): String {
+    val language = resources.configuration.locales[0].language.lowercase(Locale.ROOT)
+    return if (language.startsWith("zh")) manifest.notes.zh else manifest.notes.en
+}
+
+
+/** Returns a localized error message, or null when the input was accepted and dispatched. */
 private fun submitManualInput(
     rawInput: String,
     onOpenPairing: (String) -> Unit,
     onOpenOrigin: (String) -> Unit,
+    resources: Resources,
 ): String? {
     val raw = rawInput.trim()
-    if (raw.isEmpty()) return "请输入配对链接或主机地址 (Invalid address: empty input)"
+    if (raw.isEmpty()) return resources.getString(R.string.hostlist_error_empty)
     if (looksLikePairingAttempt(raw)) {
         val link = HostUrlPolicy.parsePairingUrl(raw)
-            ?: return "Invalid pairing code / 配对链接无效：请粘贴完整的 /pair 链接；公网必须使用 HTTPS，私网可使用 HTTP，且配对码不能为空。"
+            ?: return resources.getString(R.string.hostlist_error_invalid_pairing)
         onOpenPairing(link.url)
         return null
     }
     val candidate = if (raw.contains("://")) raw else "https://$raw"
     val origin = HostUrlPolicy.normalizeHostOrigin(candidate)
-        ?: return "地址无效 (Invalid address)：仅支持已配对的 HTTPS 公网地址，或局域网/本机 http(s) 地址。"
+        ?: return resources.getString(R.string.hostlist_error_invalid_address)
     onOpenOrigin(origin)
     return null
 }
@@ -556,9 +1208,12 @@ private fun looksLikePairingAttempt(raw: String): Boolean {
 private fun RenameDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: (String) -> Boolean) {
     var name by remember { mutableStateOf(host.name) }
     var error by remember { mutableStateOf<String?>(null) }
+    val resources = LocalContext.current.resources
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("重命名主机") },
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(stringResource(R.string.hostlist_rename_dialog_title)) },
         text = {
             Column {
                 OutlinedTextField(
@@ -567,7 +1222,7 @@ private fun RenameDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: (St
                         name = it
                         error = null
                     },
-                    label = { Text("主机名称") },
+                    label = { Text(stringResource(R.string.hostlist_rename_dialog_label)) },
                     singleLine = true,
                     isError = error != null,
                     modifier = Modifier.fillMaxWidth(),
@@ -581,19 +1236,21 @@ private fun RenameDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: (St
         confirmButton = {
             TextButton(onClick = {
                 if (name.isBlank()) {
-                    error = "名称不能为空"
+                    error = resources.getString(R.string.hostlist_error_name_empty)
                 } else if (onConfirm(name)) {
                     onDismiss()
                 } else {
-                    error = "重命名失败，请重试"
+                    error = resources.getString(R.string.hostlist_error_rename_failed)
                 }
-            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) { Text("保存") }
+            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) {
+                Text(stringResource(R.string.action_save))
+            }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Text("取消") }
+            ) { Text(stringResource(R.string.action_cancel)) }
         },
     )
 }
@@ -602,23 +1259,25 @@ private fun RenameDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: (St
 private fun DeleteDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("删除主机？") },
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        title = { Text(stringResource(R.string.hostlist_delete_dialog_title)) },
         text = {
-            Text("将移除「${host.name}」并清除该主机的登录 Cookie，之后需要重新扫码或输入地址配对。")
+            Text(stringResource(R.string.hostlist_delete_dialog_text, host.name))
         },
         confirmButton = {
             TextButton(
                 onClick = onConfirm,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
             ) {
-                Text("删除", color = MaterialTheme.colorScheme.error)
+                Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Text("取消") }
+            ) { Text(stringResource(R.string.action_cancel)) }
         },
     )
 }

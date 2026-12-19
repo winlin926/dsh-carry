@@ -52,6 +52,16 @@ class DshCarryNativeBridge(
         }
     }
 
+    @JavascriptInterface
+    fun getBackgroundNotifyState(): String = onMainAuthorized("""{"enabled":false,"permissionGranted":false}""") {
+        activity.getBackgroundNotifyStateJson()
+    }
+
+    @JavascriptInterface
+    fun setBackgroundNotifyEnabled(enabled: Boolean): Boolean = onMainAuthorized(false) {
+        activity.setBackgroundNotifyEnabledFromBridge(enabled)
+    }
+
     /** Must only be called on the main thread: this is the only place the bridge reads webView.url. */
     private fun isCurrentPageAuthorized(): Boolean {
         if (Looper.myLooper() != Looper.getMainLooper()) return false

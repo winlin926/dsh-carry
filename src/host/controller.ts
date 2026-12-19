@@ -11,12 +11,20 @@ import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.j
 import type { PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
 import {
+  ANDROID_APP_RELEASES_URL,
   LocalizedManageError,
+  type AndroidAppErrorCode,
+  type AndroidAppInfoResult,
+  type AndroidLanAvailability,
+  type AndroidLanDownloadInfo,
+  type ManageRequestContext,
+  type ManageErrorCode,
   type PublicChannelId,
   type PushSubscriptionPayload,
   type Status,
 } from '../shared/manage-contract.js'
 import { detectSystemProxy, type SystemProxy } from '../system-proxy.js'
+import { AndroidApkError, AndroidApkService, normalizeLanBaseUrl } from './android-apk.js'
 import { appendBootReport } from './boot-report.js'
 import { KeepAwakeController } from './keep-awake.js'
 import {
@@ -85,9 +93,30 @@ export interface HostControllerOptions {
     local: boolean,
     callerDeviceId?: string,
     afterResponse?: (fn: () => void) => void,
+    context?: ManageRequestContext,
   ) => Promise<unknown>
   pushBridge?: PushBridge
   keepAwake?: KeepAwakeController
+  /** Optional test seam; the Host otherwise owns one AndroidApkService per controller. */
+  androidApk?: AndroidApkService
+}
+
+function androidManageErrorCode(code: AndroidAppErrorCode): ManageErrorCode {
+  switch (code) {
+    case 'NOT_PUBLISHED':
+      return 'ANDROID_NOT_PUBLISHED'
+    case 'LAN_UNAVAILABLE':
+      return 'ANDROID_LAN_UNAVAILABLE'
+    case 'TOO_LARGE':
+    case 'SIZE_MISMATCH':
+    case 'CHECKSUM_MISMATCH':
+      return 'ANDROID_INTEGRITY_FAILED'
+    case 'INVALID_MANIFEST':
+    case 'URL_NOT_ALLOWED':
+      return 'ANDROID_UPDATE_UNAVAILABLE'
+    default:
+      return 'ANDROID_DOWNLOAD_FAILED'
+  }
 }
 
 export class HostController {
@@ -123,12 +152,19 @@ export class HostController {
   private error: string | undefined
   private readonly routeProbes = new RouteProbes(() => this.routeTargets())
   private readonly keepAwake: KeepAwakeController
+  private readonly androidApk: AndroidApkService
   private readonly pendingPushRemovals = new Set<string>()
   private pushCleanupTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly options: HostControllerOptions) {
     this.pushBridge = options.pushBridge
     this.keepAwake = options.keepAwake ?? new KeepAwakeController({ log: options.logWarn })
+    this.androidApk =
+      options.androidApk ??
+      new AndroidApkService({
+        storageDir: options.storage,
+        resolveProxy: () => this.resolveOutboundProxy(),
+      })
     this.prefsFile = join(options.storage, 'preferences.json')
     const loadedPrefs = loadPreferences(this.prefsFile)
     this.preferences = loadedPrefs.preferences
@@ -239,6 +275,115 @@ export class HostController {
     return this.resolveProxy()
   }
 
+  private androidLanBase(preferredBase?: string): string | undefined {
+    if (!this.gateway || !this.activePlan) return undefined
+    const bases = this.lanURLs()
+    if (preferredBase) {
+      try {
+        const normalized = normalizeLanBaseUrl(preferredBase)
+        if (bases.includes(normalized)) return normalized
+      } catch {
+        /* fall back to the Host's preferred LAN address */
+      }
+    }
+    for (const base of bases) {
+      try {
+        return normalizeLanBaseUrl(base)
+      } catch {
+        /* try the next LAN address */
+      }
+    }
+    return undefined
+  }
+
+  private androidLanAvailability(): AndroidLanAvailability {
+    if (this.androidLanBase()) return { available: true }
+    return {
+      available: false,
+      reason: {
+        zh: '远程网关未开启，或当前没有手机可访问的局域网地址。请先开启远程连接并确认电脑已连接局域网。',
+        en: 'Remote gateway is off or this computer has no LAN address reachable from your phone. Turn on Remote Control and connect to a LAN first.',
+      },
+    }
+  }
+
+  /** On-demand lookup only: never called at startup or during status polling. */
+  async androidAppInfo(): Promise<AndroidAppInfoResult> {
+    const lan = this.androidLanAvailability()
+    try {
+      const result = await this.androidApk.getReleaseInfo()
+      if (result.status === 'not-published') {
+        return {
+          ok: true,
+          status: 'not-published',
+          releasesUrl: ANDROID_APP_RELEASES_URL,
+          lan,
+          checkedAt: result.checkedAt,
+        }
+      }
+      return {
+        ok: true,
+        status: 'available',
+        manifest: result.manifest,
+        releasesUrl: ANDROID_APP_RELEASES_URL,
+        lan,
+        checkedAt: result.checkedAt,
+        cached: result.cached,
+      }
+    } catch (failure) {
+      const error =
+        failure instanceof AndroidApkError
+          ? failure
+          : new AndroidApkError(
+              'NETWORK',
+              '获取 Android App 信息失败，请稍后重试。',
+              'Could not load Android App information. Please try again.',
+            )
+      return {
+        ok: false,
+        status: 'error',
+        code: error.code,
+        error: error.localized.zh,
+        localized: error.localized,
+        releasesUrl: ANDROID_APP_RELEASES_URL,
+        lan,
+      }
+    }
+  }
+
+  async androidAppPrepareLan(preferredBase?: string): Promise<AndroidLanDownloadInfo> {
+    const base = this.androidLanBase(preferredBase)
+    if (!base) {
+      throw new LocalizedManageError(
+        'ANDROID_LAN_UNAVAILABLE',
+        '请先开启远程连接，并确认电脑有手机可访问的局域网地址，再使用局域网中转下载。',
+        'Turn on Remote Control and make sure this computer has a LAN address reachable from your phone before using LAN relay download.',
+        409,
+      )
+    }
+    try {
+      return await this.androidApk.prepareLanDownload(base)
+    } catch (failure) {
+      if (failure instanceof LocalizedManageError) throw failure
+      if (failure instanceof AndroidApkError) {
+        const code = failure.code
+        const status =
+          code === 'NOT_PUBLISHED' || code === 'LAN_UNAVAILABLE'
+            ? 409
+            : code === 'CHECKSUM_MISMATCH' || code === 'SIZE_MISMATCH' || code === 'TOO_LARGE'
+              ? 422
+              : 502
+        throw new LocalizedManageError(androidManageErrorCode(code), failure.localized.zh, failure.localized.en, status)
+      }
+      throw new LocalizedManageError(
+        'ANDROID_DOWNLOAD_FAILED',
+        '准备局域网下载失败，请稍后重试。',
+        'Could not prepare the LAN download. Please try again.',
+        502,
+      )
+    }
+  }
+
   private persistConnectionState(enabled: boolean, quickProvider?: 'tailscale'): void {
     if (this.preferences.enabled === enabled && this.preferences.quickProvider === quickProvider) return
     const next: Preferences = { ...this.preferences, enabled }
@@ -293,6 +438,7 @@ export class HostController {
     clearInterval(this.credentialTimer)
     this.upstreamAuth.dispose()
     void this.keepAwake.dispose()
+    this.androidApk.dispose()
     void this.access.certificates.stop()
     void this.access.resetOutbound()
   }
@@ -635,6 +781,7 @@ export class HostController {
             },
             onBootReport: (report, device) =>
               appendBootReport(join(this.options.storage, 'boot-reports.jsonl'), report, device).catch(() => undefined),
+            androidApkDownload: this.androidApk,
           })
 
         const host = '0.0.0.0'

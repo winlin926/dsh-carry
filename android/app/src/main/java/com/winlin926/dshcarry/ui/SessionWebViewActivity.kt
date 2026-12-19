@@ -1,12 +1,15 @@
 package com.winlin926.dshcarry.ui
 
+import android.Manifest
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -59,18 +62,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.winlin926.dshcarry.BuildConfig
+import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.bridge.DshCarryNativeBridge
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.notify.NotificationMonitorService
+import com.winlin926.dshcarry.notify.NotificationPrefs
+import org.json.JSONObject
 import java.util.Locale
 
 /** Main session WebView. The only WebView that receives the dshCarryNative bridge. */
@@ -86,9 +95,15 @@ class SessionWebViewActivity : ComponentActivity() {
     private var lastDiscoveryAt: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val landingLock = Any()
+    private var pendingBackgroundNotifyEnable = false
+    private var pendingTargetOrigin: String? = null
+    private var pendingTargetName: String? = null
 
     private val fileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         deliverFileChooserResult(result.resultCode, result.data)
+    }
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onNotificationPermissionResult(granted)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -144,7 +159,7 @@ class SessionWebViewActivity : ComponentActivity() {
                         }
                     } else {
                         ErrorOverlay(
-                            message = invalidLaunchMessage ?: "无法打开页面 (Unable to open page)",
+                            message = invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
                             onRetry = null,
                             onBack = { returnToHostList(clearTask = false) },
                         )
@@ -155,13 +170,16 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun parseLaunchIntent(intent: Intent?) {
+        expectedOrigin = ""
+        initialUrl = null
+        invalidLaunchMessage = null
         val pairingRaw = intent?.getStringExtra(EXTRA_PAIRING_URL)
         val originRaw = intent?.getStringExtra(EXTRA_ORIGIN)
         when {
             !pairingRaw.isNullOrBlank() -> {
                 val link = HostUrlPolicy.parsePairingUrl(pairingRaw)
                 if (link == null) {
-                    invalidLaunchMessage = "Invalid pairing code / 配对链接无效：请重新扫码或粘贴完整的 /pair 链接。"
+                    invalidLaunchMessage = getString(R.string.session_error_invalid_pairing)
                 } else {
                     expectedOrigin = link.origin
                     initialUrl = link.url
@@ -170,14 +188,14 @@ class SessionWebViewActivity : ComponentActivity() {
             !originRaw.isNullOrBlank() -> {
                 val origin = HostUrlPolicy.normalizeHostOrigin(originRaw)
                 if (origin == null) {
-                    invalidLaunchMessage = "Invalid address / 主机地址无效：仅支持已配对的 HTTPS 公网地址或局域网/本机 http(s) 地址。"
+                    invalidLaunchMessage = getString(R.string.session_error_invalid_origin)
                 } else {
                     expectedOrigin = origin
                     initialUrl = "$origin/"
                     registerHost(origin)
                 }
             }
-            else -> invalidLaunchMessage = "缺少连接地址 (Missing pairing URL or origin)"
+            else -> invalidLaunchMessage = getString(R.string.session_error_missing_address)
         }
     }
 
@@ -185,6 +203,104 @@ class SessionWebViewActivity : ComponentActivity() {
         val host = Uri.parse(origin).host ?: origin
         val kind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
         store.upsertOrigin(origin, defaultName = host, defaultKind = kind)
+    }
+
+    /** Called by DshCarryNativeBridge on the main thread after its origin check. */
+    fun getBackgroundNotifyStateJson(): String {
+        val prefs = NotificationPrefs(applicationContext)
+        return JSONObject()
+            .put("enabled", prefs.getEnabled())
+            .put("permissionGranted", NotificationMonitorService.hasNotificationPermission(this))
+            .toString()
+    }
+
+    /** Called by DshCarryNativeBridge on the main thread after its origin check. */
+    fun setBackgroundNotifyEnabledFromBridge(enabled: Boolean): Boolean {
+        val prefs = NotificationPrefs(applicationContext)
+        if (!enabled) {
+            pendingBackgroundNotifyEnable = false
+            pendingTargetOrigin = null
+            pendingTargetName = null
+            NotificationMonitorService.stop(this)
+            refreshBackgroundNotifyUi()
+            return true
+        }
+        val origin = HostUrlPolicy.normalizeHostOrigin(expectedOrigin) ?: return false
+        val name = store.findByOrigin(origin)?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: Uri.parse(origin).host
+            ?: origin
+        if (!prefs.setTarget(origin, name)) return false
+        prefs.setEnabled(true)
+        val runtimePermissionNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (!runtimePermissionNeeded) {
+            if (!NotificationMonitorService.hasNotificationPermission(this) || !NotificationMonitorService.start(this)) {
+                prefs.setEnabled(false)
+                refreshBackgroundNotifyUi()
+                return false
+            }
+            refreshBackgroundNotifyUi()
+            return true
+        }
+        pendingBackgroundNotifyEnable = true
+        pendingTargetOrigin = origin
+        pendingTargetName = name
+        return try {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            true
+        } catch (_: Exception) {
+            pendingBackgroundNotifyEnable = false
+            pendingTargetOrigin = null
+            pendingTargetName = null
+            prefs.setEnabled(false)
+            refreshBackgroundNotifyUi()
+            false
+        }
+    }
+
+    private fun onNotificationPermissionResult(granted: Boolean) {
+        val shouldEnable = pendingBackgroundNotifyEnable
+        pendingBackgroundNotifyEnable = false
+        val prefs = NotificationPrefs(applicationContext)
+        if (granted && shouldEnable) {
+            val origin = pendingTargetOrigin ?: expectedOrigin
+            val name = pendingTargetName ?: Uri.parse(origin).host ?: origin
+            pendingTargetOrigin = null
+            pendingTargetName = null
+            if (!prefs.setTarget(origin, name) || !NotificationMonitorService.enable(this, origin, name)) {
+                prefs.setEnabled(false)
+                Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
+            }
+        } else if (!granted) {
+            pendingTargetOrigin = null
+            pendingTargetName = null
+            prefs.setEnabled(false)
+            Toast.makeText(this, getString(R.string.notify_permission_denied), Toast.LENGTH_SHORT).show()
+        }
+        refreshBackgroundNotifyUi()
+    }
+
+    private fun refreshBackgroundNotifyUi() {
+        val wv = webView ?: return
+        wv.post {
+            try {
+                wv.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null)
+            } catch (_: Exception) {
+                // The page may be tearing down; the next focus/visibility event will refresh the switch.
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val previousOrigin = expectedOrigin
+        val previousUrl = initialUrl
+        setIntent(intent)
+        parseLaunchIntent(intent)
+        if (expectedOrigin != previousOrigin || initialUrl != previousUrl) {
+            pageError = null
+            recreate()
+        }
     }
 
     private fun createMainWebView(backgroundColor: Int): WebView {
@@ -217,12 +333,12 @@ class SessionWebViewActivity : ComponentActivity() {
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler, error: SslError?) {
                 // Security invariant: never call handler.proceed().
                 handler.cancel()
-                showPageError("安全证书校验失败，已阻止连接。请检查网络或服务器证书后重试。\nSSL certificate error: connection blocked.")
+                showPageError(getString(R.string.session_error_ssl))
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
-                    showPageError("页面加载失败，请检查网络连接后重试。\nPage failed to load (${error?.errorCode ?: 0}).")
+                    showPageError(getString(R.string.session_error_load_failed, error?.errorCode ?: 0))
                 }
             }
 
@@ -388,17 +504,17 @@ class SessionWebViewActivity : ComponentActivity() {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
         if (scheme != "http" && scheme != "https") {
-            Toast.makeText(this, "已阻止不安全的下载链接 (Download blocked)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_download_blocked), Toast.LENGTH_SHORT).show()
             return
         }
         if (HostUrlPolicy.normalizeHostOrigin(url) == null) {
-            Toast.makeText(this, "已阻止不安全的下载链接 (Download blocked)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_download_blocked), Toast.LENGTH_SHORT).show()
             return
         }
         if (!HostUrlPolicy.sameOrigin(url, expectedOrigin)) {
             // Cross-origin downloads leave the app: no app cookies are attached by us.
             openInBrowser(uri)
-            Toast.makeText(this, "跨源下载已交给系统浏览器 (Opened in browser)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_cross_origin_download), Toast.LENGTH_SHORT).show()
             return
         }
         val fileName = safeFileName(URLUtil.guessFileName(url, contentDisposition, mimetype))
@@ -406,7 +522,7 @@ class SessionWebViewActivity : ComponentActivity() {
         val request = DownloadManager.Request(cleanUri)
             .setMimeType(mimetype)
             .setTitle(fileName)
-            .setDescription("DSH Carry")
+            .setDescription(getString(R.string.session_download_description))
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, fileName)
             .setAllowedOverMetered(true)
@@ -417,9 +533,9 @@ class SessionWebViewActivity : ComponentActivity() {
         try {
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
             manager.enqueue(request)
-            Toast.makeText(this, "已开始下载：$fileName", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_download_started, fileName), Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
-            Toast.makeText(this, "下载失败 (Download failed)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_download_failed), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -439,9 +555,9 @@ class SessionWebViewActivity : ComponentActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "未找到可处理该链接的应用 (No app found)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_no_app_found), Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
-            Toast.makeText(this, "已拒绝打开外部应用 (Blocked)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_external_app_blocked), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -451,9 +567,9 @@ class SessionWebViewActivity : ComponentActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "未找到浏览器 (No browser found)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_no_browser), Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
-            Toast.makeText(this, "已拒绝打开浏览器 (Blocked)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.session_toast_browser_blocked), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -478,6 +594,7 @@ class SessionWebViewActivity : ComponentActivity() {
     /** Called by the bridge (main thread) or local back/error UI. */
     fun returnToHostList(clearTask: Boolean) {
         val intent = Intent(this, HostListActivity::class.java)
+            .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
         if (clearTask) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         } else {
@@ -555,6 +672,7 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        NotificationMonitorService.setAppVisible(false)
         super.onPause()
         CookieManager.getInstance().flush()
         webView?.onPause()
@@ -563,6 +681,14 @@ class SessionWebViewActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         webView?.onResume()
+        NotificationMonitorService.setAppVisible(true)
+        if (::store.isInitialized) {
+            val prefs = NotificationPrefs(applicationContext)
+            if (prefs.getEnabled() && NotificationMonitorService.hasNotificationPermission(this)) {
+                NotificationMonitorService.start(this)
+            }
+        }
+        refreshBackgroundNotifyUi()
     }
 
     override fun onDestroy() {
@@ -705,7 +831,7 @@ internal fun ErrorOverlay(message: String, onRetry: (() -> Unit)?, onBack: () ->
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    "连接遇到问题",
+                    stringResource(R.string.session_error_title),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
@@ -719,12 +845,12 @@ internal fun ErrorOverlay(message: String, onRetry: (() -> Unit)?, onBack: () ->
                 Spacer(Modifier.height(20.dp))
                 if (onRetry != null) {
                     Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
-                        Text("重新加载")
+                        Text(stringResource(R.string.session_action_reload))
                     }
                     Spacer(Modifier.height(8.dp))
                 }
                 OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-                    Text("返回主机列表")
+                    Text(stringResource(R.string.session_action_back_to_hosts))
                 }
             }
         }

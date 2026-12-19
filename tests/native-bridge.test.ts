@@ -91,3 +91,26 @@ it.each(['android', 'ios', 'harmony'] as const)('returns the bridge on %s', (pla
   expect(openPreview).toHaveBeenCalledWith('https://rc.example/preview')
   expect(openHostList).toHaveBeenCalledOnce()
 })
+
+it('keeps v1 bridges without optional background-alert methods valid', () => {
+  const legacy = bridge()
+  withWindow({ dshCarryNative: legacy })
+  const resolved = getNativeBridge()
+  expect(resolved).toBe(legacy)
+  expect(resolved?.getBackgroundNotifyState).toBeUndefined()
+  expect(resolved?.setBackgroundNotifyEnabled).toBeUndefined()
+})
+
+it('passes optional v1 background-alert methods through unchanged', () => {
+  const getBackgroundNotifyState = vi.fn(() => '{"enabled":true,"permissionGranted":false}')
+  const setBackgroundNotifyEnabled = vi.fn((enabled: boolean) => enabled)
+  const native = bridge({ getBackgroundNotifyState, setBackgroundNotifyEnabled })
+  withWindow({ dshCarryNative: native })
+  const resolved = getNativeBridge()
+  expect(resolved).toBe(native)
+  expect(resolved?.getBackgroundNotifyState?.()).toBe('{"enabled":true,"permissionGranted":false}')
+  expect(resolved?.setBackgroundNotifyEnabled?.(true)).toBe(true)
+  expect(resolved?.setBackgroundNotifyEnabled?.(false)).toBe(false)
+  expect(getBackgroundNotifyState).toHaveBeenCalledOnce()
+  expect(setBackgroundNotifyEnabled.mock.calls).toEqual([[true], [false]])
+})

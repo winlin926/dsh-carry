@@ -28,12 +28,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.net.HostUrlPolicy
 
 /** Offline ZXing QR scanner; validates pairing URLs before opening the session WebView. */
@@ -53,7 +55,7 @@ class QrScanActivity : ComponentActivity() {
         if (granted) {
             launchScanner()
         } else {
-            errorMessage = "需要相机权限才能扫码 (Camera permission required)。请在系统设置中允许 DSH Carry 使用相机，或返回手动输入地址。"
+            errorMessage = getString(R.string.qr_permission_required)
         }
     }
 
@@ -82,13 +84,13 @@ class QrScanActivity : ComponentActivity() {
         try {
             val options = ScanOptions()
                 .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                .setPrompt("将电脑上的配对二维码放入框内")
+                .setPrompt(getString(R.string.qr_scan_prompt))
                 .setBeepEnabled(false)
                 .setOrientationLocked(false)
                 .setBarcodeImageEnabled(false)
             scanLauncher.launch(options)
         } catch (e: Exception) {
-            errorMessage = "无法启动扫码器 (Scanner unavailable)：${e.javaClass.simpleName}。请返回后手动输入地址。"
+            errorMessage = getString(R.string.qr_scanner_unavailable, e.javaClass.simpleName)
         }
     }
 
@@ -96,7 +98,7 @@ class QrScanActivity : ComponentActivity() {
         // Never log the scanned value: pairing fragments contain tickets/keys.
         val link = HostUrlPolicy.parsePairingUrl(raw)
         if (link == null) {
-            errorMessage = "Invalid pairing code / 配对码无效：仅支持 DSH 的 /pair 配对二维码（公网必须 HTTPS，私网可使用 HTTP），且配对码不能为空。请重新扫描。"
+            errorMessage = getString(R.string.qr_invalid_pairing_code)
             return
         }
         startActivity(
@@ -121,10 +123,10 @@ class QrScanActivity : ComponentActivity() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Text("扫码连接电脑", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(stringResource(R.string.scan_connect_computer), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "请将电脑上「扫码配对」的二维码放入扫描框。二维码仅在离线 ZXing 扫码器内处理。",
+                    stringResource(R.string.qr_screen_description),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -135,16 +137,18 @@ class QrScanActivity : ComponentActivity() {
         errorMessage?.let { message ->
             AlertDialog(
                 onDismissRequest = { finish() },
-                title = { Text("无法连接") },
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+                title = { Text(stringResource(R.string.qr_error_title)) },
                 text = { Text(message) },
                 confirmButton = {
                     TextButton(onClick = {
                         errorMessage = null
                         ensureCameraAndScan()
-                    }) { Text("重新扫码") }
+                    }) { Text(stringResource(R.string.qr_scan_again)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { finish() }) { Text("返回") }
+                    TextButton(onClick = { finish() }) { Text(stringResource(R.string.action_back)) }
                 },
             )
         }

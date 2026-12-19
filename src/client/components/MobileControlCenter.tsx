@@ -9,8 +9,14 @@ import {
   type RemoteSnapshot,
   type Status,
 } from '../model.js'
-import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
+import {
+  DEVICE_NAME_MAX_LENGTH,
+  type AndroidAppInfoResult,
+  type AndroidLanDownloadInfo,
+  type AndroidReleaseManifest,
+} from '../../shared/manage-contract.js'
 import { getNativeBridge } from '../../shared/native-bridge.js'
+import { formatAndroidSize, requestAndroidManage } from './AndroidAppDialog.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import {
   ActionFeedback,
@@ -29,7 +35,56 @@ const LOCAL_NOTIFY_KEY = 'dsh-rc-local-notify'
 const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
 const PWA_DISMISSED_KEY = 'dsh-rc-pwa-dismissed'
 const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
+const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
 const PWA_SW_PATH = '/rc/pwa-sw.js'
+
+export interface NativeBackgroundNotifyState {
+  enabled: boolean
+  permissionGranted: boolean
+}
+
+interface NativeBackgroundNotifyUi extends NativeBackgroundNotifyState {
+  supported: boolean
+  error: string
+}
+
+/** Parse the optional v1 native bridge payload defensively; malformed JSON falls back to null. */
+export function parseNativeBackgroundNotifyState(raw: unknown): NativeBackgroundNotifyState | null {
+  if (typeof raw !== 'string') return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const row = parsed as Record<string, unknown>
+    if (typeof row.enabled !== 'boolean' || typeof row.permissionGranted !== 'boolean') return null
+    return { enabled: row.enabled, permissionGranted: row.permissionGranted }
+  } catch {
+    return null
+  }
+}
+
+interface BackgroundNotifyRefreshTarget {
+  addEventListener?: (type: string, listener: () => void) => void
+  removeEventListener?: (type: string, listener: () => void) => void
+  hidden?: boolean
+}
+
+/** Refresh native background-alert state whenever the WebView regains focus or becomes visible. */
+export function subscribeBackgroundNotifyRefresh(
+  windowTarget: BackgroundNotifyRefreshTarget | undefined,
+  documentTarget: BackgroundNotifyRefreshTarget | undefined,
+  refresh: () => void,
+): () => void {
+  const onFocus = () => refresh()
+  const onVisibilityChange = () => {
+    if (!documentTarget?.hidden) refresh()
+  }
+  windowTarget?.addEventListener?.('focus', onFocus)
+  documentTarget?.addEventListener?.('visibilitychange', onVisibilityChange)
+  return () => {
+    windowTarget?.removeEventListener?.('focus', onFocus)
+    documentTarget?.removeEventListener?.('visibilitychange', onVisibilityChange)
+  }
+}
 
 export interface MobileControlCenterProps {
   state: Status
@@ -82,6 +137,45 @@ export function isIosBrowser(): boolean {
   if (!nav) return false
   const ua = nav.userAgent ?? ''
   return /iPhone|iPad|iPod/i.test(ua) || (nav.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1)
+}
+
+export function isAndroidBrowser(userAgent = globalThis.navigator?.userAgent ?? ''): boolean {
+  return /Android/i.test(userAgent)
+}
+
+export function isWeChatBrowser(userAgent = globalThis.navigator?.userAgent ?? ''): boolean {
+  return /MicroMessenger/i.test(userAgent)
+}
+
+/** Only a same-origin /rc/app-download/ capability URL may be launched by the LAN relay button. */
+export function resolveSameOriginAndroidDownload(rawUrl: string, pageOrigin?: string): string | null {
+  try {
+    const origin = pageOrigin ?? globalThis.window?.location?.origin ?? globalThis.location?.origin
+    const url = new URL(rawUrl, origin)
+    if (!url.pathname.startsWith('/rc/app-download/')) return null
+    if (!origin || url.origin !== origin) return null
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+/** Click a hidden anchor so async LAN preparation still starts a browser download instead of navigating away. */
+export function triggerAndroidApkDownload(url: string): boolean {
+  const doc = globalThis.document
+  if (!doc?.createElement || !doc.body) return false
+  try {
+    const anchor = doc.createElement('a')
+    anchor.href = url
+    anchor.rel = 'noopener noreferrer'
+    anchor.style.display = 'none'
+    doc.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function canOpenHostsPage(state: Status, pageOrigin = globalThis.location?.origin): boolean {
@@ -184,6 +278,184 @@ export function MobileControlCenter({
   const standalone = isStandalonePwa()
   const iosRegularTab = isIosBrowser() && !standalone
   const nativeBridge = getNativeBridge()
+  const nativeBackgroundNotify = typeof nativeBridge?.setBackgroundNotifyEnabled === 'function'
+  const backgroundNotifyReadError = text(
+    '无法读取后台通知状态，请稍后重试。',
+    'Could not read background alert status. Please try again.',
+  )
+  const readNativeBackgroundNotify = React.useCallback((): NativeBackgroundNotifyUi => {
+    if (!nativeBackgroundNotify) return { supported: false, enabled: false, permissionGranted: false, error: '' }
+    try {
+      const parsed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
+      if (parsed) return { supported: true, ...parsed, error: '' }
+    } catch {
+      /* fall through to the safe fallback below */
+    }
+    return { supported: true, enabled: false, permissionGranted: false, error: backgroundNotifyReadError }
+  }, [backgroundNotifyReadError, nativeBackgroundNotify, nativeBridge])
+  const [backgroundNotify, setBackgroundNotify] = React.useState<NativeBackgroundNotifyUi>(readNativeBackgroundNotify)
+  const [backgroundNotifyBusy, setBackgroundNotifyBusy] = React.useState(false)
+  const refreshBackgroundNotify = React.useCallback(() => {
+    if (!nativeBackgroundNotify) return
+    try {
+      const parsed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
+      if (parsed) {
+        setBackgroundNotify({ supported: true, ...parsed, error: '' })
+        return
+      }
+    } catch {
+      /* fall through to the error notice below */
+    }
+    setBackgroundNotify((previous) => ({ ...previous, supported: true, error: backgroundNotifyReadError }))
+  }, [backgroundNotifyReadError, nativeBackgroundNotify, nativeBridge])
+  React.useEffect(() => {
+    if (!nativeBackgroundNotify) return
+    refreshBackgroundNotify()
+    return subscribeBackgroundNotifyRefresh(
+      globalThis.window as unknown as BackgroundNotifyRefreshTarget | undefined,
+      globalThis.document as unknown as BackgroundNotifyRefreshTarget | undefined,
+      refreshBackgroundNotify,
+    )
+  }, [nativeBackgroundNotify, refreshBackgroundNotify])
+  const handleToggleBackgroundNotify = (nextEnabled: boolean) => {
+    const setter = nativeBridge?.setBackgroundNotifyEnabled
+    if (!nativeBackgroundNotify || typeof setter !== 'function') return
+    setBackgroundNotifyBusy(true)
+    let accepted = false
+    try {
+      accepted = setter.call(nativeBridge, nextEnabled) === true
+    } catch {
+      accepted = false
+    }
+    let refreshed: NativeBackgroundNotifyState | null = null
+    try {
+      refreshed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
+    } catch {
+      refreshed = null
+    }
+    if (accepted) {
+      setBackgroundNotify((previous) => ({
+        supported: true,
+        enabled: refreshed ? refreshed.enabled : nextEnabled,
+        permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
+        error: refreshed ? '' : backgroundNotifyReadError,
+      }))
+    } else {
+      setBackgroundNotify((previous) => ({
+        supported: true,
+        enabled: nextEnabled ? false : previous.enabled,
+        permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
+        error: nextEnabled
+          ? text(
+              '无法开启后台消息通知，请检查系统通知权限后重试。',
+              'Could not enable background alerts. Check notification permission and try again.',
+            )
+          : text('关闭后台消息通知失败，请重试。', 'Could not disable background alerts. Please try again.'),
+      }))
+    }
+    setBackgroundNotifyBusy(false)
+  }
+  const userAgent = globalThis.navigator?.userAgent ?? ''
+  const androidBrowser = isAndroidBrowser(userAgent)
+  const weChatBrowser = isWeChatBrowser(userAgent)
+  const [androidAppDismissed, setAndroidAppDismissed] = React.useState(
+    () => readStorage(ANDROID_APP_DISMISSED_KEY) === '1',
+  )
+  const [androidAppInfo, setAndroidAppInfo] = React.useState<{
+    manifest: AndroidReleaseManifest
+    lanAvailable: boolean
+  } | null>(null)
+  const [androidAppBusy, setAndroidAppBusy] = React.useState(false)
+  const [androidAppNotice, setAndroidAppNotice] = React.useState<{
+    tone: 'warn' | 'danger'
+    text: string
+  } | null>(null)
+  const androidAppEligible = androidBrowser && !nativeBridge && !androidAppDismissed
+  React.useEffect(() => {
+    if (!androidAppEligible) {
+      setAndroidAppInfo(null)
+      setAndroidAppNotice(null)
+      return
+    }
+    let cancelled = false
+    setAndroidAppInfo(null)
+    setAndroidAppNotice(null)
+    // On-demand only: never fetch the release manifest until an Android browser control center mounts.
+    void requestAndroidManage<AndroidAppInfoResult>('androidAppInfo', locale)
+      .then((result) => {
+        if (cancelled) return
+        if (result.ok && result.status === 'available') {
+          setAndroidAppInfo({ manifest: result.manifest, lanAvailable: result.lan?.available === true })
+        } else {
+          setAndroidAppInfo(null)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAndroidAppInfo(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [androidAppEligible, locale])
+  const handleDismissAndroidApp = () => {
+    writeStorage(ANDROID_APP_DISMISSED_KEY, '1')
+    setAndroidAppDismissed(true)
+    setAndroidAppInfo(null)
+    setAndroidAppNotice(null)
+  }
+  const handleDownloadAndroidApp = async () => {
+    const info = androidAppInfo
+    if (!info || androidAppBusy) return
+    setAndroidAppNotice(null)
+    if (weChatBrowser) {
+      setAndroidAppNotice({
+        tone: 'warn',
+        text: text(
+          '微信内无法直接下载安装包，请点右上角 ··· 在浏览器中打开',
+          'WeChat cannot download APK files directly. Tap ··· in the top-right corner and choose Open in browser.',
+        ),
+      })
+      return
+    }
+    if (state.entry === 'lan' && info.lanAvailable) {
+      setAndroidAppBusy(true)
+      try {
+        const prepared = await requestAndroidManage<AndroidLanDownloadInfo>('androidAppPrepareLan', locale)
+        if (prepared?.ok !== true || typeof prepared.url !== 'string') {
+          throw new Error(text('准备局域网下载失败，请重试。', 'Could not prepare the LAN download. Please try again.'))
+        }
+        const sameOrigin = resolveSameOriginAndroidDownload(prepared.url)
+        if (!sameOrigin) {
+          throw new Error(
+            text(
+              '局域网下载地址无效，请改用 GitHub 直连。',
+              'The LAN download address is invalid. Use the GitHub download instead.',
+            ),
+          )
+        }
+        if (!triggerAndroidApkDownload(sameOrigin)) {
+          throw new Error(text('无法开始下载，请稍后重试。', 'Could not start the download. Please try again.'))
+        }
+      } catch (failure) {
+        setAndroidAppNotice({
+          tone: 'danger',
+          text:
+            failure instanceof Error
+              ? failure.message
+              : text('准备局域网下载失败，请重试。', 'Could not prepare the LAN download. Please try again.'),
+        })
+      } finally {
+        setAndroidAppBusy(false)
+      }
+      return
+    }
+    if (!triggerAndroidApkDownload(info.manifest.apkUrl)) {
+      setAndroidAppNotice({
+        tone: 'danger',
+        text: text('无法打开下载链接，请稍后重试。', 'Could not open the download link. Please try again.'),
+      })
+    }
+  }
   const wakeLockSupported =
     nativeBridge !== null ||
     (typeof globalThis.navigator !== 'undefined' &&
@@ -671,6 +943,56 @@ export function MobileControlCenter({
         </div>
       </section>
 
+      {androidAppInfo ? (
+        <section
+          className="dsrc-m-section"
+          data-section="mobile-android-app"
+          aria-label={text('安装 Android App', 'Install Android App')}
+        >
+          <div className="dsrc-m-group dsrc-m-android-app-card">
+            <div className="dsrc-m-android-app-main">
+              <div className="dsrc-m-copy dsrc-m-android-app-copy">
+                <strong>{text('安装 Android App', 'Install Android App')}</strong>
+                <span>{text('支持后台审批提醒与更好体验', 'Background approval alerts and a better experience')}</span>
+                <span className="dsrc-m-android-app-meta">
+                  {`v${androidAppInfo.manifest.versionName} · ${formatAndroidSize(androidAppInfo.manifest.size)}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="dsrc-button dsrc-primary dsrc-m-android-app-download"
+                data-action="download-android-app"
+                disabled={androidAppBusy}
+                aria-busy={androidAppBusy}
+                onClick={() => void handleDownloadAndroidApp()}
+              >
+                {androidAppBusy ? text('准备中…', 'Preparing…') : text('下载', 'Download')}
+              </button>
+              <button
+                type="button"
+                className="dsrc-m-android-app-close"
+                data-action="dismiss-android-app"
+                aria-label={text('关闭 Android App 下载提示', 'Dismiss Android App download prompt')}
+                onClick={handleDismissAndroidApp}
+              >
+                ×
+              </button>
+            </div>
+            {androidAppNotice ? (
+              <InlineNotice tone={androidAppNotice.tone}>{androidAppNotice.text}</InlineNotice>
+            ) : null}
+            {state.entry !== 'lan' ? (
+              <p className="dsrc-m-android-app-note">
+                {text(
+                  '连同一 Wi‑Fi 可走电脑局域网高速下载',
+                  'On the same Wi‑Fi, you can use the faster computer LAN relay.',
+                )}
+              </p>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
       {/* Section 2: Notifications & Phone Screen */}
       <section
         className="dsrc-m-section"
@@ -685,12 +1007,53 @@ export function MobileControlCenter({
 
         <div className="dsrc-m-group">
           {nativeBridge ? (
-            <div className="dsrc-m-note-row" data-banner="native-push-note">
-              {text(
-                'App 后台锁屏推送将在后续版本支持（当前打开页面时可正常操作与审批）',
-                'Background lock-screen push in the App will be supported in a future version (you can operate and approve normally while this page is open)',
-              )}
-            </div>
+            backgroundNotify.supported ? (
+              <>
+                <label className={backgroundNotifyBusy ? 'dsrc-m-row is-disabled' : 'dsrc-m-row'}>
+                  <div className="dsrc-m-copy">
+                    <strong>{text('后台消息通知', 'Background alerts')}</strong>
+                    <span>
+                      {text(
+                        '通过轻量常驻服务接收审批与任务提醒，不依赖谷歌服务；电脑处理完自动撤回',
+                        'Uses a lightweight persistent service for approval and task alerts without Google services; dismissed automatically when handled on desktop',
+                      )}
+                    </span>
+                  </div>
+                  <span className="dsrc-m-switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      data-action="toggle-background-notify"
+                      aria-checked={backgroundNotify.enabled}
+                      checked={backgroundNotify.enabled}
+                      disabled={backgroundNotifyBusy}
+                      onChange={(event) => handleToggleBackgroundNotify(event.currentTarget.checked)}
+                    />
+                    <span className="dsrc-m-switch-track" aria-hidden="true" />
+                  </span>
+                </label>
+                {backgroundNotify.error ? (
+                  <div className="dsrc-m-note-row" data-banner="native-background-notify-error" role="alert">
+                    {backgroundNotify.error}
+                  </div>
+                ) : null}
+                {!backgroundNotify.permissionGranted && !backgroundNotify.error ? (
+                  <div className="dsrc-m-note-row" data-banner="native-background-notify-permission">
+                    {text(
+                      '系统通知权限尚未授予，开启时系统会请求授权。',
+                      'Notification permission is not granted yet; enabling will request it.',
+                    )}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <div className="dsrc-m-note-row" data-banner="native-push-note">
+                {text(
+                  'App 后台锁屏推送将在后续版本支持（当前打开页面时可正常操作与审批）',
+                  'Background lock-screen push in the App will be supported in a future version (you can operate and approve normally while this page is open)',
+                )}
+              </div>
+            )
           ) : !secureContext ? (
             <div className="dsrc-m-push-group" data-banner="http-push-fallback">
               <label className="dsrc-m-row">

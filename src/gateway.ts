@@ -10,6 +10,7 @@ import { DIRECT_SIGNAL_PATH } from './direct/protocol.js'
 import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
 import { GatewayProxy } from './gateway/proxy.js'
 import { GatewayRoutes } from './gateway/routes.js'
+import type { AndroidApkDownloadHandler } from './host/android-apk.js'
 import { json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import type { PairingService } from './pairing.js'
@@ -17,6 +18,7 @@ import { PREVIEW_WORKER_PATH } from './preview-worker.js'
 import { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
+import type { ManageRequestContext } from './shared/manage-contract.js'
 import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
 
 export { closeCode } from './gateway/proxy.js'
@@ -35,6 +37,7 @@ export interface GatewayOptions {
     local: boolean,
     callerDeviceId?: string,
     afterResponse?: (fn: () => void) => void,
+    context?: ManageRequestContext,
   ) => Promise<unknown>
   /** The Host's own index page, rendered by the Host so the phone always runs its current version. */
   index: () => Promise<string>
@@ -72,6 +75,31 @@ export interface GatewayOptions {
     /** Every channel bound to this device ends; called when the device is revoked. */
     closeDevice?: (deviceId: string) => void
   }
+  /** LAN-only Android APK relay; when absent, `/rc/app-download/*` is not enabled. */
+  androidApkDownload?: AndroidApkDownloadHandler
+}
+
+const ANDROID_APP_DOWNLOAD_PREFIX = '/rc/app-download/'
+
+/** Any proxy/CDN forwarding header means the request did not originate on the LAN. */
+export function hasForwardingHeaders(req: IncomingMessage): boolean {
+  return Object.keys(req.headers).some((name) => {
+    const lower = name.toLowerCase()
+    return (
+      lower === 'forwarded' ||
+      lower === 'x-real-ip' ||
+      lower.startsWith('x-forwarded-') ||
+      lower.startsWith('cf-') ||
+      lower === 'via' ||
+      lower === 'true-client-ip' ||
+      lower === 'x-client-ip' ||
+      lower.startsWith('x-original-forwarded') ||
+      lower === 'cdn-loop' ||
+      lower.startsWith('fastly-') ||
+      lower.startsWith('x-vercel-') ||
+      lower.startsWith('x-nf-')
+    )
+  })
 }
 export function safePath(path: string): boolean {
   if (!path.startsWith('/') || path.startsWith('//') || /[\x00-\x1f\\]/.test(path)) return false
@@ -218,6 +246,15 @@ export class Gateway {
         name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-') || name.startsWith('cf-'),
     )
   }
+  private publicDomainRequest(req: IncomingMessage): boolean {
+    const domain = this.options.public?.()?.domain
+    if (!domain) return false
+    try {
+      return req.headers.host?.toLowerCase() === new URL(domain).host.toLowerCase()
+    } catch {
+      return false
+    }
+  }
   private track(deviceId: string, cancel: () => void): () => void {
     let set = this.active.get(deviceId)
     if (!set) {
@@ -280,6 +317,17 @@ export class Gateway {
       return
     }
     const publicRequest = this.publicRequest(req)
+    if (
+      this.options.androidApkDownload &&
+      (url.pathname === '/rc/app-download' || url.pathname.startsWith(ANDROID_APP_DOWNLOAD_PREFIX))
+    ) {
+      // Never expose the LAN relay through a public tunnel, relay, public domain, or forwarded hop.
+      if (publicRequest || this.publicDomainRequest(req) || hasForwardingHeaders(req)) {
+        json(res, 404, { error: 'not found' })
+        return
+      }
+      return this.localRoutes.androidApkDownload(req, res, url.pathname)
+    }
     if (url.pathname.startsWith(ACME_CHALLENGE_PREFIX)) {
       if (!publicRequest) {
         json(res, 404, { error: 'not found' })
@@ -384,7 +432,15 @@ export class Gateway {
         json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
       }
-      return this.localRoutes.manage(req, res, device.id)
+      // Only a paired browser cookie arriving directly over the LAN may use LAN relay downloads.
+      const lanDirect =
+        source === 'cookie' && !publicRequest && !this.publicDomainRequest(req) && !hasForwardingHeaders(req)
+      const context: ManageRequestContext = { lanDirect }
+      if (lanDirect) {
+        const origin = this.lanTls?.origin ?? (req.headers.host ? `http://${req.headers.host}` : undefined)
+        if (origin) context.origin = origin
+      }
+      return this.localRoutes.manage(req, res, device.id, context)
     }
     if (url.pathname === '/rc/workspace-file') {
       await this.previews.serveFile(url, req, res, device.id, source === 'direct')

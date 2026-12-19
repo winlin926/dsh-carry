@@ -40,9 +40,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.winlin926.dshcarry.BuildConfig
+import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.io.ByteArrayInputStream
 import java.util.Locale
@@ -84,7 +86,7 @@ class PreviewActivity : ComponentActivity() {
         val urlRaw = intent?.getStringExtra(EXTRA_PREVIEW_URL)
         val origin = originRaw?.let { HostUrlPolicy.normalizeHostOrigin(it) }
         if (origin == null) {
-            invalidLaunchMessage = "预览地址无效 (Invalid preview origin)"
+            invalidLaunchMessage = getString(R.string.preview_error_invalid_origin)
             return
         }
         expectedOrigin = origin
@@ -92,7 +94,7 @@ class PreviewActivity : ComponentActivity() {
             initialUrl = urlRaw
             currentUrl = urlRaw
         } else {
-            invalidLaunchMessage = "预览地址无效或不属于当前主机 (Invalid preview URL)"
+            invalidLaunchMessage = getString(R.string.preview_error_invalid_url)
         }
     }
 
@@ -112,14 +114,14 @@ class PreviewActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = { finish() }) {
-                    androidx.compose.material3.Text("返回")
+                    androidx.compose.material3.Text(stringResource(R.string.action_back))
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = { openInBrowser() },
                     enabled = canOpenInBrowser(),
                 ) {
-                    androidx.compose.material3.Text("在浏览器打开 / 分享链接")
+                    androidx.compose.material3.Text(stringResource(R.string.preview_open_in_browser))
                 }
             }
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -147,7 +149,7 @@ class PreviewActivity : ComponentActivity() {
                     }
                 } else {
                     ErrorOverlay(
-                        message = invalidLaunchMessage ?: "无法打开预览 (Unable to open preview)",
+                        message = invalidLaunchMessage ?: stringResource(R.string.preview_error_unable_to_open),
                         onRetry = null,
                         onBack = { finish() },
                     )
@@ -170,9 +172,9 @@ class PreviewActivity : ComponentActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "未找到浏览器 (No browser found)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_no_browser), Toast.LENGTH_SHORT).show()
         } catch (_: SecurityException) {
-            Toast.makeText(this, "已拒绝打开浏览器 (Blocked)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_browser_blocked), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -237,12 +239,12 @@ class PreviewActivity : ComponentActivity() {
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler, error: SslError?) {
                 // Security invariant: never call handler.proceed().
                 handler.cancel()
-                previewError = "安全证书校验失败，已阻止预览连接。请返回后重试。\nSSL certificate error: connection blocked."
+                previewError = getString(R.string.preview_error_ssl)
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 if (request?.isForMainFrame == true) {
-                    previewError = "预览加载失败，请返回重试。\nPreview failed to load (${error?.errorCode ?: 0})."
+                    previewError = getString(R.string.preview_error_load_failed, error?.errorCode ?: 0)
                 }
             }
         }

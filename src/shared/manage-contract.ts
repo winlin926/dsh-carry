@@ -8,6 +8,9 @@ export const HOST_ALIAS_MAX_LENGTH = 64
 export const DEVICE_NAME_MAX_LENGTH = 40
 export const MIN_PUBLIC_PORT = 1024
 export const MAX_PUBLIC_PORT = 65535
+export const ANDROID_APP_PACKAGE_ID = 'com.winlin926.dshcarry'
+export const ANDROID_APP_RELEASES_URL = 'https://github.com/winlin926/dsh-carry/releases'
+export const ANDROID_APK_MAX_BYTES = 64 * 1024 * 1024
 
 export function isValidCustomPublicPort(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= MIN_PUBLIC_PORT && value <= MAX_PUBLIC_PORT
@@ -77,6 +80,78 @@ export interface PushStatus {
   vapidPublicKey?: string
   subscription?: PushSubscriptionPreferences
   pendingAttention?: PushPendingAttention
+}
+
+/** Signed Android release manifest published as `android-update.json` on GitHub Releases. */
+export interface AndroidReleaseManifest {
+  schemaVersion: 1
+  packageId: typeof ANDROID_APP_PACKAGE_ID
+  versionCode: number
+  versionName: string
+  minSdk?: number
+  apkUrl: string
+  size: number
+  sha256: string
+  signerSha256: string
+  publishedAt: string
+  notes: LocalizedText
+}
+
+export type AndroidAppErrorCode =
+  | 'NOT_PUBLISHED'
+  | 'NETWORK'
+  | 'TIMEOUT'
+  | 'INVALID_MANIFEST'
+  | 'URL_NOT_ALLOWED'
+  | 'DOWNLOAD_FAILED'
+  | 'TOO_LARGE'
+  | 'SIZE_MISMATCH'
+  | 'CHECKSUM_MISMATCH'
+  | 'LAN_UNAVAILABLE'
+  | 'STORAGE'
+
+export interface AndroidLanAvailability {
+  available: boolean
+  reason?: LocalizedText
+}
+
+export type AndroidAppInfoResult =
+  | {
+      ok: true
+      status: 'available'
+      manifest: AndroidReleaseManifest
+      releasesUrl: string
+      lan: AndroidLanAvailability
+      checkedAt: number
+      cached?: boolean
+    }
+  | { ok: true; status: 'not-published'; releasesUrl: string; lan: AndroidLanAvailability; checkedAt: number }
+  | {
+      ok: false
+      status: 'error'
+      code: AndroidAppErrorCode
+      error: string
+      localized: LocalizedText
+      releasesUrl: string
+      lan: AndroidLanAvailability
+    }
+
+export interface AndroidLanDownloadInfo {
+  ok: true
+  url: string
+  versionName: string
+  versionCode: number
+  size: number
+  sha256: string
+  expiresAt: number
+}
+
+/** Trusted transport facts attached by the Gateway; never accepted from a request body. */
+export interface ManageRequestContext {
+  /** True only for an authenticated paired browser request arriving directly over the LAN. */
+  lanDirect?: boolean
+  /** Canonical origin of that LAN-direct request, used to keep relay links same-origin. */
+  origin?: string
 }
 
 export interface KeepAwakeStatus {
@@ -244,6 +319,12 @@ export type ManageErrorCode =
   | 'FORBIDDEN_PREFERENCE'
   | 'INVALID_INPUT'
   | 'PUSH_UNAVAILABLE'
+  | 'ANDROID_LAN_UNAVAILABLE'
+  | 'LAN_ONLY'
+  | 'ANDROID_NOT_PUBLISHED'
+  | 'ANDROID_UPDATE_UNAVAILABLE'
+  | 'ANDROID_INTEGRITY_FAILED'
+  | 'ANDROID_DOWNLOAD_FAILED'
   | 'INTERNAL_ERROR'
 
 /**
@@ -321,5 +402,7 @@ export type ManageActionInput =
   | { action: 'pushPreferences'; enabled?: boolean; approvals?: boolean; taskComplete?: boolean }
   | { action: 'pushHeartbeat'; visible?: boolean }
   | { action: 'keepAwake'; enabled: boolean }
+  | { action: 'androidAppInfo' }
+  | { action: 'androidAppPrepareLan' }
 
 export type ManageActionName = ManageActionInput['action']

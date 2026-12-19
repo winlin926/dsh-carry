@@ -1,4 +1,157 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DSH Carry</string>
+
+    <!-- Shared actions and toasts -->
+    <string name="action_back">Back</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_save">Save</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_settings">Settings</string>
+    <string name="toast_no_browser">No browser found</string>
+    <string name="toast_browser_blocked">Blocked</string>
+    <string name="scan_connect_computer">Scan to connect computer</string>
+
+    <!-- Host list -->
+    <string name="hostlist_logo_content_description">DSH Carry logo</string>
+    <string name="hostlist_tagline">Bring DeepSeek Harness from your computer to your phone</string>
+    <string name="hostlist_guide_step_1">Open DSH Carry on your computer and go to “Connect &amp; Devices”</string>
+    <string name="hostlist_guide_step_2">Click “Scan to pair” and scan the QR code with your phone</string>
+    <string name="hostlist_guide_step_3">Once paired, your phone opens your session automatically</string>
+    <string name="hostlist_empty_hint">Tap “Scan to add” at the bottom right to scan a QR code, or open Settings at the top right to enter an address manually.</string>
+    <string name="hostlist_manual_entry_button">Enter address manually</string>
+    <plurals name="hostlist_host_count">
+        <item quantity="one">%1$d host</item>
+        <item quantity="other">%1$d hosts</item>
+    </plurals>
+    <string name="hostlist_scan_add">Scan to add</string>
+    <string name="hostlist_status_checking">Checking…</string>
+    <string name="hostlist_status_online">● Online · %1$d ms</string>
+    <string name="hostlist_status_offline">● Offline</string>
+    <string name="hostlist_last_used">Last used: %1$s</string>
+    <string name="hostlist_last_used_with_fingerprint">Last used: %1$s · Fingerprint %2$s</string>
+    <string name="hostlist_last_used_never">Never</string>
+    <string name="hostlist_badge_relay">Relay</string>
+    <string name="hostlist_badge_lan">LAN</string>
+    <string name="hostlist_badge_public">Public</string>
+    <string name="hostlist_card_menu_description">More options for %1$s</string>
+    <string name="hostlist_auto_connect_last_host">Open last host automatically</string>
+    <string name="hostlist_footer_version">DSH Carry v%1$s</string>
+    <string name="hostlist_check_updates">Check for updates</string>
+    <string name="hostlist_manual_dialog_title">Connect to host</string>
+    <string name="hostlist_manual_dialog_description">Paste the full /pair link from your computer, or enter a paired HTTPS or LAN address.</string>
+    <string name="hostlist_manual_dialog_label">Pairing link or host address</string>
+    <string name="hostlist_manual_dialog_placeholder">https://…/pair#pair=… or http://192.168.1.10:43128</string>
+    <string name="hostlist_error_empty">Enter a pairing link or host address.</string>
+    <string name="hostlist_error_invalid_pairing">Invalid pairing link. Paste the complete /pair link: public hosts require HTTPS, private hosts may use HTTP, and the pairing code cannot be empty.</string>
+    <string name="hostlist_error_invalid_address">Invalid address. Only paired HTTPS public addresses or LAN/local http(s) addresses are supported.</string>
+    <string name="hostlist_rename_dialog_title">Rename host</string>
+    <string name="hostlist_rename_dialog_label">Host name</string>
+    <string name="hostlist_error_name_empty">Name cannot be empty</string>
+    <string name="hostlist_error_rename_failed">Rename failed. Please try again.</string>
+    <string name="hostlist_delete_dialog_title">Delete host?</string>
+    <string name="hostlist_delete_dialog_text">This removes “%1$s” and clears its sign-in cookies. You will need to scan or enter the address again to pair.</string>
+    <string name="hostlist_delete_action">Delete host</string>
+
+    <!-- QR scanner -->
+    <string name="qr_permission_required">Camera permission is required to scan QR codes. Allow DSH Carry to use the camera in system settings, or go back and enter the address manually.</string>
+    <string name="qr_scan_prompt">Place the pairing QR code from your computer inside the frame</string>
+    <string name="qr_scanner_unavailable">Scanner unavailable (%1$s). Go back and enter the address manually.</string>
+    <string name="qr_invalid_pairing_code">Invalid pairing code. Only DSH /pair QR codes are supported (HTTPS required for public hosts, HTTP allowed for private hosts), and the pairing code cannot be empty. Please scan again.</string>
+    <string name="qr_screen_description">Place the “Scan to pair” QR code from your computer inside the scan frame. QR codes are processed only inside the offline ZXing scanner.</string>
+    <string name="qr_error_title">Unable to connect</string>
+    <string name="qr_scan_again">Scan again</string>
+
+    <!-- Preview -->
+    <string name="preview_error_invalid_origin">Invalid preview origin</string>
+    <string name="preview_error_invalid_url">Invalid preview URL or it does not belong to the current host</string>
+    <string name="preview_open_in_browser">Open in browser / Share link</string>
+    <string name="preview_error_unable_to_open">Unable to open preview</string>
+    <string name="preview_error_ssl">SSL certificate verification failed. Preview connection blocked. Go back and try again.</string>
+    <string name="preview_error_load_failed">Preview failed to load (%1$d). Go back and try again.</string>
+
+    <!-- Session WebView (pre-extracted; SessionWebViewActivity.kt not modified yet) -->
+    <string name="session_error_unable_to_open">Unable to open page</string>
+    <string name="session_error_invalid_pairing">Invalid pairing link. Scan the QR code again or paste the complete /pair link.</string>
+    <string name="session_error_invalid_origin">Invalid address. Only paired HTTPS public addresses or LAN/local http(s) addresses are supported.</string>
+    <string name="session_error_missing_address">Missing pairing URL or origin</string>
+    <string name="session_error_ssl">SSL certificate verification failed. Connection blocked. Check your network or the server certificate and try again.</string>
+    <string name="session_error_load_failed">Page failed to load (%1$d). Check your network connection and try again.</string>
+    <string name="session_toast_download_blocked">Download blocked</string>
+    <string name="session_toast_cross_origin_download">Cross-origin download opened in the system browser</string>
+    <string name="session_download_description">DSH Carry</string>
+    <string name="session_toast_download_started">Download started: %1$s</string>
+    <string name="session_toast_download_failed">Download failed</string>
+    <string name="session_toast_no_app_found">No app found to handle this link</string>
+    <string name="session_toast_external_app_blocked">Blocked</string>
+    <string name="session_toast_no_browser">No browser found</string>
+    <string name="session_toast_browser_blocked">Blocked</string>
+    <string name="session_error_title">Connection problem</string>
+    <string name="session_action_reload">Reload</string>
+    <string name="session_action_back_to_hosts">Back to hosts</string>
+
+    <!-- Notifications (channels and content shared with the notify module) -->
+    <string name="notify_channel_status_name">DSH Carry background alerts</string>
+    <string name="notify_channel_status_desc">Keeps approval and task alerts running without Google services.</string>
+    <string name="notify_channel_approval_name">Approvals &amp; questions</string>
+    <string name="notify_channel_approval_desc">Alerts when a session is waiting for your approval or an answer.</string>
+    <string name="notify_channel_task_name">Task updates</string>
+    <string name="notify_channel_task_desc">Alerts when a background task completes, fails, or is blocked.</string>
+    <string name="notify_status_title">DSH Carry background alerts running · %1$s</string>
+    <string name="notify_status_title_unknown_host">DSH Carry background alerts running</string>
+    <string name="notify_status_stop">Stop</string>
+    <string name="notify_permission_denied">Notification permission was not granted. Background alerts stay off.</string>
+    <string name="notify_enable_failed">Could not start background alerts. Check notification permissions and try again.</string>
+    <string name="notify_approval_title">Approval or answer needed</string>
+    <string name="notify_approval_text">%1$d pending approval(s) or question(s). Tap to open the session.</string>
+    <string name="notify_question_title">AI has a question</string>
+    <string name="notify_question_text">%1$d question(s) waiting for your answer.</string>
+    <string name="notify_task_completed_title">Task completed</string>
+    <string name="notify_task_completed_text">Your DSH task on the computer has finished.</string>
+    <string name="notify_task_error_title">Task failed</string>
+    <string name="notify_task_error_text">A DSH task on the computer ended with an error.</string>
+    <string name="notify_task_blocked_title">Task needs attention</string>
+    <string name="notify_task_blocked_text">A DSH task is blocked and needs your input.</string>
+
+    <!-- Update flow (optional shared keys for the update module) -->
+    <string name="update_available_title">Update available</string>
+    <string name="update_failed_title">Update failed</string>
+    <string name="update_later_action">Later</string>
+    <string name="update_up_to_date">You are on the latest version.</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_ok">OK</string>
+    <string name="update_check_failed_title">Update check failed</string>
+    <string name="update_dialog_checking_title">Checking for updates…</string>
+    <string name="update_dialog_checking_text">Contacting GitHub Releases over a verified HTTPS connection.</string>
+    <string name="update_dialog_available_text">DSH Carry %1$s (%2$d) is available.\nSize: %3$s</string>
+    <string name="update_dialog_up_to_date_title">You are up to date</string>
+    <string name="update_dialog_no_release_title">Signed release not published yet</string>
+    <string name="update_dialog_no_release_text">No official signed Android package has been published yet. Check GitHub Releases for future builds.</string>
+    <string name="update_dialog_open_releases">Open GitHub Releases</string>
+    <string name="update_dialog_install_action">Install update</string>
+    <string name="update_check_error_network">Could not reach the update server. Check your network or proxy and try again.</string>
+    <string name="update_check_error_timeout">The update check timed out. Please try again.</string>
+    <string name="update_check_error_http">The update server returned an error. Please try again later.</string>
+    <string name="update_check_error_blocked">The update server redirected to an untrusted address; the request was blocked.</string>
+    <string name="update_check_error_invalid">The update manifest is invalid or untrusted.</string>
+    <string name="update_install_progress_title">Downloading and verifying update…</string>
+    <string name="update_install_progress_text">Downloading DSH Carry %1$s… %2$d%%</string>
+    <string name="update_install_verifying_text">Verifying SHA-256 and signing certificate…</string>
+    <string name="update_install_permission_toast">Allow installing unknown apps, then return and tap Install update again.</string>
+    <string name="update_install_settings_unavailable">Could not open the install permission settings.</string>
+    <string name="update_install_started_toast">System installer opened. Follow the prompt to update.</string>
+    <string name="update_install_error_checksum">SHA-256 verification failed. The downloaded file was deleted and installation was stopped.</string>
+    <string name="update_install_error_signer">The APK signing certificate does not match the installed app. The file was deleted and installation was stopped.</string>
+    <string name="update_install_error_too_large">The update package exceeds the 64 MiB limit and was rejected.</string>
+    <string name="update_install_error_size">The downloaded package size does not match the manifest. The file was deleted.</string>
+    <string name="update_install_error_network">Download failed. Check your network and try again.</string>
+    <string name="update_install_error_timeout">The download timed out. Please try again.</string>
+    <string name="update_install_error_http">The download server returned an error. Please try again later.</string>
+    <string name="update_install_error_blocked">The download URL is not on the trusted HTTPS allowlist; the download was blocked.</string>
+    <string name="update_install_error_installer">The system package installer is unavailable or rejected the request.</string>
+    <string name="update_install_error_storage">Could not save the update package. Check storage space and try again.</string>
 </resources>

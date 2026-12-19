@@ -161,8 +161,10 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease
       - name: Verify release APK signature
+        id: verify_apk
         if: ${{ steps.signing.outputs.ready == 'true' }}
         run: |
+          set -euo pipefail
           APK="android/app/build/outputs/apk/release/app-release.apk"
           if [ ! -f "$APK" ]; then
             echo "::error::Expected signed release APK not found at $APK"
@@ -176,19 +178,57 @@ jobs:
             exit 1
           fi
           echo "Using $APKSIGNER"
-          "$APKSIGNER" verify --print-certs "$APK"
+          VERIFY_OUTPUT="$RUNNER_TEMP/apksigner-verify.txt"
+          "$APKSIGNER" verify --print-certs "$APK" | tee "$VERIFY_OUTPUT"
+          DIGEST="$(awk -F': ' '/^Signer #1 certificate SHA-256 digest:/ { print $2; exit }' "$VERIFY_OUTPUT" | tr -d ' \t\r:' | tr 'A-F' 'a-f')"
+          if ! printf '%s' "$DIGEST" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "::error::Unable to extract Signer #1 certificate SHA-256 digest from apksigner output"
+            exit 1
+          fi
+          echo "Signer #1 certificate SHA-256: $DIGEST"
+          echo "signer_sha256=$DIGEST" >> "$GITHUB_OUTPUT"
+      - name: Generate Android update manifest
+        if: ${{ steps.signing.outputs.ready == 'true' }}
+        env:
+          ANDROID_SIGNER_SHA256: ${{ steps.verify_apk.outputs.signer_sha256 }}
+          ANDROID_VERSION_NAME: ${{ steps.version.outputs.name }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [ -z "${ANDROID_SIGNER_SHA256:-}" ]; then
+            echo "::error::Signer #1 certificate SHA-256 digest is missing; refusing to publish an update manifest"
+            exit 1
+          fi
+          if [ ! -f scripts/make-android-update-manifest.mjs ] || [ ! -f docs/release-notes.md ]; then
+            echo "::error::Update manifest inputs are missing from the checked-out release source"
+            exit 1
+          fi
+          node scripts/make-android-update-manifest.mjs \
+            --apk "$APK" \
+            --signer-sha256 "$ANDROID_SIGNER_SHA256" \
+            --version-name "$ANDROID_VERSION_NAME" \
+            --version-code "$ANDROID_VERSION_CODE" \
+            --tag "$RELEASE_TAG" \
+            --notes-file docs/release-notes.md \
+            --output android-update.json
+          test -s android-update.json
+          node -e 'const fs=require("node:fs"); const m=JSON.parse(fs.readFileSync("android-update.json","utf8")); if(m.schemaVersion!==1||m.packageId!=="com.winlin926.dshcarry"||m.versionName!==process.env.ANDROID_VERSION_NAME||String(m.versionCode)!==process.env.ANDROID_VERSION_CODE||!m.apkUrl.endsWith("/"+process.env.RELEASE_TAG+"/dsh-carry-v"+m.versionName+".apk")){console.error("Generated update manifest does not match the release version or tag");process.exit(1)}; console.log(`android-update.json: ${m.versionName} (${m.versionCode}) ${m.size} bytes ${m.sha256}`)'
       - name: Upload signed APK to GitHub Release
         if: ${{ steps.signing.outputs.ready == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
+          set -euo pipefail
           VERSION=$(node -p 'require("./package.json").version')
           ASSET="dsh-carry-v${VERSION}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$ASSET"
           sha256sum --binary "$ASSET" > "$ASSET.sha256"
           sha256sum --check "$ASSET.sha256"
-          gh release upload "$RELEASE_TAG" "$ASSET" "$ASSET.sha256" --clobber
+          test -s android-update.json
+          gh release upload "$RELEASE_TAG" "$ASSET" "$ASSET.sha256" android-update.json --clobber
       - name: Clean up signing files
         if: ${{ always() }}
         run: rm -f "$RUNNER_TEMP/dsh-carry-release.keystore" "$RUNNER_TEMP/dsh-carry-signing.properties"

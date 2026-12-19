@@ -4,8 +4,20 @@ import {
   MobileControlCenter,
   arrayBufferToBase64Url,
   canOpenHostsPage,
+  isAndroidBrowser,
+  isWeChatBrowser,
+  parseNativeBackgroundNotifyState,
+  resolveSameOriginAndroidDownload,
+  subscribeBackgroundNotifyRefresh,
   urlBase64ToUint8Array,
 } from '../src/client/components/MobileControlCenter.js'
+import {
+  AndroidAppDialog,
+  formatAndroidSize,
+  requestAndroidManage,
+  shortAndroidDigest,
+} from '../src/client/components/AndroidAppDialog.js'
+import { PanelHeader } from '../src/client/components/PanelHeader.js'
 import type { ClientLocale, RemoteSnapshot, Status } from '../src/client/model.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
 import * as reactHookState from './fixtures/panel-hooks.js'
@@ -147,6 +159,9 @@ function makeMobileStatus(overrides: Partial<Status> = {}): Status {
 
 const origWindow = globalThis.window
 const origNavigator = globalThis.navigator
+const origDocument = (globalThis as { document?: unknown }).document
+const transportHolder = globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }
+const origTransport = transportHolder.__DSH_TRANSPORT__
 
 function stubBrowserEnv(overrides: {
   isSecureContext?: boolean
@@ -155,6 +170,7 @@ function stubBrowserEnv(overrides: {
   reprobe?: (line?: 'lan' | 'public') => void
   native?: Record<string, unknown>
   wakeLock?: boolean
+  origin?: string
 }) {
   const storage = new Map<string, string>()
   const dispatchEvent = vi.fn()
@@ -174,7 +190,7 @@ function stubBrowserEnv(overrides: {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
     dispatchEvent,
-    location: { origin: 'https://relay.example.com' },
+    location: { origin: overrides.origin ?? 'https://relay.example.com' },
     __DSH_RC_CONNECTION__: overrides.reprobe ? { reprobe: overrides.reprobe } : undefined,
     PushManager: {},
     dshCarryNative: overrides.native,
@@ -196,6 +212,10 @@ afterEach(() => {
   reactHookState.reset()
   vi.stubGlobal('window', origWindow)
   vi.stubGlobal('navigator', origNavigator)
+  if (origDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
+  else vi.stubGlobal('document', origDocument)
+  if (origTransport === undefined) delete transportHolder.__DSH_TRANSPORT__
+  else transportHolder.__DSH_TRANSPORT__ = origTransport
   panelMock.value = null
 })
 
@@ -1070,5 +1090,747 @@ describe('MobileControlCenter interactions & smart states', () => {
     const output = textOf(tree)
     expect(output).toContain('blocked screen wake lock')
     expect(output).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+})
+
+describe('Native background alerts bridge extension', () => {
+  const baseProps = {
+    state: makeMobileStatus(),
+    remote: { phase: 'connected' as const, route: 'public' as const },
+    disabled: false,
+    workingAction: '',
+    feedback: null,
+    connectionState: 'ready',
+    connectionLabel: '已连接',
+    copy: vi.fn(async () => {}),
+    act: vi.fn(async () => true),
+    locale: zhLocale,
+  }
+  const nativeWith = (overrides: Record<string, unknown>) => ({
+    getBridgeVersion: () => 1,
+    getPlatform: () => 'android',
+    getAppVersion: () => '1.3.0',
+    setKeepScreenOn: () => true,
+    ...overrides,
+  })
+
+  it('parses the native JSON defensively', () => {
+    expect(parseNativeBackgroundNotifyState('{"enabled":true,"permissionGranted":false}')).toEqual({
+      enabled: true,
+      permissionGranted: false,
+    })
+    for (const raw of [
+      '',
+      '{bad',
+      'null',
+      '[]',
+      '{"enabled":"yes","permissionGranted":true}',
+      '{"enabled":true}',
+      undefined,
+      null,
+      123,
+    ]) {
+      expect(parseNativeBackgroundNotifyState(raw)).toBeNull()
+    }
+  })
+
+  it('shows a real switch for a new bridge and toggles it with refreshed native state', () => {
+    let enabled = false
+    let permissionGranted = false
+    const getBackgroundNotifyState = vi.fn(() => JSON.stringify({ enabled, permissionGranted }))
+    const setBackgroundNotifyEnabled = vi.fn((next: boolean) => {
+      enabled = next
+      permissionGranted = next
+      return true
+    })
+    stubBrowserEnv({
+      wakeLock: false,
+      native: nativeWith({ getBackgroundNotifyState, setBackgroundNotifyEnabled }),
+    })
+    reactHookState.beginRender()
+    let tree = MobileControlCenter(baseProps)
+    let nodes = walk(tree)
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(false)
+    const toggle = nodes.find((el) => el.props['data-action'] === 'toggle-background-notify')!
+    expect(toggle).toBeDefined()
+    expect(toggle.props.role).toBe('switch')
+    expect(toggle.props.checked).toBe(false)
+    const output = textOf(tree)
+    expect(output).toContain('后台消息通知')
+    expect(output).toContain('通过轻量常驻服务接收审批与任务提醒，不依赖谷歌服务；电脑处理完自动撤回')
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-background-notify-permission')).toBe(true)
+    expect(getBackgroundNotifyState).toHaveBeenCalled()
+
+    toggle.props.onChange?.({ currentTarget: { checked: true } })
+    expect(setBackgroundNotifyEnabled).toHaveBeenCalledWith(true)
+    reactHookState.beginRender()
+    tree = MobileControlCenter(baseProps)
+    nodes = walk(tree)
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-background-notify')!.props.checked).toBe(true)
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-background-notify-permission')).toBe(false)
+
+    nodes
+      .find((el) => el.props['data-action'] === 'toggle-background-notify')!
+      .props.onChange?.({
+        currentTarget: { checked: false },
+      })
+    expect(setBackgroundNotifyEnabled).toHaveBeenLastCalledWith(false)
+    reactHookState.beginRender()
+    nodes = walk(MobileControlCenter(baseProps))
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-background-notify')!.props.checked).toBe(false)
+  })
+
+  it('rolls back to off with a readable error when enabling is refused', () => {
+    const getBackgroundNotifyState = vi.fn(() => '{"enabled":false,"permissionGranted":false}')
+    const setBackgroundNotifyEnabled = vi.fn(() => false)
+    stubBrowserEnv({ wakeLock: false, native: nativeWith({ getBackgroundNotifyState, setBackgroundNotifyEnabled }) })
+    reactHookState.beginRender()
+    let nodes = walk(MobileControlCenter(baseProps))
+    nodes
+      .find((el) => el.props['data-action'] === 'toggle-background-notify')!
+      .props.onChange?.({
+        currentTarget: { checked: true },
+      })
+    expect(setBackgroundNotifyEnabled).toHaveBeenCalledWith(true)
+    expect(getBackgroundNotifyState.mock.calls.length).toBeGreaterThanOrEqual(2)
+    reactHookState.beginRender()
+    const tree = MobileControlCenter(baseProps)
+    nodes = walk(tree)
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-background-notify')!.props.checked).toBe(false)
+    const error = nodes.find((el) => el.props['data-banner'] === 'native-background-notify-error')!
+    expect(error).toBeDefined()
+    expect(textOf(error)).toContain('无法开启后台消息通知')
+  })
+
+  it('falls back safely when native state JSON is malformed or throws', () => {
+    stubBrowserEnv({
+      wakeLock: false,
+      native: nativeWith({ getBackgroundNotifyState: () => '{bad', setBackgroundNotifyEnabled: () => true }),
+    })
+    reactHookState.beginRender()
+    let nodes = walk(MobileControlCenter(baseProps))
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(false)
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-background-notify')!.props.checked).toBe(false)
+    expect(textOf(nodes.find((el) => el.props['data-banner'] === 'native-background-notify-error')!)).toContain(
+      '无法读取后台通知状态',
+    )
+
+    reactHookState.reset()
+    stubBrowserEnv({
+      wakeLock: false,
+      native: nativeWith({
+        getBackgroundNotifyState: () => {
+          throw new Error('bridge gone')
+        },
+        setBackgroundNotifyEnabled: () => true,
+      }),
+    })
+    reactHookState.beginRender()
+    nodes = walk(MobileControlCenter(baseProps))
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-background-notify')!.props.checked).toBe(false)
+    expect(nodes.some((el) => el.props['data-banner'] === 'native-background-notify-error')).toBe(true)
+  })
+
+  it('refreshes background alert state on focus and visible visibilitychange, not while hidden', () => {
+    const windowListeners = new Map<string, () => void>()
+    const documentListeners = new Map<string, () => void>()
+    const win = {
+      addEventListener: vi.fn((type: string, listener: () => void) => windowListeners.set(type, listener)),
+      removeEventListener: vi.fn((type: string) => windowListeners.delete(type)),
+    }
+    const doc = {
+      hidden: true,
+      addEventListener: vi.fn((type: string, listener: () => void) => documentListeners.set(type, listener)),
+      removeEventListener: vi.fn((type: string) => documentListeners.delete(type)),
+    }
+    const refresh = vi.fn()
+    const unsubscribe = subscribeBackgroundNotifyRefresh(win, doc, refresh)
+    expect(win.addEventListener).toHaveBeenCalledWith('focus', expect.any(Function))
+    expect(doc.addEventListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+    windowListeners.get('focus')!()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    documentListeners.get('visibilitychange')!()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    doc.hidden = false
+    documentListeners.get('visibilitychange')!()
+    expect(refresh).toHaveBeenCalledTimes(2)
+    unsubscribe()
+    expect(win.removeEventListener).toHaveBeenCalledWith('focus', expect.any(Function))
+    expect(doc.removeEventListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+  })
+})
+
+describe('Android App desktop dialog', () => {
+  const manifest = {
+    schemaVersion: 1 as const,
+    packageId: 'com.winlin926.dshcarry' as const,
+    versionCode: 10203,
+    versionName: '1.2.3',
+    minSdk: 26,
+    apkUrl: 'https://github.com/winlin926/dsh-carry/releases/download/v1.2.3/dsh-carry-v1.2.3.apk',
+    size: 12 * 1024 * 1024,
+    sha256: 'a'.repeat(64),
+    signerSha256: 'b'.repeat(64),
+    publishedAt: '2026-12-19T06:00:00.000Z',
+    notes: { zh: '支持后台通知', en: 'Background alerts' },
+  }
+  const availableInfo = {
+    ok: true,
+    status: 'available',
+    manifest,
+    releasesUrl: 'https://github.com/winlin926/dsh-carry/releases',
+    lan: { available: true },
+    checkedAt: 1_800_000_000_000,
+  }
+  const jsonResponse = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
+
+  it('formats sizes and short digests', () => {
+    expect(formatAndroidSize(12 * 1024 * 1024)).toBe('12.0 MiB')
+    expect(formatAndroidSize(2048)).toBe('2.0 KiB')
+    expect(formatAndroidSize(512)).toBe('512 B')
+    expect(shortAndroidDigest('a'.repeat(64))).toBe(`${'a'.repeat(16)}…`)
+  })
+
+  it('requests info only after clicking, then switches to a LAN download QR state', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const expiresAt = Date.now() + 30 * 60_000
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        calls.push(body)
+        if (body.action === 'androidAppPrepareLan') {
+          return jsonResponse({
+            ok: true,
+            url: `http://192.168.1.5:43128/rc/app-download/${'t'.repeat(43)}`,
+            versionName: '1.2.3',
+            versionCode: 10203,
+            size: manifest.size,
+            sha256: manifest.sha256,
+            expiresAt,
+          })
+        }
+        return jsonResponse(availableInfo)
+      }),
+    }
+    reactHookState.reset()
+    reactHookState.beginRender()
+    let tree = AndroidAppDialog({ locale: zhLocale })
+    let nodes = walk(tree)
+    expect(calls).toHaveLength(0)
+    expect(nodes.some((el) => el.type === 'dialog')).toBe(false)
+    const openButton = nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!
+    expect(openButton).toBeDefined()
+    expect(textOf(openButton)).toContain('Android App')
+    openButton.props.onClick?.()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ action: 'androidAppInfo' })
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('v1.2.3')
+    })
+    reactHookState.beginRender()
+    tree = AndroidAppDialog({ locale: zhLocale })
+    nodes = walk(tree)
+    expect(nodes.some((el) => el.type === 'dialog')).toBe(true)
+    let output = textOf(tree)
+    expect(output).toContain('v1.2.3')
+    expect(output).toContain('12.0 MiB')
+    expect(output).toContain(shortAndroidDigest(manifest.sha256))
+    expect(output).toContain('GitHub 直连下载')
+    expect(output).toContain('支持后台通知')
+    expect(output).toContain('正在生成二维码…')
+    const prepareButton = nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!
+    expect(textOf(prepareButton)).toContain('通过电脑局域网中转下载')
+
+    prepareButton.props.onClick?.()
+    await vi.waitFor(() => expect(calls).toHaveLength(2))
+    expect(calls[1]).toEqual({ action: 'androidAppPrepareLan' })
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('电脑局域网高速下载')
+    })
+    reactHookState.beginRender()
+    tree = AndroidAppDialog({ locale: zhLocale })
+    nodes = walk(tree)
+    output = textOf(tree)
+    expect(output).toContain('电脑局域网高速下载')
+    expect(output).toContain('30 分钟内有效')
+    expect(output).toContain('有效期至')
+    expect(output).toContain('改用 GitHub 直连')
+    const directButton = nodes.find((el) => textOf(el) === '改用 GitHub 直连')!
+    directButton.props.onClick?.()
+    reactHookState.beginRender()
+    output = textOf(AndroidAppDialog({ locale: zhLocale }))
+    expect(output).toContain('GitHub 直连下载')
+    expect(output).not.toContain('电脑局域网高速下载')
+  })
+
+  it('keeps GitHub direct download when LAN relay fails and shows the localized error', async () => {
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        if (body.action === 'androidAppPrepareLan') {
+          return jsonResponse(
+            {
+              code: 'ANDROID_CHECKSUM_MISMATCH',
+              error: 'Android 安装包 SHA-256 校验失败，已删除临时文件。',
+              localized: {
+                zh: 'Android 安装包 SHA-256 校验失败，已删除临时文件。',
+                en: 'Android package SHA-256 verification failed; the temporary file was removed.',
+              },
+            },
+            422,
+          )
+        }
+        return jsonResponse(availableInfo)
+      }),
+    }
+    reactHookState.reset()
+    reactHookState.beginRender()
+    let nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+      expect(nodes.some((el) => el.props['data-action'] === 'prepare-lan-download')).toBe(true)
+    })
+    nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!.props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('SHA-256 校验失败')
+    })
+    reactHookState.beginRender()
+    const tree = AndroidAppDialog({ locale: zhLocale })
+    const output = textOf(tree)
+    expect(output).toContain('GitHub 直连下载')
+    expect(output).toContain('通过电脑局域网中转下载')
+    expect(walk(tree).some((el) => el.type === 'dialog')).toBe(true)
+  })
+
+  it('shows a graceful unpublished state and closes with Escape', async () => {
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async () =>
+        jsonResponse({
+          ok: true,
+          status: 'not-published',
+          releasesUrl: 'https://github.com/winlin926/dsh-carry/releases',
+          lan: { available: false, reason: { zh: '请先开启远程连接。', en: 'Turn on Remote Control first.' } },
+          checkedAt: 1_800_000_000_000,
+        }),
+      ),
+    }
+    reactHookState.reset()
+    reactHookState.beginRender()
+    let nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('正式签名包尚未发布')
+    })
+    reactHookState.beginRender()
+    const tree = AndroidAppDialog({ locale: zhLocale })
+    nodes = walk(tree)
+    const output = textOf(tree)
+    expect(output).toContain('正式签名包尚未发布')
+    expect(output).toContain('请先开启远程连接。')
+    const releasesLink = nodes.find(
+      (el) => el.type === 'a' && el.props.href === 'https://github.com/winlin926/dsh-carry/releases',
+    )!
+    expect(releasesLink).toBeDefined()
+    const dialog = nodes.find((el) => el.type === 'dialog')!
+    const preventDefault = vi.fn()
+    const stopPropagation = vi.fn()
+    dialog.props.onKeyDown?.({
+      key: 'Escape',
+      defaultPrevented: false,
+      preventDefault,
+      stopPropagation,
+      nativeEvent: { isComposing: false },
+    })
+    expect(preventDefault).toHaveBeenCalled()
+    expect(stopPropagation).toHaveBeenCalled()
+    reactHookState.beginRender()
+    nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    expect(nodes.some((el) => el.type === 'dialog')).toBe(false)
+  })
+
+  it('surfaces a readable error from a failed manage request', async () => {
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async () =>
+        jsonResponse(
+          {
+            code: 'ANDROID_DOWNLOAD_FAILED',
+            error: '无法连接更新服务器。',
+            localized: { zh: '无法连接更新服务器。', en: 'Could not reach the update server.' },
+          },
+          502,
+        ),
+      ),
+    }
+    await expect(requestAndroidManage('androidAppInfo', zhLocale)).rejects.toThrow('无法连接更新服务器。')
+    reactHookState.reset()
+    reactHookState.beginRender()
+    const nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('无法连接更新服务器。')
+    })
+    reactHookState.beginRender()
+    const output = textOf(AndroidAppDialog({ locale: zhLocale }))
+    expect(output).toContain('重试')
+    expect(output).toContain('GitHub Releases')
+  })
+
+  it('renders the Android App entry only in the local desktop PanelHeader', () => {
+    reactHookState.reset()
+    reactHookState.beginRender()
+    const store = { subscribe: () => () => {}, snapshot: () => null }
+    const localHeader = PanelHeader({
+      version: '1.2.2',
+      store: store as never,
+      showToast: () => {},
+      locale: zhLocale,
+    })
+    expect(walk(localHeader).some((el) => el.props.className === 'dsrc-android-app-btn')).toBe(true)
+    reactHookState.reset()
+    reactHookState.beginRender()
+    const nonLocalHeader = PanelHeader({
+      version: '1.2.2',
+      store: null,
+      showToast: () => {},
+      locale: zhLocale,
+    })
+    expect(walk(nonLocalHeader).some((el) => el.props.className === 'dsrc-android-app-btn')).toBe(false)
+  })
+})
+
+describe('Android browser control center APK card', () => {
+  const androidUa =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36'
+  const wechatUa = `${androidUa} MicroMessenger/8.0.50`
+  const iosUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+  const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
+  const manifest = {
+    schemaVersion: 1 as const,
+    packageId: 'com.winlin926.dshcarry' as const,
+    versionCode: 10203,
+    versionName: '1.2.3',
+    minSdk: 26,
+    apkUrl: 'https://github.com/winlin926/dsh-carry/releases/download/v1.2.3/dsh-carry-v1.2.3.apk',
+    size: 12 * 1024 * 1024,
+    sha256: 'a'.repeat(64),
+    signerSha256: 'b'.repeat(64),
+    publishedAt: '2026-12-19T00:00:00Z',
+    notes: { zh: '测试版本', en: 'Test release' },
+  }
+  const availableInfo = {
+    ok: true,
+    status: 'available',
+    manifest,
+    releasesUrl: 'https://github.com/winlin926/dsh-carry/releases',
+    lan: { available: true },
+    checkedAt: 1_800_000_000_000,
+  }
+  const jsonResponse = (payload: unknown, status = 200) =>
+    new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
+  const centerProps = (overrides: Partial<React.ComponentProps<typeof MobileControlCenter>> = {}) => ({
+    state: makeMobileStatus({ entry: 'public' as const }),
+    remote: { phase: 'connected' as const, route: 'public' as const },
+    disabled: false,
+    workingAction: '',
+    feedback: null,
+    connectionState: 'ready',
+    connectionLabel: '已连接',
+    copy: vi.fn(async () => {}),
+    act: vi.fn(async () => true),
+    locale: zhLocale,
+    ...overrides,
+  })
+  const androidInfoEffect = () =>
+    vi
+      .mocked(React.useEffect)
+      .mock.calls.map((call) => call[0] as () => unknown)
+      .find((fn) => String(fn).includes('androidAppInfo'))
+  const stubAnchorDocument = () => {
+    const anchors: Array<{
+      href: string
+      rel: string
+      style: Record<string, string>
+      click: ReturnType<typeof vi.fn>
+      remove: ReturnType<typeof vi.fn>
+    }> = []
+    const appendChild = vi.fn((node: unknown) => node)
+    const doc = {
+      createElement: vi.fn((tag: string) => {
+        if (tag !== 'a') throw new Error(`unexpected tag ${tag}`)
+        const anchor = { href: '', rel: '', style: {} as Record<string, string>, click: vi.fn(), remove: vi.fn() }
+        anchors.push(anchor)
+        return anchor
+      }),
+      body: { appendChild },
+    }
+    ;(globalThis as { document?: unknown }).document = doc
+    return { anchors, appendChild, doc }
+  }
+
+  it('detects Android/WeChat user agents and accepts only same-origin download capability URLs', () => {
+    expect(isAndroidBrowser(androidUa)).toBe(true)
+    expect(isAndroidBrowser(iosUa)).toBe(false)
+    expect(isAndroidBrowser(desktopUa)).toBe(false)
+    expect(isWeChatBrowser(wechatUa)).toBe(true)
+    expect(isWeChatBrowser(androidUa)).toBe(false)
+    expect(resolveSameOriginAndroidDownload('/rc/app-download/abc', 'http://192.168.1.5:43128')).toBe(
+      'http://192.168.1.5:43128/rc/app-download/abc',
+    )
+    expect(
+      resolveSameOriginAndroidDownload('https://evil.example/rc/app-download/abc', 'http://192.168.1.5:43128'),
+    ).toBeNull()
+    expect(resolveSameOriginAndroidDownload('http://192.168.1.5:43128/other', 'http://192.168.1.5:43128')).toBeNull()
+  })
+
+  it('shows an available release card on Android LAN direct and downloads through the same-origin relay', async () => {
+    const origin = 'http://192.168.1.5:43128'
+    stubBrowserEnv({ userAgent: androidUa, origin })
+    const { anchors, appendChild } = stubAnchorDocument()
+    const calls: Array<Record<string, unknown>> = []
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        calls.push(body)
+        if (body.action === 'androidAppPrepareLan') {
+          return jsonResponse({
+            ok: true,
+            url: `${origin}/rc/app-download/${'t'.repeat(43)}`,
+            versionName: '1.2.3',
+            versionCode: 10203,
+            size: manifest.size,
+            sha256: manifest.sha256,
+            expiresAt: Date.now() + 30 * 60_000,
+          })
+        }
+        return jsonResponse(availableInfo)
+      }),
+    }
+    const props = centerProps({
+      state: makeMobileStatus({ entry: 'lan', mode: 'lan', activeMode: 'lan' }),
+      remote: { phase: 'connected', route: 'lan' },
+    })
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    let tree = MobileControlCenter(props)
+    expect(calls).toHaveLength(0)
+    let nodes = walk(tree)
+    expect(textOf(tree)).not.toContain('安装 Android App')
+    const effect = androidInfoEffect()
+    expect(effect).toBeDefined()
+    effect!()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ action: 'androidAppInfo' })
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('安装 Android App')
+    })
+    reactHookState.beginRender()
+    tree = MobileControlCenter(props)
+    nodes = walk(tree)
+    const output = textOf(tree)
+    expect(output).toContain('安装 Android App')
+    expect(output).toContain('支持后台审批提醒与更好体验')
+    expect(output).toContain('v1.2.3 · 12.0 MiB')
+    expect(output).toContain('下载')
+    expect(output).not.toContain('连同一 Wi‑Fi 可走电脑局域网高速下载')
+    const download = nodes.find((el) => el.props['data-action'] === 'download-android-app')!
+    expect(download).toBeDefined()
+    download.props.onClick?.()
+    await vi.waitFor(() => expect(anchors).toHaveLength(1))
+    expect(calls.map((call) => call.action)).toEqual(['androidAppInfo', 'androidAppPrepareLan'])
+    expect(anchors[0]!.href).toBe(`${origin}/rc/app-download/${'t'.repeat(43)}`)
+    expect(anchors[0]!.click).toHaveBeenCalledOnce()
+    expect(anchors[0]!.remove).toHaveBeenCalledOnce()
+    expect(appendChild).toHaveBeenCalledOnce()
+  })
+
+  it('opens the manifest APK directly on public access and shows the same-WiFi LAN hint', async () => {
+    stubBrowserEnv({ userAgent: androidUa })
+    const { anchors } = stubAnchorDocument()
+    const calls: Array<Record<string, unknown>> = []
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        calls.push(body)
+        if (body.action === 'androidAppPrepareLan') throw new Error('public access must not call LAN prepare')
+        return jsonResponse(availableInfo)
+      }),
+    }
+    const props = centerProps({
+      state: makeMobileStatus({ entry: 'public', mode: 'public', activeMode: 'public' }),
+      remote: { phase: 'connected', route: 'public' },
+    })
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('连同一 Wi‑Fi 可走电脑局域网高速下载')
+    })
+    reactHookState.beginRender()
+    const nodes = walk(MobileControlCenter(props))
+    nodes.find((el) => el.props['data-action'] === 'download-android-app')!.props.onClick?.()
+    await vi.waitFor(() => expect(anchors).toHaveLength(1))
+    expect(anchors[0]!.href).toBe(manifest.apkUrl)
+    expect(anchors[0]!.click).toHaveBeenCalledOnce()
+    expect(calls.map((call) => call.action)).toEqual(['androidAppInfo'])
+  })
+
+  it('explains that WeChat cannot download the APK and does not navigate', async () => {
+    stubBrowserEnv({ userAgent: wechatUa })
+    const { anchors } = stubAnchorDocument()
+    const calls: Array<Record<string, unknown>> = []
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        calls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return jsonResponse(availableInfo)
+      }),
+    }
+    const props = centerProps()
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('安装 Android App')
+    })
+    reactHookState.beginRender()
+    walk(MobileControlCenter(props))
+      .find((el) => el.props['data-action'] === 'download-android-app')!
+      .props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('微信内无法直接下载安装包，请点右上角 ··· 在浏览器中打开')
+    })
+    expect(anchors).toHaveLength(0)
+    expect(calls.map((call) => call.action)).toEqual(['androidAppInfo'])
+  })
+
+  it('dismisses the card with × and remembers the choice across renders without fetching again', async () => {
+    const env = stubBrowserEnv({ userAgent: androidUa, origin: 'http://192.168.1.5:43128' })
+    stubAnchorDocument()
+    const calls: Array<Record<string, unknown>> = []
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        calls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+        return jsonResponse(availableInfo)
+      }),
+    }
+    const props = centerProps({
+      state: makeMobileStatus({ entry: 'lan', mode: 'lan', activeMode: 'lan' }),
+      remote: { phase: 'connected', route: 'lan' },
+    })
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('安装 Android App')
+    })
+    reactHookState.beginRender()
+    const close = walk(MobileControlCenter(props)).find((el) => el.props['data-action'] === 'dismiss-android-app')!
+    expect(close).toBeDefined()
+    close.props.onClick?.()
+    reactHookState.beginRender()
+    expect(textOf(MobileControlCenter(props))).not.toContain('安装 Android App')
+    expect(env.storage.get('dsh-rc-android-app-dismissed')).toBe('1')
+    expect(calls).toHaveLength(1)
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    reactHookState.beginRender()
+    expect(textOf(MobileControlCenter(props))).not.toContain('安装 Android App')
+    androidInfoEffect()?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(calls).toHaveLength(1)
+  })
+
+  it('silently hides the card when no signed release is published or the info request fails', async () => {
+    stubBrowserEnv({ userAgent: androidUa })
+    stubAnchorDocument()
+    const notPublished = vi.fn(async () =>
+      jsonResponse({
+        ok: true,
+        status: 'not-published',
+        releasesUrl: 'https://github.com/winlin926/dsh-carry/releases',
+        lan: { available: true },
+        checkedAt: 1_800_000_000_000,
+      }),
+    )
+    transportHolder.__DSH_TRANSPORT__ = { fetch: notPublished }
+    const props = centerProps()
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => expect(notPublished).toHaveBeenCalledOnce())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    reactHookState.beginRender()
+    let output = textOf(MobileControlCenter(props))
+    expect(output).not.toContain('安装 Android App')
+    expect(output).not.toContain('正式签名包尚未发布')
+
+    const failed = vi.fn(async () =>
+      jsonResponse(
+        {
+          code: 'ANDROID_DOWNLOAD_FAILED',
+          error: '无法连接更新服务器。',
+          localized: { zh: '无法连接更新服务器。', en: 'Could not reach the update server.' },
+        },
+        502,
+      ),
+    )
+    transportHolder.__DSH_TRANSPORT__ = { fetch: failed }
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    reactHookState.beginRender()
+    output = textOf(MobileControlCenter(props))
+    expect(output).not.toContain('安装 Android App')
+    expect(output).not.toContain('无法连接更新服务器。')
+  })
+
+  it('never shows or queries the card on iOS, desktop browsers, or inside the native App', async () => {
+    const nativeBridge = {
+      getBridgeVersion: () => 1,
+      getPlatform: () => 'android',
+      getAppVersion: () => '1.2.3',
+      setKeepScreenOn: () => true,
+    }
+    for (const scenario of [
+      { userAgent: iosUa },
+      { userAgent: desktopUa },
+      { userAgent: androidUa, native: nativeBridge },
+    ]) {
+      stubBrowserEnv(scenario)
+      stubAnchorDocument()
+      const fetchMock = vi.fn(async () => jsonResponse(availableInfo))
+      transportHolder.__DSH_TRANSPORT__ = { fetch: fetchMock }
+      const props = centerProps()
+      reactHookState.reset()
+      vi.mocked(React.useEffect).mockClear()
+      reactHookState.beginRender()
+      const output = textOf(MobileControlCenter(props))
+      expect(output).not.toContain('安装 Android App')
+      androidInfoEffect()?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(fetchMock).not.toHaveBeenCalled()
+    }
   })
 })

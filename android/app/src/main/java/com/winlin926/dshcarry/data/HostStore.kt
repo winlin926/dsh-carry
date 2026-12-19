@@ -22,6 +22,13 @@ class HostStore(context: Context) {
         load().sortedWith(compareByDescending<HostRecord> { it.lastUsedAt }.thenBy { it.name.lowercase() })
     }
 
+    /** UI preference only; stored beside (never inside) the hosts JSON. Defaults to off. */
+    fun isAutoConnectLastHost(): Boolean = prefs.getBoolean(KEY_AUTO_CONNECT_LAST_HOST, false)
+
+    fun setAutoConnectLastHost(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CONNECT_LAST_HOST, enabled).apply()
+    }
+
     fun findByOrigin(rawOrigin: String): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
         return synchronized(lock) { load().firstOrNull { it.origin == origin } }
@@ -217,5 +224,6 @@ class HostStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "dsh_carry_hosts"
         private const val KEY_HOSTS = "hosts_v1"
+        private const val KEY_AUTO_CONNECT_LAST_HOST = "auto_connect_last_host"
     }
 }

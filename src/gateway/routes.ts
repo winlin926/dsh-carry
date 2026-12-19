@@ -1,19 +1,22 @@
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import { ACME_CHALLENGE_PREFIX } from '../acme-certificate.js'
 import { injectBoot, type BootContext } from '../boot.js'
 import { DIRECT_SIGNAL_PATH } from '../direct/protocol.js'
 import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
+import type { AndroidApkDownloadFile } from '../host/android-apk.js'
 import { body, isLoopback, json } from '../http.js'
 import { PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
 import { pwaManifestJson, pwaWorkerScript, readPwaLogo } from '../pwa.js'
-import { LocalizedManageError } from '../shared/manage-contract.js'
+import { LocalizedManageError, type ManageRequestContext } from '../shared/manage-contract.js'
 import { deviceCookieHeader, type GatewayAuth } from './auth.js'
 
 function pageLanguage(req: IncomingMessage): PageLanguage {
@@ -299,7 +302,12 @@ export class GatewayRoutes {
     }
   }
 
-  async manage(req: IncomingMessage, res: ServerResponse, callerDeviceId: string): Promise<void> {
+  async manage(
+    req: IncomingMessage,
+    res: ServerResponse,
+    callerDeviceId: string,
+    context?: ManageRequestContext,
+  ): Promise<void> {
     if (req.method !== 'POST') {
       json(res, 405, { error: 'POST only' })
       return
@@ -318,13 +326,72 @@ export class GatewayRoutes {
       }
     }
     try {
-      json(res, 200, await this.options.manage(await body(req), false, callerDeviceId, afterResponse))
+      json(res, 200, await this.options.manage(await body(req), false, callerDeviceId, afterResponse, context))
     } catch (error) {
       if (error instanceof LocalizedManageError) {
         json(res, error.status, error.toPayload())
       } else {
         json(res, 400, { error: error instanceof Error ? error.message : '操作失败。' })
       }
+    }
+  }
+
+  /** LAN-only capability download: exact single-segment token, GET only, no token in errors/logs. */
+  async androidApkDownload(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
+    const handler = this.options.androidApkDownload
+    if (!handler) {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    if (req.method !== 'GET') {
+      res.setHeader('allow', 'GET')
+      json(res, 405, { error: 'Method Not Allowed' })
+      return
+    }
+    const match = /^\/rc\/app-download\/([A-Za-z0-9_-]{43})$/.exec(pathname)
+    if (!match) {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    let file: AndroidApkDownloadFile | undefined
+    try {
+      file = handler.resolveDownload(match[1]!)
+    } catch {
+      file = undefined
+    }
+    if (!file) {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    const filename = file.filename.replace(/[^A-Za-z0-9._-]/g, '_')
+    if (!filename) {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    let info: Awaited<ReturnType<typeof stat>>
+    try {
+      info = await stat(file.path)
+    } catch {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    if (!info.isFile() || info.size !== file.size) {
+      json(res, 404, { error: 'not found' })
+      return
+    }
+    res.writeHead(200, {
+      'content-type': 'application/vnd.android.package-archive',
+      'content-disposition': `attachment; filename="${filename}"`,
+      'content-length': String(info.size),
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'no-store',
+    })
+    const stream = createReadStream(file.path)
+    try {
+      await pipeline(stream, res)
+    } catch {
+      stream.destroy()
+      if (!res.destroyed) res.destroy()
     }
   }
 

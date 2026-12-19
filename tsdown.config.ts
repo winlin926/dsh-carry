@@ -38,7 +38,9 @@ const client: UserConfig = {
   clean: false,
   dts: false,
   fixedExtension: false,
-  deps: { neverBundle: ['react', 'react/jsx-runtime'], onlyBundle: false },
+  // qrcode is used by the Android download dialog; bundle its browser build so the Web client does not need a host module factory.
+  deps: { neverBundle: ['react', 'react/jsx-runtime'], alwaysBundle: ['qrcode'], onlyBundle: false },
+  alias: { qrcode: 'qrcode/lib/browser.js' },
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   outputOptions: {
     entryFileNames: 'client.js',

@@ -1,0 +1,402 @@
+package com.winlin926.dshcarry.update
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.security.MessageDigest
+
+/** Stable, UI-agnostic failure codes for downloading and verifying an update APK. */
+enum class InstallError {
+    BLOCKED_URL,
+    TOO_MANY_REDIRECTS,
+    TIMEOUT,
+    NETWORK,
+    HTTP,
+    TOO_LARGE,
+    SIZE_MISMATCH,
+    HASH_MISMATCH,
+    INSTALLED_SIGNER_UNAVAILABLE,
+    ARCHIVE_SIGNER_UNAVAILABLE,
+    SIGNER_MISMATCH,
+    STORAGE,
+    PROVIDER_UNAVAILABLE,
+    INSTALLER_UNAVAILABLE,
+}
+
+sealed interface InstallResult {
+    /** The system package installer activity was launched for the verified content:// URI. */
+    data class Started(val versionName: String, val versionCode: Int, val apkUri: Uri) : InstallResult
+
+    /** Android 8+ requires the user to allow "Install unknown apps" for this app first. */
+    data class NeedsInstallPermission(val permissionIntent: Intent) : InstallResult
+
+    /** [detail] is technical diagnostics only; map [code] to localized UI text. */
+    data class Failed(val code: InstallError, val detail: String? = null) : InstallResult
+}
+
+/**
+ * Downloads android-update.json's APK into cacheDir/updates, verifies it twice, then hands a
+ * FileProvider content:// URI to the system package installer.
+ *
+ * Verification order:
+ * 1. HTTPS allowlist + manual redirects; stream to *.apk.part with a 64 MiB cap (Content-Length + actual bytes).
+ * 2. File size == manifest.size and SHA-256(file) == manifest.sha256.
+ * 3. Installed app signing certificate SHA-256 == manifest.signerSha256.
+ * 4. Downloaded APK signing certificate SHA-256 (via getPackageArchiveInfo) == installed signer == manifest signer.
+ * Any mismatch deletes the temporary/final APK and never launches the installer.
+ *
+ * The optional progress callback receives monotonically non-decreasing percentages 0..100 on the
+ * thread executing the download (Dispatchers.IO for [install], the caller's thread for [installBlocking]).
+ */
+class ApkUpdateInstaller(context: Context) {
+    private val appContext: Context = context.applicationContext ?: context
+
+    /** Must match the provider authority declared in AndroidManifest.xml. */
+    val providerAuthority: String = "${appContext.packageName}.fileprovider"
+
+    fun canRequestPackageInstalls(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || appContext.packageManager.canRequestPackageInstalls()
+
+    /** Settings screen where the user grants per-app unknown-sources install permission. */
+    fun createInstallPermissionIntent(): Intent =
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${appContext.packageName}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+    /** Suspending download + verification + installer launch; safe to call from a lifecycle coroutine. */
+    suspend fun install(
+        manifest: UpdateManifest,
+        onProgress: ((Int) -> Unit)? = null,
+    ): InstallResult = withContext(Dispatchers.IO) { installBlocking(manifest, onProgress) }
+
+    /** Blocking variant for callers that already manage their own background thread. */
+    @Synchronized
+    fun installBlocking(
+        manifest: UpdateManifest,
+        onProgress: ((Int) -> Unit)? = null,
+    ): InstallResult {
+        val updatesDir = File(appContext.cacheDir, UPDATES_DIR_NAME)
+        if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+            return InstallResult.Failed(InstallError.STORAGE, "Cannot create updates cache directory")
+        }
+        val safeVersion = manifest.versionName.replace(Regex("[^0-9A-Za-z.+-]"), "_")
+        val finalFile = File(updatesDir, "dsh-carry-v$safeVersion.apk")
+        val partFile = File(updatesDir, "dsh-carry-v$safeVersion.apk.part")
+        finalFile.delete()
+        partFile.delete()
+
+        var lastPercent = -1
+        val report: (Int) -> Unit = { percent ->
+            val clamped = percent.coerceIn(0, 100)
+            if (clamped != lastPercent) {
+                lastPercent = clamped
+                onProgress?.invoke(clamped)
+            }
+        }
+        report(0)
+
+        val download = try {
+            downloadToPart(manifest, partFile, report)
+        } catch (e: IOException) {
+            partFile.delete()
+            return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+        } catch (e: SecurityException) {
+            partFile.delete()
+            return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+        } catch (e: RuntimeException) {
+            partFile.delete()
+            return InstallResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
+        }
+        if (download is DownloadOutcome.Failed) {
+            partFile.delete()
+            return InstallResult.Failed(download.code, download.detail)
+        }
+        if (!partFile.renameTo(finalFile)) {
+            partFile.delete()
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
+        }
+        report(100)
+
+        val fileSha = try {
+            sha256Hex(finalFile)
+        } catch (e: IOException) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.STORAGE, "Cannot read downloaded APK")
+        }
+        if (!constantTimeEquals(fileSha, manifest.sha256)) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.HASH_MISMATCH, "Downloaded APK SHA-256 does not match manifest")
+        }
+
+        val installedSigner = readInstalledSignerSha256()
+        if (installedSigner == null) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.INSTALLED_SIGNER_UNAVAILABLE, "Cannot read installed app signing certificate")
+        }
+        if (!constantTimeEquals(installedSigner, manifest.signerSha256)) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Installed app signer does not match manifest")
+        }
+
+        val archiveSigner = readArchiveSignerSha256(finalFile)
+        if (archiveSigner == null) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.ARCHIVE_SIGNER_UNAVAILABLE, "Cannot read signing certificate from downloaded APK")
+        }
+        if (!constantTimeEquals(archiveSigner, installedSigner) || !constantTimeEquals(archiveSigner, manifest.signerSha256)) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Downloaded APK signer does not match the installed app")
+        }
+
+        if (!canRequestPackageInstalls()) {
+            return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
+        }
+
+        val uri = try {
+            FileProvider.getUriForFile(appContext, providerAuthority, finalFile)
+        } catch (e: IllegalArgumentException) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.PROVIDER_UNAVAILABLE, e.message ?: "FileProvider is not configured")
+        } catch (e: SecurityException) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.PROVIDER_UNAVAILABLE, e.message ?: "FileProvider is not configured")
+        }
+
+        val launchIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, APK_MIME_TYPE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            appContext.startActivity(launchIntent)
+            InstallResult.Started(versionName = manifest.versionName, versionCode = manifest.versionCode, apkUri = uri)
+        } catch (e: ActivityNotFoundException) {
+            InstallResult.Failed(InstallError.INSTALLER_UNAVAILABLE, e.message ?: "No package installer activity")
+        } catch (e: SecurityException) {
+            InstallResult.Failed(InstallError.INSTALLER_UNAVAILABLE, e.message ?: "Package installer was rejected")
+        }
+    }
+
+    private fun downloadToPart(
+        manifest: UpdateManifest,
+        partFile: File,
+        report: (Int) -> Unit,
+    ): DownloadOutcome {
+        var current = manifest.apkUrl
+        var redirects = 0
+        while (true) {
+            if (!UpdateUrlPolicy.isAllowedHttpsUrl(current)) {
+                return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "APK URL is not an allowlisted HTTPS URL")
+            }
+            val connection = try {
+                URL(current).openConnection() as? HttpURLConnection
+            } catch (e: IOException) {
+                return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+            } catch (e: RuntimeException) {
+                return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+            } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = UpdateChecker.TIMEOUT_MS
+                connection.readTimeout = UpdateChecker.TIMEOUT_MS
+                connection.useCaches = false
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                val status = try {
+                    connection.responseCode
+                } catch (e: SocketTimeoutException) {
+                    return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
+                } catch (e: IOException) {
+                    return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                }
+                if (status in 300..399) {
+                    val location = connection.getHeaderField("Location")
+                    if (location.isNullOrBlank()) {
+                        return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status without Location")
+                    }
+                    val next = UpdateUrlPolicy.resolveRedirect(current, location)
+                        ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Malformed redirect Location")
+                    if (!UpdateUrlPolicy.isAllowedHttpsUrl(next)) {
+                        return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Redirect target is not an allowlisted HTTPS URL")
+                    }
+                    redirects++
+                    if (redirects > UpdateChecker.MAX_REDIRECTS) {
+                        return DownloadOutcome.Failed(InstallError.TOO_MANY_REDIRECTS, "More than ${UpdateChecker.MAX_REDIRECTS} redirects")
+                    }
+                    current = next
+                    continue
+                }
+                if (status !in 200..299) {
+                    return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status")
+                }
+                val declared = connection.contentLengthLong
+                if (declared > UpdateManifest.MAX_APK_BYTES) {
+                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK Content-Length $declared exceeds 64 MiB limit")
+                }
+                if (declared >= 0L && declared != manifest.size) {
+                    return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK Content-Length $declared does not match manifest size ${manifest.size}")
+                }
+                val streamed = try {
+                    connection.inputStream.use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                total += count.toLong()
+                                if (total > UpdateManifest.MAX_APK_BYTES) {
+                                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK exceeds 64 MiB limit")
+                                }
+                                if (total > manifest.size) {
+                                    return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK exceeds manifest size ${manifest.size}")
+                                }
+                                output.write(buffer, 0, count)
+                                report(((total * 100L) / manifest.size).toInt())
+                            }
+                            output.flush()
+                            try {
+                                output.fd.sync()
+                            } catch (_: IOException) {
+                                // Best-effort durability; the subsequent hash check still reads what was written.
+                            }
+                            if (total != manifest.size) {
+                                return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "Downloaded $total bytes, expected ${manifest.size}")
+                            }
+                        }
+                    }
+                    DownloadOutcome.Done
+                } catch (e: SocketTimeoutException) {
+                    DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
+                } catch (e: IOException) {
+                    DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                }
+                if (streamed is DownloadOutcome.Done) report(100)
+                return streamed
+            } finally {
+                connection.disconnect()
+            }
+        }
+    }
+
+    private fun readInstalledSignerSha256(): String? {
+        val packageManager = appContext.packageManager
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signingInfo = info.signingInfo
+                val current = signingInfo?.apkContentsSigners?.firstOrNull()
+                if (current != null) return sha256Hex(current.toByteArray())
+                val legacy = signingInfo?.signingCertificateHistory?.firstOrNull()
+                if (legacy != null) return sha256Hex(legacy.toByteArray())
+                @Suppress("DEPRECATION")
+                val fallback = packageManager.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES).signatures
+                @Suppress("DEPRECATION")
+                fallback?.firstOrNull()?.let { sha256Hex(it.toByteArray()) }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.let { sha256Hex(it.toByteArray()) }
+            }
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
+    private fun readArchiveSignerSha256(apkFile: File): String? {
+        val packageManager = appContext.packageManager
+        val path = apkFile.absolutePath
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+                    ?: return null
+                // getPackageArchiveInfo reads signing data relative to the archive source directory; keep
+                // both archive source dir fields pinned to the downloaded file before inspecting signers.
+                info.applicationInfo?.let { appInfo ->
+                    appInfo.sourceDir = path
+                    appInfo.publicSourceDir = path
+                }
+                val signers = info.signingInfo?.apkContentsSigners
+                if (signers != null && signers.isNotEmpty()) {
+                    return sha256Hex(signers[0].toByteArray())
+                }
+                // Defensive fallback for vendor PackageManager builds that omit signingInfo for archives.
+                @Suppress("DEPRECATION")
+                val legacy = packageManager.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                legacy?.signatures?.firstOrNull()?.let { sha256Hex(it.toByteArray()) }
+            } else {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES) ?: return null
+                info.applicationInfo?.let { appInfo ->
+                    appInfo.sourceDir = path
+                    appInfo.publicSourceDir = path
+                }
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.let { sha256Hex(it.toByteArray()) }
+            }
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
+    private sealed interface DownloadOutcome {
+        data object Done : DownloadOutcome
+        data class Failed(val code: InstallError, val detail: String?) : DownloadOutcome
+    }
+
+    companion object {
+        const val UPDATES_DIR_NAME = "updates"
+        const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+        private const val USER_AGENT = "dsh-carry-android"
+
+        private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+        private fun toHex(bytes: ByteArray): String {
+            val chars = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val value = bytes[i].toInt() and 0xff
+                chars[i * 2] = HEX_DIGITS[value ushr 4]
+                chars[i * 2 + 1] = HEX_DIGITS[value and 0x0f]
+            }
+            return String(chars)
+        }
+
+        internal fun sha256Hex(bytes: ByteArray): String =
+            toHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+        internal fun sha256Hex(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    if (count > 0) digest.update(buffer, 0, count)
+                }
+            }
+            return toHex(digest.digest())
+        }
+
+        private fun constantTimeEquals(a: String, b: String): Boolean =
+            MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+}

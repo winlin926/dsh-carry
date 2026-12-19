@@ -2,6 +2,7 @@ import {
   LocalizedManageError,
   type LocalizedText,
   type ManageActionName,
+  type ManageRequestContext,
   type PushSubscriptionPayload,
 } from '../shared/manage-contract.js'
 import type { HostController } from './controller.js'
@@ -23,7 +24,18 @@ interface ManageActionSpec {
     local: boolean,
     callerDeviceId?: string,
     afterResponse?: (fn: () => void) => void,
+    context?: ManageRequestContext,
   ) => Promise<unknown> | unknown
+}
+
+function requirePairedCaller(local: boolean, callerDeviceId?: string): void {
+  if (local || callerDeviceId) return
+  throw new LocalizedManageError(
+    'CALLER_DEVICE_REQUIRED',
+    '该操作需要已配对的设备身份，请刷新页面后重试。',
+    'This action requires a paired device identity; reload the page and try again.',
+    403,
+  )
 }
 
 function parsePushSubscription(value: unknown): PushSubscriptionPayload {
@@ -247,6 +259,28 @@ const ACTIONS = {
       return controller.status(local, callerDeviceId)
     },
   },
+  androidAppInfo: {
+    localOnly: false,
+    run: (controller, _input, local, callerDeviceId) => {
+      requirePairedCaller(local, callerDeviceId)
+      return controller.androidAppInfo()
+    },
+  },
+  androidAppPrepareLan: {
+    localOnly: false,
+    run: (controller, _input, local, callerDeviceId, _afterResponse, context) => {
+      requirePairedCaller(local, callerDeviceId)
+      if (!local && context?.lanDirect !== true) {
+        throw new LocalizedManageError(
+          'LAN_ONLY',
+          '局域网高速下载仅支持已配对设备通过局域网直连调用；公网、中继或经代理转发的请求不可用，请改用 GitHub 直连下载。',
+          'LAN relay download is only available to paired devices connecting directly over the LAN. Public, relay, or proxied requests must use the GitHub download instead.',
+          403,
+        )
+      }
+      return controller.androidAppPrepareLan(local ? undefined : context?.origin)
+    },
+  },
   preferences: {
     localOnly: false,
     run: async (controller, input, local, callerDeviceId) => {
@@ -445,12 +479,14 @@ export function createManageHandler(
   local: boolean,
   callerDeviceId?: string,
   afterResponse?: (fn: () => void) => void,
+  context?: ManageRequestContext,
 ) => Promise<unknown> {
   return async (
     input: Record<string, unknown>,
     local: boolean,
     callerDeviceId?: string,
     afterResponse?: (fn: () => void) => void,
+    context?: ManageRequestContext,
   ): Promise<unknown> => {
     const action = typeof input.action === 'string' ? input.action : ''
     const spec: ManageActionSpec | undefined = Object.hasOwn(ACTIONS, action)
@@ -474,6 +510,6 @@ export function createManageHandler(
         403,
       )
     }
-    return spec.run(getController(), input, local, callerDeviceId, afterResponse)
+    return spec.run(getController(), input, local, callerDeviceId, afterResponse, context)
   }
 }

@@ -543,6 +543,80 @@ export const responsive = `
   display: contents;
 }
 
+.dsrc-m-android-app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 10px;
+}
+
+.dsrc-m-android-app-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.dsrc-m-android-app-copy {
+  gap: 3px;
+}
+
+.dsrc-m-android-app-copy > span:not(.dsrc-m-android-app-meta) {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--rc-muted);
+}
+
+.dsrc-m-android-app-meta {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--rc-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dsrc-m-android-app-download {
+  flex: none;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.dsrc-m-android-app-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-top: -2px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--rc-fill);
+  color: var(--rc-muted);
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.dsrc-m-android-app-close:hover {
+  color: var(--rc-ink);
+  background: var(--rc-inset);
+}
+
+.dsrc-m-android-app-card .dsrc-inline-notice {
+  margin: 0;
+}
+
+.dsrc-m-android-app-note {
+  margin: 0;
+  padding: 0 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--rc-muted);
+}
+
 .dsrc-m-row {
   display: flex;
   align-items: center;

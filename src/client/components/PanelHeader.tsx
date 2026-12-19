@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { ClientLocale } from '../model.js'
 import { updateCard, type PluginUpdate, type UpdateSnapshot } from '../plugin-update.js'
+import { AndroidAppDialog } from './AndroidAppDialog.js'
 import { ConfirmDialog, GitHubIcon, RefreshIcon, useText } from './Primitives.js'
 
 const GITHUB_URL = 'https://github.com/winlin926/dsh-carry'
@@ -114,6 +115,7 @@ export function PanelHeader({
           ) : version ? (
             <span className="dsrc-ver-pill">{`v${version}`}</span>
           ) : null}
+          {store ? <AndroidAppDialog locale={locale} /> : null}
           <a
             className="dsrc-gh-icon-btn"
             href={GITHUB_URL}
