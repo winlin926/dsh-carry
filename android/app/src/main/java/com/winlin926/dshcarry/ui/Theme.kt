@@ -2,6 +2,8 @@ package com.winlin926.dshcarry.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -84,6 +86,17 @@ private val DarkColors = darkColorScheme(
 fun DshCarryTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
 }
+
+/**
+ * Shared semantic switch colors: checked track/border use secondary (#16845C light / #52C997 dark)
+ * with a white thumb in both themes; unchecked states keep the neutral Material gray defaults.
+ */
+@Composable
+fun dshSwitchColors(): SwitchColors = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = MaterialTheme.colorScheme.secondary,
+    checkedBorderColor = MaterialTheme.colorScheme.secondary,
+)
 
 /** DSH page canvas behind the edge-to-edge WebView: white in light, #232324 in dark. */
 @Composable

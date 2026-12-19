@@ -21,32 +21,43 @@
     <string name="hostlist_guide_step_1">在电脑上打开 DSH Carry，进入「连接与设备」</string>
     <string name="hostlist_guide_step_2">点击「扫码配对」，用手机扫描二维码</string>
     <string name="hostlist_guide_step_3">配对完成后，手机会自动进入你的会话</string>
-    <string name="hostlist_empty_hint">点右下角「扫码添加」扫描二维码，或点右上角设置手动输入地址。</string>
     <string name="hostlist_manual_entry_button">手动输入地址</string>
     <plurals name="hostlist_host_count">
         <item quantity="other">%1$d 台主机</item>
     </plurals>
     <string name="hostlist_scan_add">扫码添加</string>
     <string name="hostlist_status_checking">检测中…</string>
-    <string name="hostlist_status_online">● 在线 · %1$d ms</string>
+    <string name="hostlist_status_online">在线 · %1$d ms</string>
     <string name="hostlist_status_offline">● 离线</string>
     <string name="hostlist_last_used">最近访问：%1$s</string>
-    <string name="hostlist_last_used_with_fingerprint">最近访问：%1$s · 指纹 %2$s</string>
     <string name="hostlist_last_used_never">尚未访问</string>
+    <string name="hostlist_relative_just_now">刚刚</string>
+    <plurals name="hostlist_relative_minutes_ago">
+        <item quantity="other">%1$d 分钟前</item>
+    </plurals>
+    <plurals name="hostlist_relative_hours_ago">
+        <item quantity="other">%1$d 小时前</item>
+    </plurals>
+    <plurals name="hostlist_relative_days_ago">
+        <item quantity="other">%1$d 天前</item>
+    </plurals>
+    <string name="hostlist_actions_subtitle_fingerprint">%1$s · 指纹 %2$s</string>
     <string name="hostlist_badge_relay">中继</string>
     <string name="hostlist_badge_lan">局域网</string>
     <string name="hostlist_badge_public">公网</string>
     <string name="hostlist_card_menu_description">%1$s 的更多选项</string>
     <string name="hostlist_auto_connect_last_host">启动自动直连上次主机</string>
-    <string name="hostlist_footer_version">DSH Carry v%1$s</string>
     <string name="hostlist_check_updates">检查更新</string>
+    <string name="settings_section_connection">连接</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_version_label">v%1$s</string>
     <string name="hostlist_manual_dialog_title">连接主机</string>
-    <string name="hostlist_manual_dialog_description">粘贴电脑上的完整 /pair 配对链接，或输入已配对的 HTTPS / 局域网地址。</string>
+    <string name="hostlist_manual_dialog_description">粘贴电脑上的完整 /pair 配对链接，或输入已配对的主机地址。</string>
     <string name="hostlist_manual_dialog_label">配对链接或主机地址</string>
     <string name="hostlist_manual_dialog_placeholder">https://…/pair#pair=… 或 http://192.168.1.10:43128</string>
     <string name="hostlist_error_empty">请输入配对链接或主机地址。</string>
-    <string name="hostlist_error_invalid_pairing">配对链接无效：请粘贴完整的 /pair 链接；公网必须使用 HTTPS，私网可使用 HTTP，且配对码不能为空。</string>
-    <string name="hostlist_error_invalid_address">地址无效：仅支持已配对的 HTTPS 公网地址，或局域网/本机 http(s) 地址。</string>
+    <string name="hostlist_error_invalid_pairing">配对链接无效，请粘贴完整的 /pair 链接后重试。</string>
+    <string name="hostlist_error_invalid_address">地址无效，请输入正确的主机地址。</string>
     <string name="hostlist_rename_dialog_title">重命名主机</string>
     <string name="hostlist_rename_dialog_label">主机名称</string>
     <string name="hostlist_error_name_empty">名称不能为空</string>
@@ -56,11 +67,10 @@
     <string name="hostlist_delete_action">删除主机</string>
 
     <!-- 扫码 -->
-    <string name="qr_permission_required">需要相机权限才能扫码。请在系统设置中允许 DSH Carry 使用相机，或返回手动输入地址。</string>
-    <string name="qr_scan_prompt">将电脑上的配对二维码放入框内</string>
-    <string name="qr_scanner_unavailable">无法启动扫码器：%1$s。请返回后手动输入地址。</string>
-    <string name="qr_invalid_pairing_code">配对码无效：仅支持 DSH 的 /pair 配对二维码（公网必须 HTTPS，私网可使用 HTTP），且配对码不能为空。请重新扫描。</string>
-    <string name="qr_screen_description">请将电脑上「扫码配对」的二维码放入扫描框。二维码仅在离线 ZXing 扫码器内处理。</string>
+    <string name="qr_permission_required">需要相机权限才能扫码，请在系统设置中开启</string>
+    <string name="qr_scan_prompt">扫描电脑上的配对二维码</string>
+    <string name="qr_scanner_unavailable">无法打开相机，请返回手动输入地址</string>
+    <string name="qr_invalid_pairing_code">二维码无效，请扫描电脑上的配对二维码</string>
     <string name="qr_error_title">无法连接</string>
     <string name="qr_scan_again">重新扫码</string>
 
@@ -69,15 +79,15 @@
     <string name="preview_error_invalid_url">预览地址无效或不属于当前主机</string>
     <string name="preview_open_in_browser">在浏览器打开 / 分享链接</string>
     <string name="preview_error_unable_to_open">无法打开预览</string>
-    <string name="preview_error_ssl">安全证书校验失败，已阻止预览连接。请返回后重试。</string>
+    <string name="preview_error_ssl">连接不安全，已阻止访问</string>
     <string name="preview_error_load_failed">预览加载失败，请返回重试（错误码 %1$d）。</string>
 
     <!-- 会话 WebView（已预先抽取，暂未改 SessionWebViewActivity.kt） -->
     <string name="session_error_unable_to_open">无法打开页面</string>
     <string name="session_error_invalid_pairing">配对链接无效：请重新扫码或粘贴完整的 /pair 链接。</string>
-    <string name="session_error_invalid_origin">主机地址无效：仅支持已配对的 HTTPS 公网地址或局域网/本机 http(s) 地址。</string>
+    <string name="session_error_invalid_origin">主机地址无效，请重新扫码或输入地址。</string>
     <string name="session_error_missing_address">缺少连接地址</string>
-    <string name="session_error_ssl">安全证书校验失败，已阻止连接。请检查网络或服务器证书后重试。</string>
+    <string name="session_error_ssl">连接不安全，已阻止访问</string>
     <string name="session_error_load_failed">页面加载失败，请检查网络连接后重试（错误码 %1$d）。</string>
     <string name="session_toast_download_blocked">已阻止不安全的下载链接</string>
     <string name="session_toast_cross_origin_download">跨源下载已交给系统浏览器</string>
@@ -94,7 +104,7 @@
 
     <!-- 通知（通知模块共用的渠道与文案） -->
     <string name="notify_channel_status_name">DSH Carry 后台提醒</string>
-    <string name="notify_channel_status_desc">保持待审批与任务提醒运行，不依赖谷歌服务。</string>
+    <string name="notify_channel_status_desc">锁屏也能收审批与任务提醒</string>
     <string name="notify_channel_approval_name">待审批与提问</string>
     <string name="notify_channel_approval_desc">会话等待你审批或回答时提醒。</string>
     <string name="notify_channel_task_name">任务进展</string>
@@ -124,8 +134,8 @@
     <string name="action_retry">重试</string>
     <string name="action_ok">知道了</string>
     <string name="update_check_failed_title">检查更新失败</string>
-    <string name="update_dialog_checking_title">正在检查更新…</string>
-    <string name="update_dialog_checking_text">正在通过校验的 HTTPS 连接查询 GitHub Releases。</string>
+    <string name="update_dialog_checking_title">检查更新</string>
+    <string name="update_dialog_checking_text">正在检查更新…</string>
     <string name="update_dialog_available_text">DSH Carry %1$s（%2$d）已发布。\n大小：%3$s</string>
     <string name="update_dialog_up_to_date_title">当前已是最新版本</string>
     <string name="update_dialog_no_release_title">正式签名包尚未发布</string>
@@ -136,21 +146,21 @@
     <string name="update_check_error_timeout">检查更新超时，请稍后重试。</string>
     <string name="update_check_error_http">更新服务器返回错误，请稍后重试。</string>
     <string name="update_check_error_blocked">更新服务器跳转到不受信任的地址，已阻止请求。</string>
-    <string name="update_check_error_invalid">更新清单无效或不受信任。</string>
-    <string name="update_install_progress_title">正在下载并校验更新…</string>
+    <string name="update_check_error_invalid">更新信息有误，请稍后重试。</string>
+    <string name="update_install_progress_title">正在下载更新…</string>
     <string name="update_install_progress_text">正在下载 DSH Carry %1$s… %2$d%%</string>
-    <string name="update_install_verifying_text">正在校验 SHA-256 与签名证书…</string>
+    <string name="update_install_verifying_text">正在准备安装…</string>
     <string name="update_install_permission_toast">请允许安装未知应用，返回后再次点「安装更新」。</string>
     <string name="update_install_settings_unavailable">无法打开安装权限设置。</string>
     <string name="update_install_started_toast">已打开系统安装器，请按提示完成更新。</string>
-    <string name="update_install_error_checksum">文件 SHA-256 校验失败，已删除下载文件并中止安装。</string>
-    <string name="update_install_error_signer">APK 签名证书与当前应用不匹配，已删除文件并中止安装。</string>
-    <string name="update_install_error_too_large">更新包超过 64 MiB 上限，已拒绝下载。</string>
-    <string name="update_install_error_size">下载包大小与清单不一致，已删除文件。</string>
+    <string name="update_install_error_checksum">更新文件已损坏，请重试</string>
+    <string name="update_install_error_signer">更新文件已损坏，请重试</string>
+    <string name="update_install_error_too_large">更新文件过大，请前往 GitHub Releases 下载</string>
+    <string name="update_install_error_size">更新文件已损坏，请重试</string>
     <string name="update_install_error_network">下载失败，请检查网络后重试。</string>
     <string name="update_install_error_timeout">下载超时，请稍后重试。</string>
     <string name="update_install_error_http">下载服务器返回错误，请稍后重试。</string>
-    <string name="update_install_error_blocked">下载地址不在受信任的 HTTPS 白名单内，已阻止下载。</string>
+    <string name="update_install_error_blocked">无法从当前地址下载更新，请前往 GitHub Releases 下载</string>
     <string name="update_install_error_installer">系统安装器不可用或拒绝了请求。</string>
     <string name="update_install_error_storage">无法保存更新包，请检查存储空间后重试。</string>
 </resources>

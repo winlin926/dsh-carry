@@ -418,7 +418,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(textOf(switchLink)).toContain('切换电脑')
   })
 
-  it('keeps browser PWA install strip, push guidance and wake-lock detection without a native bridge', () => {
+  it('renders browser push guidance and wake-lock detection without a native bridge or duplicate PWA strip', () => {
     const props = {
       state: makeMobileStatus({ node: { ...makeMobileStatus().node, kind: 'service' as const } }),
       remote: { phase: 'connected' as const, route: 'public' as const },
@@ -435,10 +435,10 @@ describe('MobileControlCenter interactions & smart states', () => {
     reactHookState.beginRender()
     const tree = MobileControlCenter(props)
     const nodes = walk(tree)
-    expect(nodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+    expect(nodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
     expect(nodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(false)
     expect(nodes.some((el) => el.props['data-action'] === 'toggle-push')).toBe(true)
-    expect(textOf(tree)).toContain('离席或锁屏时接收审批与任务提醒')
+    expect(textOf(tree)).toContain('审批与任务实时提醒')
     const switchLink = nodes.find((el) => el.props['data-action'] === 'switch-host')!
     expect(switchLink.type).toBe('a')
     expect(switchLink.props.href).toBe('/hosts')
@@ -483,7 +483,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     const nodes = walk(tree)
     expect(nodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
     expect(nodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(true)
-    expect(textOf(tree)).toContain('App 后台锁屏推送将在后续版本支持（当前打开页面时可正常操作与审批）')
+    expect(textOf(tree)).toContain('升级 App 后支持锁屏提醒')
     for (const banner of ['http-push-fallback', 'http-push-note', 'ios-push-guide', 'local-notify-mode']) {
       expect(nodes.some((el) => el.props['data-banner'] === banner)).toBe(false)
     }
@@ -528,9 +528,7 @@ describe('MobileControlCenter interactions & smart states', () => {
       connectionLabel: 'Connected',
       locale: enLocale,
     })
-    expect(textOf(enTree)).toContain(
-      'Background lock-screen push in the App will be supported in a future version (you can operate and approve normally while this page is open)',
-    )
+    expect(textOf(enTree)).toContain('Update the app to enable lock-screen alerts')
     expect(textOf(enTree)).not.toMatch(/[\u4e00-\u9fff]/)
     const enSwitch = walk(enTree).find((el) => el.props['data-action'] === 'switch-host')!
     expect(textOf(enSwitch)).toBe('Switch computer →')
@@ -551,7 +549,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     }
     stubBrowserEnv({ wakeLock: false })
     reactHookState.beginRender()
-    expect(walk(MobileControlCenter(props)).some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+    expect(walk(MobileControlCenter(props)).some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
 
     stubBrowserEnv({
       wakeLock: false,
@@ -573,7 +571,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     stubBrowserEnv({ wakeLock: false })
     reactHookState.beginRender()
     const backNodes = walk(MobileControlCenter(props))
-    expect(backNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+    expect(backNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
     expect(backNodes.some((el) => el.props['data-banner'] === 'native-push-note')).toBe(false)
     expect(backNodes.some((el) => el.props['data-action'] === 'switch-host')).toBe(false)
   })
@@ -601,6 +599,10 @@ describe('MobileControlCenter interactions & smart states', () => {
     )
     expect(healthyNodes.some((el) => el.props['data-section'] === 'mobile-diagnostics-alert')).toBe(false)
     expect(healthyNodes.some((el) => el.props['data-section'] === 'mobile-diagnostics-quiet')).toBe(true)
+    const copyButton = healthyNodes.find((el) => el.props.className === 'dsrc-mobile-quiet-link')!
+    expect(copyButton).toBeDefined()
+    expect(textOf(copyButton)).toBe('复制诊断摘要')
+    expect(walk(copyButton).some((el) => el.type === 'svg')).toBe(true)
 
     for (const phase of ['reconnecting', 'blocked'] as const) {
       reactHookState.reset()
@@ -635,12 +637,14 @@ describe('MobileControlCenter interactions & smart states', () => {
     const httpNodes = walk(httpTree)
     expect(httpNodes.some((el) => el.props['data-banner'] === 'http-push-fallback')).toBe(true)
     expect(textOf(httpTree)).toContain('后台标签页提醒')
-    expect(textOf(httpTree)).toContain('锁屏推送需通过 HTTPS 外网连接')
+    expect(textOf(httpTree)).toContain('当前连接不支持锁屏推送')
+    expect(textOf(httpTree)).not.toContain('HTTPS')
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'http-push-note')).toBe(false)
     expect(textOf(httpTree)).toContain('手机屏幕常亮')
-    // PWA install strip lives outside the mobile-experience section.
+    // The old duplicate PWA install strip is removed; only the platform App guidance remains.
     const experienceSection = httpNodes.find((el) => el.props['data-section'] === 'mobile-experience')!
     expect(walk(experienceSection).some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
-    expect(httpNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(true)
+    expect(httpNodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
 
     // 2. iOS Safari regular tab (HTTPS, iPhone UA, not standalone)
     reactHookState.reset()
@@ -778,6 +782,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     nodes = render()
     expect(showNotification).toHaveBeenCalled()
     expect(nodes.some((el) => el.props['data-banner'] === 'local-notify-mode')).toBe(true)
+    expect(textOf(nodes)).toContain('保持浏览器打开即可接收提醒')
     vi.unstubAllGlobals()
   })
 
@@ -845,6 +850,13 @@ describe('MobileControlCenter interactions & smart states', () => {
       return walk(MobileControlCenter(props))
     }
 
+    reactHookState.beginRender()
+    const pushOutput = textOf(MobileControlCenter(props))
+    expect(pushOutput).toContain('审批与任务实时提醒')
+    expect(pushOutput).toContain('电脑端处理后自动撤回')
+    expect(pushOutput).toContain('长任务完成或出错时提醒')
+    expect(pushOutput).not.toContain('任务 ≥15 秒或切后台时提醒')
+
     let toggle = render().find((el) => el.props['data-action'] === 'toggle-push')!
     expect(toggle.props.checked).toBe(true)
     toggle.props.onChange?.({ currentTarget: { checked: false } })
@@ -894,7 +906,8 @@ describe('MobileControlCenter interactions & smart states', () => {
     const onlineToggle = walk(connSection).find((el) => el.props['data-action'] === 'toggle-keep-awake')!
     expect(onlineToggle.props.checked).toBe(true)
     expect(onlineToggle.props.disabled).toBe(false)
-    expect(textOf(connSection)).toContain('阻止电脑空闲休眠，无法远程唤醒')
+    expect(textOf(connSection)).toContain('阻止电脑空闲休眠')
+    expect(textOf(connSection)).not.toContain('无法远程唤醒')
     onlineToggle.props.onChange?.({ currentTarget: { checked: false } })
     expect(act).toHaveBeenCalledWith('keepAwake', { enabled: false })
 
@@ -1010,8 +1023,8 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(output).not.toMatch(/[\u4e00-\u9fff]/)
   })
 
-  it('clears a dismissed one-time install prompt and falls back to manual Home Screen guidance', async () => {
-    const env = stubBrowserEnv({})
+  it('does not render a duplicate PWA install strip when beforeinstallprompt was captured', () => {
+    stubBrowserEnv({})
     const prompt = {
       prompt: vi.fn(async () => {}),
       userChoice: Promise.resolve({ outcome: 'dismissed' as const }),
@@ -1029,25 +1042,14 @@ describe('MobileControlCenter interactions & smart states', () => {
       act: vi.fn(async () => true),
       locale: enLocale,
     }
-    const render = () => {
-      reactHookState.beginRender()
-      return walk(MobileControlCenter(props))
-    }
-    const install = render().find((el) => el.type === 'button' && textOf(el) === 'Install')!
-    expect(install).toBeDefined()
-    install.props.onClick?.()
-    await vi.waitFor(() => {
-      expect(render().some((el) => el.type === 'button' && textOf(el) === 'Install')).toBe(false)
-    })
-    expect(prompt.prompt).toHaveBeenCalledTimes(1)
-    expect((globalThis.window as unknown as Record<string, unknown>).__DSH_RC_INSTALL_PROMPT__).toBeUndefined()
-    expect(
-      env.dispatchEvent.mock.calls.some(
-        (call: unknown[]) => (call[0] as Event)?.type === 'dsh-rc-install-prompt-consumed',
-      ),
-    ).toBe(true)
     reactHookState.beginRender()
-    expect(textOf(MobileControlCenter(props))).toContain('Share → Add to Home Screen')
+    const tree = MobileControlCenter(props)
+    const output = textOf(tree)
+    expect(walk(tree).some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
+    expect(output).not.toContain('Add to Home Screen')
+    expect(output).not.toContain('Install')
+    expect(prompt.prompt).not.toHaveBeenCalled()
+    expect((globalThis.window as unknown as Record<string, unknown>).__DSH_RC_INSTALL_PROMPT__).toBe(prompt)
   })
 
   it('rolls back wake lock and shows an English error after the boot runtime reports failure', () => {
@@ -1157,7 +1159,7 @@ describe('Native background alerts bridge extension', () => {
     expect(toggle.props.checked).toBe(false)
     const output = textOf(tree)
     expect(output).toContain('后台消息通知')
-    expect(output).toContain('通过轻量常驻服务接收审批与任务提醒，不依赖谷歌服务；电脑处理完自动撤回')
+    expect(output).toContain('锁屏也能收审批与任务提醒')
     expect(nodes.some((el) => el.props['data-banner'] === 'native-background-notify-permission')).toBe(true)
     expect(getBackgroundNotifyState).toHaveBeenCalled()
 
@@ -1623,7 +1625,7 @@ describe('Android browser control center APK card', () => {
     let tree = MobileControlCenter(props)
     expect(calls).toHaveLength(0)
     let nodes = walk(tree)
-    expect(textOf(tree)).not.toContain('安装 Android App')
+    expect(textOf(tree)).not.toContain('获取 App')
     const effect = androidInfoEffect()
     expect(effect).toBeDefined()
     effect!()
@@ -1631,19 +1633,32 @@ describe('Android browser control center APK card', () => {
     expect(calls[0]).toEqual({ action: 'androidAppInfo' })
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(MobileControlCenter(props))).toContain('安装 Android App')
+      expect(textOf(MobileControlCenter(props))).toContain('获取 App')
     })
     reactHookState.beginRender()
     tree = MobileControlCenter(props)
     nodes = walk(tree)
     const output = textOf(tree)
-    expect(output).toContain('安装 Android App')
-    expect(output).toContain('支持后台审批提醒与更好体验')
-    expect(output).toContain('v1.2.3 · 12.0 MiB')
-    expect(output).toContain('下载')
-    expect(output).not.toContain('连同一 Wi‑Fi 可走电脑局域网高速下载')
+    expect(output).not.toContain('安装 Android App')
+    const cardIndex = nodes.findIndex((el) => el.props['data-section'] === 'mobile-android-app')
+    const experienceIndex = nodes.findIndex((el) => el.props['data-section'] === 'mobile-experience')
+    const deviceIndex = nodes.findIndex((el) => el.props['data-section'] === 'mobile-device')
+    expect(experienceIndex).toBeGreaterThan(-1)
+    expect(cardIndex).toBeGreaterThan(experienceIndex)
+    expect(cardIndex).toBeLessThan(deviceIndex)
+    expect(nodes.some((el) => el.props['data-banner'] === 'pwa-install')).toBe(false)
+    const cardSection = nodes[cardIndex]!
+    expect(textOf(cardSection)).toBe('获取 App锁屏也能收审批提醒下载×')
+    const cardNodes = walk(cardSection)
+    const logo = cardNodes.find((el) => el.props.className === 'dsrc-m-app-logo')!
+    expect(logo.type).toBe('img')
+    expect(String((logo.props as Record<string, unknown>).src)).toMatch(/^data:image\/png;base64,/)
     const download = nodes.find((el) => el.props['data-action'] === 'download-android-app')!
     expect(download).toBeDefined()
+    expect(download.props.className).toBe('dsrc-m-app-download')
+    expect(nodes.find((el) => el.props['data-action'] === 'dismiss-android-app')!.props.className).toBe(
+      'dsrc-m-app-close',
+    )
     download.props.onClick?.()
     await vi.waitFor(() => expect(anchors).toHaveLength(1))
     expect(calls.map((call) => call.action)).toEqual(['androidAppInfo', 'androidAppPrepareLan'])
@@ -1653,7 +1668,7 @@ describe('Android browser control center APK card', () => {
     expect(appendChild).toHaveBeenCalledOnce()
   })
 
-  it('opens the manifest APK directly on public access and shows the same-WiFi LAN hint', async () => {
+  it('opens the manifest APK directly on public access without extra version or size copy', async () => {
     stubBrowserEnv({ userAgent: androidUa })
     const { anchors } = stubAnchorDocument()
     const calls: Array<Record<string, unknown>> = []
@@ -1676,10 +1691,15 @@ describe('Android browser control center APK card', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1))
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(MobileControlCenter(props))).toContain('连同一 Wi‑Fi 可走电脑局域网高速下载')
+      expect(textOf(MobileControlCenter(props))).toContain('获取 App')
     })
     reactHookState.beginRender()
     const nodes = walk(MobileControlCenter(props))
+    const cardText = textOf(nodes.find((el) => el.props['data-section'] === 'mobile-android-app')!)
+    expect(cardText).toBe('获取 App锁屏也能收审批提醒下载×')
+    expect(cardText).not.toContain('v1.2.3')
+    expect(cardText).not.toContain('12.0 MiB')
+    expect(cardText).not.toContain('连同一 Wi‑Fi')
     nodes.find((el) => el.props['data-action'] === 'download-android-app')!.props.onClick?.()
     await vi.waitFor(() => expect(anchors).toHaveLength(1))
     expect(anchors[0]!.href).toBe(manifest.apkUrl)
@@ -1705,7 +1725,7 @@ describe('Android browser control center APK card', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1))
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(MobileControlCenter(props))).toContain('安装 Android App')
+      expect(textOf(MobileControlCenter(props))).toContain('获取 App')
     })
     reactHookState.beginRender()
     walk(MobileControlCenter(props))
@@ -1739,20 +1759,20 @@ describe('Android browser control center APK card', () => {
     androidInfoEffect()!()
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(MobileControlCenter(props))).toContain('安装 Android App')
+      expect(textOf(MobileControlCenter(props))).toContain('获取 App')
     })
     reactHookState.beginRender()
     const close = walk(MobileControlCenter(props)).find((el) => el.props['data-action'] === 'dismiss-android-app')!
     expect(close).toBeDefined()
     close.props.onClick?.()
     reactHookState.beginRender()
-    expect(textOf(MobileControlCenter(props))).not.toContain('安装 Android App')
+    expect(textOf(MobileControlCenter(props))).not.toContain('获取 App')
     expect(env.storage.get('dsh-rc-android-app-dismissed')).toBe('1')
     expect(calls).toHaveLength(1)
     reactHookState.reset()
     vi.mocked(React.useEffect).mockClear()
     reactHookState.beginRender()
-    expect(textOf(MobileControlCenter(props))).not.toContain('安装 Android App')
+    expect(textOf(MobileControlCenter(props))).not.toContain('获取 App')
     androidInfoEffect()?.()
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(calls).toHaveLength(1)
@@ -1780,7 +1800,8 @@ describe('Android browser control center APK card', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     reactHookState.beginRender()
     let output = textOf(MobileControlCenter(props))
-    expect(output).not.toContain('安装 Android App')
+    expect(output).not.toContain('获取 App')
+    expect(output).not.toContain('添加到主屏幕')
     expect(output).not.toContain('正式签名包尚未发布')
 
     const failed = vi.fn(async () =>
@@ -1802,7 +1823,8 @@ describe('Android browser control center APK card', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     reactHookState.beginRender()
     output = textOf(MobileControlCenter(props))
-    expect(output).not.toContain('安装 Android App')
+    expect(output).not.toContain('获取 App')
+    expect(output).not.toContain('添加到主屏幕')
     expect(output).not.toContain('无法连接更新服务器。')
   })
 
@@ -1827,7 +1849,7 @@ describe('Android browser control center APK card', () => {
       vi.mocked(React.useEffect).mockClear()
       reactHookState.beginRender()
       const output = textOf(MobileControlCenter(props))
-      expect(output).not.toContain('安装 Android App')
+      expect(output).not.toContain('获取 App')
       androidInfoEffect()?.()
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(fetchMock).not.toHaveBeenCalled()

@@ -16,7 +16,8 @@ import {
   type AndroidReleaseManifest,
 } from '../../shared/manage-contract.js'
 import { getNativeBridge } from '../../shared/native-bridge.js'
-import { formatAndroidSize, requestAndroidManage } from './AndroidAppDialog.js'
+import { requestAndroidManage } from './AndroidAppDialog.js'
+import { DSH_CARRY_LOGO_DATA_URL } from './dsh-carry-logo.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import {
   ActionFeedback,
@@ -33,7 +34,6 @@ const WAKELOCK_KEY = 'dsh-rc-wakelock'
 const PUSH_ENABLED_KEY = 'dsh-rc-push-enabled'
 const LOCAL_NOTIFY_KEY = 'dsh-rc-local-notify'
 const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
-const PWA_DISMISSED_KEY = 'dsh-rc-pwa-dismissed'
 const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
 const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
 const PWA_SW_PATH = '/rc/pwa-sw.js'
@@ -225,11 +225,6 @@ function triggerRouteReprobe(line?: 'lan' | 'public'): void {
   }
 }
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt(): Promise<void>
-  userChoice?: Promise<{ outcome: 'accepted' | 'dismissed' }>
-}
-
 export function MobileControlCenter({
   state,
   remote,
@@ -262,12 +257,6 @@ export function MobileControlCenter({
   )
   const [localNotifyOn, setLocalNotifyOn] = React.useState(() => readStorage(LOCAL_NOTIFY_KEY) === '1')
   const [httpAlertsOn, setHttpAlertsOn] = React.useState(() => readStorage(HTTP_ALERTS_KEY) === '1')
-  const [pwaDismissed, setPwaDismissed] = React.useState(() => readStorage(PWA_DISMISSED_KEY) === '1')
-  const [installPrompt, setInstallPrompt] = React.useState<BeforeInstallPromptEvent | null>(
-    () =>
-      (globalThis.window as (Window & { __DSH_RC_INSTALL_PROMPT__?: BeforeInstallPromptEvent }) | undefined)
-        ?.__DSH_RC_INSTALL_PROMPT__ ?? null,
-  )
 
   const nameEditor = useInlineEdit()
   const [draftName, setDraftName] = React.useState('')
@@ -501,18 +490,6 @@ export function MobileControlCenter({
       /* optional */
     }
   }, [pushEnabled])
-
-  // Listen for late beforeinstallprompt events captured by boot/entry.ts.
-  React.useEffect(() => {
-    if (typeof globalThis.window?.addEventListener !== 'function') return
-    const syncPrompt = () => {
-      const captured = (globalThis.window as Window & { __DSH_RC_INSTALL_PROMPT__?: BeforeInstallPromptEvent })
-        .__DSH_RC_INSTALL_PROMPT__
-      setInstallPrompt(captured ?? null)
-    }
-    globalThis.window.addEventListener('dsh-rc-install-prompt-ready', syncPrompt)
-    return () => globalThis.window.removeEventListener('dsh-rc-install-prompt-ready', syncPrompt)
-  }, [])
 
   // The boot runtime owns the real Wake Lock request; mirror its actual state and rollback failures.
   React.useEffect(() => {
@@ -760,35 +737,6 @@ export function MobileControlCenter({
     }
   }
 
-  const handleInstallPwa = async () => {
-    const prompt = installPrompt
-    if (!prompt) return
-    try {
-      await prompt.prompt()
-      const choice = await prompt.userChoice
-      if (choice?.outcome === 'accepted') {
-        setPwaDismissed(true)
-        writeStorage(PWA_DISMISSED_KEY, '1')
-      }
-    } catch {
-      /* user dismissed */
-    } finally {
-      const win = globalThis.window as (Window & { __DSH_RC_INSTALL_PROMPT__?: BeforeInstallPromptEvent }) | undefined
-      if (win?.__DSH_RC_INSTALL_PROMPT__ === prompt) win.__DSH_RC_INSTALL_PROMPT__ = undefined
-      setInstallPrompt(null)
-      try {
-        win?.dispatchEvent?.(new CustomEvent('dsh-rc-install-prompt-consumed', { detail: prompt }))
-      } catch {
-        /* CustomEvent optional in minimal harnesses */
-      }
-    }
-  }
-
-  const handleDismissPwa = () => {
-    setPwaDismissed(true)
-    writeStorage(PWA_DISMISSED_KEY, '1')
-  }
-
   const handleSaveName = async () => {
     const trimmed = draftName.trim()
     if (disabled || !trimmed) return
@@ -887,7 +835,7 @@ export function MobileControlCenter({
                     ? text('连接离线，在线后可切换', 'Offline · Available once connected')
                     : keepAwakeError
                       ? keepAwakeError
-                      : text('阻止电脑空闲休眠，无法远程唤醒', 'Prevents idle sleep; cannot wake sleeping host')}
+                      : text('阻止电脑空闲休眠', 'Prevents idle sleep')}
               </span>
             </div>
             <span className="dsrc-m-switch">
@@ -943,56 +891,6 @@ export function MobileControlCenter({
         </div>
       </section>
 
-      {androidAppInfo ? (
-        <section
-          className="dsrc-m-section"
-          data-section="mobile-android-app"
-          aria-label={text('安装 Android App', 'Install Android App')}
-        >
-          <div className="dsrc-m-group dsrc-m-android-app-card">
-            <div className="dsrc-m-android-app-main">
-              <div className="dsrc-m-copy dsrc-m-android-app-copy">
-                <strong>{text('安装 Android App', 'Install Android App')}</strong>
-                <span>{text('支持后台审批提醒与更好体验', 'Background approval alerts and a better experience')}</span>
-                <span className="dsrc-m-android-app-meta">
-                  {`v${androidAppInfo.manifest.versionName} · ${formatAndroidSize(androidAppInfo.manifest.size)}`}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="dsrc-button dsrc-primary dsrc-m-android-app-download"
-                data-action="download-android-app"
-                disabled={androidAppBusy}
-                aria-busy={androidAppBusy}
-                onClick={() => void handleDownloadAndroidApp()}
-              >
-                {androidAppBusy ? text('准备中…', 'Preparing…') : text('下载', 'Download')}
-              </button>
-              <button
-                type="button"
-                className="dsrc-m-android-app-close"
-                data-action="dismiss-android-app"
-                aria-label={text('关闭 Android App 下载提示', 'Dismiss Android App download prompt')}
-                onClick={handleDismissAndroidApp}
-              >
-                ×
-              </button>
-            </div>
-            {androidAppNotice ? (
-              <InlineNotice tone={androidAppNotice.tone}>{androidAppNotice.text}</InlineNotice>
-            ) : null}
-            {state.entry !== 'lan' ? (
-              <p className="dsrc-m-android-app-note">
-                {text(
-                  '连同一 Wi‑Fi 可走电脑局域网高速下载',
-                  'On the same Wi‑Fi, you can use the faster computer LAN relay.',
-                )}
-              </p>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-
       {/* Section 2: Notifications & Phone Screen */}
       <section
         className="dsrc-m-section"
@@ -1012,12 +910,7 @@ export function MobileControlCenter({
                 <label className={backgroundNotifyBusy ? 'dsrc-m-row is-disabled' : 'dsrc-m-row'}>
                   <div className="dsrc-m-copy">
                     <strong>{text('后台消息通知', 'Background alerts')}</strong>
-                    <span>
-                      {text(
-                        '通过轻量常驻服务接收审批与任务提醒，不依赖谷歌服务；电脑处理完自动撤回',
-                        'Uses a lightweight persistent service for approval and task alerts without Google services; dismissed automatically when handled on desktop',
-                      )}
-                    </span>
+                    <span>{text('锁屏也能收审批与任务提醒', 'Approval & task alerts while locked')}</span>
                   </div>
                   <span className="dsrc-m-switch">
                     <input
@@ -1048,18 +941,15 @@ export function MobileControlCenter({
               </>
             ) : (
               <div className="dsrc-m-note-row" data-banner="native-push-note">
-                {text(
-                  'App 后台锁屏推送将在后续版本支持（当前打开页面时可正常操作与审批）',
-                  'Background lock-screen push in the App will be supported in a future version (you can operate and approve normally while this page is open)',
-                )}
+                {text('升级 App 后支持锁屏提醒', 'Update the app to enable lock-screen alerts')}
               </div>
             )
           ) : !secureContext ? (
             <div className="dsrc-m-push-group" data-banner="http-push-fallback">
               <label className="dsrc-m-row">
                 <div className="dsrc-m-copy">
-                  <strong>{text('后台标签页提醒', 'Tab & chime alerts')}</strong>
-                  <span>{text('有待审批或提问时闪烁标题并轻响提示音', 'Flash tab title and play gentle chime')}</span>
+                  <strong>{text('后台标签页提醒', 'Tab alerts')}</strong>
+                  <span>{text('当前连接不支持锁屏推送', 'Lock-screen push unavailable on this connection')}</span>
                 </div>
                 <span className="dsrc-m-switch">
                   <input
@@ -1072,9 +962,6 @@ export function MobileControlCenter({
                   <span className="dsrc-m-switch-track" aria-hidden="true" />
                 </span>
               </label>
-              <div className="dsrc-m-note-row" data-banner="http-push-note">
-                {text('锁屏推送需通过 HTTPS 外网连接', 'Lock-screen push requires an HTTPS connection')}
-              </div>
             </div>
           ) : iosRegularTab ? (
             <div className="dsrc-m-note-row" data-banner="ios-push-guide">
@@ -1088,7 +975,7 @@ export function MobileControlCenter({
               <label className="dsrc-m-row">
                 <div className="dsrc-m-copy">
                   <strong>{text('手机消息通知', 'Push notifications')}</strong>
-                  <span>{text('离席或锁屏时接收审批与任务提醒', 'Lock-screen alerts for approvals & tasks')}</span>
+                  <span>{text('审批与任务实时提醒', 'Real-time approval & task alerts')}</span>
                 </div>
                 <span className="dsrc-m-switch">
                   <input
@@ -1106,10 +993,7 @@ export function MobileControlCenter({
 
               {localNotifyOn && !pushEnabled ? (
                 <div className="dsrc-m-note-row" data-banner="local-notify-mode">
-                  {text(
-                    '已启用浏览器直连通知（当前手机缺少谷歌推送服务，仅浏览器在前台打开时生效；如需后台锁屏推送，需带谷歌服务的安卓或 iOS 主屏幕 PWA）',
-                    'Using direct browser alerts (Google push service unavailable; active only while browser stays open in foreground)',
-                  )}
+                  {text('保持浏览器打开即可接收提醒', 'Keep this browser open to receive alerts')}
                 </div>
               ) : null}
 
@@ -1118,7 +1002,7 @@ export function MobileControlCenter({
                   <label className="dsrc-m-row is-sub">
                     <div className="dsrc-m-copy">
                       <strong>{text('待审批与 AI 提问', 'Approvals & AI questions')}</strong>
-                      <span>{text('电脑端处理后自动撤回手机通知', 'Auto-dismissed when handled on desktop')}</span>
+                      <span>{text('电脑端处理后自动撤回', 'Auto-dismissed when handled on desktop')}</span>
                     </div>
                     <span className="dsrc-m-switch">
                       <input
@@ -1136,7 +1020,7 @@ export function MobileControlCenter({
                   <label className="dsrc-m-row is-sub">
                     <div className="dsrc-m-copy">
                       <strong>{text('长任务完成与报错', 'Long tasks & errors')}</strong>
-                      <span>{text('任务 ≥15 秒或切后台时提醒', 'For ≥15s tasks or while in background')}</span>
+                      <span>{text('长任务完成或出错时提醒', 'Alert when long tasks finish or fail')}</span>
                     </div>
                     <span className="dsrc-m-switch">
                       <input
@@ -1196,35 +1080,46 @@ export function MobileControlCenter({
         </div>
       </section>
 
-      {!standalone && !pwaDismissed && !nativeBridge ? (
-        <div className="dsrc-m-pwa-strip" data-banner="pwa-install">
-          <div className="dsrc-m-copy">
-            <strong>{text('添加到主屏幕', 'Add to Home Screen')}</strong>
-            <span>
-              {installPrompt
-                ? text('像原生 App 一样全屏运行并支持锁屏推送', 'Run full-screen like a native app with push alerts')
-                : text(
-                    '分享 → 添加到主屏幕，获得全屏与锁屏推送体验',
-                    'Share → Add to Home Screen for full-screen & push',
-                  )}
-            </span>
-          </div>
-          <div className="dsrc-m-pwa-actions">
-            {installPrompt ? (
-              <button type="button" className="dsrc-m-pwa-install" onClick={() => void handleInstallPwa()}>
-                {text('安装', 'Install')}
+      {androidAppInfo ? (
+        <section
+          className="dsrc-m-section"
+          data-section="mobile-android-app"
+          aria-label={text('获取 App', 'Get the App')}
+        >
+          <div className="dsrc-m-app-card">
+            <div className="dsrc-m-app-row">
+              <img className="dsrc-m-app-logo" src={DSH_CARRY_LOGO_DATA_URL} alt="" aria-hidden="true" />
+              <div className="dsrc-m-app-copy">
+                <strong>{text('获取 App', 'Get the App')}</strong>
+                <span>{text('锁屏也能收审批提醒', 'Get approval alerts while locked')}</span>
+              </div>
+              <button
+                type="button"
+                className="dsrc-m-app-download"
+                data-action="download-android-app"
+                disabled={androidAppBusy}
+                aria-busy={androidAppBusy}
+                onClick={() => void handleDownloadAndroidApp()}
+              >
+                {androidAppBusy ? text('准备中…', 'Preparing…') : text('下载', 'Download')}
               </button>
+              <button
+                type="button"
+                className="dsrc-m-app-close"
+                data-action="dismiss-android-app"
+                aria-label={text('关闭 App 下载提示', 'Dismiss App download prompt')}
+                onClick={handleDismissAndroidApp}
+              >
+                ×
+              </button>
+            </div>
+            {androidAppNotice ? (
+              <div className="dsrc-m-app-notice">
+                <InlineNotice tone={androidAppNotice.tone}>{androidAppNotice.text}</InlineNotice>
+              </div>
             ) : null}
-            <button
-              type="button"
-              className="dsrc-mobile-dismiss-btn"
-              aria-label={text('关闭添加到主屏幕提示', 'Dismiss Add to Home Screen prompt')}
-              onClick={handleDismissPwa}
-            >
-              ×
-            </button>
           </div>
-        </div>
+        </section>
       ) : null}
 
       {/* Section 3: This Phone (Strict Self-Only Boundary) */}
@@ -1387,7 +1282,21 @@ export function MobileControlCenter({
               void copy(remoteDiagnostics(remote), 'diagnostics')
             }}
           >
-            {text('复制诊断摘要', 'Copy diagnostics')}
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <rect x={9} y={9} width={13} height={13} rx={2} />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
+            <span>{text('复制诊断摘要', 'Copy diagnostics')}</span>
           </button>
           <ActionFeedback feedback={feedback} target="diagnostics" />
         </footer>

@@ -12,9 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -30,7 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
@@ -89,8 +86,8 @@ class QrScanActivity : ComponentActivity() {
                 .setOrientationLocked(false)
                 .setBarcodeImageEnabled(false)
             scanLauncher.launch(options)
-        } catch (e: Exception) {
-            errorMessage = getString(R.string.qr_scanner_unavailable, e.javaClass.simpleName)
+        } catch (_: Exception) {
+            errorMessage = getString(R.string.qr_scanner_unavailable)
         }
     }
 
@@ -124,13 +121,6 @@ class QrScanActivity : ComponentActivity() {
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(stringResource(R.string.scan_connect_computer), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    stringResource(R.string.qr_screen_description),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
             }
         }
 
