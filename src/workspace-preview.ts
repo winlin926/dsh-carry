@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { createReadStream, realpathSync } from 'node:fs'
-import { open, realpath, stat } from 'node:fs/promises'
+import { constants as fsConstants, realpathSync, type BigIntStats } from 'node:fs'
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
@@ -81,7 +81,16 @@ export const PREVIEW_MIME: Record<string, string> = {
   m4a: 'audio/mp4',
 }
 
-const PROTECTED_BASENAMES = new Set(['.env', '.npmrc', '.pypirc', '.netrc', '.git-credentials', 'id_rsa', 'id_ed25519'])
+const PROTECTED_BASENAMES = new Set([
+  '.env',
+  '.npmrc',
+  '.pypirc',
+  '.netrc',
+  '.git-credentials',
+  'id_rsa',
+  'id_ed25519',
+  'application_default_credentials.json',
+])
 
 const PROTECTED_HOME_DIRS = [
   ['.dsh'],
@@ -119,6 +128,43 @@ function insideProtectedRoot(root: string, realFilePath: string): boolean {
   return inside(root, resolvedTarget) || inside(resolvedRoot, resolvedTarget)
 }
 
+interface VerifiedOpenFile {
+  file: FileHandle
+  info: BigIntStats
+}
+
+/**
+ * Open a canonical regular file and prove the opened handle is the same inode that passed the
+ * path checks. O_NOFOLLOW blocks a final-component symlink swap; the identity re-check covers
+ * platforms without O_NOFOLLOW (Windows) and intermediate-directory swaps.
+ */
+async function openVerifiedFile(resolvedPath: string): Promise<VerifiedOpenFile> {
+  const before = await lstat(resolvedPath, { bigint: true })
+  if (!before.isFile() || before.isSymbolicLink()) throw new Error('Not a regular file.')
+  const canonical = await realpath(resolvedPath)
+  if (normalizeForComparison(canonical) !== normalizeForComparison(resolvedPath)) {
+    throw new Error('File path changed while opening.')
+  }
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)
+  const file = await open(resolvedPath, flags)
+  try {
+    const info = await file.stat({ bigint: true })
+    const canonicalAfter = await realpath(resolvedPath)
+    if (
+      !info.isFile() ||
+      info.dev !== before.dev ||
+      info.ino !== before.ino ||
+      normalizeForComparison(canonicalAfter) !== normalizeForComparison(resolvedPath)
+    ) {
+      throw new Error('File changed while opening.')
+    }
+    return { file, info }
+  } catch (error) {
+    await file.close().catch(() => undefined)
+    throw error
+  }
+}
+
 /**
  * Returns true if `realFilePath` points inside a sensitive credential/config directory
  * (`$DSH_HOME`, `~/.dsh`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.config/gcloud`, `~/.docker`)
@@ -131,6 +177,20 @@ export function isProtectedPath(realFilePath: string, storageHome?: string): boo
   const roots: string[] = PROTECTED_HOME_DIRS.map((parts) => resolve(home, ...parts))
   if (process.env.DSH_HOME) roots.push(resolve(process.env.DSH_HOME))
   if (storageHome) roots.push(resolve(storageHome))
+  const appDataRoots = new Set<string>()
+  if (process.env.APPDATA) appDataRoots.add(resolve(process.env.APPDATA))
+  if (process.env.LOCALAPPDATA) appDataRoots.add(resolve(process.env.LOCALAPPDATA))
+  if (process.platform === 'win32') {
+    appDataRoots.add(resolve(home, 'AppData', 'Roaming'))
+    appDataRoots.add(resolve(home, 'AppData', 'Local'))
+  }
+  for (const appData of appDataRoots) {
+    roots.push(resolve(appData, 'gcloud'))
+    roots.push(resolve(appData, 'Google', 'Chrome', 'User Data'))
+    roots.push(resolve(appData, 'Microsoft', 'Edge', 'User Data'))
+    roots.push(resolve(appData, 'BraveSoftware', 'Brave-Browser', 'User Data'))
+    roots.push(resolve(appData, 'Mozilla', 'Firefox', 'Profiles'))
+  }
 
   for (const root of roots) {
     if (insideProtectedRoot(root, normalized)) return true
@@ -271,10 +331,8 @@ export class WorkspacePreviews {
       (direct && /\.svg$/i.test(resolvedPath) && url.searchParams.get('preview') === '1')
     ) {
       try {
-        if (!(await stat(resolvedPath)).isFile()) {
-          json(res, 404, { error: '请选择普通文件。' })
-          return
-        }
+        const opened = await openVerifiedFile(resolvedPath)
+        await opened.file.close().catch(() => undefined)
         const token = randomBytes(32).toString('base64url')
         this.add(token, deviceId, dirname(resolvedPath))
         const location = PREVIEW_PREFIX + token + '/' + previewEntry(resolvedPath)
@@ -287,22 +345,19 @@ export class WorkspacePreviews {
     }
     const mime = PREVIEW_MIME[resolvedPath.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
     try {
-      const file = await open(resolvedPath, 'r')
+      const opened = await openVerifiedFile(resolvedPath)
+      const file = opened.file
       try {
-        const info = await file.stat()
-        if (!info.isFile()) {
-          json(res, 404, { error: '请选择普通文件。' })
-          return
-        }
-        if (info.size > WORKSPACE_FILE_MAX_BYTES) {
+        const size = Number(opened.info.size)
+        if (size > WORKSPACE_FILE_MAX_BYTES) {
           json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
           return
         }
         if (res.destroyed) return
-        const range = parseByteRange(req.headers.range, info.size)
+        const range = parseByteRange(req.headers.range, size)
         if (range === 'unsatisfiable') {
           res.writeHead(416, {
-            'content-range': `bytes */${info.size}`,
+            'content-range': `bytes */${size}`,
             'accept-ranges': 'bytes',
             'cache-control': 'no-store',
           })
@@ -322,12 +377,12 @@ export class WorkspacePreviews {
           res.writeHead(206, {
             ...baseHeaders,
             'content-length': length,
-            'content-range': `bytes ${range.start}-${range.end}/${info.size}`,
+            'content-range': `bytes ${range.start}-${range.end}/${size}`,
           })
         } else {
           res.writeHead(200, {
             ...baseHeaders,
-            'content-length': info.size,
+            'content-length': size,
           })
         }
         if (req.method === 'HEAD') {
@@ -345,10 +400,11 @@ export class WorkspacePreviews {
           stream.pipe(res)
         })
       } finally {
-        await file.close()
+        await file.close().catch(() => undefined)
       }
     } catch {
-      json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
+      if (!res.headersSent) json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
+      else res.destroy()
     }
   }
 
@@ -373,61 +429,80 @@ export class WorkspacePreviews {
         if (!res.destroyed) json(res, 403, { error: '该文件属于受保护的敏感凭据路径，禁止远程预览。' })
         return
       }
-      const info = await stat(path)
-      if (!inside(preview.root, path) || !info.isFile()) {
+      if (!inside(preview.root, path)) {
         if (!res.destroyed) {
           res.writeHead(404)
           res.end()
         }
         return
       }
-      if (info.size > WORKSPACE_FILE_MAX_BYTES) {
-        if (!res.destroyed) json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
-        return
-      }
-      if (res.destroyed) return
-      const range = parseByteRange(req.headers.range, info.size)
-      if (range === 'unsatisfiable') {
-        res.writeHead(416, {
-          'content-range': `bytes */${info.size}`,
+      const opened = await openVerifiedFile(path)
+      const file = opened.file
+      try {
+        if (!inside(preview.root, path)) {
+          if (!res.destroyed) {
+            res.writeHead(404)
+            res.end()
+          }
+          return
+        }
+        const size = Number(opened.info.size)
+        if (size > WORKSPACE_FILE_MAX_BYTES) {
+          if (!res.destroyed) json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
+          return
+        }
+        if (res.destroyed) return
+        const range = parseByteRange(req.headers.range, size)
+        if (range === 'unsatisfiable') {
+          res.writeHead(416, {
+            'content-range': `bytes */${size}`,
+            'accept-ranges': 'bytes',
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
+        const headers: Record<string, string | number> = {
+          'content-type': mime,
           'accept-ranges': 'bytes',
           'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+          'referrer-policy': 'no-referrer',
+          'origin-agent-cluster': '?1',
+          'access-control-allow-origin': 'null',
+        }
+        // The opaque origin can run the artifact but cannot use DSH cookies, storage or APIs.
+        // SVG is a document too: without the sandbox its scripts would run in the gateway origin.
+        if (mime.startsWith('text/html'))
+          headers['content-security-policy'] =
+            "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; connect-src 'self'"
+        else if (mime === 'image/svg+xml') headers['content-security-policy'] = 'sandbox'
+        if (range) {
+          headers['content-length'] = range.end - range.start + 1
+          headers['content-range'] = `bytes ${range.start}-${range.end}/${size}`
+          res.writeHead(206, headers)
+        } else {
+          headers['content-length'] = size
+          res.writeHead(200, headers)
+        }
+        if (req.method === 'HEAD') {
+          res.end()
+          return
+        }
+        const stream = file.createReadStream(
+          range ? { start: range.start, end: range.end, autoClose: false } : { autoClose: false },
+        )
+        stream.on('error', () => res.destroy())
+        res.once('close', () => stream.destroy())
+        await new Promise<void>((resolveStream) => {
+          stream.once('close', resolveStream)
+          stream.once('end', resolveStream)
+          stream.pipe(res)
         })
-        res.end()
-        return
+      } finally {
+        await file.close().catch(() => undefined)
       }
-      const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
-      const headers: Record<string, string | number> = {
-        'content-type': mime,
-        'accept-ranges': 'bytes',
-        'cache-control': 'no-store',
-        'x-content-type-options': 'nosniff',
-        'referrer-policy': 'no-referrer',
-        'origin-agent-cluster': '?1',
-        'access-control-allow-origin': 'null',
-      }
-      // The opaque origin can run the artifact but cannot use DSH cookies, storage or APIs.
-      // SVG is a document too: without the sandbox its scripts would run in the gateway origin.
-      if (mime.startsWith('text/html'))
-        headers['content-security-policy'] =
-          "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; connect-src 'self'"
-      else if (mime === 'image/svg+xml') headers['content-security-policy'] = 'sandbox'
-      if (range) {
-        headers['content-length'] = range.end - range.start + 1
-        headers['content-range'] = `bytes ${range.start}-${range.end}/${info.size}`
-        res.writeHead(206, headers)
-      } else {
-        headers['content-length'] = info.size
-        res.writeHead(200, headers)
-      }
-      if (req.method === 'HEAD') {
-        res.end()
-        return
-      }
-      const stream = createReadStream(path, range ? { start: range.start, end: range.end } : undefined)
-      stream.on('error', () => res.destroy())
-      res.once('close', () => stream.destroy())
-      stream.pipe(res)
     } catch {
       if (!res.headersSent) {
         res.writeHead(404)

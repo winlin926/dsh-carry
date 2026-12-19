@@ -12,6 +12,8 @@ import type { GatewayAuth } from './auth.js'
 const OPEN = 1
 const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_MISSED_PONGS = 3
+/** Bound the upstream WebSocket handshake so a stalled Host cannot pin both sockets forever. */
+const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 12_000
 
 /** `ws` throws on a close code it may not send, and a Host close frame can carry 1005/1006. */
 export function closeCode(code: number): number {
@@ -22,6 +24,9 @@ export function closeCode(code: number): number {
 }
 
 export class GatewayProxy {
+  /** The protocol the Host selected for one in-flight upgrade, consumed by the shared WebSocketServer. */
+  private readonly negotiated = new WeakMap<IncomingMessage, string>()
+
   constructor(
     private readonly options: Pick<GatewayOptions, 'upstreamOrigin' | 'upstreamCookie' | 'websocketCompression'>,
     private readonly auth: GatewayAuth,
@@ -32,6 +37,12 @@ export class GatewayProxy {
   /** Compression is on unless the user turns it off; both legs read it once per connection. */
   get deflate(): boolean {
     return this.options.websocketCompression !== false
+  }
+
+  /** Echo only the protocol the upstream actually selected, never a client-only offer. */
+  protocolFor(req: IncomingMessage, offered: Set<string>): string | false {
+    const selected = this.negotiated.get(req)
+    return selected && offered.has(selected) ? selected : false
   }
 
   /** The loopback headers for one remote request; shared with the service-node tunnel. */
@@ -113,7 +124,12 @@ export class GatewayProxy {
     const upstream = new transport.ws.WebSocket(
       upstreamWebSocket(this.options.upstreamOrigin, url.pathname + url.search),
       protocols,
-      { headers, maxPayload: 32 * 1024 * 1024, perMessageDeflate: this.deflate },
+      {
+        headers,
+        maxPayload: 32 * 1024 * 1024,
+        perMessageDeflate: this.deflate,
+        handshakeTimeout: WEBSOCKET_HANDSHAKE_TIMEOUT_MS,
+      },
     )
     const release = this.track(deviceId, () => {
       upstream.terminate()
@@ -129,6 +145,7 @@ export class GatewayProxy {
         upstream.terminate()
         return
       }
+      this.negotiated.set(req, upstream.protocol)
       transport.wss.handleUpgrade(req, socket, head, (ws) => {
         onOpen(ws)
         const isLoopbackBridge = Boolean(this.auth.directDevice(req) || this.auth.relayDevice(req))

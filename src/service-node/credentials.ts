@@ -255,7 +255,9 @@ export async function registerHostOnNode(options: {
     try {
       const parsed: unknown = JSON.parse(body)
       if (parsed && typeof parsed === 'object') {
-        const value = (parsed as Record<string, unknown>).code
+        const row = parsed as Record<string, unknown>
+        const nested = row.error && typeof row.error === 'object' ? (row.error as Record<string, unknown>) : undefined
+        const value = nested?.code ?? row.code
         if (typeof value === 'string') code = value
       }
     } catch {

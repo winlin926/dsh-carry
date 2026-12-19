@@ -22,10 +22,12 @@ export const PAGE_CSS = `
 
 body {
   margin: 0;
+  min-height: 100vh;
   min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px;
+  padding-top: max(24px,env(safe-area-inset-top));
   padding-bottom: max(24px,env(safe-area-inset-bottom));
   padding-left: max(24px,env(safe-area-inset-left));
   padding-right: max(24px,env(safe-area-inset-right));
@@ -34,10 +36,11 @@ body {
 .card {
   background: var(--rc-bg);
   border: 1px solid var(--rc-line);
-  border-radius: 12px;
+  border-radius: 16px;
   padding: 24px;
   max-width: 440px;
   width: 100%;
+  box-shadow: 0 10px 32px rgba(15,17,21,.06);
 }
 
 .eyebrow {

@@ -11,7 +11,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('confirms an upgraded protocol-1 record as protocol-2 and reconciles', async () => {
+it('requires a second confirmation before adopting a new protocol-2 key for a protocol-1 record', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-node-actions-'))
   try {
     const store = new PublicNodeConfig({ file: join(folder, 'public-nodes.json') })
@@ -30,7 +30,7 @@ it('confirms an upgraded protocol-1 record as protocol-2 and reconciles', async 
     const der = generateKeyPairSync('ed25519').publicKey.export({ format: 'der', type: 'spki' })
     const derived = identityOfPublicKey(der)
     const node = { id: derived.hostId, fingerprint: derived.fingerprint, publicKey: der.toString('base64url') }
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       Response.json({
         protocol: 2,
         kind: 'gateway',
@@ -45,12 +45,29 @@ it('confirms an upgraded protocol-1 record as protocol-2 and reconciles', async 
     const reconcile = vi.fn(async () => {})
     const deps = { nodeStore: () => store, reconcile } as unknown as PublicNodeDeps
 
-    const confirmed = (await handleConfirmPublicNodeIdentity(deps, { id: added.id })) as {
+    const first = (await handleConfirmPublicNodeIdentity(deps, { id: added.id })) as {
       ok: boolean
       node: Record<string, unknown>
     }
-    expect(confirmed).toMatchObject({ ok: true })
-    expect(confirmed.node).toMatchObject({
+    expect(first).toMatchObject({ ok: true })
+    expect(first.node).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: 'B'.repeat(43),
+      fingerprint: 'b'.repeat(32),
+      identityChange: { to: node },
+      lastCheckOk: false,
+      lastCheckError: '节点身份已变化，需要重新确认。',
+    })
+    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(store.list()[0]).toMatchObject({ protocol: 1, identityChange: { to: node } })
+
+    const second = (await handleConfirmPublicNodeIdentity(deps, { id: added.id })) as {
+      ok: boolean
+      node: Record<string, unknown>
+    }
+    expect(second).toMatchObject({ ok: true })
+    expect(second.node).toMatchObject({
       protocol: 2,
       node,
       hostId: null,
@@ -59,7 +76,7 @@ it('confirms an upgraded protocol-1 record as protocol-2 and reconciles', async 
       lastCheckOk: true,
       lastCheckError: null,
     })
-    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(reconcile).toHaveBeenCalledTimes(2)
     expect(store.list()[0]).toMatchObject({ protocol: 2, node, identityChange: null })
   } finally {
     rmSync(folder, { recursive: true, force: true })

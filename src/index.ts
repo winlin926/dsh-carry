@@ -21,7 +21,7 @@ import {
   PUBLIC_NODE_PROTOCOL_V2,
   type PublicNodeDiscovery,
 } from './public-node.js'
-import { WebPushService, type PushFetch } from './push/index.js'
+import { WebPushService, type PushProxyFetch } from './push/index.js'
 import { LocalizedManageError } from './shared/manage-contract.js'
 import { webServerOrigin } from './upstream-http.js'
 
@@ -133,9 +133,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
 
     let activeController!: HostController
     let cachedPushProxy: { url: string; client: OutboundProxy } | undefined
-    const pushFetch: PushFetch = async (url, init) => {
-      const proxyUrl = await activeController.resolveOutboundProxy()
-      if (!proxyUrl) return fetch(url, init)
+    const pushProxyFetch: PushProxyFetch = async (url, init, proxyUrl) => {
       if (!cachedPushProxy || cachedPushProxy.url !== proxyUrl) {
         const previous = cachedPushProxy?.client
         cachedPushProxy = { url: proxyUrl, client: createOutboundProxy(proxyUrl) }
@@ -150,7 +148,8 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     try {
       pushService = new WebPushService({
         storageDir: storage,
-        fetchImpl: pushFetch,
+        resolveProxy: () => activeController.resolveOutboundProxy(),
+        proxyFetchImpl: pushProxyFetch,
         onError: (failure) =>
           ready.logger?.warn?.(
             `web push delivery warning: ${failure instanceof Error ? failure.message : String(failure)}`,

@@ -11,6 +11,7 @@ import {
   loadOrCreateVapidKeys,
   type PushFetch,
   type PushLookup,
+  type PushProxyFetch,
   type VapidKeys,
   WebPushEngine,
 } from './web-push-crypto.js'
@@ -39,6 +40,8 @@ export interface WebPushServiceOptions {
   subject?: string
   fetchImpl?: PushFetch
   lookup?: PushLookup
+  resolveProxy?: () => Promise<string | undefined>
+  proxyFetchImpl?: PushProxyFetch
   approvalDelayMs?: number
   longTaskThresholdMs?: number
   foregroundGraceMs?: number
@@ -62,6 +65,8 @@ export class WebPushService implements PushBridge {
       subject: options.subject,
       fetchImpl: options.fetchImpl,
       lookup: options.lookup,
+      resolveProxy: options.resolveProxy,
+      proxyFetchImpl: options.proxyFetchImpl,
     })
     this.observer = new SessionPushObserver({
       store: this.store,
@@ -126,10 +131,12 @@ export class WebPushService implements PushBridge {
 
 export {
   createVapidAuthHeader,
+  createPinnedLookup,
   decryptWebPushPayload,
   encryptWebPushPayload,
   exportUncompressedP256PublicKey,
   importUncompressedP256PublicKey,
+  isProxyAllowedPushHost,
   loadOrCreateVapidKeys,
   MAX_PUSH_PAYLOAD_BYTES,
   validatePushEndpoint,
@@ -139,6 +146,8 @@ export {
   type DeterministicEncryptionParams,
   type PushFetch,
   type PushLookup,
+  type PushProxyFetch,
+  type PushResolvedAddress,
   type VapidKeys,
   type WebPushEngineOptions,
   type WebPushSendOptions,

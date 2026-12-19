@@ -1,12 +1,27 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { isProtectedPath } from '../src/workspace-preview.js'
+
+const fsRace = vi.hoisted(() => ({ beforeOpen: undefined as (() => void | Promise<void>) | undefined }))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const hook = fsRace.beforeOpen
+      fsRace.beforeOpen = undefined
+      if (hook) await hook()
+      return actual.open(...args)
+    },
+  }
+})
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => {
@@ -94,6 +109,31 @@ describe('isProtectedPath sensitive directory and file isolation', () => {
       join(workspace, 'video.mp4'),
     ]) {
       expect(isProtectedPath(safe), `${safe} should be allowed`).toBe(false)
+    }
+  })
+
+  it('protects Windows AppData gcloud and browser credential directories', () => {
+    const previousAppData = process.env.APPDATA
+    const previousLocalAppData = process.env.LOCALAPPDATA
+    process.env.APPDATA = 'C:\\Users\\tester\\AppData\\Roaming'
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local'
+    try {
+      expect(isProtectedPath('C:\\Users\\tester\\AppData\\Roaming\\gcloud\\application_default_credentials.json')).toBe(
+        true,
+      )
+      expect(isProtectedPath('C:\\Users\\tester\\AppData\\Roaming\\gcloud\\credentials.db')).toBe(true)
+      expect(
+        isProtectedPath('C:\\Users\\tester\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Network\\Cookies'),
+      ).toBe(true)
+      expect(
+        isProtectedPath('C:\\Users\\tester\\AppData\\Local\\Microsoft\\Edge\\User Data\\Default\\Network\\Cookies'),
+      ).toBe(true)
+      expect(isProtectedPath('/tmp/copied/application_default_credentials.json')).toBe(true)
+    } finally {
+      if (previousAppData === undefined) delete process.env.APPDATA
+      else process.env.APPDATA = previousAppData
+      if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = previousLocalAppData
     }
   })
 })
@@ -228,5 +268,38 @@ describe('workspace preview security, MIME, CSP, and HTTP Range', () => {
     expect(rPreview.status).toBe(206)
     expect(rPreview.headers.get('content-range')).toBe('bytes 5-9/26')
     expect(await rPreview.text()).toBe('fghij')
+  })
+
+  it('rejects a regular-file swap between path validation and opening the handle', async () => {
+    const { workDir, base, cookie } = await createPreviewFixture()
+    const safe = join(workDir, 'race.txt')
+    const backup = join(workDir, 'race.backup')
+    const secret = join(workDir, '.env')
+    writeFileSync(safe, 'public text')
+    writeFileSync(secret, 'TOP_SECRET_TOKEN')
+    fsRace.beforeOpen = () => {
+      renameSync(safe, backup)
+      renameSync(secret, safe)
+    }
+
+    const direct = await fetch(`${base}/rc/workspace-file?p=${encodeURIComponent(safe)}`, { headers: { cookie } })
+    expect(direct.status).toBe(404)
+    expect(await direct.text()).not.toContain('TOP_SECRET_TOKEN')
+
+    renameSync(safe, secret)
+    renameSync(backup, safe)
+    writeFileSync(join(workDir, 'index.html'), '<p>app</p>')
+    const opened = await fetch(`${base}/rc/workspace-file?p=${encodeURIComponent(join(workDir, 'index.html'))}`, {
+      headers: { cookie },
+      redirect: 'manual',
+    })
+    const previewBase = opened.headers.get('location')!.slice(0, opened.headers.get('location')!.lastIndexOf('/'))
+    fsRace.beforeOpen = () => {
+      renameSync(safe, backup)
+      renameSync(secret, safe)
+    }
+    const viaPreview = await fetch(`${base}${previewBase}/race.txt`, { headers: { origin: 'null' } })
+    expect(viaPreview.status).toBe(404)
+    expect(await viaPreview.text()).not.toContain('TOP_SECRET_TOKEN')
   })
 })

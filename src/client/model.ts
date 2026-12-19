@@ -180,13 +180,6 @@ export function isConnectionFace(value: unknown): value is ConnectionFace {
   )
 }
 
-/** A panel request must never leave the poll or a button waiting forever on a dead network. */
-function deadline(ms: number): AbortSignal {
-  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms)
-  const controller = new AbortController()
-  setTimeout(() => controller.abort(), ms)
-  return controller.signal
-}
 /** An insecure origin (a phone on http://LAN-IP) exposes no clipboard API; the legacy command is the only way to copy there. */
 export async function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
@@ -214,66 +207,103 @@ export async function copyText(text: string): Promise<boolean> {
     area.remove()
   }
 }
+export interface ManageRequestOptions {
+  timeoutMs?: number
+  /** Keep HTTP 200 `{ok:false}` payloads for callers with their own result shapes. */
+  allowOkFalse?: boolean
+}
+
+/** One bounded manage POST shared by the status/action command and the Android download dialog. */
+export async function requestManage<T>(
+  input: Record<string, unknown>,
+  locale?: Pick<ClientLocale, 'resolveText'>,
+  options: ManageRequestOptions = {},
+): Promise<T> {
+  const transport =
+    (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
+  const timeoutText = clientText(
+    locale,
+    '和电脑的连接超时，请检查网络后重试。',
+    'Connection to the computer timed out. Check your network and try again.',
+  )
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller?.abort()
+      reject(new Error(timeoutText))
+    }, options.timeoutMs ?? 30_000)
+  })
+  const work = (async (): Promise<T> => {
+    let response: Response
+    try {
+      response = await transport(ROUTE, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+    } catch (failure) {
+      const name = (failure as { name?: string } | null)?.name
+      if (name === 'AbortError' || name === 'TimeoutError' || controller?.signal.aborted) throw new Error(timeoutText)
+      if (failure instanceof TypeError || name === 'TypeError' || name === 'NetworkError') {
+        throw new Error(
+          clientText(
+            locale,
+            '无法连接到电脑，请检查网络后重试。',
+            'Could not reach the computer. Check your network and try again.',
+          ),
+        )
+      }
+      throw new Error(
+        failure instanceof Error ? failure.message : clientText(locale, '连接失败。', 'Connection failed.'),
+      )
+    }
+    let parsed: unknown
+    try {
+      parsed = await response.json()
+    } catch {
+      parsed = undefined
+    }
+    const data: Record<string, any> =
+      parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, any>) : {}
+    const localizedMessage =
+      data.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
+        ? clientText(locale, data.localized.zh, data.localized.en)
+        : undefined
+    if (!response.ok)
+      throw new Error(
+        localizedMessage ??
+          (typeof data.error === 'string' && data.error ? data.error : undefined) ??
+          clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
+      )
+    if (parsed === undefined)
+      throw new Error(
+        clientText(
+          locale,
+          '连接失败：电脑返回了无法识别的响应。',
+          'Connection failed: the computer returned an unrecognized response.',
+        ),
+      )
+    // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
+    // panel, so act() shows the same localized reason a thrown manage action would.
+    if (!options.allowOkFalse && data.ok === false && (localizedMessage || typeof data.message === 'string'))
+      throw new Error(localizedMessage ?? data.message)
+    return data as T
+  })()
+  try {
+    return await Promise.race([work, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 export async function command(
   input: Record<string, unknown>,
   locale?: Pick<ClientLocale, 'resolveText'>,
 ): Promise<Status> {
-  const transport =
-    (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
-  let response: Response
-  try {
-    response = await transport(ROUTE, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(input),
-      signal: deadline(30_000),
-    })
-  } catch (failure) {
-    const name = (failure as { name?: string } | null)?.name
-    throw new Error(
-      name === 'AbortError' || name === 'TimeoutError'
-        ? clientText(
-            locale,
-            '和电脑的连接超时，请检查网络后重试。',
-            'Connection to the computer timed out. Check your network and try again.',
-          )
-        : failure instanceof Error
-          ? failure.message
-          : clientText(locale, '连接失败。', 'Connection failed.'),
-    )
-  }
-  let parsed: unknown
-  try {
-    parsed = await response.json()
-  } catch {
-    parsed = undefined
-  }
-  const data: Record<string, any> =
-    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, any>) : {}
-  const localizedMessage =
-    data.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
-      ? clientText(locale, data.localized.zh, data.localized.en)
-      : undefined
-  if (!response.ok)
-    throw new Error(
-      localizedMessage ??
-        (typeof data.error === 'string' && data.error ? data.error : undefined) ??
-        clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
-    )
-  if (parsed === undefined)
-    throw new Error(
-      clientText(
-        locale,
-        '连接失败：电脑返回了无法识别的响应。',
-        'Connection failed: the computer returned an unrecognized response.',
-      ),
-    )
-  // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
-  // panel, so act() shows the same localized reason a thrown manage action would.
-  if (data.ok === false && (localizedMessage || typeof data.message === 'string'))
-    throw new Error(localizedMessage ?? data.message)
-  return data as unknown as Status
+  return await requestManage<Status>(input, locale)
 }
 export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
   if (route === 'lan') return clientText(locale, '局域网', 'Local network')

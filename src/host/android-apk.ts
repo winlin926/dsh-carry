@@ -107,6 +107,14 @@ function timeoutError(): AndroidApkError {
   )
 }
 
+function downloadCancelledError(): AndroidApkError {
+  return new AndroidApkError(
+    'DOWNLOAD_FAILED',
+    'Android 安装包下载已取消。',
+    'The Android package download was cancelled.',
+  )
+}
+
 function networkError(): AndroidApkError {
   return new AndroidApkError(
     'NETWORK',
@@ -366,32 +374,54 @@ async function fetchWithPolicy(
   )
 }
 
-async function withTimeout<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withTimeout<T>(
+  timeoutMs: number,
+  run: (signal: AbortSignal) => Promise<T>,
+  externalSignal?: AbortSignal,
+): Promise<T> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  let onExternalAbort: (() => void) | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = timeoutError()
       controller.abort(error)
       reject(error)
     }, timeoutMs)
+    onExternalAbort = () => {
+      const error = downloadCancelledError()
+      controller.abort(error)
+      reject(error)
+    }
+    if (externalSignal?.aborted) onExternalAbort()
+    else externalSignal?.addEventListener('abort', onExternalAbort, { once: true })
   })
   try {
     return await Promise.race([run(controller.signal), timeout])
   } finally {
     if (timer) clearTimeout(timer)
+    if (onExternalAbort) externalSignal?.removeEventListener('abort', onExternalAbort)
   }
 }
 
-async function runWithAbortTimeout<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function runWithAbortTimeout<T>(
+  timeoutMs: number,
+  run: (signal: AbortSignal) => Promise<T>,
+  externalSignal?: AbortSignal,
+): Promise<T> {
   const controller = new AbortController()
+  const abortFromExternal = () => controller.abort(downloadCancelledError())
+  if (externalSignal?.aborted) abortFromExternal()
+  else externalSignal?.addEventListener('abort', abortFromExternal, { once: true })
   const timer = setTimeout(() => controller.abort(timeoutError()), timeoutMs)
   try {
     return await run(controller.signal)
   } catch (failure) {
+    if (externalSignal?.aborted) throw downloadCancelledError()
     throw toAndroidError(failure, controller.signal)
   } finally {
     clearTimeout(timer)
+    externalSignal?.removeEventListener('abort', abortFromExternal)
   }
 }
 
@@ -631,6 +661,8 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
   private readonly randomBytesImpl: (size: number) => Buffer
   private releaseCache: { manifest: AndroidReleaseManifest; source: string; checkedAt: number } | undefined
   private activeDownload: ActiveLanDownload | undefined
+  private disposed = false
+  private readonly prepareControllers = new Set<AbortController>()
 
   constructor(private readonly options: AndroidApkServiceOptions) {
     this.now = options.now ?? Date.now
@@ -651,7 +683,8 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
     }
   }
 
-  async getReleaseInfo(options: { force?: boolean } = {}): Promise<AndroidReleaseLookup> {
+  async getReleaseInfo(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<AndroidReleaseLookup> {
+    if (this.disposed || options.signal?.aborted) throw downloadCancelledError()
     const now = this.now()
     const cached = this.releaseCache
     if (!options.force && cached && now >= cached.checkedAt && now - cached.checkedAt < ANDROID_RELEASE_CACHE_TTL_MS) {
@@ -664,10 +697,13 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
       }
     }
     const result = await this.withFetch((fetchImpl) =>
-      withTimeout(this.options.timeoutMs ?? ANDROID_RELEASE_INFO_TIMEOUT_MS, (signal) =>
-        lookupAndroidRelease(fetchImpl, signal),
+      withTimeout(
+        this.options.timeoutMs ?? ANDROID_RELEASE_INFO_TIMEOUT_MS,
+        (signal) => lookupAndroidRelease(fetchImpl, signal),
+        options.signal,
       ),
     )
+    if (this.disposed || options.signal?.aborted) throw downloadCancelledError()
     const checkedAt = this.now()
     if (result.status === 'not-published') {
       this.releaseCache = undefined
@@ -683,7 +719,12 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
     }
   }
 
-  private async downloadApk(manifest: AndroidReleaseManifest, cacheRoot: string, cachePath: string): Promise<void> {
+  private async downloadApk(
+    manifest: AndroidReleaseManifest,
+    cacheRoot: string,
+    cachePath: string,
+    externalSignal?: AbortSignal,
+  ): Promise<void> {
     try {
       await mkdir(cacheRoot, { recursive: true, mode: 0o700 })
     } catch {
@@ -696,94 +737,98 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
     let handle: FileHandle | undefined
     let tempExists = false
     try {
-      await runWithAbortTimeout(this.options.downloadTimeoutMs ?? ANDROID_APK_DOWNLOAD_TIMEOUT_MS, async (signal) => {
-        await this.withFetch(async (fetchImpl) => {
-          const response = await fetchWithPolicy(fetchImpl, manifest.apkUrl, {
-            signal,
-            headers: { accept: 'application/vnd.android.package-archive, */*;q=0.5', 'user-agent': 'dsh-carry' },
-          })
-          if (response.status !== 200) {
-            await cancelBody(response)
-            throw downloadFailedError(response.status)
-          }
-          const declaredHeader = response.headers.get('content-length')
-          if (declaredHeader !== null && declaredHeader.trim() !== '') {
-            const trimmed = declaredHeader.trim()
-            if (!/^\d+$/.test(trimmed)) {
+      await runWithAbortTimeout(
+        this.options.downloadTimeoutMs ?? ANDROID_APK_DOWNLOAD_TIMEOUT_MS,
+        async (signal) => {
+          await this.withFetch(async (fetchImpl) => {
+            const response = await fetchWithPolicy(fetchImpl, manifest.apkUrl, {
+              signal,
+              headers: { accept: 'application/vnd.android.package-archive, */*;q=0.5', 'user-agent': 'dsh-carry' },
+            })
+            if (response.status !== 200) {
               await cancelBody(response)
-              throw downloadFailedError()
+              throw downloadFailedError(response.status)
             }
-            const declared = Number(trimmed)
-            if (!Number.isSafeInteger(declared)) {
-              await cancelBody(response)
-              throw downloadFailedError()
-            }
-            if (declared > ANDROID_APK_MAX_BYTES) {
-              await cancelBody(response)
-              throw tooLargeError()
-            }
-            if (declared !== manifest.size) {
-              await cancelBody(response)
-              throw sizeMismatchError()
-            }
-          }
-          const body = response.body
-          if (!body) throw downloadFailedError()
-          try {
-            handle = await open(tempPath, 'wx', 0o600)
-            tempExists = true
-          } catch {
-            await cancelBody(response)
-            throw storageError()
-          }
-          const hash = createHash('sha256')
-          let total = 0
-          const reader = body.getReader()
-          try {
-            while (true) {
-              const { done, value } = await reader.read()
-              if (done) break
-              if (!value || value.byteLength === 0) continue
-              total += value.byteLength
-              if (total > ANDROID_APK_MAX_BYTES) {
-                await reader.cancel().catch(() => undefined)
+            const declaredHeader = response.headers.get('content-length')
+            if (declaredHeader !== null && declaredHeader.trim() !== '') {
+              const trimmed = declaredHeader.trim()
+              if (!/^\d+$/.test(trimmed)) {
+                await cancelBody(response)
+                throw downloadFailedError()
+              }
+              const declared = Number(trimmed)
+              if (!Number.isSafeInteger(declared)) {
+                await cancelBody(response)
+                throw downloadFailedError()
+              }
+              if (declared > ANDROID_APK_MAX_BYTES) {
+                await cancelBody(response)
                 throw tooLargeError()
               }
-              if (total > manifest.size) {
-                await reader.cancel().catch(() => undefined)
+              if (declared !== manifest.size) {
+                await cancelBody(response)
                 throw sizeMismatchError()
               }
-              hash.update(value)
-              let offset = 0
-              while (offset < value.byteLength) {
-                let bytesWritten = 0
-                try {
-                  ;({ bytesWritten } = await handle.write(value, offset, value.byteLength - offset))
-                } catch {
-                  throw storageError()
+            }
+            const body = response.body
+            if (!body) throw downloadFailedError()
+            try {
+              handle = await open(tempPath, 'wx', 0o600)
+              tempExists = true
+            } catch {
+              await cancelBody(response)
+              throw storageError()
+            }
+            const hash = createHash('sha256')
+            let total = 0
+            const reader = body.getReader()
+            try {
+              while (true) {
+                const { done, value } = await reader.read()
+                if (done) break
+                if (!value || value.byteLength === 0) continue
+                total += value.byteLength
+                if (total > ANDROID_APK_MAX_BYTES) {
+                  await reader.cancel().catch(() => undefined)
+                  throw tooLargeError()
                 }
-                if (!bytesWritten) throw storageError()
-                offset += bytesWritten
+                if (total > manifest.size) {
+                  await reader.cancel().catch(() => undefined)
+                  throw sizeMismatchError()
+                }
+                hash.update(value)
+                let offset = 0
+                while (offset < value.byteLength) {
+                  let bytesWritten = 0
+                  try {
+                    ;({ bytesWritten } = await handle.write(value, offset, value.byteLength - offset))
+                  } catch {
+                    throw storageError()
+                  }
+                  if (!bytesWritten) throw storageError()
+                  offset += bytesWritten
+                }
+              }
+            } finally {
+              try {
+                reader.releaseLock()
+              } catch {
+                /* already released */
               }
             }
-          } finally {
-            try {
-              reader.releaseLock()
-            } catch {
-              /* already released */
-            }
-          }
-          if (signal.aborted) throw timeoutError()
-          if (total !== manifest.size) throw sizeMismatchError()
-          if (hash.digest('hex') !== manifest.sha256) throw checksumMismatchError()
-          await handle.sync().catch(() => undefined)
-          await handle.close()
-          handle = undefined
-          await rm(cachePath, { force: true }).catch(() => undefined)
-          await rename(tempPath, cachePath)
-          tempExists = false
-        })
-      })
+            if (signal.aborted) throw timeoutError()
+            if (total !== manifest.size) throw sizeMismatchError()
+            if (hash.digest('hex') !== manifest.sha256) throw checksumMismatchError()
+            await handle.sync().catch(() => undefined)
+            await handle.close()
+            handle = undefined
+            await rm(cachePath, { force: true }).catch(() => undefined)
+            await rename(tempPath, cachePath)
+            tempExists = false
+          })
+        },
+        externalSignal,
+      )
     } catch (failure) {
       if (handle) {
         await handle.close().catch(() => undefined)
@@ -802,55 +847,71 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
   }
 
   async prepareLanDownload(lanBaseUrl: string): Promise<AndroidLanDownloadInfo> {
-    // A new prepare call always invalidates the previous token immediately.
-    this.activeDownload = undefined
-    const base = normalizeLanBaseUrl(lanBaseUrl)
-    const lookup = await this.getReleaseInfo()
-    if (lookup.status === 'not-published') {
-      throw new AndroidApkError(
-        'NOT_PUBLISHED',
-        '正式签名包尚未发布，请在 GitHub Releases 页面关注后续版本。',
-        'No signed Android package has been published yet. Check the GitHub Releases page for future releases.',
-      )
-    }
-    const manifest = lookup.manifest
-    const cacheRoot = resolve(this.options.storageDir, 'android-cache')
-    const filename = androidApkFilename(manifest.versionName)
-    const cachePath = resolve(cacheRoot, filename)
-    if (!cachePath.startsWith(`${cacheRoot}${sep}`)) throw storageError()
-    let validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
-    if (!validCache) {
-      await rm(cachePath, { force: true }).catch(() => undefined)
-      await this.downloadApk(manifest, cacheRoot, cachePath)
-      validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
+    const controller = new AbortController()
+    this.prepareControllers.add(controller)
+    const cancelled = () => this.disposed || controller.signal.aborted
+    try {
+      if (cancelled()) throw downloadCancelledError()
+      // A new prepare call always invalidates the previous token immediately.
+      this.activeDownload = undefined
+      const base = normalizeLanBaseUrl(lanBaseUrl)
+      const lookup = await this.getReleaseInfo({ signal: controller.signal })
+      if (cancelled()) throw downloadCancelledError()
+      if (lookup.status === 'not-published') {
+        throw new AndroidApkError(
+          'NOT_PUBLISHED',
+          '正式签名包尚未发布，请在 GitHub Releases 页面关注后续版本。',
+          'No signed Android package has been published yet. Check the GitHub Releases page for future releases.',
+        )
+      }
+      const manifest = lookup.manifest
+      const cacheRoot = resolve(this.options.storageDir, 'android-cache')
+      const filename = androidApkFilename(manifest.versionName)
+      const cachePath = resolve(cacheRoot, filename)
+      if (!cachePath.startsWith(`${cacheRoot}${sep}`)) throw storageError()
+      let validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
+      if (cancelled()) throw downloadCancelledError()
       if (!validCache) {
         await rm(cachePath, { force: true }).catch(() => undefined)
-        throw checksumMismatchError()
+        await this.downloadApk(manifest, cacheRoot, cachePath, controller.signal)
+        if (cancelled()) throw downloadCancelledError()
+        validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
+        if (cancelled()) throw downloadCancelledError()
+        if (!validCache) {
+          await rm(cachePath, { force: true }).catch(() => undefined)
+          throw checksumMismatchError()
+        }
       }
-    }
-    const token = this.randomBytesImpl(32).toString('base64url')
-    if (!TOKEN_PATTERN.test(token)) {
-      throw new AndroidApkError('STORAGE', '无法生成安全的下载令牌。', 'Could not generate a secure download token.')
-    }
-    const expiresAt = this.now() + ANDROID_LAN_TOKEN_TTL_MS
-    this.activeDownload = {
-      tokenHash: hashToken(token),
-      path: cachePath,
-      filename,
-      size: manifest.size,
-      sha256: manifest.sha256,
-      versionName: manifest.versionName,
-      versionCode: manifest.versionCode,
-      expiresAt,
-    }
-    return {
-      ok: true,
-      url: `${base}/rc/app-download/${token}`,
-      versionName: manifest.versionName,
-      versionCode: manifest.versionCode,
-      size: manifest.size,
-      sha256: manifest.sha256,
-      expiresAt,
+      const token = this.randomBytesImpl(32).toString('base64url')
+      if (!TOKEN_PATTERN.test(token)) {
+        throw new AndroidApkError('STORAGE', '无法生成安全的下载令牌。', 'Could not generate a secure download token.')
+      }
+      const expiresAt = this.now() + ANDROID_LAN_TOKEN_TTL_MS
+      if (cancelled()) throw downloadCancelledError()
+      this.activeDownload = {
+        tokenHash: hashToken(token),
+        path: cachePath,
+        filename,
+        size: manifest.size,
+        sha256: manifest.sha256,
+        versionName: manifest.versionName,
+        versionCode: manifest.versionCode,
+        expiresAt,
+      }
+      return {
+        ok: true,
+        url: `${base}/rc/app-download/${token}`,
+        versionName: manifest.versionName,
+        versionCode: manifest.versionCode,
+        size: manifest.size,
+        sha256: manifest.sha256,
+        expiresAt,
+      }
+    } catch (failure) {
+      if (cancelled()) throw downloadCancelledError()
+      throw failure
+    } finally {
+      this.prepareControllers.delete(controller)
     }
   }
 
@@ -876,20 +937,10 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
   }
 
   dispose(): void {
+    this.disposed = true
+    for (const controller of this.prepareControllers) controller.abort(downloadCancelledError())
+    this.prepareControllers.clear()
     this.activeDownload = undefined
     this.releaseCache = undefined
-  }
-}
-
-/** Convenience wrapper for one-off callers/tests; the Host keeps one AndroidApkService per controller. */
-export async function prepareLanApkDownload(
-  options: AndroidApkServiceOptions,
-  lanBaseUrl: string,
-): Promise<AndroidLanDownloadInfo> {
-  const service = new AndroidApkService(options)
-  try {
-    return await service.prepareLanDownload(lanBaseUrl)
-  } finally {
-    service.dispose()
   }
 }

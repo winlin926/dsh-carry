@@ -43,6 +43,10 @@ export interface QuickPublicCoordinatorDeps {
 export class QuickPublicCoordinator {
   private _state: QuickPublicState = { phase: 'idle', provider: null }
   private tunnel: QuickPublicTunnel | undefined
+  /** Failed stops that must be retried before opening or reporting the entry closed. */
+  private readonly pendingTunnels: Array<{ tunnel: QuickPublicTunnel; provider: QuickPublicProvider | null }> = []
+  /** Liveness is per tunnel instance: a replacement attempt must never revive a dead previous tunnel. */
+  private readonly deadTunnels = new WeakSet<QuickPublicTunnel>()
   private task: { abort: AbortController; done: Promise<void> } | undefined
   private stopping = false
 
@@ -60,6 +64,43 @@ export class QuickPublicCoordinator {
     return this._state.phase === 'ready'
   }
 
+  private isTunnelAlive(tunnel: QuickPublicTunnel | undefined): boolean {
+    return tunnel !== undefined && !this.deadTunnels.has(tunnel)
+  }
+
+  private rememberPendingTunnel(tunnel: QuickPublicTunnel, provider: QuickPublicProvider | null): void {
+    if (!this.pendingTunnels.some((entry) => entry.tunnel === tunnel)) {
+      this.pendingTunnels.push({ tunnel, provider })
+    }
+  }
+
+  private async stopPendingTunnels(): Promise<Array<{ failure: unknown; provider: QuickPublicProvider | null }>> {
+    const failures: Array<{ failure: unknown; provider: QuickPublicProvider | null }> = []
+    for (const entry of [...this.pendingTunnels]) {
+      try {
+        await entry.tunnel.stop()
+        const index = this.pendingTunnels.indexOf(entry)
+        if (index >= 0) this.pendingTunnels.splice(index, 1)
+      } catch (failure) {
+        failures.push({ failure, provider: entry.provider })
+      }
+    }
+    return failures
+  }
+
+  private cleanupProblem(failure: unknown): { reason: string; reasonLocalized: LocalizedText; error: Error } {
+    const reason = failure instanceof Error ? failure.message : '公网隧道关闭失败，请重试。'
+    const reasonLocalized =
+      failure instanceof QuickPublicError && failure.reasonLocalized
+        ? failure.reasonLocalized
+        : localized(reason, 'Could not close the public tunnel. Try again.')
+    return {
+      reason,
+      reasonLocalized,
+      error: failure instanceof Error ? failure : new QuickPublicError(reason, undefined, reasonLocalized),
+    }
+  }
+
   /** Ends the tunnel and drops memory-only authorizations. */
   async closeTunnel(): Promise<void> {
     const tunnel = this.tunnel
@@ -67,18 +108,29 @@ export class QuickPublicCoordinator {
     this.tunnel = undefined
     this._state = { phase: 'idle', provider: null }
     this.deps.clearEphemeral()
-    if (!tunnel) return
-    try {
-      await tunnel.stop()
-    } catch (failure) {
-      const reason = failure instanceof Error ? failure.message : '公网隧道关闭失败，请重试。'
-      const reasonLocalized =
-        failure instanceof QuickPublicError && failure.reasonLocalized
-          ? failure.reasonLocalized
-          : localized(reason, 'Could not close the public tunnel. Try again.')
-      this.tunnel = tunnel
-      this._state = { phase: 'error', provider, reason, reasonLocalized }
-      throw failure instanceof Error ? failure : new QuickPublicError(reason, undefined, reasonLocalized)
+    if (tunnel) this.rememberPendingTunnel(tunnel, provider)
+    const failures = await this.stopPendingTunnels()
+    if (failures.length) {
+      const problems: string[] = []
+      const localizedProblems: LocalizedText[] = []
+      let failedProvider: QuickPublicProvider | null = provider
+      let firstError: Error | undefined
+      for (const entry of failures) {
+        const problem = this.cleanupProblem(entry.failure)
+        if (!problems.includes(problem.reason)) {
+          problems.push(problem.reason)
+          localizedProblems.push(problem.reasonLocalized)
+        }
+        failedProvider = entry.provider ?? failedProvider
+        firstError = problem.error
+      }
+      this._state = {
+        phase: 'error',
+        provider: failedProvider,
+        reason: problems.join(' '),
+        reasonLocalized: combinedLocalized(localizedProblems),
+      }
+      throw firstError!
     }
   }
 
@@ -131,6 +183,19 @@ export class QuickPublicCoordinator {
 
   private async run(abort: AbortController, preferredProvider?: QuickPublicProvider): Promise<void> {
     const { signal } = abort
+    if (this.pendingTunnels.length > 0) {
+      const pendingFailure = (await this.stopPendingTunnels())[0]
+      if (pendingFailure) {
+        const problem = this.cleanupProblem(pendingFailure.failure)
+        this._state = {
+          phase: 'error',
+          provider: pendingFailure.provider ?? preferredProvider ?? this._state.provider,
+          reason: problem.reason,
+          reasonLocalized: problem.reasonLocalized,
+        }
+        return
+      }
+    }
     const previousGateway = this.deps.currentGateway()
     const previousPlan = this.deps.currentPlan()
     const previousDomain = this.deps.access.savedDomain
@@ -141,13 +206,14 @@ export class QuickPublicCoordinator {
     const port = this.deps.publicPort()
     let opening: QuickPublicOpening | undefined
     let nextTunnel: QuickPublicTunnel | undefined
+    let nextTunnelExitedBeforeKnown = false
     let committed = false
     let previousTunnelStopped = false
 
     const rollback = async (failure: unknown) => {
       const cancelled = failure === QUICK_CANCEL || failure === QUICK_STOP
       const provider = opening?.provider ?? this._state.provider ?? previousState.provider
-      const preservePrevious = keepingPrevious && !previousTunnelStopped
+      let preservePrevious = keepingPrevious && !previousTunnelStopped && this.isTunnelAlive(previousTunnel)
       const problems: string[] = []
       const localizedProblems: LocalizedText[] = []
       const addProblem = (reason: string, text: LocalizedText): void => {
@@ -170,6 +236,7 @@ export class QuickPublicCoordinator {
           await nextTunnel.stop()
         } catch (cleanup) {
           cleaned = false
+          this.rememberPendingTunnel(nextTunnel, opening?.provider ?? null)
           const message = cleanup instanceof Error ? cleanup.message : '公网隧道关闭失败，请重试。'
           if (!problems.includes(message))
             addProblem(
@@ -182,10 +249,10 @@ export class QuickPublicCoordinator {
       }
       if (cleaned) {
         if (committed && this.tunnel === nextTunnel) this.tunnel = undefined
-      } else if (!preservePrevious) {
-        // Keep a reference so the next attempt can retry closing the tunnel that would not stop.
-        this.tunnel = nextTunnel
       }
+      // The previous tunnel can exit while cleanup is awaiting; never revive it as ready.
+      if (preservePrevious && !this.isTunnelAlive(previousTunnel)) preservePrevious = false
+      if (!preservePrevious && this.tunnel === previousTunnel) this.tunnel = undefined
       if (!preservePrevious) this.deps.clearEphemeral()
       if (opening?.provider === 'tailscale' && this.deps.access.savedDomain !== previousDomain) {
         try {
@@ -204,9 +271,9 @@ export class QuickPublicCoordinator {
       const gatewayReplaced = this.deps.currentGateway() !== previousGateway
       // Restoring "ready" is only truthful while the gateway still serves the old tunnel or was relaunched.
       let restoredPrevious = preservePrevious && !stopping && !gatewayReplaced
-      if (cleaned && !stopping && gatewayReplaced) {
+      if (cleaned && !stopping && (gatewayReplaced || (!preservePrevious && previousPlan?.kind === 'quick'))) {
         try {
-          if (preservePrevious) {
+          if (gatewayReplaced && preservePrevious) {
             // Gateway was replaced during the switch: only a successful relaunch makes the old tunnel usable.
             restoredPrevious = false
             if (previousPlan) {
@@ -234,6 +301,28 @@ export class QuickPublicCoordinator {
           restoredPrevious = false
         }
       }
+      // A relaunch can take time too; the old tunnel may have exited while it was in flight.
+      if (preservePrevious && !this.isTunnelAlive(previousTunnel)) {
+        preservePrevious = false
+        restoredPrevious = false
+        if (this.tunnel === previousTunnel) this.tunnel = undefined
+        this.deps.clearEphemeral()
+        if (cleaned && !stopping) {
+          try {
+            await this.deps.stopGateway()
+          } catch (error) {
+            addProblem(
+              error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。',
+              localized(
+                error instanceof Error ? `原有连接恢复失败：${error.message}` : '原有连接恢复失败。',
+                error instanceof Error && !/[\u4e00-\u9fff]/.test(error.message)
+                  ? `Could not restore the previous connection: ${error.message}`
+                  : 'Could not restore the previous connection.',
+              ),
+            )
+          }
+        }
+      }
       if (preservePrevious) {
         // The old tunnel stays reachable for cleanup (stop/dispose closes it), but it is only ready when restored.
         this.tunnel = previousTunnel
@@ -241,6 +330,7 @@ export class QuickPublicCoordinator {
           this._state = problems.length
             ? { ...previousState, reason: problems.join(' '), reasonLocalized: combinedLocalized(localizedProblems) }
             : previousState
+          this.deps.startMonitor(false)
           return
         }
         if (stopping && !problems.length) {
@@ -283,12 +373,15 @@ export class QuickPublicCoordinator {
         onExit: (failure) => {
           if (signal.aborted) return
           abort.abort(failure)
+          if (nextTunnel) this.deadTunnels.add(nextTunnel)
+          else nextTunnelExitedBeforeKnown = true
           if (committed && this._state.phase === 'ready' && this.tunnel === nextTunnel) {
             this.trackTask(abort, rollback(failure))
           }
         },
       })
       nextTunnel = opening.tunnel
+      if (nextTunnelExitedBeforeKnown) this.deadTunnels.add(nextTunnel)
       signal.throwIfAborted()
       const temporary = opening.provider === 'cloudflared'
       const origin = normalizePublicUrl(opening.tunnel.url)
@@ -331,6 +424,7 @@ export class QuickPublicCoordinator {
         // The new entry is verified; retire the old tunnel only now.
         await previousTunnel.stop()
         previousTunnelStopped = true
+        this.deadTunnels.add(previousTunnel)
       }
       signal.throwIfAborted()
       this.deps.clearEphemeral()

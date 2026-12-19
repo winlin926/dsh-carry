@@ -4,7 +4,6 @@ import {
   PluginUpdate,
   UPDATE_CACHE_MS,
   UPDATE_RPC_TIMEOUT_MS,
-  explainFailure,
   pickUpdate,
   resolvePluginManager,
   updateCard,
@@ -532,14 +531,6 @@ describe('resolvePluginManager', () => {
     const retried = await update.check()
     expect(retried.phase).toBe('available')
     expect(retried.checkedAt).not.toBeNull()
-  })
-})
-
-describe('explainFailure', () => {
-  it('keeps one readable line from a stack and passes short messages through', () => {
-    expect(explainFailure('boom\n    at run (x.ts:1:1)')).toBe('boom')
-    expect(explainFailure('权限不足')).toBe('权限不足')
-    expect(explainFailure('  ')).toBe('插件管理器没有返回原因。')
   })
 })
 

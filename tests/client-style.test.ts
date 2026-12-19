@@ -12,8 +12,6 @@ describe('client base styles', () => {
   it('keeps the compact version styles without the retired header links', () => {
     expect(CSS).not.toContain('.dsrc-head-link')
     expect(CSS).not.toContain('.dsrc-version')
-    expect(CSS).toMatch(/\.dsrc-ver-bare \{[^}]*font-size: 12px;/)
-    expect(CSS).toMatch(/\.dsrc-ver-bare::before \{[^}]*width: 6px;[^}]*background: var\(--rc-accent\);/)
     expect(CSS).not.toContain('.dsrc-meta-footer')
     expect(CSS).not.toContain('.dsrc-meta-ver')
     expect(CSS).not.toContain('.dsrc-meta-links')
@@ -26,5 +24,14 @@ describe('client base styles', () => {
     expect(CSS).toContain('.dsrc-onboard:not([data-pin]) .ob-scan-beam { opacity: 0; }')
     expect(CSS).toContain('.dsrc-onboard:not([data-pin]) .ob-allow-card { opacity: 1; transform: none; }')
     expect(CSS).toContain('.dsrc-onboard:not([data-pin]) .ob-chat-pill { opacity: 1; transform: none; }')
+  })
+
+  it('keeps mobile touch targets at about 44px and lets the Android dialog close rule win', () => {
+    expect(CSS).toMatch(/\.dsrc-dialog\.dsrc-android-dialog \.dsrc-close \{[^}]*width: 44px;[^}]*height: 44px;/s)
+    expect(CSS).toMatch(/\.dsrc-m-app-close \{[^}]*width: 44px;[^}]*height: 44px;/s)
+    expect(CSS).toMatch(/\.dsrc-m-app-download \{[^}]*height: 44px;/s)
+    expect(CSS).toMatch(/\.dsrc-m-seg button \{[^}]*height: 44px;[^}]*min-height: 44px;/s)
+    expect(CSS).toMatch(/\.dsrc-m-sec-link \{[^}]*min-height: 44px;/s)
+    expect(CSS).toMatch(/\.dsrc-mobile-quiet-link \{[^}]*min-height: 44px;/s)
   })
 })

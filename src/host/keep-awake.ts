@@ -50,7 +50,6 @@ interface PlatformSpec {
   args: string[]
   expectReadyLine: boolean
   useStdin: boolean
-  unsupportedMessage: string
   unsupportedLocalized: LocalizedText
 }
 
@@ -61,7 +60,6 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
       args: ['-i', '-w', String(pid)],
       expectReadyLine: false,
       useStdin: false,
-      unsupportedMessage: '未找到 macOS caffeinate 工具，防休眠不可用。',
       unsupportedLocalized: {
         zh: '未找到 macOS caffeinate 工具，防休眠不可用。',
         en: 'macOS caffeinate was not found; keep awake is unavailable.',
@@ -88,7 +86,6 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
       ],
       expectReadyLine: true,
       useStdin: true,
-      unsupportedMessage: '当前 Windows 环境无法调用防休眠接口（可能受 PowerShell 策略限制）。',
       unsupportedLocalized: {
         zh: '当前 Windows 环境无法调用防休眠接口（可能受 PowerShell 策略限制）。',
         en: 'This Windows environment cannot use the sleep-inhibition API (PowerShell policy may block it).',
@@ -109,7 +106,6 @@ function platformSpec(platform: NodeJS.Platform, pid: number, env: NodeJS.Proces
       ],
       expectReadyLine: true,
       useStdin: true,
-      unsupportedMessage: '当前 Linux 环境缺少 systemd-inhibit 或未运行 systemd-logind，防休眠不可用。',
       unsupportedLocalized: {
         zh: '当前 Linux 环境缺少 systemd-inhibit 或未运行 systemd-logind，防休眠不可用。',
         en: 'This Linux environment lacks systemd-inhibit or systemd-logind is not running; keep awake is unavailable.',
@@ -208,6 +204,8 @@ export class KeepAwakeController {
   private generation = 0
   private child: ChildProcess | undefined
   private childUsesStdin = false
+  /** The current helper has been asked to exit and must not be reused by a concurrent on request. */
+  private childClosing = false
   private queue: Promise<void> = Promise.resolve()
 
   constructor(options: KeepAwakeOptions = {}) {
@@ -260,6 +258,7 @@ export class KeepAwakeController {
     if (!shouldInhibit && this.child) {
       // Begin releasing immediately so stale inhibitors cannot linger while waiting for the queue.
       if (this.childUsesStdin) {
+        this.childClosing = true
         try {
           this.child.stdin?.end()
         } catch {
@@ -273,7 +272,13 @@ export class KeepAwakeController {
         await this.releaseCurrent()
         return
       }
-      if (this.child && this.active && this.child.exitCode === null && this.child.signalCode === null) {
+      if (
+        this.child &&
+        this.active &&
+        !this.childClosing &&
+        this.child.exitCode === null &&
+        this.child.signalCode === null
+      ) {
         return
       }
       await this.releaseCurrent()
@@ -294,6 +299,7 @@ export class KeepAwakeController {
     ++this.generation
     process.removeListener('exit', this.exitHook)
     if (this.child) {
+      this.childClosing = true
       releaseChildSync(this.child, this.childUsesStdin)
     }
     await this.queue
@@ -303,8 +309,10 @@ export class KeepAwakeController {
   private async releaseCurrent(): Promise<void> {
     const current = this.child
     const useStdin = this.childUsesStdin
+    if (current) this.childClosing = true
     this.child = undefined
     this.active = false
+    this.childClosing = false
     if (this.supported) this.clearFailure()
     if (current) {
       await stopChild(current, useStdin)
@@ -336,6 +344,7 @@ export class KeepAwakeController {
         }
         this.supported = true
         this.active = true
+        this.childClosing = false
         this.clearFailure()
         this.child = attempt.child
         this.childUsesStdin = spec.useStdin
@@ -343,7 +352,7 @@ export class KeepAwakeController {
           if (this.child !== attempt.child) return
           this.child = undefined
           this.active = false
-          if (this.disposed || !this.desired) return
+          if (this.disposed || !this.desired || this.childClosing) return
           const reason = signal ?? code ?? 'unknown'
           this.setFailure({
             zh: `防休眠后台进程已意外退出（${reason}）。`,

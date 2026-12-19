@@ -53,6 +53,8 @@ interface Pending {
   host?: string
   via: PairingEntry
   expiresAt: number
+  /** Kept in memory only so a retried request for the same ticket can recover the same claim. */
+  key: string
   keyHash: string
   state: 'pending' | 'approved' | 'rejected'
   credential?: string
@@ -147,6 +149,8 @@ export class PairingService {
   private readonly devices = new Map<string, Device>()
   private readonly revokedRelays = new Set<string>()
   private readonly pending = new Map<string, Pending>()
+  /** One pending request per (ticket, client retry key), so an ambiguous timeout can be retried safely. */
+  private readonly requestKeys = new Map<string, string>()
   private token?: { hash: string; expiresAt: number }
   private failureState?: PairingFailure
   private readonly now: () => number
@@ -212,7 +216,11 @@ export class PairingService {
         }
       for (const device of expired) this.disconnectDevice(device.id, device.relayClientId)
     }
-    for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.pending.delete(id)
+    for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.forgetPending(id)
+  }
+  private forgetPending(id: string): void {
+    this.pending.delete(id)
+    for (const [key, pendingId] of this.requestKeys) if (pendingId === id) this.requestKeys.delete(key)
   }
   issue(): { token: string; expiresAt: number } {
     const token = random(),
@@ -220,12 +228,14 @@ export class PairingService {
     this.token = { hash: hash(token), expiresAt }
     // A refresh also invalidates outstanding claims from the previous QR.
     this.pending.clear()
+    this.requestKeys.clear()
     this.failureState = undefined
     return { token, expiresAt }
   }
   invalidate(): void {
     this.token = undefined
     this.pending.clear()
+    this.requestKeys.clear()
   }
   request(
     token: string,
@@ -235,10 +245,19 @@ export class PairingService {
     via: PairingEntry = 'lan',
     nodeConfirmed = false,
     ephemeral = false,
+    retryKey?: string,
   ): { id: string; key: string; expiresAt: number } {
     this.expire()
     if (!this.token || this.now() >= this.token.expiresAt || !matches(token, this.token.hash))
       throw new PairingError('qr_invalid', '二维码已过期或已刷新，请重新扫码。')
+    const retry = typeof retryKey === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(retryKey) ? retryKey : undefined
+    const retryMapKey = retry ? `${this.token.hash}:${retry}` : undefined
+    if (retryMapKey) {
+      const previousId = this.requestKeys.get(retryMapKey)
+      const previous = previousId ? this.pending.get(previousId) : undefined
+      if (previous) return { id: previous.id, key: previous.key, expiresAt: previous.expiresAt }
+      if (previousId) this.requestKeys.delete(retryMapKey)
+    }
     if (this.outstanding() >= 16) throw new PairingError('pairing_busy', '等待配对的设备过多，请稍后再试。')
     const id = randomUUID(),
       key = random(),
@@ -249,11 +268,13 @@ export class PairingService {
       host: host?.toLowerCase(),
       via,
       expiresAt,
+      key,
       keyHash: hash(key),
       state: 'pending',
       nodeConfirmed: via === 'lan' || nodeConfirmed,
       ephemeral: ephemeral && via === 'public',
     })
+    if (retryMapKey) this.requestKeys.set(retryMapKey, id)
     this.failureState = undefined
     return { id, key, expiresAt }
   }
@@ -356,7 +377,7 @@ export class PairingService {
       ...(claim.state === 'approved' && claim.ephemeral ? { ephemeral: true } : {}),
     }
     if (claim.state === 'approved') claim.collected = true
-    else if (claim.state === 'rejected') this.pending.delete(id)
+    else if (claim.state === 'rejected') this.forgetPending(id)
     return result
   }
   private relayId(scope: string, clientId: string): string {
@@ -478,7 +499,7 @@ export class PairingService {
   private disconnectDevice(id: string, relayClientId?: string, fromRelay = false): void {
     this.options.onRevoke?.(id, relayClientId, fromRelay)
     // Do not let an approved-but-unclaimed request restore a revoked device.
-    for (const [key, claim] of this.pending) if (claim.credential?.startsWith(`${id}.`)) this.pending.delete(key)
+    for (const [key, claim] of this.pending) if (claim.credential?.startsWith(`${id}.`)) this.forgetPending(key)
   }
   rename(id: string, name: string): void {
     const device = this.devices.get(id),

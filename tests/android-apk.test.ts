@@ -490,6 +490,37 @@ describe('APK cache verification, streaming limits and LAN tokens', () => {
     expect(service.resolveDownload(token)).toBeUndefined()
   })
 
+  it('cancels an in-flight preparation on dispose, cleans temp files and never issues a token', async () => {
+    const storage = tempDir()
+    const started = Promise.withResolvers<void>()
+    const f = fakeReleaseFetch({
+      apk: (_url, init) => {
+        const signal = init?.signal
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            started.resolve()
+            const abort = () => controller.error(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+            if (signal?.aborted) abort()
+            else signal?.addEventListener('abort', abort, { once: true })
+          },
+        })
+        return new Response(stream, { status: 200 })
+      },
+    })
+    const { service } = newService(storage, f.fetchImpl)
+    const pending = service.prepareLanDownload('http://192.168.1.5:43128')
+    await started.promise
+    service.dispose()
+
+    await expect(pending).rejects.toMatchObject({
+      code: 'DOWNLOAD_FAILED',
+      localized: { zh: expect.stringContaining('取消'), en: expect.stringContaining('cancelled') },
+    })
+    expect(service.resolveDownload('a'.repeat(43))).toBeUndefined()
+    const cacheDir = join(storage, 'android-cache')
+    expect(existsSync(cacheDir) ? readdirSync(cacheDir) : []).toEqual([])
+  })
+
   it('invalidates the previous token even when a new prepare fails', async () => {
     const storage = tempDir()
     const f = fakeReleaseFetch()
@@ -1082,13 +1113,12 @@ describe('Gateway manage context for Android App downloads', () => {
     })
 
     const forwardedInfo = await call('androidAppInfo', { 'x-forwarded-for': '203.0.113.7' })
-    expect(forwardedInfo.status).toBe(200)
-    expect(calls.at(-1)?.context?.lanDirect).toBe(false)
+    expect(forwardedInfo.status).toBe(403)
+    expect(JSON.parse(forwardedInfo.body.toString('utf8'))).toMatchObject({ error: '不受信任的访问地址。' })
     const forwardedPrepare = await call('androidAppPrepareLan', { 'x-forwarded-for': '203.0.113.7' })
     expect(forwardedPrepare.status).toBe(403)
     expect(JSON.parse(forwardedPrepare.body.toString('utf8'))).toMatchObject({
-      code: 'LAN_ONLY',
-      localized: { zh: expect.any(String), en: expect.any(String) },
+      error: '不受信任的访问地址。',
     })
 
     const publicHeaders = { host: 'public.example.com', origin: 'http://public.example.com' }
@@ -1106,7 +1136,7 @@ describe('Gateway manage context for Android App downloads', () => {
     expect(relayPrepare.status).toBe(403)
     expect(JSON.parse(relayPrepare.body.toString('utf8'))).toMatchObject({ code: 'LAN_ONLY' })
 
-    expect(androidAppInfo).toHaveBeenCalledTimes(4)
+    expect(androidAppInfo).toHaveBeenCalledTimes(3)
     expect(androidAppPrepareLan).toHaveBeenCalledTimes(1)
   })
 })
@@ -1146,6 +1176,8 @@ describe('Android App manage action wiring and controller behavior', () => {
     expect(androidAppPrepareLan).toHaveBeenCalledWith('http://192.168.1.5:43128')
     await expect(manage({ action: 'androidAppInfo' }, true)).resolves.toMatchObject({ ok: true })
     expect(androidAppInfo).toHaveBeenCalledTimes(2)
+    expect(androidAppInfo).toHaveBeenNthCalledWith(1, false)
+    expect(androidAppInfo).toHaveBeenNthCalledWith(2, true)
     await expect(manage({ action: 'androidAppPrepareLan' }, true)).resolves.toMatchObject({ ok: true })
     expect(androidAppPrepareLan).toHaveBeenLastCalledWith(undefined)
   })

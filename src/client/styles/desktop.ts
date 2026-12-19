@@ -267,33 +267,6 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   margin-bottom: 12px;
 }
 
-.dsrc-ver-bare {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  height: 24px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--rc-muted);
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 1;
-  white-space: nowrap;
-  transition: background .15s,color .15s;
-}
-
-.dsrc-ver-bare::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--rc-accent);
-}
-
 .dsrc-refresh-qr[aria-busy=true] svg {
   animation: dsrc-spin 1s linear infinite;
 }

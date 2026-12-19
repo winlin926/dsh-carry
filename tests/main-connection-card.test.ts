@@ -5,6 +5,7 @@ import {
   MainConnectionCard,
   sortAlternateLinks,
 } from '../src/client/components/MainConnectionCard.js'
+import { CSS } from '../src/client/style.js'
 import type { Status } from '../src/client/model.js'
 
 const disclosure = vi.hoisted(() => ({ open: false }))
@@ -116,8 +117,19 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
     ({ type, props }) =>
       type === 'button' && props['aria-label'] === (language === 'zh' ? '刷新二维码' : 'Refresh QR code'),
   )!
+  expect(refreshBtn.props.className).toContain('dsrc-qr-tool-refresh')
+  expect(refreshBtn.props.disabled).toBe(false)
   refreshBtn.props.onClick?.()
   expect(refreshCode).toHaveBeenCalledOnce()
+  // The QR box itself contains no controls while the code is active, so hover/focus cannot cover it.
+  const qrBox = render().find(({ props }) =>
+    String(props.className ?? '')
+      .split(' ')
+      .includes('dsrc-qr-code'),
+  )!
+  expect(elements(qrBox).some(({ type }) => type === 'button')).toBe(false)
+  const actions = render().find(({ props }) => props.className === 'dsrc-qr-actions')!
+  expect(elements(actions).filter(({ type }) => type === 'button')).toHaveLength(2)
   expect(initialText).not.toContain(language === 'zh' ? '关闭连接' : 'Turn off')
 
   // Compact NIC trigger opens floating popover without shifting card height.
@@ -158,12 +170,22 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
   expect(expiredOverlay).toBeTruthy()
   const expiredCopy = expiredEls.find(({ props }) => String(props.className ?? '').includes('dsrc-qr-copy-btn'))
   expect(expiredCopy?.props.disabled).toBe(true)
+  const expiredActions = expiredEls.find(({ props }) => props.className === 'dsrc-qr-actions')!
+  expect(elements(expiredActions).filter(({ type }) => type === 'button')).toHaveLength(1)
 
   // Disabled state renders neither QR image, action buttons, nor Wi-Fi mode pill.
   state.enabled = false
   const unavailable = renderTree(false)
   expect(elements(unavailable).some(({ type }) => type === 'img' || type === 'button')).toBe(false)
   expect(textContent(unavailable)).not.toContain('Wi-Fi')
+})
+
+it('keeps QR tools outside the QR box with no hover overlay or invisible hot area', () => {
+  expect(CSS).not.toContain('.dsrc-qr-hover-refresh')
+  expect(CSS).not.toMatch(/\.dsrc-qr-code:hover/)
+  expect(CSS).toMatch(/\.dsrc-qr-actions \{[^}]*display: flex;[^}]*flex-wrap: wrap;/s)
+  expect(CSS).toMatch(/\.dsrc-qr-code \{[^}]*overflow: hidden;/s)
+  expect(CSS).toContain('.dsrc-qr-actions .dsrc-qr-copy-btn,')
 })
 
 it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', () => {

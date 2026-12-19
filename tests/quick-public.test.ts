@@ -395,6 +395,10 @@ describe('one-click provider selection', () => {
       en: expect.any(String),
     })
     expect(installHints('darwin').map((hint) => hint.command)).toContain('brew install cloudflared')
+    const linuxCloudflared = installHints('linux').find((hint) => hint.provider === 'cloudflared')
+    expect(linuxCloudflared?.command).toContain('/usr/share/keyrings/cloudflare-main.gpg')
+    expect(linuxCloudflared?.command).toContain('/etc/apt/sources.list.d/cloudflared.list')
+    expect(linuxCloudflared?.command).toContain('apt-get install -y cloudflared')
     expect(await detectQuickPublicTools(quickOptions({ command: missing }))).toEqual({})
   })
 })

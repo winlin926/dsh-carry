@@ -270,10 +270,28 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                     : text('二维码已过期', 'QR code expired')}
                 </span>
               </div>
-            ) : (
+            ) : null}
+          </div>
+          <div className="dsrc-qr-actions">
+            <button
+              type="button"
+              className={
+                copiedMainLink ? 'dsrc-qr-copy-btn dsrc-copy-link is-copied' : 'dsrc-qr-copy-btn dsrc-copy-link'
+              }
+              disabled={!firstURL || disabled || expired}
+              onClick={() => {
+                if (firstURL) void copy(firstURL, 'main-url')
+              }}
+            >
+              {copiedMainLink ? <CheckIcon /> : <LinkIcon />}
+              <span>
+                {copiedMainLink ? text('已复制配对链接', 'Link copied') : text('复制配对链接', 'Copy pairing link')}
+              </span>
+            </button>
+            {!expired ? (
               <button
                 type="button"
-                className="dsrc-qr-hover-refresh dsrc-refresh-qr"
+                className="dsrc-qr-copy-btn dsrc-qr-tool-refresh dsrc-refresh-qr"
                 title={text('刷新二维码', 'Refresh QR code')}
                 aria-label={refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR code')}
                 aria-busy={refreshing}
@@ -281,22 +299,10 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 onClick={refreshCode}
               >
                 <RefreshIcon />
+                <span>{refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR')}</span>
               </button>
-            )}
+            ) : null}
           </div>
-          <button
-            type="button"
-            className={copiedMainLink ? 'dsrc-qr-copy-btn dsrc-copy-link is-copied' : 'dsrc-qr-copy-btn dsrc-copy-link'}
-            disabled={!firstURL || disabled || expired}
-            onClick={() => {
-              if (firstURL) void copy(firstURL, 'main-url')
-            }}
-          >
-            {copiedMainLink ? <CheckIcon /> : <LinkIcon />}
-            <span>
-              {copiedMainLink ? text('已复制配对链接', 'Link copied') : text('复制配对链接', 'Copy pairing link')}
-            </span>
-          </button>
         </>
       ) : (
         <div className="dsrc-pairing-empty">

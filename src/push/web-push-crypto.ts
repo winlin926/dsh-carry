@@ -14,6 +14,8 @@ import {
 import { lookup as lookupHost } from 'node:dns/promises'
 import { chmodSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
+import { Agent, fetch as undiciFetch } from 'undici'
+import { createOutboundProxy } from '../outbound-proxy.js'
 import { writeFileAtomicSync } from '../shared/atomic-file.js'
 
 const VAPID_FILE_VERSION = 1
@@ -28,9 +30,20 @@ const DEFAULT_SEND_TIMEOUT_MS = 15_000
 /** Maximum plaintext payload size accepted for RFC 8291 single-record aes128gcm encryption. */
 export const MAX_PUSH_PAYLOAD_BYTES = 3072
 
-export type PushFetch = (input: string | URL, init?: RequestInit) => Promise<Response>
+export interface PushResolvedAddress {
+  address: string
+  family: number
+}
+/** Transport for direct sends. The validated addresses are the only ones the connection may use. */
+export type PushFetch = (
+  input: string | URL,
+  init?: RequestInit,
+  pinnedAddresses?: readonly PushResolvedAddress[],
+) => Promise<Response>
+/** Transport for sends through an explicitly configured outbound proxy. */
+export type PushProxyFetch = (input: string | URL, init: RequestInit | undefined, proxyUrl: string) => Promise<Response>
 /** Resolve a push endpoint hostname to every address it may connect to. */
-export type PushLookup = (hostname: string) => Promise<Array<{ address: string; family: number }>>
+export type PushLookup = (hostname: string) => Promise<PushResolvedAddress[]>
 
 export interface VapidKeys {
   /** 65-byte uncompressed P-256 public key encoded as base64url (`applicationServerKey`). */
@@ -76,6 +89,10 @@ export interface WebPushEngineOptions {
   fetchImpl?: PushFetch
   /** Overridable DNS resolver; defaults to `node:dns` lookup. */
   lookup?: PushLookup
+  /** Resolves the Host's current outbound proxy. When set, proxy sends use the restricted provider allowlist. */
+  resolveProxy?: () => Promise<string | undefined>
+  /** Optional transport used only when a proxy is active; defaults to a one-shot ProxyAgent. */
+  proxyFetchImpl?: PushProxyFetch
 }
 
 export interface DeterministicEncryptionParams {
@@ -259,6 +276,9 @@ export function validatePushEndpoint(endpoint: string): URL {
   if (url.protocol !== 'https:') {
     throw new Error('Push endpoint must use https:.')
   }
+  if (url.port !== '') {
+    throw new Error('Push endpoint must use port 443.')
+  }
   if (url.username || url.password) {
     throw new Error('Push endpoint must not include credentials.')
   }
@@ -281,6 +301,123 @@ export function validatePushEndpoint(endpoint: string): URL {
     throw new Error('Push endpoint must use a fully qualified public hostname.')
   }
   return url
+}
+
+const PROXY_PUSH_HOSTS = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'push.services.mozilla.com',
+  'web.push.apple.com',
+])
+const PROXY_PUSH_SUFFIXES = ['.push.apple.com', '.notify.windows.com']
+
+/**
+ * A forward proxy resolves the endpoint hostname itself, so it cannot be pinned to the locally
+ * validated addresses. Through a proxy only well-known browser push providers are allowed.
+ */
+export function isProxyAllowedPushHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  return PROXY_PUSH_HOSTS.has(host) || PROXY_PUSH_SUFFIXES.some((suffix) => host.endsWith(suffix))
+}
+
+/**
+ * Build a dns.lookup-compatible resolver that can only return the addresses validated by the
+ * engine. Passing this to the connection agent pins the socket while the URL hostname still
+ * supplies the HTTP Host header and TLS SNI/certificate verification.
+ */
+export function createPinnedLookup(addresses: readonly PushResolvedAddress[]) {
+  let cursor = 0
+  return (
+    _hostname: string,
+    options: { family?: number | string; all?: boolean } | number | undefined,
+    callback: (...args: unknown[]) => void,
+  ): void => {
+    const opts = typeof options === 'number' ? { family: options } : (options ?? {})
+    const requested =
+      typeof opts.family === 'number'
+        ? opts.family
+        : typeof opts.family === 'string' && /^\d+$/.test(opts.family)
+          ? Number(opts.family)
+          : undefined
+    const eligible = requested === undefined ? addresses : addresses.filter((entry) => entry.family === requested)
+    const candidates = eligible.length > 0 ? eligible : addresses
+    if (candidates.length === 0) {
+      callback(Object.assign(new Error('No pinned push address is available.'), { code: 'ENOTFOUND' }))
+      return
+    }
+    if (opts.all) {
+      const rotated = candidates.map((_, index) => candidates[(cursor + index) % candidates.length]!)
+      cursor = (cursor + 1) % candidates.length
+      callback(
+        null,
+        rotated.map((entry) => ({ address: entry.address, family: entry.family })),
+      )
+      return
+    }
+    const chosen = candidates[cursor % candidates.length]!
+    cursor = (cursor + 1) % candidates.length
+    callback(null, chosen.address, chosen.family)
+  }
+}
+
+async function readBoundedBodyText(response: Response, limit = 4096): Promise<string> {
+  const reader = response.body?.getReader()
+  if (!reader) return ''
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    while (total < limit) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value?.byteLength) continue
+      const take = Math.min(value.byteLength, limit - total)
+      chunks.push(Buffer.from(value.subarray(0, take)))
+      total += take
+      if (take < value.byteLength) {
+        await reader.cancel().catch(() => undefined)
+        break
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      /* already released */
+    }
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
+
+async function fetchPinnedDirect(
+  input: string | URL,
+  init: RequestInit | undefined,
+  addresses: readonly PushResolvedAddress[] | undefined,
+): Promise<Response> {
+  if (!addresses?.length) throw new Error('Push endpoint has no validated address to connect to.')
+  const agent = new Agent({
+    connect: {
+      lookup: createPinnedLookup(addresses) as unknown as import('node:net').LookupFunction,
+    },
+  })
+  try {
+    const response = (await undiciFetch(input, {
+      ...init,
+      dispatcher: agent,
+    } as unknown as import('undici').RequestInit)) as unknown as Response
+    const status = response.status
+    const noBodyNeeded = (status >= 200 && status < 300) || status === 404 || status === 410
+    const nullBody = status === 204 || status === 205 || status === 304
+    const body = noBodyNeeded ? null : nullBody ? null : await readBoundedBodyText(response)
+    if (noBodyNeeded) await response.body?.cancel().catch(() => undefined)
+    return new Response(body, {
+      status,
+      statusText: response.statusText,
+      headers: response.headers as unknown as HeadersInit,
+    })
+  } finally {
+    await agent.close().catch(() => undefined)
+  }
 }
 
 function parseStoredVapidKeys(file: string, raw: string): VapidKeys {
@@ -527,22 +664,32 @@ export class WebPushEngine {
   readonly vapid: VapidKeys
   private readonly subject: string
   private readonly fetchImpl: PushFetch
+  private readonly proxyFetchImpl?: PushProxyFetch
+  private readonly resolveProxy?: () => Promise<string | undefined>
   private readonly lookup: PushLookup
 
   constructor(options: WebPushEngineOptions) {
     this.vapid = options.vapid
     this.subject = options.subject ?? DEFAULT_VAPID_SUBJECT
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init))
+    this.fetchImpl = options.fetchImpl ?? ((input, init, pinned) => fetchPinnedDirect(input, init, pinned))
+    this.proxyFetchImpl = options.proxyFetchImpl
+    this.resolveProxy = options.resolveProxy
     this.lookup = options.lookup ?? ((hostname) => lookupHost(hostname, { all: true }))
   }
 
   async send(target: WebPushTarget, payload: unknown, options: WebPushSendOptions = {}): Promise<WebPushSendResult> {
     let endpointUrl: URL
+    let pinnedAddresses: PushResolvedAddress[]
+    let proxyUrl: string | undefined
     let encrypted: Buffer
     let authorization: string
     try {
       endpointUrl = validatePushEndpoint(target.endpoint)
-      await this.assertPublicHost(endpointUrl)
+      pinnedAddresses = await this.assertPublicHost(endpointUrl)
+      proxyUrl = await this.resolveProxy?.()
+      if (proxyUrl && !isProxyAllowedPushHost(endpointUrl.hostname)) {
+        throw new Error('Push endpoint hostname is not allowed through the configured outbound proxy.')
+      }
       const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
       encrypted = encryptWebPushPayload(serialized, target.keys.p256dh, target.keys.auth)
       authorization = createVapidAuthHeader(endpointUrl.href, this.subject, this.vapid)
@@ -568,14 +715,31 @@ export class WebPushEngine {
     }
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_SEND_TIMEOUT_MS
+    const requestInit: RequestInit = {
+      method: 'POST',
+      headers,
+      body: Uint8Array.from(encrypted),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'error',
+    }
     try {
-      const response = await this.fetchImpl(endpointUrl.href, {
-        method: 'POST',
-        headers,
-        body: Uint8Array.from(encrypted),
-        signal: AbortSignal.timeout(timeoutMs),
-        redirect: 'error',
-      })
+      let response: Response
+      if (proxyUrl) {
+        if (this.proxyFetchImpl) {
+          response = await this.proxyFetchImpl(endpointUrl.href, requestInit, proxyUrl)
+        } else {
+          const client = createOutboundProxy(proxyUrl)
+          try {
+            response = await client.fetch(endpointUrl.href, requestInit)
+          } finally {
+            await client.close().catch(() => undefined)
+          }
+        }
+      } else {
+        // The validated addresses are passed to the direct transport and pinned in the socket
+        // lookup; URL hostname remains intact for HTTP Host and TLS SNI/certificate verification.
+        response = await this.fetchImpl(endpointUrl.href, requestInit, pinnedAddresses)
+      }
       if (response.status >= 200 && response.status < 300) {
         return { ok: true, gone: false, status: response.status }
       }
@@ -603,9 +767,9 @@ export class WebPushEngine {
     }
   }
 
-  private async assertPublicHost(url: URL): Promise<void> {
+  private async assertPublicHost(url: URL): Promise<PushResolvedAddress[]> {
     const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '')
-    let addresses: Array<{ address: string; family: number }>
+    let addresses: PushResolvedAddress[]
     try {
       addresses = await this.lookup(host)
     } catch {
@@ -617,5 +781,6 @@ export class WebPushEngine {
         throw new Error('Push endpoint resolves to a non-public address.')
       }
     }
+    return addresses.map((entry) => ({ address: entry.address, family: entry.family }))
   }
 }

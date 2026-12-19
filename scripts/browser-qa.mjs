@@ -1,14 +1,15 @@
 // biome-ignore-all lint/performance/useDomNodeTextContent: Browser QA assertions inspect rendered visible text.
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createHash, X509Certificate } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright'
 
 const { values } = parseArgs({
-  options: { 'run-directory': { type: 'string' } },
+  options: { 'run-directory': { type: 'string' }, 'tls-cert': { type: 'string' } },
   strict: false,
   allowPositionals: true,
 })
@@ -20,6 +21,44 @@ const run = join(dirname(fileURLToPath(import.meta.url)), '..', '.qa', runDirect
 const connection = JSON.parse(readFileSync(join(run, 'connection.json'), 'utf8'))
 if (!connection.artifact?.entries || !connection.hostVersion)
   throw new Error('QA connection is missing its artifact or Host manifest')
+
+/** Locate the certificate launch-qa passed to the isolated Host, for pinning only this QA endpoint. */
+function qaCertificateFile(tls) {
+  if (values['tls-cert']) return resolve(values['tls-cert'])
+  if (tls.certFile) return tls.certFile
+  const patchFile = join(run, 'home', 'profiles', 'web', 'cordis.patch.yml')
+  if (!existsSync(patchFile)) return null
+  const text = readFileSync(patchFile, 'utf8')
+  const match = /certFile["']?\s*:\s*(?:"((?:\\.|[^"\\])*)"|'([^']*)'|([^\s,}\]]+))/.exec(text)
+  if (!match) return null
+  if (match[1] !== undefined) {
+    try {
+      return JSON.parse(`"${match[1]}"`)
+    } catch {
+      return match[1]
+    }
+  }
+  return match[2] ?? match[3]
+}
+
+/** Chromium has no portable custom-CA flag: pin the SHA-256 SPKI of the QA leaf certificate instead. */
+function qaCertificatePin(tls) {
+  const certFile = qaCertificateFile(tls)
+  if (!certFile || !existsSync(certFile))
+    throw new Error('TLS QA requires the QA certificate: pass --tls-cert <path> or keep the isolated QA profile intact')
+  const certificate = new X509Certificate(readFileSync(certFile))
+  if (
+    !certificate.checkHost(tls.hostname) ||
+    Date.now() < Date.parse(certificate.validFrom) ||
+    Date.now() >= Date.parse(certificate.validTo)
+  )
+    throw new Error(`QA certificate ${certFile} is not current for ${tls.hostname}`)
+  return createHash('sha256')
+    .update(certificate.publicKey.export({ type: 'spki', format: 'der' }))
+    .digest('base64')
+}
+
+const tlsPin = connection.tls ? qaCertificatePin(connection.tls) : null
 
 const screenshots = [
   'desktop-light',
@@ -114,6 +153,10 @@ const attachNetwork = async (page) => {
     'Network.loadingFinished',
     'Network.loadingFailed',
     'Network.requestServedFromCache',
+    'Network.webSocketCreated',
+    'Network.webSocketHandshakeResponseReceived',
+    'Network.webSocketClosed',
+    'Network.webSocketFrameError',
   ])
     session.on(method, (params) => events.push({ method, params }))
   return {
@@ -128,7 +171,8 @@ const pluginTraffic = (events) => {
     responseById = new Map(),
     finishedById = new Map(),
     failed = new Set(),
-    cached = new Set()
+    cached = new Set(),
+    webSockets = new Map()
   for (const event of events) {
     if (event.method === 'Network.requestWillBeSent') requestById.set(event.params.requestId, event.params.request.url)
     else if (event.method === 'Network.responseReceived') responseById.set(event.params.requestId, event.params)
@@ -136,7 +180,25 @@ const pluginTraffic = (events) => {
       finishedById.set(event.params.requestId, event.params.encodedDataLength)
     else if (event.method === 'Network.loadingFailed') failed.add(event.params.requestId)
     else if (event.method === 'Network.requestServedFromCache') cached.add(event.params.requestId)
+    else if (event.method === 'Network.webSocketCreated')
+      webSockets.set(event.params.requestId, {
+        url: event.params.url,
+        handshakeStatus: null,
+        closed: false,
+        error: null,
+      })
+    else if (event.method === 'Network.webSocketHandshakeResponseReceived') {
+      const socket = webSockets.get(event.params.requestId)
+      if (socket) socket.handshakeStatus = event.params.response?.status ?? null
+    } else if (event.method === 'Network.webSocketClosed') {
+      const socket = webSockets.get(event.params.requestId)
+      if (socket) socket.closed = true
+    } else if (event.method === 'Network.webSocketFrameError') {
+      const socket = webSockets.get(event.params.requestId)
+      if (socket) socket.error = event.params.errorMessage ?? 'WebSocket frame error'
+    }
   }
+  const wss = [...webSockets.values()].filter((socket) => socket.url.startsWith('wss:'))
   const resources = [...requestById]
     .filter(([, url]) => new URL(url).pathname.startsWith('/plugins/'))
     .map(([id, url]) => {
@@ -174,17 +236,27 @@ const pluginTraffic = (events) => {
       complete,
       failed,
     })),
-    websocketUrls: events
-      .filter((event) => event.method === 'Network.webSocketCreated')
-      .map((event) => event.params.url)
-      .filter((url) => url.startsWith('wss:')),
+    websocketUrls: wss.map((socket) => socket.url),
+    websocketHandshakes: wss
+      .filter((socket) => socket.handshakeStatus !== null)
+      .map((socket) => ({ url: socket.url, status: socket.handshakeStatus })),
+    websocketFailures: wss
+      .filter((socket) => socket.error !== null || (socket.closed && socket.handshakeStatus !== 101))
+      .map((socket) => ({ url: socket.url, status: socket.handshakeStatus, error: socket.error })),
+    pendingWebSockets: wss.filter(
+      (socket) => socket.handshakeStatus === null && !socket.closed && socket.error === null,
+    ).length,
   }
 }
-const drainPluginTraffic = async (tracker, timeout = 10_000) => {
+const drainPluginTraffic = async (tracker, timeout = 10_000, requireWss = false) => {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     const pending = pluginTraffic(tracker.events)
-    if (pending.requests > 0 && pending.incomplete === 0) return pluginTraffic(tracker.take())
+    const wssReady =
+      !requireWss ||
+      (pending.pendingWebSockets === 0 &&
+        (pending.websocketHandshakes.some(({ status }) => status === 101) || pending.websocketFailures.length > 0))
+    if (pending.requests > 0 && pending.incomplete === 0 && wssReady) return pluginTraffic(tracker.take())
     await new Promise((resolve) => setTimeout(resolve, 150))
   }
   return pluginTraffic(tracker.take())
@@ -279,11 +351,14 @@ const layout = async (page, name, width = 1280) => {
   console.log('PASS', name)
 }
 try {
+  // QA targets the local Host; never route LAN hostnames through the developer machine's HTTP_PROXY.
+  const launchArgs = ['--proxy-server=direct://', '--proxy-bypass-list=*']
+  if (tlsPin) launchArgs.push(`--ignore-certificate-errors-spki-list=${tlsPin}`)
   context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
     locale: 'zh-CN',
     viewport: { width: 1280, height: 900 },
-    ignoreHTTPSErrors: true,
+    args: launchArgs,
   })
   context.setDefaultTimeout(15_000)
   context.setDefaultNavigationTimeout(30_000)
@@ -367,7 +442,7 @@ try {
   await awaitApplication(phone)
   const firstReadyMs = Date.now() - firstReadyStartedAt
   await dismissOnboarding(phone)
-  const firstVisit = await drainPluginTraffic(phoneTracker)
+  const firstVisit = await drainPluginTraffic(phoneTracker, 10_000, Boolean(connection.tls))
   assert.ok(
     firstVisit.requests > 0 && firstVisit.networkBytes > 0,
     'First visit did not fetch measurable plugin resources',
@@ -388,6 +463,10 @@ try {
       'LAN page must use the validated TLS origin',
     )
     assert.ok(firstVisit.websocketUrls.length > 0, 'No WSS connection was observed')
+    assert.ok(
+      firstVisit.websocketHandshakes.some(({ status }) => status === 101),
+      'No accepted WSS handshake was observed',
+    )
     results.push('trusted LAN HTTPS, secure context, and WSS carrier')
   } else {
     const security = await phone.evaluate(() => ({ protocol: location.protocol, secure: isSecureContext }))
@@ -400,7 +479,7 @@ try {
   await phone.reload()
   await awaitApplication(phone)
   const revisitReadyMs = Date.now() - revisitStartedAt
-  const sameTabVisit = await drainPluginTraffic(phoneTracker)
+  const sameTabVisit = await drainPluginTraffic(phoneTracker, 10_000, Boolean(connection.tls))
   assertLargestBatchReused('Same-tab revisit', sameTabVisit, firstVisit)
   cacheRuns.push({ phase: 'same-tab-revisit', readyMs: revisitReadyMs, ...sameTabVisit })
   await phone.close()
@@ -412,11 +491,16 @@ try {
   await phone.goto(new URL('/', started.links[0].url).href)
   await awaitApplication(phone)
   const reopenReadyMs = Date.now() - reopenStartedAt
-  const reopenedVisit = await drainPluginTraffic(reopenTracker)
+  const reopenedVisit = await drainPluginTraffic(reopenTracker, 10_000, Boolean(connection.tls))
   assertLargestBatchReused('Tab-close reopen', reopenedVisit, firstVisit)
   cacheRuns.push({ phase: 'tab-close-reopen', readyMs: reopenReadyMs, ...reopenedVisit })
-  if (connection.tls)
+  if (connection.tls) {
     assert.ok(cacheRuns.at(-1).websocketUrls.length > 0, 'WSS carrier was not restored after tab re-entry')
+    assert.ok(
+      cacheRuns.at(-1).websocketHandshakes.some(({ status }) => status === 101),
+      'WSS carrier handshake did not succeed after tab re-entry',
+    )
+  }
   console.log('CACHE', JSON.stringify({ runs: cacheRuns, browserProcessRestart: 'manual' }))
   await dismissOnboarding(phone)
 

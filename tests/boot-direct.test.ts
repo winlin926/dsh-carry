@@ -214,6 +214,38 @@ describe('phone direct client', () => {
     created.stop()
   })
 
+  it('keeps a slow public probe alive for ten seconds before treating it as a failure', async () => {
+    vi.useFakeTimers()
+    let signal: AbortSignal | undefined
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://phone.test/',
+      preference: () => 'public',
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal = init?.signal ?? undefined
+          signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        }),
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+    })
+    try {
+      const pending = link.probe()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(7_999)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal?.aborted).toBe(true)
+      await pending
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('reuses recent fast probes even during a background check, then joins one fresh probe', async () => {
     vi.useFakeTimers()
     const { get, link } = await connectedPhone()
@@ -242,7 +274,7 @@ describe('phone direct client', () => {
     }
   })
 
-  it('ignores a late old-network result and never reuses slow, failed or revoked probes', async () => {
+  it('ignores a late old-network result, reuses a slow success, and never reuses failed or revoked probes', async () => {
     vi.useFakeTimers()
     const { get, link } = await connectedPhone()
     try {
@@ -264,6 +296,7 @@ describe('phone direct client', () => {
         return healthy()
       })
       expect(await link.preferDirectForWrite()).toBe(false)
+      link.invalidateUpstream()
       get.mockResolvedValueOnce(Response.json({ code: 'unpaired' }, { status: 403 }))
       expect(await link.preferDirectForWrite()).toBe(false)
       expect(link.ready).toBe(false)
@@ -451,6 +484,8 @@ describe('phone direct client', () => {
       await link.probe()
       expect(link.line).toBe('upstream')
       available = false
+      await link.probe()
+      expect(link.line).toBe('upstream')
       await link.probe()
       expect(link.line).toBe('upstream')
       await link.probe()
@@ -680,6 +715,7 @@ describe('manual line preference switching', () => {
       upstreamAvailable = false
       await link.probe()
       await link.probe()
+      await link.probe()
       expect(link.line).toBe('direct')
       upstreamAvailable = true
       await link.probe()
@@ -698,7 +734,7 @@ describe('manual line preference switching', () => {
     }
   })
 
-  it('stays on direct if upstream is unhealthy during manual public switch, then switches immediately once upstream is healthy', async () => {
+  it('honours a manual public preference even when the upstream is slow but answers', async () => {
     vi.useFakeTimers()
     const peer = fakePeer()
     let serverPref: 'lan' | 'public' = 'lan'
@@ -729,13 +765,13 @@ describe('manual line preference switching', () => {
       await link.probe()
       expect(link.line).toBe('direct')
 
-      // Preference changes to public, but upstream is currently slow (upstreamHealthySince === 0) -> stay on direct.
+      // Preference changes to public while upstream takes 1.6s: the response is still healthy, so switch.
       serverPref = 'public'
       slowUpstream = true
       await link.probe()
-      expect(link.line).toBe('direct')
+      expect(link.line).toBe('upstream')
 
-      // Next probe confirms upstream is healthy -> switches immediately without waiting 30s.
+      // A fast confirmation stays on the preferred line.
       slowUpstream = false
       await link.probe()
       expect(link.line).toBe('upstream')
@@ -845,7 +881,7 @@ describe('ChannelSocket FIFO ordering & capacity pre-check', () => {
 })
 
 describe('LineSelector hysteresis state machine', () => {
-  it('switches on 2 upstream failures, 3x slow RTT with 2x hysteresis, and 30s recovery debounce', () => {
+  it('falls back after 3 real upstream failures, treats slow successes as healthy, and recovers after 30s', () => {
     const selector = new LineSelector('public')
     // Direct becomes ready, upstream is healthy -> stays on preferred public ('upstream').
     selector.recordDirectPong(1_000, 1_010)
@@ -853,24 +889,27 @@ describe('LineSelector hysteresis state machine', () => {
     selector.markDirectConnected()
     expect(selector.select(1_040)).toEqual({ line: 'upstream', changed: false })
 
-    // 1 upstream failure stays on upstream; 2nd fails over to direct.
+    // One or two upstream failures stay on upstream; the third fails over to direct.
     selector.recordUpstreamFailure()
     expect(selector.select(2_000)).toEqual({ line: 'upstream', changed: false })
     selector.recordUpstreamFailure()
-    expect(selector.select(3_000)).toEqual({ line: 'direct', changed: true })
+    expect(selector.select(3_000)).toEqual({ line: 'upstream', changed: false })
+    selector.recordUpstreamFailure()
+    expect(selector.select(4_000)).toEqual({ line: 'direct', changed: true })
 
     // Upstream recovers at t=10_000: waits 30s debounce before returning.
     selector.recordUpstreamSuccess(10_000, 10_030)
     expect(selector.select(39_999)).toEqual({ line: 'direct', changed: false })
     expect(selector.select(40_000)).toEqual({ line: 'upstream', changed: true })
 
-    // Direct is healthy (10ms); upstream gets 3 slow samples (>=1500ms, >2x direct) -> switches to direct.
+    // A slow public link is still a healthy public link: 8s samples never force a switch away from it.
     selector.recordUpstreamSuccess(41_000, 42_600)
     expect(selector.select(42_600)).toEqual({ line: 'upstream', changed: false })
-    selector.recordUpstreamSuccess(43_000, 44_600)
-    expect(selector.select(44_600)).toEqual({ line: 'upstream', changed: false })
-    selector.recordUpstreamSuccess(45_000, 46_600)
-    expect(selector.select(46_600)).toEqual({ line: 'direct', changed: true })
+    selector.recordUpstreamSuccess(43_000, 50_600)
+    selector.recordUpstreamSuccess(51_000, 58_600)
+    expect(selector.isUpstreamHealthy).toBe(true)
+    expect(selector.isUpstreamFresh(58_700)).toBe(true)
+    expect(selector.select(58_700)).toEqual({ line: 'upstream', changed: false })
   })
 })
 
@@ -900,20 +939,20 @@ describe('cellular ICE retry pause & wake', () => {
       await link.start()
       expect(peers).toHaveLength(1)
 
-      // 1st ICE timeout (15s) -> schedules retry after 1s.
-      await vi.advanceTimersByTimeAsync(15_000)
+      // 1st negotiation timeout (30s) -> schedules retry after 1s.
+      await vi.advanceTimersByTimeAsync(30_000)
       expect(link.state().icePaused).toBe(false)
       await vi.advanceTimersByTimeAsync(1_000)
       expect(peers).toHaveLength(2)
 
-      // 2nd ICE timeout (15s) -> schedules retry after 2s.
-      await vi.advanceTimersByTimeAsync(15_000)
+      // 2nd negotiation timeout (30s) -> schedules retry after 2s.
+      await vi.advanceTimersByTimeAsync(30_000)
       expect(link.state().icePaused).toBe(false)
       await vi.advanceTimersByTimeAsync(2_000)
       expect(peers).toHaveLength(3)
 
-      // 3rd ICE timeout (15s) while upstream is healthy -> pauses background ICE retries!
-      await vi.advanceTimersByTimeAsync(15_000)
+      // 3rd negotiation timeout (30s) while upstream is healthy -> pauses background ICE retries!
+      await vi.advanceTimersByTimeAsync(30_000)
       expect(link.state().icePaused).toBe(true)
 
       // Even after 2 minutes of idle time, no further RTCPeerConnection attempts are spawned.

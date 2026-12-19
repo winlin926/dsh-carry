@@ -191,7 +191,7 @@ it('keeps a waiting pairing request when the QR is refreshed', async () =>
     expect((await command('refresh')).status).toBe(200)
   }))
 
-it('uses a confirmed public domain for the single QR and returns to LAN when it fails', async () =>
+it('keeps a configured public domain as the QR entry while a failed probe is only a warning', async () =>
   withHost(async (command) => {
     let reachable = true
     vi.spyOn(PublicAccess.prototype, 'checkDomain').mockImplementation(async function (this: PublicAccess) {
@@ -214,11 +214,12 @@ it('uses a confirmed public domain for the single QR and returns to LAN when it 
     reachable = false
     const fallback = await command('checkPublicUrl')
     expect(fallback).toMatchObject({
-      entry: 'lan',
+      entry: 'public',
       gatewayPort: started.gatewayPort,
+      links: [{ base: 'https://qa.example.com' }],
       publicUrlCheck: { reachable: false },
     })
-    expect(fallback.links[0]?.url).toMatch(/^http:\/\/.+\/pair#pair=/)
+    expect(fallback.links[0]?.url).toMatch(/^https:\/\/qa\.example\.com\/pair#pair=/)
     expect(new URL(fallback.links[0].url).hash).toBe(new URL(started.links[0].url).hash)
   }))
 
@@ -232,8 +233,8 @@ it('explicitly switches entries, invalidates the old entry, and can retry a fail
     // Public mode always uses the frpc target port, not the temporary LAN port.
     expect(publicEntry.gatewayPort).toBe(PUBLIC_PORT)
     expect(publicEntry.publicPort).toBe(PUBLIC_PORT)
-    expect(publicEntry.links[0].base).toMatch(/^http:\/\//)
-    expect(publicEntry.entry).toBe('lan')
+    expect(publicEntry.links[0].base).toBe('https://dsh.example.com')
+    expect(publicEntry.entry).toBe('public')
     expect(
       await fetch(`http://127.0.0.1:${lan.gatewayPort}/`).then(
         (response) => response.status,

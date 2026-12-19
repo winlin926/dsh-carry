@@ -122,8 +122,19 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
     await deps.reconcile()
     return { ok: false, message: IDENTITY_CHANGE_CHECK }
   }
-  // Rule 2: no identity to compare with yet (migrated record or never-probed candidate) — adopt it.
-  if (record.node === null) store.adoptIdentity(id, identity)
+  // Rule 2: a protocol-2 answer may only replace a flat protocol-1 identity when the two
+  // identity values match; otherwise it is a new key that needs explicit confirmation.
+  if (record.node === null) {
+    const sameFlat =
+      record.protocol === 1 && record.hostId === identity.id && record.fingerprint === identity.fingerprint
+    if (record.protocol === 1 && !sameFlat) {
+      store.markIdentityChange(id, identity)
+      store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
+      await deps.reconcile()
+      return { ok: false, message: IDENTITY_CHANGE_CHECK }
+    }
+    store.adoptIdentity(id, identity)
+  }
   const node = store.update(id, {
     url: found.url,
     kind: found.kind,
@@ -211,8 +222,23 @@ export async function handleConfirmPublicNodeIdentity(
       }),
     )
   }
-  // A protocol-1 record confirmed while the node already speaks protocol 2 needs its node identity first.
-  if (confirmed.node === null) store.adoptIdentity(id, identity)
+  // A protocol-1 confirmation does not authorize an unrelated protocol-2 key observed right
+  // after it. Matching flat values may upgrade in place; a different identity is a new change.
+  if (confirmed.node === null) {
+    const sameFlat =
+      confirmed.protocol === 1 && confirmed.hostId === identity.id && confirmed.fingerprint === identity.fingerprint
+    if (!sameFlat) {
+      store.markIdentityChange(id, identity)
+      return finish(
+        store.update(id, {
+          lastCheckAt: checkedAt,
+          lastCheckOk: false,
+          lastCheckError: IDENTITY_CHANGE_CHECK,
+        }),
+      )
+    }
+    store.adoptIdentity(id, identity)
+  }
   const node = store.update(id, {
     url: found.url,
     kind: found.kind,

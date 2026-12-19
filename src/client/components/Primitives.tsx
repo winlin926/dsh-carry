@@ -216,25 +216,6 @@ export function CheckIcon({ className }: { className?: string }): React.ReactEle
   )
 }
 
-export function WifiIcon({ className }: { className?: string }): React.ReactElement {
-  return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M5 12.55a11 11 0 0 1 14.08 0" />
-      <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
-      <line x1={12} y1={20} x2={12.01} y2={20} />
-    </svg>
-  )
-}
-
 export function ChevronDownIcon({ className }: { className?: string }): React.ReactElement {
   return (
     <svg
@@ -302,62 +283,6 @@ export function ActionFeedback({
   return (
     <span className="dsrc-action-feedback" role="status">
       {feedback?.target === target ? feedback.text : null}
-    </span>
-  )
-}
-
-export function InfoTip({ text }: { text: string }): React.ReactElement {
-  const [open, setOpen] = React.useState(false)
-  const tipRef = React.useRef<HTMLSpanElement>(null)
-  React.useEffect(() => {
-    if (!open) return
-    const onOutsideClick = (event: MouseEvent) => {
-      if (tipRef.current && event.target instanceof Node && tipRef.current.contains(event.target)) return
-      setOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      setOpen(false)
-    }
-    document.addEventListener('click', onOutsideClick, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('click', onOutsideClick, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [open])
-  return (
-    <span ref={tipRef} className={open ? 'dsrc-tip is-open' : 'dsrc-tip'}>
-      <button
-        type="button"
-        className="dsrc-tip-btn"
-        aria-label={text}
-        aria-expanded={open}
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          setOpen((value) => !value)
-        }}
-      >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.7}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx={12} cy={12} r={9.4} />
-          <path d="M12 11v5.6" />
-          <path d="M12 7.6h.01" />
-        </svg>
-      </button>
-      <span className="dsrc-tip-bubble" aria-hidden="true">
-        {text}
-      </span>
     </span>
   )
 }

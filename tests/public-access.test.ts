@@ -16,6 +16,7 @@ import {
   readPublicUrlSettings,
   writePublicUrlSettings,
 } from '../src/public-url-settings.js'
+import { isPrivateHostname } from '../src/public-url.js'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 
@@ -106,6 +107,35 @@ describe('fixed public URL', () => {
     ])
       expect(() => normalizePublicUrl(value)).toThrow()
     expect(normalizePublicUrl('https://public.example.com')).toBe('https://public.example.com')
+  })
+  it('rejects CGNAT, benchmarking, multicast and other special-purpose addresses', () => {
+    for (const value of [
+      'https://100.64.0.1',
+      'https://100.127.255.254',
+      'https://198.18.0.1',
+      'https://198.19.255.254',
+      'https://224.0.0.1',
+      'https://239.255.255.255',
+      'https://255.255.255.255',
+      'https://[ff02::1]',
+      'https://[fec0::1]',
+      'https://[64:ff9b::7f00:1]',
+      'https://[2001:db8::1]',
+      'https://[::ffff:100.64.0.1]',
+      'https://[::7f00:1]',
+    ])
+      expect(() => normalizePublicUrl(value)).toThrow()
+    for (const value of [
+      '100.63.255.255',
+      '100.128.0.1',
+      '198.17.255.255',
+      '198.20.0.1',
+      '8.8.8.8',
+      '2606:4700:4700::1111',
+    ])
+      expect(isPrivateHostname(value)).toBe(false)
+    expect(normalizePublicUrl('https://8.8.8.8')).toBe('https://8.8.8.8')
+    expect(isPrivateHostname('::ffff:8.8.8.8')).toBe(false)
   })
   it('skips only invalid saved domains and never wipes valid domains with a bad file entry', async () => {
     const root = await folder()

@@ -64,6 +64,21 @@ describe('pairing admission and durable revocation', () => {
     expect(service.claim(one.id, one.key)).toEqual({ state: 'approved', credential })
     expect(() => service.claim(one.id, two.key)).toThrow()
   })
+  it('returns the same pending claim when a browser safely retries the same ticket request', () => {
+    const { service } = fixture(),
+      qr = service.issue(),
+      first = service.request(qr.token, 'Android', undefined, undefined, 'lan', false, false, 'retry-key-0001'),
+      retry = service.request(qr.token, 'Android', undefined, undefined, 'lan', false, false, 'retry-key-0001'),
+      other = service.request(qr.token, 'Android', undefined, undefined, 'lan', false, false, 'retry-key-0002')
+    expect(retry).toEqual(first)
+    expect(other.id).not.toBe(first.id)
+    expect(service.requests()).toHaveLength(2)
+    service.approve(first.id)
+    const recovered = service.request(qr.token, 'Android', undefined, undefined, 'lan', false, false, 'retry-key-0001')
+    expect(recovered).toEqual(first)
+    expect(service.claim(recovered.id, recovered.key).state).toBe('approved')
+    expect(service.requests()).toHaveLength(1)
+  })
   it('invalidates old QR and pending requests on refresh, and expires tokens', () => {
     const { service, advance } = fixture(),
       qr = service.issue(),
@@ -294,7 +309,13 @@ it('keeps the QR ticket across a reload after preflight fails, then removes it o
     offline.location.hash,
   )
   await retry.ready
-  expect(submitted).toEqual([{ token: 'scan-token', model: '' }])
+  expect(submitted).toEqual([
+    expect.objectContaining({
+      token: 'scan-token',
+      model: '',
+      retryKey: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/),
+    }),
+  ])
   expect(retry.location.hash).toBe('')
 })
 
@@ -313,7 +334,12 @@ it('restores a pending claim after a reload without a hash token and completes p
     async (path, input) => {
       if (path.endsWith('/manage')) return unpaired()
       if (path.endsWith('/request')) {
-        expect(JSON.parse(input.body)).toEqual({ token: 'scan-token', model: '', fingerprint: 'a'.repeat(32) })
+        expect(JSON.parse(input.body)).toMatchObject({
+          token: 'scan-token',
+          model: '',
+          fingerprint: 'a'.repeat(32),
+          retryKey: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/),
+        })
         return Response.json({ id: 'pending-reload', key: 'claim-key', expiresAt: now + 300_000 })
       }
       return Response.json({ state: 'pending' })
@@ -486,10 +512,10 @@ it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confir
     await confirm.onclick!()
     expect(view.location.hash).toBe('')
     expect(progress.hidden).toBe(false)
-    expect(requests).toEqual([
-      { token: 'scan-token', model: '', fingerprint },
-      { id: 'pending', key: 'claim-key' },
-    ])
+    expect(requests).toHaveLength(2)
+    expect(requests[0]).toMatchObject({ token: 'scan-token', model: '', fingerprint })
+    expect((requests[0] as { retryKey?: string }).retryKey).toMatch(/^[A-Za-z0-9_-]{8,128}$/)
+    expect(requests[1]).toEqual({ id: 'pending', key: 'claim-key' })
     expect(view.location.replaced).toBe('/')
   } else if (scenario === 'wrong key') {
     expect(confirm.onclick).toBeUndefined()
@@ -500,36 +526,47 @@ it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confir
   }
 })
 
-it.each(['request', 'claim'] as const)('only retries a known claim after a failed %s', async (failed) => {
-  const requests: string[] = []
-  const claims: unknown[] = []
-  let interrupted = false
-  const view = openPairing(pairingPage(), async (path, input) => {
-    if (path.endsWith('/manage')) return unpaired()
-    const data = JSON.parse(input.body)
-    if (path.endsWith('/request')) requests.push(data.token)
-    else claims.push(data)
-    if (path.endsWith('/' + failed) && !interrupted) {
-      interrupted = true
-      throw new Error('offline')
+it.each(['request', 'claim'] as const)(
+  'keeps the ticket and retry key after a failed %s without losing pairing',
+  async (failed) => {
+    const requests: string[] = []
+    const retryKeys: string[] = []
+    const claims: unknown[] = []
+    let interrupted = false
+    const view = openPairing(pairingPage(), async (path, input) => {
+      if (path.endsWith('/manage')) return unpaired()
+      const data = JSON.parse(input.body)
+      if (path.endsWith('/request')) {
+        requests.push(data.token)
+        retryKeys.push(data.retryKey)
+      } else claims.push(data)
+      if (path.endsWith('/' + failed) && !interrupted) {
+        interrupted = true
+        throw new Error('offline')
+      }
+      return Response.json(
+        path.endsWith('/request')
+          ? { id: 'pending-device', key: 'claim-key', expiresAt: Date.now() + 300000 }
+          : { state: 'approved' },
+      )
+    })
+    await view.ready
+    const { enter, state } = view.elements
+    expect(view.location.hash).toBe('')
+    expect(state.textContent).toContain('请留在此页点「重新检查连接」')
+    expect(enter.hidden).toBe(false)
+    await enter.onclick!()
+    expect(view.location.replaced).toBe('/')
+    expect(requests).toEqual(failed === 'request' ? ['scan-token', 'scan-token'] : ['scan-token'])
+    if (failed === 'request') {
+      expect(retryKeys).toHaveLength(2)
+      expect(retryKeys[0]).toMatch(/^[A-Za-z0-9_-]{8,128}$/)
+      expect(retryKeys[1]).toBe(retryKeys[0])
     }
-    return Response.json(
-      path.endsWith('/request')
-        ? { id: 'pending-device', key: 'claim-key', expiresAt: Date.now() + 300000 }
-        : { state: 'approved' },
-    )
-  })
-  await view.ready
-  const { enter, state } = view.elements
-  expect(view.location.hash).toBe('')
-  expect(state.textContent).toContain(failed === 'request' ? '拒绝这次旧申请（如有）' : '请留在此页点「重新检查连接」')
-  expect(enter.hidden).toBe(failed === 'request')
-  await enter.onclick!()
-  expect(view.location.replaced).toBe(failed === 'request' ? '' : '/')
-  expect(requests).toEqual(['scan-token'])
-  const claim = { id: 'pending-device', key: 'claim-key' }
-  expect(claims).toEqual(failed === 'request' ? [] : [claim, claim])
-})
+    const claim = { id: 'pending-device', key: 'claim-key' }
+    expect(claims).toEqual(failed === 'request' ? [claim] : [claim, claim])
+  },
+)
 
 it.each([
   [400, 'qr_invalid', '二维码已失效', false],

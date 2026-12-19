@@ -177,11 +177,13 @@ export class ServiceNode {
     if (this.active) return
     this.active = true
     this.generation += 1
+    const generation = this.generation
     this.lastError = undefined
     try {
       this.nodes = await readNodes(this.file)
       this.credentialsError = undefined
     } catch (failure) {
+      if (generation !== this.generation) return
       this.lastError = failure instanceof Error ? failure.message : '服务节点凭据读取失败。'
       this.credentialsError = this.lastError
       this.nodes = {}
@@ -189,10 +191,11 @@ export class ServiceNode {
       this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
       return
     }
+    if (!this.active || generation !== this.generation) return
     try {
       await this.connect()
     } catch (failure) {
-      if (!this.active) return
+      if (!this.active || generation !== this.generation) return
       this.lastError = this.describe(failure)
       this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
       this.scheduleReconnect()
@@ -274,7 +277,7 @@ export class ServiceNode {
    */
   async issueTicket(): Promise<{ url: string; expiresAt: number }> {
     try {
-      const credential = await this.ensureCredential()
+      const credential = await this.ensureCredential(this.generation)
       const ticket = await issueNodePairingTicket({
         origin: this.origin,
         credential,
@@ -342,11 +345,9 @@ export class ServiceNode {
         continue
       }
       if (!this.send({ t: entry.decision === 'approve' ? 'pair.approve' : 'pair.reject', requestId })) return
-      this.pendingDecisions.delete(requestId)
     }
     for (const clientDeviceId of [...this.pendingRevocations]) {
       if (!this.send({ t: 'pair.revoked', clientDeviceId })) return
-      this.pendingRevocations.delete(clientDeviceId)
     }
   }
 
@@ -364,12 +365,17 @@ export class ServiceNode {
   }
 
   private async connect(): Promise<void> {
-    const credential = await this.ensureCredential()
-    if (!this.active) throw new ServiceNodeError('隧道已停止。')
+    const generation = this.generation
+    const current = (): boolean => this.active && generation === this.generation
+    if (!current()) throw new ServiceNodeError('隧道已停止。')
+    const credential = await this.ensureCredential(generation)
+    if (!current()) throw new ServiceNodeError('隧道已停止。')
     const proxy = await this.options.resolveProxy?.()
-    if (!this.active) throw new ServiceNodeError('隧道已停止。')
+    if (!current()) throw new ServiceNodeError('隧道已停止。')
     const agent = proxy ? new (await import('https-proxy-agent')).HttpsProxyAgent(proxy) : undefined
+    if (!current()) throw new ServiceNodeError('隧道已停止。')
     const ws = await this.loadWs()
+    if (!current()) throw new ServiceNodeError('隧道已停止。')
     const socket = new ws.WebSocket(tunnelEndpoint(this.origin), {
       headers: { authorization: `Bearer ${credential}` },
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
@@ -390,6 +396,14 @@ export class ServiceNode {
       const accept = (): void => settle()
       this.handshakeAccept = accept
       socket.on('open', () => {
+        if (!current() || this.socket !== socket) {
+          try {
+            socket.terminate()
+          } catch {
+            /* already gone */
+          }
+          return
+        }
         this.connected = false
         this.lastFrameAt = this.now()
         this.startHeartbeat()
@@ -413,7 +427,7 @@ export class ServiceNode {
         response.resume()
         request.destroy()
         const authFailure = status === 401 || status === 403 || status === 404
-        if (authFailure) void this.forgetCredential(credential)
+        if (authFailure && current()) void this.forgetCredential(credential)
         const message = authFailure
           ? `节点拒绝了本机凭据（HTTP ${status}），将重新注册。`
           : `节点拒绝了隧道连接（HTTP ${status}）。`
@@ -421,20 +435,24 @@ export class ServiceNode {
         socket.terminate()
       })
       socket.on('close', (code: number, reason: Buffer) => {
+        const text = closeReason(reason)
+        const message = handshake?.message ?? (text ? `与节点的连接已断开：${text}` : `与节点的连接已断开（${code}）。`)
+        if (!current() || this.socket !== socket) {
+          if (!settled) settle(handshake ?? new ServiceNodeError(message))
+          return
+        }
         const wasConnected = this.connected
         this.connected = false
         this.stopHeartbeat()
-        if (this.socket === socket) this.socket = undefined
+        this.socket = undefined
         this.failAll()
-        const text = closeReason(reason)
-        const message = handshake?.message ?? (text ? `与节点的连接已断开：${text}` : `与节点的连接已断开（${code}）。`)
         if (wasConnected)
           this.log('service-node-disconnect', { origin: this.origin, hostId: this.hostId, code, message })
         if (!settled) {
           settle(handshake ?? new ServiceNodeError(message))
           return
         }
-        if (this.active) this.scheduleReconnect()
+        if (current()) this.scheduleReconnect()
       })
     })
   }
@@ -491,12 +509,12 @@ export class ServiceNode {
     }
   }
 
-  private async ensureCredential(): Promise<string> {
+  private async ensureCredential(generation: number): Promise<string> {
     if (this.credentialsError) throw new ServiceNodeError(this.credentialsError)
     const stored = this.nodes[this.origin]
     // A credential belongs to the identity that registered it; a changed host identity must register again.
     if (stored && stored.hostId === this.hostId) return stored.credential
-    const generation = this.generation
+    if (!this.active || generation !== this.generation) throw new ServiceNodeError('隧道已停止。')
     const credential = await registerHostOnNode({
       origin: this.origin,
       hostId: this.hostId,
@@ -505,16 +523,44 @@ export class ServiceNode {
       hostName: this.options.hostName,
       resolveProxy: this.options.resolveProxy,
     })
-    if (!this.active || generation !== this.generation) throw new ServiceNodeError('隧道已停止。')
-    const updated = await updateNodes(this.file, (nodes) => {
-      if (!this.active || generation !== this.generation) return false
-      nodes[this.origin] = { credential, hostId: this.hostId, registeredAt: this.now(), lastConnectedAt: null }
-      return true
-    })
+    if (!this.active || generation !== this.generation) {
+      await this.rollbackRegistration(credential)
+      throw new ServiceNodeError('隧道已停止。')
+    }
+    let selected = false
+    let updated: Record<string, StoredNode>
+    try {
+      updated = await updateNodes(this.file, (nodes) => {
+        if (!this.active || generation !== this.generation) return false
+        nodes[this.origin] = { credential, hostId: this.hostId, registeredAt: this.now(), lastConnectedAt: null }
+        selected = true
+        return true
+      })
+    } catch (failure) {
+      await this.rollbackRegistration(credential)
+      throw failure
+    }
+    if (!selected) {
+      await this.rollbackRegistration(credential)
+      throw new ServiceNodeError('隧道已停止。')
+    }
     if (!this.active || generation !== this.generation) throw new ServiceNodeError('隧道已停止。')
     this.nodes = updated
     this.log('service-node-register', { origin: this.origin, hostId: this.hostId })
     return credential
+  }
+
+  /** A registration that could not be saved must not leave an orphan Host row on the node. */
+  private async rollbackRegistration(credential: string): Promise<void> {
+    try {
+      await deleteHostRegistration(this.origin, this.hostId, credential, this.options.resolveProxy)
+    } catch (failure) {
+      this.log('service-node-error', {
+        origin: this.origin,
+        hostId: this.hostId,
+        message: '隧道已停止，但节点上的主机注册未能清理：' + this.describe(failure),
+      })
+    }
   }
 
   private async forgetCredential(credential: string): Promise<void> {
@@ -582,7 +628,7 @@ export class ServiceNode {
   }
 
   private receive(socket: TunnelSocket, data: RawData, isBinary: boolean): void {
-    if (socket !== this.socket) return
+    if (!this.active || socket !== this.socket) return
     this.lastFrameAt = this.now()
     let decoded: ReturnType<typeof decodeTunnelFrame>
     try {
@@ -689,13 +735,16 @@ export class ServiceNode {
         this.addPairing(frame.requestId, frame.clientName, frame.expiresAt)
         break
       case 'pair.revoked':
+        this.pendingRevocations.delete(frame.clientDeviceId)
         this.options.relayPairRevoked?.(frame.clientDeviceId)
         break
       case 'pair.complete':
+        this.pendingDecisions.delete(frame.requestId)
         this.options.relayPairComplete?.(frame.clientDeviceId)
         this.pairings.delete(frame.requestId)
         break
       case 'pair.reject':
+        this.pendingDecisions.delete(frame.requestId)
         this.pairings.delete(frame.requestId)
         break
       // Node-bound frame types never travel to the Host; a peer sending one is simply ignored.
@@ -723,7 +772,10 @@ export class ServiceNode {
   private addPairing(requestId: string, clientName: string, expiresAt: number): void {
     this.prunePairings()
     // A replayed request the operator already answered must not pop up again.
-    if (this.decidedRequests.has(requestId)) return
+    if (this.decidedRequests.has(requestId)) {
+      if (this.pendingDecisions.has(requestId)) this.flushControlFrames()
+      return
+    }
     const expires = Number.isFinite(expiresAt) && expiresAt > this.now() ? expiresAt : this.now() + 5 * 60_000
     this.pairings.set(requestId, { deviceName: clientName.slice(0, 80), expiresAt: expires })
   }

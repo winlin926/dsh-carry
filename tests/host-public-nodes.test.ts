@@ -472,7 +472,7 @@ it('keeps a confirmed identity when the follow-up probe fails', () =>
     expect((await command('status')).publicNodes.list[0].node).toEqual(NODE_B)
   }))
 
-it('upgrades a pending protocol-1 identity change to protocol-2 without INVALID_RECORD', () =>
+it('requires a fresh confirmation before a protocol-1 confirmation can switch to a different protocol-2 key', () =>
   withHost(async ({ command }) => {
     stubDiscovery(() => legacyDiscovery({ kind: 'gateway' }))
     const added = await command('addPublicNode', { url: 'https://upgraded.example.com' })
@@ -486,6 +486,25 @@ it('upgrades a pending protocol-1 identity change to protocol-2 without INVALID_
     const confirmed = await command('confirmPublicNodeIdentity', { id: added.node.id })
     expect(confirmed).toMatchObject({ status: 200, ok: true })
     expect(confirmed.node).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: 'B'.repeat(43),
+      fingerprint: 'b'.repeat(32),
+      identityChange: { from: { id: 'B'.repeat(43), fingerprint: 'b'.repeat(32) }, to: NODE_B },
+      lastCheckOk: false,
+      lastCheckError: '节点身份已变化，需要重新确认。',
+    })
+    expect((await command('status')).publicNodes.list[0]).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: 'B'.repeat(43),
+      fingerprint: 'b'.repeat(32),
+      identityChange: { to: NODE_B },
+    })
+
+    const reconfirmed = await command('confirmPublicNodeIdentity', { id: added.node.id })
+    expect(reconfirmed).toMatchObject({ status: 200, ok: true })
+    expect(reconfirmed.node).toMatchObject({
       protocol: 2,
       node: NODE_B,
       hostId: null,
@@ -501,6 +520,35 @@ it('upgrades a pending protocol-1 identity change to protocol-2 without INVALID_
       fingerprint: null,
       identityChange: null,
     })
+  }))
+
+it('blocks a protocol-1 node that presents a different protocol-2 identity until it is confirmed', () =>
+  withHost(async ({ command }) => {
+    stubDiscovery(() => legacyDiscovery({ kind: 'gateway' }))
+    const added = await command('addPublicNode', { url: 'https://changed.example.com' })
+    expect(added.node).toMatchObject({ protocol: 1, hostId: 'A'.repeat(43), fingerprint: 'a'.repeat(32) })
+    stubDiscovery(() => discovery({ kind: 'gateway', identity: NODE_B }))
+    const changed = await command('checkPublicNode', { id: added.node.id })
+    expect(changed).toMatchObject({ status: 200, ok: false, message: '节点身份已变化，需要重新确认。' })
+    expect((await command('status')).publicNodes.list[0]).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: 'A'.repeat(43),
+      fingerprint: 'a'.repeat(32),
+      identityChange: { to: NODE_B },
+    })
+    expect((await command('setCurrentPublicNode', { id: added.node.id })).status).toBe(400)
+  }))
+
+it('upgrades a protocol-1 node to protocol-2 without another confirmation when the identity values match', () =>
+  withHost(async ({ command }) => {
+    stubDiscovery(() => legacyDiscovery({ kind: 'gateway', hostId: NODE_B.id, fingerprint: NODE_B.fingerprint }))
+    const added = await command('addPublicNode', { url: 'https://same.example.com' })
+    expect(added.node).toMatchObject({ protocol: 1, hostId: NODE_B.id, fingerprint: NODE_B.fingerprint })
+    stubDiscovery(() => discovery({ kind: 'gateway', identity: NODE_B }))
+    const checked = await command('checkPublicNode', { id: added.node.id })
+    expect(checked).toMatchObject({ status: 200, ok: true })
+    expect(checked.node).toMatchObject({ protocol: 2, node: NODE_B, hostId: null, fingerprint: null })
   }))
 
 it('reconciles the service tunnel after confirming a changed identity even when the follow-up probe fails', async () => {

@@ -231,4 +231,26 @@ describe('service-node credentials', () => {
     expect(existsSync(file)).toBe(false)
     expect(node.status().connected).toBe(false)
   })
+
+  it('reads nested relay error codes from 409 registration conflicts', async () => {
+    const identity = hostIdentity()
+    for (const [code, expected] of [
+      ['HOST_ALREADY_REGISTERED', /已存在该主机的注册记录/],
+      ['IDENTITY_IN_USE', /身份已被其他注册占用/],
+    ] as const) {
+      const server = createServer((_req, res) => {
+        res.writeHead(409, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { code, message: 'conflict' } }))
+      })
+      const port = await listen(server)
+      await expect(
+        registerHostOnNode({
+          origin: `http://127.0.0.1:${port}`,
+          hostId: identity.hostId,
+          identityKey: identity.identityKey,
+          clientVersion: '1.0.0',
+        }),
+      ).rejects.toThrow(expected)
+    }
+  })
 })

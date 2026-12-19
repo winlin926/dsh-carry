@@ -261,9 +261,12 @@ const ACTIONS = {
   },
   androidAppInfo: {
     localOnly: false,
-    run: (controller, _input, local, callerDeviceId) => {
+    run: (controller, _input, local, callerDeviceId, _afterResponse, context) => {
       requirePairedCaller(local, callerDeviceId)
-      return controller.androidAppInfo()
+      // LAN relay availability is a property of this caller's transport, not of the Host's outbound
+      // probe. Public/relay/forwarded callers must be offered the GitHub download instead of a LAN
+      // button that the prepare action will refuse.
+      return controller.androidAppInfo(local || context?.lanDirect === true)
     },
   },
   androidAppPrepareLan: {

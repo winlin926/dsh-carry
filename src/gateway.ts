@@ -159,9 +159,6 @@ export class Gateway {
   allowAuthority(authority: string): void {
     this.authorities.add(authority.toLowerCase())
   }
-  disallowAuthority(authority: string): void {
-    this.authorities.delete(authority.toLowerCase())
-  }
   private validHost(req: IncomingMessage): boolean {
     const host = req.headers.host?.toLowerCase()
     if (!host) return false
@@ -171,11 +168,21 @@ export class Gateway {
     const withoutHttpDefaultPort = (value: string): string =>
       this.port === 80 && value.endsWith(':80') ? value.slice(0, -3) : value
     const hostKey = withoutHttpDefaultPort(host)
+    const publicHostKey = publicHost ? withoutHttpDefaultPort(new URL(publicHost).host.toLowerCase()) : undefined
+    // A forwarded request must still carry the configured public Host. Accepting a rewritten
+    // loopback Host here would serve GETs and then fail sameOrigin on every POST/WebSocket.
+    // Loopback bridges authenticate with a mark and may carry stray hop headers from the relay.
+    if (
+      publicHostKey &&
+      hasForwardingHeaders(req) &&
+      hostKey !== publicHostKey &&
+      !this.auth.directDevice(req) &&
+      !this.auth.relayDevice(req)
+    )
+      return false
     return (
       [...this.authorities].some((authority) => withoutHttpDefaultPort(authority) === hostKey) ||
-      (publicHost !== null &&
-        publicHost !== undefined &&
-        withoutHttpDefaultPort(new URL(publicHost).host.toLowerCase()) === hostKey) ||
+      publicHostKey === hostKey ||
       (this.options.addresses?.().some((address) => withoutHttpDefaultPort(`${address}:${this.port}`) === hostKey) ??
         false)
     )
@@ -189,6 +196,7 @@ export class Gateway {
       noServer: true,
       maxPayload: 32 * 1024 * 1024,
       perMessageDeflate: this.proxy.deflate,
+      handleProtocols: (protocols, req) => this.proxy.protocolFor(req, protocols),
     })
     const listener = (req: IncomingMessage, res: ServerResponse): void => {
       void this.handle(req, res).catch(() => {

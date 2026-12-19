@@ -25,26 +25,6 @@ export function decodeEd25519SpkiBase64Url(spkiBase64Url: string): Buffer | null
   }
 }
 
-/** Verify a Base64URL (or standard Base64) Ed25519 SPKI DER public key and return its canonical DER bytes. */
-export function verifyEd25519PublicKeyDer(spki: string): Buffer {
-  const fromUrl = decodeEd25519SpkiBase64Url(spki)
-  if (fromUrl) return fromUrl
-  if (/[+/=]/u.test(spki)) {
-    const der = Buffer.from(spki, 'base64')
-    const key = createPublicKey({ key: der, format: 'der', type: 'spki' })
-    if (key.asymmetricKeyType !== 'ed25519') {
-      throw new Error('Identity public key must be Ed25519.')
-    }
-    return key.export({ format: 'der', type: 'spki' }) as Buffer
-  }
-  throw new Error('Identity public key must be a valid Ed25519 SPKI DER key.')
-}
-
-/** First 16 bytes of SHA-256(SPKI DER) as 32 lowercase hex characters. */
-export function fingerprintFromSpki(der: Buffer): string {
-  return createHash('sha256').update(der).digest().subarray(0, 16).toString('hex')
-}
-
 /** Derive hostId, 32-char lowercase hex fingerprint, and grouped uppercase fingerprint from SPKI DER. */
 export function deriveIdentityFromSpki(der: Buffer): DerivedSpkiIdentity {
   const digest = createHash('sha256').update(der).digest()
@@ -60,10 +40,4 @@ export function deriveIdentityFromSpki(der: Buffer): DerivedSpkiIdentity {
 export function fingerprintGroupsOf(fp: string): string {
   const clean = fp.replace(/[^A-Fa-f0-9]/gu, '').toUpperCase()
   return clean.match(/.{1,4}/gu)?.join('-') ?? clean
-}
-
-/** Compact display form showing the leading and trailing two groups (`A1B2-C3D4…E5F6-7890`). */
-export function shortFingerprintOf(fp: string): string {
-  const groups = fingerprintGroupsOf(fp).split('-')
-  return groups.length >= 4 ? `${groups[0]}-${groups[1]}…${groups.at(-2)}-${groups.at(-1)}` : fingerprintGroupsOf(fp)
 }

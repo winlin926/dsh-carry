@@ -210,7 +210,7 @@ function recordOf(value: unknown): PublicNodeRecord | null {
     if (node !== null || hostId === null || fingerprint === null) return null
     if (identityChange !== null) {
       const { from, to } = identityChange
-      if ('publicKey' in from || 'publicKey' in to) return null
+      if ('publicKey' in from) return null
       if (from.id !== hostId || from.fingerprint !== fingerprint) return null
       if (to.id === from.id && to.fingerprint === from.fingerprint) return null
     }
@@ -430,6 +430,8 @@ export class PublicNodeConfig {
     const previous = this.state.nodes[index]!
     if (previous.node !== null) return previous
     if (!parsePublicNodeIdentity(node)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
+    if (previous.protocol === 1 && (previous.hostId !== node.id || previous.fingerprint !== node.fingerprint))
+      throw new Error('节点身份与已保存的协议 1 身份不一致，需要用户确认。')
     const merged = recordOf({ ...previous, protocol: 2, node, hostId: null, fingerprint: null, identityChange: null })
     if (!merged) throw new Error(INVALID_RECORD)
     this.commit({ ...this.state, nodes: this.state.nodes.map((record, at) => (at === index ? merged : record)) })
@@ -443,7 +445,25 @@ export class PublicNodeConfig {
     if (record.protocol === 1) {
       if (record.hostId === null || record.fingerprint === null)
         throw new Error('该节点还没有节点身份，无法标记身份变化。')
-      if ('publicKey' in to) throw new Error('节点身份无效：协议 1 节点只记录 hostId 与 fingerprint。')
+      if (!to || typeof to !== 'object' || Array.isArray(to))
+        throw new Error('节点身份无效：请检查 hostId 与 fingerprint。')
+      if ('publicKey' in to) {
+        const identity = storedIdentity(to)
+        if (!identity) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
+        if (record.hostId === identity.id && record.fingerprint === identity.fingerprint)
+          throw new Error('节点身份没有变化。')
+        const merged = recordOf({
+          ...record,
+          identityChange: {
+            from: { id: record.hostId, fingerprint: record.fingerprint },
+            to: identity,
+            detectedAt: this.now(),
+          },
+        })
+        if (!merged) throw new Error(INVALID_RECORD)
+        this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
+        return merged
+      }
       if (
         typeof to.id !== 'string' ||
         !HOST_ID_PATTERN.test(to.id) ||
@@ -481,7 +501,21 @@ export class PublicNodeConfig {
     if (record.identityChange === null) throw new Error('该节点没有待确认的身份变化。')
     const target = record.identityChange.to
     if (record.protocol === 1) {
-      if ('publicKey' in target) throw new Error('节点身份无效：协议 1 节点只记录 hostId 与 fingerprint。')
+      if ('publicKey' in target) {
+        const node = storedIdentity(target)
+        if (!node) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
+        const merged = recordOf({
+          ...record,
+          protocol: 2,
+          node,
+          hostId: null,
+          fingerprint: null,
+          identityChange: null,
+        })
+        if (!merged) throw new Error(INVALID_RECORD)
+        this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
+        return merged
+      }
       const merged = recordOf({
         ...record,
         hostId: target.id,

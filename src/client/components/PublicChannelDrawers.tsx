@@ -227,24 +227,6 @@ export function QuickTunnelDrawer({
   )
 }
 
-function isValidHttpsOrigin(raw: string): boolean {
-  const trimmed = raw.trim()
-  if (!trimmed) return false
-  try {
-    const parsed = new URL(trimmed)
-    return (
-      parsed.protocol === 'https:' &&
-      !parsed.username &&
-      !parsed.password &&
-      parsed.pathname === '/' &&
-      !parsed.search &&
-      !parsed.hash
-    )
-  } catch {
-    return false
-  }
-}
-
 export function CustomDomainDrawer({
   state,
   domainInput,
@@ -279,7 +261,8 @@ export function CustomDomainDrawer({
   const [portError, setPortError] = React.useState('')
 
   const trimmed = draft.trim()
-  const invalid = trimmed.length > 0 && !isValidHttpsOrigin(trimmed)
+  const parsedDomain = parsePublicNodeAddress(draft, locale)
+  const invalid = trimmed.length > 0 && !parsedDomain.ok
   const cert = state.certificate
   const port = state.publicPort
   const customPort = state.customPublicPort ?? null
@@ -296,10 +279,10 @@ export function CustomDomainDrawer({
 
   const submitDomain = (event: React.FormEvent) => {
     event.preventDefault()
-    if (!trimmed || invalid || disabled) return
-    const clean = trimmed.replace(/\/$/, '')
+    const parsed = parsePublicNodeAddress(draft, locale)
+    if (!trimmed || !parsed.ok || disabled) return
     const action = domains.length === 0 ? 'activatePublicDomain' : 'addCustomDomain'
-    void act(action, { publicUrl: clean }).then((ok) => {
+    void act(action, { publicUrl: parsed.url }).then((ok) => {
       if (ok) setDraft('')
     })
   }

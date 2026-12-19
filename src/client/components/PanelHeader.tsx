@@ -43,9 +43,11 @@ export function PanelHeader({
   const restart = snapshot?.statusCode === 'installed-restart'
   const failed = snapshot?.phase === 'error'
   const failedLabel =
-    snapshot?.statusCode === 'update-failed'
-      ? text('更新失败', 'Update failed')
-      : text('更新检查失败', 'Update check failed')
+    snapshot?.statusCode === 'uncertain'
+      ? text('更新结果不确定', 'Update uncertain')
+      : snapshot?.statusCode === 'update-failed'
+        ? text('更新失败', 'Update failed')
+        : text('更新检查失败', 'Update check failed')
   const current = snapshot?.installed || version
   const latest = snapshot?.latest
   const pillLabel = available

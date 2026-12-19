@@ -308,8 +308,16 @@ export class HostController {
   }
 
   /** On-demand lookup only: never called at startup or during status polling. */
-  async androidAppInfo(): Promise<AndroidAppInfoResult> {
-    const lan = this.androidLanAvailability()
+  async androidAppInfo(lanDirect = true): Promise<AndroidAppInfoResult> {
+    const lan: AndroidLanAvailability = lanDirect
+      ? this.androidLanAvailability()
+      : {
+          available: false,
+          reason: {
+            zh: '当前通过公网、中继或代理访问，请使用 GitHub 直连下载 Android App。',
+            en: 'This session uses a public, relay, or proxied route. Download the Android app directly from GitHub instead.',
+          },
+        }
     try {
       const result = await this.androidApk.getReleaseInfo()
       if (result.status === 'not-published') {

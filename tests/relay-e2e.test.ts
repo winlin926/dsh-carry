@@ -37,7 +37,13 @@ afterEach(async () => {
 
 async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promise<RelayFixture> {
   const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+  const restoreTls = () => {
+    if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls
+  }
   process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
+  // Restore even if setup throws before the fixture's own close handler is registered.
+  cleanups.push(async () => restoreTls())
 
   const root = mkdtempSync(join(tmpdir(), 'dsh-rc-relay-e2e-'))
   const hostStorage = join(root, 'host')
@@ -164,8 +170,7 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
       upstream.close(() => resolveClose())
       upstream.closeAllConnections()
     })
-    if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED
-    else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls
+    restoreTls()
     rmSync(root, { recursive: true, force: true })
   }
   cleanups.push(close)

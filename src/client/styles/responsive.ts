@@ -136,11 +136,6 @@ export const responsive = `
 }
 
 @container (max-width:480px) {
-  .dsrc-head {
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
   .dsrc-host {
     padding: 14px 16px;
   }
@@ -153,20 +148,6 @@ export const responsive = `
 
   .dsrc-right-public-bar {
     flex-wrap: wrap;
-  }
-
-  .dsrc-device {
-    flex-wrap: wrap;
-  }
-
-  .dsrc-device-main {
-    flex-basis: 100%;
-  }
-
-  .dsrc-device>.dsrc-actions {
-    justify-content: flex-end;
-    width: 100%;
-    margin-left: 0;
   }
 
   .dsrc-input {
@@ -212,7 +193,6 @@ export const responsive = `
   .dsrc-device-row { flex-wrap: wrap; gap: 6px; }
   .dsrc-device-left { flex-basis: 100%; }
   .dsrc-device-right { margin-inline-start: 44px; flex-wrap: wrap; }
-  .dsrc-device-ops { margin-inline-start: 36px; }
   .dsrc-device-card .dsrc-card-head { column-gap: 2px; }
   .dsrc-device-card .dsrc-card-head h3 { flex-shrink: 0; }
   .dsrc-right-public-bar { padding: 12px; gap: 10px; }
@@ -229,7 +209,6 @@ export const responsive = `
   .dsrc-host-icon { width: 34px; height: 34px; }
   .dsrc-host-icon svg { width: 21px; }
   .dsrc-tab { font-size: 12px; padding-inline: 4px; }
-  .dsrc-qr-actions .dsrc-refresh-qr { width: 44px; }
   .dsrc-device-card .dsrc-card-head { row-gap: 0; }
 }
 
@@ -239,15 +218,35 @@ export const responsive = `
     --rc-inset: 16px;
   }
 
-  .dsrc-dialog .dsrc-head {
-    padding-right: 48px;
-  }
-
   .dsrc-close {
     width: 44px;
     height: 44px;
     top: 9px;
     right: 8px;
+  }
+
+  .dsrc-dialog.dsrc-android-dialog .dsrc-close {
+    top: 8px;
+    right: 8px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .dsrc-android-dialog .dsrc-android-seg-btn {
+    height: 44px;
+  }
+
+  .dsrc-android-dialog .dsrc-android-inline-refresh {
+    width: 44px;
+    height: 44px;
+  }
+
+  .dsrc-android-dialog .dsrc-android-overlay-btn {
+    height: 44px;
+  }
+
+  .dsrc-android-dialog .dsrc-android-pill-btn {
+    height: 44px;
   }
 
   .dsrc-entry {
@@ -282,10 +281,6 @@ export const responsive = `
     height: 36px;
   }
 
-  .dsrc-qr-sublink {
-    min-height: 36px;
-  }
-
   .dsrc {
     font-size: 15px;
   }
@@ -296,8 +291,10 @@ export const responsive = `
 
   .dsrc-tab,
   .dsrc-button,
+  .dsrc-desktop .dsrc-button,
   .dsrc-host-actions .dsrc-switch-label,
   .dsrc-qr-actions .dsrc-button,
+  .dsrc-qr-actions .dsrc-qr-copy-btn,
   .dsrc-device-card .dsrc-ghost-sm,
   .dsrc-summary-cta,
   .dsrc .dsrc-stop,
@@ -312,7 +309,6 @@ export const responsive = `
 
   .dsrc-mini-btn,
   .dsrc-ghost-sm,
-  .dsrc-link-btn,
   .dsrc-notice-action {
     min-height: 44px;
     font-size: 14px;
@@ -329,8 +325,6 @@ export const responsive = `
 
   .dsrc-muted,
   .dsrc-note,
-  .dsrc-sub,
-  .dsrc-field-label,
   .dsrc-inline-notice,
   .dsrc-panel-message {
     font-size: 13.5px;
@@ -513,14 +507,16 @@ export const responsive = `
 .dsrc-m-sec-link {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   border: 0;
   background: transparent;
   color: var(--rc-accent-text);
   font: inherit;
   font-size: 12px;
   font-weight: 550;
-  padding: 2px 4px;
-  margin: -2px -4px;
+  min-height: 44px;
+  padding: 0 8px;
+  margin: -12px -4px;
   border-radius: 6px;
   text-decoration: none;
   white-space: nowrap;
@@ -592,7 +588,7 @@ export const responsive = `
 
 .dsrc-m-app-download {
   flex: none;
-  height: 30px;
+  height: 44px;
   padding: 0 13px;
   border-radius: 999px;
   border: 1px solid var(--rc-hairline);
@@ -618,14 +614,14 @@ export const responsive = `
 
 .dsrc-m-app-close {
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--rc-muted);
-  font-size: 17px;
+  font-size: 19px;
   line-height: 1;
   opacity: .6;
   cursor: pointer;
@@ -872,8 +868,9 @@ label.dsrc-m-row {
   font: inherit;
   font-size: 12px;
   font-weight: 520;
-  padding: 3px 6px;
-  margin: -3px -6px;
+  min-height: 44px;
+  padding: 0 8px;
+  margin: -10px -6px;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
@@ -907,8 +904,8 @@ label.dsrc-m-row {
 
 .dsrc-m-seg button {
   appearance: none;
-  height: 31px;
-  min-height: 31px;
+  height: 44px;
+  min-height: 44px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -1037,7 +1034,7 @@ label.dsrc-m-row {
 }
 
 .dsrc-mobile-touch {
-  min-height: 40px;
+  min-height: 44px;
   border-radius: 10px;
 }
 
@@ -1067,8 +1064,8 @@ label.dsrc-m-row {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 32px;
-  padding: 6px 12px;
+  min-height: 44px;
+  padding: 8px 14px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -1078,6 +1075,12 @@ label.dsrc-m-row {
   font-weight: 500;
   cursor: pointer;
   transition: background-color .14s ease, color .14s ease;
+}
+
+.dsrc-mobile-quiet-link svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
 }
 
 .dsrc-mobile-quiet-link:hover {

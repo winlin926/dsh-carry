@@ -349,11 +349,6 @@ export class LocalizedManageError extends Error {
   }
 }
 
-export function resolveLocalizedText(value: string | LocalizedText, lang: 'zh' | 'en' = 'zh'): string {
-  if (typeof value === 'string') return value
-  return lang === 'en' ? value.en : value.zh
-}
-
 export type ManageActionInput =
   | { action: 'status' }
   | { action: 'requests' }

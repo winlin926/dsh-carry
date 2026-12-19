@@ -1,18 +1,9 @@
 export type DirectRouteLine = 'direct' | 'upstream'
 export type RoutePreference = 'lan' | 'public'
 
-export interface LineSelectorSnapshot {
-  line: DirectRouteLine
-  preference: RoutePreference
-  ready: boolean
-  directLatencyMs?: number
-  upstreamLatencyMs?: number
-  upstreamFailures: number
-}
-
 const SLOW_RTT_MS = 1_500
 const SLOW_STREAK_THRESHOLD = 3
-const UPSTREAM_FAILURES_TO_FALLBACK = 2
+const UPSTREAM_FAILURES_TO_FALLBACK = 3
 const RECOVERY_DEBOUNCE_MS = 30_000
 const UPSTREAM_FRESH_MS = 5_000
 
@@ -39,7 +30,6 @@ export class LineSelector {
   upstreamLatency = Infinity
   upstreamHealthySince = 0
   upstreamFailures = 0
-  upstreamSlow = 0
   healthyUntil = 0
 
   constructor(initialPreference: RoutePreference) {
@@ -74,9 +64,10 @@ export class LineSelector {
       preferredHeader === 'lan' || preferredHeader === 'public' ? this.setPreference(preferredHeader) : false
     this.upstreamLatency = Math.max(0, now - started)
     this.upstreamFailures = 0
-    this.upstreamSlow = this.upstreamLatency >= SLOW_RTT_MS ? this.upstreamSlow + 1 : 0
-    this.upstreamHealthySince = this.upstreamSlow ? 0 : this.upstreamHealthySince || started
-    this.healthyUntil = this.upstreamSlow ? 0 : now + UPSTREAM_FRESH_MS
+    // A completed response is healthy even when the public link is slow. Latency is useful for
+    // preferring an already-working direct line, but it must never masquerade as an outage.
+    this.upstreamHealthySince = this.upstreamHealthySince || started
+    this.healthyUntil = now + UPSTREAM_FRESH_MS
     return { preferenceChanged }
   }
 
@@ -128,7 +119,6 @@ export class LineSelector {
     } else if (
       this.ready &&
       (this.upstreamFailures >= UPSTREAM_FAILURES_TO_FALLBACK ||
-        (this.upstreamSlow >= SLOW_STREAK_THRESHOLD && this.directLatency * 2 < this.upstreamLatency) ||
         (this.preference === 'lan' &&
           (!this.hasConnected ||
             (this.directHealthySince > 0 &&
@@ -146,16 +136,5 @@ export class LineSelector {
     }
 
     return { line: this.line, changed: this.line !== previous }
-  }
-
-  snapshot(): LineSelectorSnapshot {
-    return {
-      line: this.line,
-      preference: this.preference,
-      ready: this.ready,
-      ...(this.directLatencyMs !== undefined ? { directLatencyMs: this.directLatencyMs } : {}),
-      ...(this.upstreamLatencyMs !== undefined ? { upstreamLatencyMs: this.upstreamLatencyMs } : {}),
-      upstreamFailures: this.upstreamFailures,
-    }
   }
 }

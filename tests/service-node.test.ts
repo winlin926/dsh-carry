@@ -4,7 +4,7 @@ import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarde
 import { HostController } from '../src/host/controller.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPairSync, randomBytes } from 'node:crypto'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -522,6 +522,92 @@ describe('service node tunnel', () => {
     expect(tunnel.authorization).toBe('Bearer credential-1')
   })
 
+  it('rolls back a late first registration instead of leaving an orphan Host row', async () => {
+    const storage = await folder()
+    const identity = hostIdentity()
+    const hosts = new Set<string>()
+    const deletes: string[] = []
+    const arrived = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/hosts') {
+        const chunks: Buffer[] = []
+        req.on('data', (chunk) => chunks.push(toBuffer(chunk)))
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { deviceId: string }
+          hosts.add(body.deviceId)
+          arrived.resolve()
+          void release.promise.then(() => {
+            res.writeHead(201, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ credential: 'late-credential', host: { hostId: identity.hostId } }))
+          })
+        })
+        return
+      }
+      if (req.method === 'DELETE' && req.url?.startsWith('/v1/hosts/')) {
+        deletes.push(String(req.headers.authorization ?? ''))
+        hosts.delete(decodeURIComponent(req.url.split('/').pop() ?? ''))
+        res.writeHead(204)
+        res.end()
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    const port = (server.address() as AddressInfo).port
+    const node = new ServiceNode({
+      origin: `http://127.0.0.1:${port}`,
+      storage,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      clientVersion: '9.9.9',
+      upstreamOrigin: loopbackOrigin(1),
+      upstreamCookie: () => '',
+    })
+    cleanups.push(() => node.stop())
+
+    const starting = node.start()
+    await arrived.promise
+    expect(hosts.size).toBe(1)
+    await node.stop()
+    release.resolve()
+    await starting
+
+    expect(hosts.size).toBe(0)
+    expect(deletes).toEqual(['Bearer late-credential'])
+    expect(existsSync(join(storage, SERVICE_NODES_FILE))).toBe(false)
+  })
+
+  it('does not create a socket from a stopped generation while loadWs is pending', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port)
+    const originalLoadWs = (fixture.node as any).loadWs.bind(fixture.node)
+    const release = Promise.withResolvers<void>()
+    let loads = 0
+    ;(fixture.node as any).loadWs = async () => {
+      loads += 1
+      if (loads === 1) await release.promise
+      return originalLoadWs()
+    }
+
+    const first = fixture.node.start()
+    await waitFor(() => loads === 1, '首次 loadWs 挂起')
+    await fixture.node.stop()
+    const second = fixture.node.start()
+    release.resolve()
+    await Promise.all([first, second])
+
+    await waitFor(() => fixture.node.status().connected, '新一代隧道已连接')
+    expect(fake.tunnels).toHaveLength(1)
+  })
+
   it('reconnects with exponential backoff after the node drops the tunnel', async () => {
     const storage = await folder()
     const fake = await startFakeNode({
@@ -960,6 +1046,56 @@ describe('service node tunnel', () => {
     expect(fixture.node.status().pendingPairings).toEqual([
       { requestId: 'pair-c', deviceName: 'Pixel C', expiresAt: expect.any(Number) },
     ])
+  })
+
+  it('retransmits an unacknowledged approval on reconnect and replay, then stops after pair.complete', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const fixture = serviceNode(fake.origin, storage, upstream.port, {
+      reconnect: { baseDelayMs: 20, maxDelayMs: 60, jitter: () => 0 },
+    })
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    const first = await fake.waitTunnel()
+    await first.waitFrame('hello')
+    const request = {
+      t: 'pair.request' as const,
+      requestId: 'pair-ack',
+      clientDeviceId: 'device-ack',
+      clientName: 'Pixel ACK',
+      clientIdentityKey: 'spki-key',
+      verificationCode: '123456',
+      expiresAt: Date.now() + 60_000,
+    }
+
+    first.send(request)
+    await waitFor(
+      () => fixture.node.status().pendingPairings.find((entry) => entry.requestId === 'pair-ack'),
+      '待批准请求',
+    )
+    fixture.node.approvePairing('pair-ack')
+    expect((await first.waitFrame('pair.approve')).frame).toMatchObject({ requestId: 'pair-ack' })
+
+    first.close()
+    const second = await fake.waitTunnel(2, 3000)
+    expect((await second.waitFrame('pair.approve')).frame).toMatchObject({ requestId: 'pair-ack' })
+    second.send(request)
+    expect((await second.waitFrame('pair.approve')).frame).toMatchObject({ requestId: 'pair-ack' })
+    expect(fixture.node.status().pendingPairings).toEqual([])
+
+    second.send({
+      t: 'pair.complete',
+      requestId: 'pair-ack',
+      clientDeviceId: 'device-ack',
+      clientIdentityKey: 'spki-key',
+    })
+    second.send({ t: 'ping', at: 42 })
+    await second.waitFrame('pong')
+    second.send(request)
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(second.framesOf('pair.approve')).toHaveLength(2)
+    expect(fixture.node.status().pendingPairings).toEqual([])
   })
 
   it('never logs the credential or the Host cookie', async () => {
@@ -1549,6 +1685,31 @@ describe('host forwarder flow control', () => {
     await waitFor(() => sent.some((frame) => frame.t === 'http.end' && frame.id === 'flow'), 'http.end')
     expect(Buffer.concat(payloads).toString()).toBe(expected)
   })
+
+  it('returns an explicit http.error when upstream response headers exceed the tunnel frame limit', async () => {
+    const huge = '"'.repeat(9_000)
+    const upstream = await startUpstream({
+      handle: (req, res) => {
+        if (req.url !== '/huge-headers') return false
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'x-big': huge })
+        res.write('data: first\n\n')
+        return true
+      },
+    })
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const fixture = serviceNode(fake.origin, storage, upstream.port)
+    await fixture.start()
+    await waitFor(() => fixture.node.status().connected, '隧道已连接')
+    const tunnel = await fake.waitTunnel()
+
+    tunnel.send({ t: 'http.request', id: 'huge-headers', method: 'GET', path: '/huge-headers', headers: {} })
+    tunnel.send({ t: 'http.body.end', id: 'huge-headers' })
+
+    const error = await tunnel.waitFrame('http.error')
+    expect(error.frame).toMatchObject({ id: 'huge-headers', code: 'RESPONSE_HEADERS_TOO_LARGE' })
+    expect(tunnel.framesOf('http.response')).toHaveLength(0)
+  })
 })
 
 describe('ws-forwarder negotiation and flow control', () => {
@@ -1643,6 +1804,67 @@ describe('ws-forwarder negotiation and flow control', () => {
     forwarder.deliver('w1', false, true, Buffer.from('overflow'))
     expect(sent.find((frame) => frame.t === 'ws.close' && frame.id === 'w1')).toMatchObject({ code: 1013 })
     expect(socket.closed?.code).toBe(1013)
+  })
+
+  it('keeps an otherwise idle socket alive while protocol ping/pong continues past 120s, then closes true silence', async () => {
+    vi.useFakeTimers()
+    try {
+      class FakeSocket extends EventEmitter {
+        static readonly OPEN = 1
+        readonly OPEN = 1
+        readyState = 1
+        protocol = ''
+        bufferedAmount = 0
+        closed = false
+        send(): void {}
+        pause(): void {}
+        resume(): void {}
+        close(): void {
+          this.closed = true
+          this.readyState = 3
+          this.emit('close', 1000, Buffer.alloc(0))
+        }
+        terminate(): void {
+          this.readyState = 3
+        }
+      }
+      let socket!: FakeSocket
+      class FakeWebSocket extends FakeSocket {
+        constructor() {
+          super()
+          socket = this
+        }
+      }
+      const sent: TunnelFrame[] = []
+      const forwarder = new ServiceWsForwarder(
+        {
+          send: (frame) => sent.push(frame),
+          resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
+          outboundBuffered: () => 0,
+          armDrain: () => {},
+        },
+        async () => ({ WebSocket: FakeWebSocket }) as unknown as typeof import('ws'),
+      )
+      try {
+        await forwarder.open('idle', '/ws', {})
+        await Promise.resolve()
+        for (let elapsed = 0; elapsed < 150_000; elapsed += 30_000) {
+          socket.emit('ping', Buffer.alloc(0))
+          await vi.advanceTimersByTimeAsync(30_000)
+        }
+        expect(sent.some((frame) => frame.t === 'ws.close' && frame.id === 'idle')).toBe(false)
+        expect((forwarder as any).calls.has('idle')).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(89_999)
+        expect(sent.some((frame) => frame.t === 'ws.close' && frame.id === 'idle')).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(sent.some((frame) => frame.t === 'ws.close' && frame.id === 'idle')).toBe(true)
+      } finally {
+        forwarder.failAll()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

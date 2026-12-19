@@ -90,7 +90,20 @@ export class ServiceHttpForwarder {
         if (value === undefined || HOP_BY_HOP.has(name)) continue
         outgoing[name] = value
       }
-      this.io.send({ t: 'http.response', id, status: response.statusCode ?? 502, headers: outgoing })
+      if (this.io.send({ t: 'http.response', id, status: response.statusCode ?? 502, headers: outgoing }) === false) {
+        call.finished = true
+        this.detachDrain(call)
+        this.calls.delete(id)
+        response.destroy()
+        call.request.destroy()
+        this.io.send({
+          t: 'http.error',
+          id,
+          code: 'RESPONSE_HEADERS_TOO_LARGE',
+          message: '上游响应头过大，无法通过隧道发送。',
+        })
+        return
+      }
       response.on('data', (chunk: Buffer) => {
         if (call.finished) return
         // Streamed, never buffered: an SSE response must reach the phone chunk by chunk.

@@ -10,6 +10,7 @@ import {
   resolveSameOriginAndroidDownload,
   subscribeBackgroundNotifyRefresh,
   urlBase64ToUint8Array,
+  waitForPushRegistration,
 } from '../src/client/components/MobileControlCenter.js'
 import { AndroidAppDialog, requestAndroidManage } from '../src/client/components/AndroidAppDialog.js'
 import { PanelHeader } from '../src/client/components/PanelHeader.js'
@@ -199,6 +200,7 @@ function stubBrowserEnv(overrides: {
     standalone: overrides.standalone ?? false,
     serviceWorker: {
       register: vi.fn(),
+      getRegistration: vi.fn(async () => undefined),
       ready: Promise.resolve({}),
     },
     ...(overrides.wakeLock === false ? {} : { wakeLock: { request: vi.fn() } }),
@@ -683,16 +685,20 @@ describe('MobileControlCenter interactions & smart states', () => {
       endpoint: 'https://fcm.googleapis.com/fcm/send/demo',
       getKey: () => new Uint8Array([1, 2, 3]).buffer,
     }
+    const registration = {
+      active: { state: 'activated' },
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe: vi.fn(async () => fakeSub),
+      },
+    }
     ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
       register: vi.fn(async () => {
         callOrder.push('sw.register')
+        return registration
       }),
-      ready: Promise.resolve({
-        pushManager: {
-          getSubscription: vi.fn(async () => null),
-          subscribe: vi.fn(async () => fakeSub),
-        },
-      }),
+      getRegistration: vi.fn(async () => registration),
+      ready: new Promise(() => {}),
     }
     const requestPermission = vi.fn(async () => {
       callOrder.push('Notification.requestPermission')
@@ -753,19 +759,22 @@ describe('MobileControlCenter interactions & smart states', () => {
     reactHookState.reset()
     const { storage } = stubBrowserEnv({})
     const showNotification = vi.fn(async () => {})
+    const fallbackRegistration = {
+      active: { state: 'activated' },
+      showNotification,
+      pushManager: {
+        getSubscription: vi.fn(async () => null),
+        subscribe: vi.fn(async () => {
+          const err = new Error('Registration failed - push service error')
+          err.name = 'AbortError'
+          throw err
+        }),
+      },
+    }
     ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
-      register: vi.fn(async () => {}),
-      ready: Promise.resolve({
-        showNotification,
-        pushManager: {
-          getSubscription: vi.fn(async () => null),
-          subscribe: vi.fn(async () => {
-            const err = new Error('Registration failed - push service error')
-            err.name = 'AbortError'
-            throw err
-          }),
-        },
-      }),
+      register: vi.fn(async () => fallbackRegistration),
+      getRegistration: vi.fn(async () => fallbackRegistration),
+      ready: new Promise(() => {}),
     }
     vi.stubGlobal('Notification', { permission: 'granted', requestPermission })
     nodes = render()
@@ -782,6 +791,59 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(nodes.some((el) => el.props['data-banner'] === 'local-notify-mode')).toBe(true)
     expect(textOf(nodes)).toContain('保持浏览器打开即可接收提醒')
     vi.unstubAllGlobals()
+  })
+
+  it('does not treat a dismissed notification prompt as a blocked browser permission', async () => {
+    stubBrowserEnv({})
+    const requestPermission = vi.fn(async () => 'default' as NotificationPermission)
+    vi.stubGlobal('Notification', { permission: 'default', requestPermission })
+    const act = vi.fn(async () => true)
+    const props = {
+      state: makeMobileStatus(),
+      remote: { phase: 'connected' as const, route: 'public' as const },
+      disabled: false,
+      workingAction: '',
+      feedback: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      copy: vi.fn(async () => {}),
+      act,
+      locale: zhLocale,
+    }
+    const render = () => {
+      reactHookState.beginRender()
+      return walk(MobileControlCenter(props))
+    }
+    await render()
+      .find((el) => el.props['data-action'] === 'toggle-push')!
+      .props.onChange?.({ currentTarget: { checked: true } })
+    render()
+      .find((el) => el.type === 'button' && textOf(el) === '去允许')!
+      .props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('未开启通知权限')
+    })
+    const nodes = render()
+    expect(nodes.some((el) => el.type === 'button' && textOf(el) === '我已允许，重试')).toBe(false)
+    expect(textOf(nodes)).not.toContain('浏览器当前已拦截通知弹窗')
+    expect(act).not.toHaveBeenCalled()
+    expect(nodes.find((el) => el.props['data-action'] === 'toggle-push')!.props.disabled).toBe(false)
+  })
+
+  it('bounds service-worker activation and rejects a stuck worker', async () => {
+    const ready = Promise.withResolvers<ServiceWorkerRegistration>()
+    vi.stubGlobal('navigator', { serviceWorker: { ready: ready.promise } })
+    const registration = { active: null as null | object }
+    const activating = waitForPushRegistration(registration, 100, 'Push worker timed out')
+    registration.active = {}
+    ready.resolve(registration as unknown as ServiceWorkerRegistration)
+    await expect(activating).resolves.toBe(registration)
+
+    vi.stubGlobal('navigator', { serviceWorker: { ready: new Promise(() => {}) } })
+    await expect(waitForPushRegistration({ active: null }, 10, 'Push worker timed out')).rejects.toThrow(
+      'Push worker timed out',
+    )
   })
 
   it('persists the HTTP alert switch and notifies boot so the title badge updates immediately', () => {
@@ -814,11 +876,15 @@ describe('MobileControlCenter interactions & smart states', () => {
     const unsubscribe = vi.fn(async () => {
       order.push('unsubscribe')
     })
+    const registration = {
+      active: { state: 'activated' },
+      pushManager: { getSubscription: vi.fn(async () => ({ unsubscribe })) },
+    }
     ;(globalThis.navigator as unknown as { serviceWorker: unknown }).serviceWorker = {
-      register: vi.fn(async () => {}),
-      ready: Promise.resolve({
-        pushManager: { getSubscription: vi.fn(async () => ({ unsubscribe })) },
-      }),
+      register: vi.fn(async () => registration),
+      getRegistration: vi.fn(async () => registration),
+      // A browser with no active worker can leave `ready` pending forever; unsubscribe must not wait on it.
+      ready: new Promise(() => {}),
     }
     const act = vi.fn(async (action: string) => {
       order.push(action)
@@ -1648,6 +1714,20 @@ describe('Android App desktop dialog', () => {
     retry.props.onClick?.()
     await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBe(callsBefore + 1))
   })
+  it('times out when the response body stalls after headers arrive', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          json: () => new Promise<never>(() => {}),
+        }) as unknown as Response,
+    )
+    transportHolder.__DSH_TRANSPORT__ = { fetch: fetchMock }
+    await expect(requestAndroidManage('androidAppInfo', zhLocale, 15)).rejects.toThrow('连接超时')
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
+
   it('renders the Android App entry only in the local desktop PanelHeader', () => {
     reactHookState.reset()
     reactHookState.beginRender()
@@ -1829,6 +1909,109 @@ describe('Android browser control center APK card', () => {
     expect(anchors[0]!.click).toHaveBeenCalledOnce()
     expect(anchors[0]!.remove).toHaveBeenCalledOnce()
     expect(appendChild).toHaveBeenCalledOnce()
+  })
+
+  it('ignores a late LAN prepare result after the Android card is dismissed', async () => {
+    const origin = 'http://192.168.1.5:43128'
+    stubBrowserEnv({ userAgent: androidUa, origin })
+    const { anchors } = stubAnchorDocument()
+    const pending: Array<(response: Response) => void> = []
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        if (body.action === 'androidAppPrepareLan') {
+          return await new Promise<Response>((resolve) => pending.push(resolve))
+        }
+        return jsonResponse(availableInfo)
+      }),
+    }
+    const props = centerProps({
+      state: makeMobileStatus({ entry: 'lan', mode: 'lan', activeMode: 'lan' }),
+      remote: { phase: 'connected', route: 'lan' },
+    })
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('获取 App')
+    })
+    reactHookState.beginRender()
+    walk(MobileControlCenter(props))
+      .find((el) => el.props['data-action'] === 'download-android-app')!
+      .props.onClick?.()
+    await vi.waitFor(() => expect(pending).toHaveLength(1))
+    reactHookState.beginRender()
+    walk(MobileControlCenter(props))
+      .find((el) => el.props['data-action'] === 'dismiss-android-app')!
+      .props.onClick?.()
+    pending[0]!(
+      jsonResponse({
+        ok: true,
+        url: `${origin}/rc/app-download/${'z'.repeat(43)}`,
+        versionName: '1.2.3',
+        versionCode: 10203,
+        size: manifest.size,
+        sha256: manifest.sha256,
+        expiresAt: Date.now() + 30 * 60_000,
+      }),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(anchors).toHaveLength(0)
+  })
+
+  it('offers the existing GitHub download when LAN prepare is rejected as LAN_ONLY', async () => {
+    const origin = 'http://192.168.1.5:43128'
+    stubBrowserEnv({ userAgent: androidUa, origin })
+    const { anchors } = stubAnchorDocument()
+    transportHolder.__DSH_TRANSPORT__ = {
+      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        if (body.action === 'androidAppPrepareLan') {
+          return jsonResponse(
+            {
+              code: 'LAN_ONLY',
+              localized: {
+                zh: '局域网高速下载仅支持已配对设备通过局域网直连调用；请改用 GitHub 直连下载。',
+                en: 'LAN relay download requires a direct LAN connection. Use the GitHub download instead.',
+              },
+            },
+            403,
+          )
+        }
+        return jsonResponse(availableInfo)
+      }),
+    }
+    const props = centerProps({
+      state: makeMobileStatus({ entry: 'lan', mode: 'lan', activeMode: 'lan' }),
+      remote: { phase: 'connected', route: 'lan' },
+    })
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('获取 App')
+    })
+    reactHookState.beginRender()
+    walk(MobileControlCenter(props))
+      .find((el) => el.props['data-action'] === 'download-android-app')!
+      .props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain('局域网高速下载仅支持已配对设备')
+    })
+    reactHookState.beginRender()
+    const fallback = walk(MobileControlCenter(props)).find(
+      (el) => el.type === 'button' && textOf(el) === '改用 GitHub 下载',
+    )!
+    expect(fallback).toBeDefined()
+    fallback.props.onClick?.()
+    expect(anchors).toHaveLength(1)
+    expect(anchors[0]!.href).toBe(manifest.apkUrl)
+    expect(anchors[0]!.click).toHaveBeenCalledOnce()
   })
 
   it('opens the manifest APK directly on public access without extra version or size copy', async () => {

@@ -4,17 +4,19 @@ import { closeSync, ftruncateSync, mkdtempSync, mkdirSync, openSync, rmSync, wri
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
+import { createServer as createNetServer, type Socket } from 'node:net'
 import { once } from 'node:events'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Gateway, MANAGE_PATH, closeCode, safePath } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
+import type { PublicAccess } from '../src/public-access.js'
 const cleanup: Array<() => Promise<unknown> | undefined> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
-async function fixture() {
+async function fixture(options: { publicDomain?: string } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gateway-'))
   cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
   let gateway: Gateway
@@ -63,7 +65,11 @@ async function fixture() {
     res.setHeader('set-cookie', 'host-secret=should-never-reach-client')
     res.end(JSON.stringify({ cookie: req.headers.cookie, origin: req.headers.origin }))
   })
-  const wss = new WebSocketServer({ server: upstream, perMessageDeflate: true })
+  const wss = new WebSocketServer({
+    server: upstream,
+    perMessageDeflate: true,
+    handleProtocols: (protocols) => (protocols.has('second') ? 'second' : false),
+  })
   wss.on('connection', (ws) => {
     upstreamCompression.push(String(ws.extensions))
     ws.on('message', (data, binary) => {
@@ -94,6 +100,7 @@ async function fixture() {
       '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title></head><body><div id="root"></div></body></html>',
     boot: (context) => bootScript({ ...context, version: '0.7.1' }),
     onBootReport: (report, device) => reports.push({ report, device }),
+    ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
   })
   await gateway.listen('127.0.0.1')
   cleanup.push(() => gateway.close())
@@ -134,6 +141,37 @@ describe('gateway admission and transport', () => {
       (await fetch(`${f.base}/api/x`, { headers: { cookie: f.cookie, origin: 'https://evil.example' } })).status,
     ).toBe(403)
     expect(f.calls()).toBe(0)
+  })
+  it('rejects forwarded requests whose Host was rewritten while preserving the public Host path', async () => {
+    const f = await fixture({ publicDomain: 'https://dsh.example' })
+    const host = `127.0.0.1:${f.gateway.port}`
+    const raw = (path: string, headers: Record<string, string>) =>
+      new Promise<number>((resolve, reject) => {
+        const req = request({ hostname: '127.0.0.1', port: f.gateway.port, path, headers }, (res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        })
+        req.on('error', reject)
+        req.end()
+      })
+    const forwarded = { 'x-forwarded-for': '203.0.113.9' }
+    expect(await raw('/rc/health', { host: 'dsh.example', ...forwarded })).toBe(200)
+    expect(await raw('/rc/health', { host, ...forwarded })).toBe(403)
+    expect(await raw('/pair', { host, ...forwarded })).toBe(403)
+    // Direct LAN traffic without proxy headers still works as the LAN fallback entry.
+    expect(await raw('/pair', { host })).toBe(200)
+
+    const url = f.base.replace('http:', 'ws:') + '/api/echo'
+    const proxied = new WebSocket(url, {
+      headers: { host: 'dsh.example', origin: 'https://dsh.example', cookie: f.cookie, ...forwarded },
+    })
+    await once(proxied, 'open')
+    proxied.close()
+    const rewritten = new WebSocket(url, {
+      headers: { host, origin: f.base, cookie: f.cookie, ...forwarded },
+    })
+    const [failure] = await once(rewritten, 'error')
+    expect(String(failure.message)).toContain('403')
   })
   it('accepts a Host header without :80 when the plain-HTTP gateway listens on port 80', async () => {
     const f = await fixture()
@@ -468,6 +506,59 @@ describe('gateway admission and transport', () => {
     await closed
     expect((await fetch(`${f.base}/api/data`, { headers: { cookie: f.cookie } })).status).toBe(403)
   })
+  it('returns only the subprotocol the Host actually selected', async () => {
+    const f = await fixture(),
+      url = f.base.replace('http:', 'ws:') + '/api/echo',
+      headers = { cookie: f.cookie, origin: f.base }
+    const selected = new WebSocket(url, ['first', 'second'], { headers })
+    await once(selected, 'open')
+    expect(selected.protocol).toBe('second')
+    selected.close()
+  })
+  it('times out a stalled upstream WebSocket handshake and releases both sockets', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-handshake-'))
+    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const sockets = new Set<Socket>()
+    const stalled = createNetServer((socket) => {
+      sockets.add(socket)
+      socket.resume()
+      socket.on('error', () => {})
+      socket.once('close', () => sockets.delete(socket))
+      // Accept the TCP connection but never answer the HTTP upgrade.
+    })
+    await new Promise<void>((resolve) => stalled.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => stalled.close(() => resolve()))
+    })
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const gateway = new Gateway({
+      pairing,
+      upstreamOrigin: loopbackOrigin((stalled.address() as { port: number }).port),
+      upstreamCookie: () => 'host=1',
+      manage: async () => ({}),
+      index: async () => '<!doctype html>',
+      boot: () => '',
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+    cleanup.push(() => vi.useRealTimers())
+    const claim = pairing.request(pairing.issue().token, 'Android')
+    pairing.approve(claim.id)
+    const credential = pairing.claim(claim.id, claim.key).credential!
+    const base = `http://127.0.0.1:${gateway.port}`
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/api/echo', {
+      headers: { cookie: `dsh_rc=${credential}`, origin: base },
+    })
+    const failed = once(ws, 'error')
+    await vi.advanceTimersByTimeAsync(12_000)
+    const [failure] = await failed
+    expect(failure).toBeInstanceOf(Error)
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(sockets.size).toBe(0))
+    await vi.waitFor(() => expect(gateway.onlineIds()).toEqual([]))
+  })
   it('closes the phone with a sendable code when the Host sent an empty close frame', async () => {
     const f = await fixture(),
       ws = new WebSocket(f.base.replace('http:', 'ws:') + '/api/remote.mux', {
@@ -682,6 +773,51 @@ describe('gateway admission and transport', () => {
     for (let i = 0; i < 119; i += 1) expect((await post({ token: 'ticket-a' })).status).toBe(400)
     expect((await post({ token: 'ticket-a' })).status).toBe(429)
     expect((await post({ token: 'ticket-b' })).status).toBe(400)
+  })
+  it('keeps ticket-bound pairing available after shared-loopback fallback buckets are exhausted', async () => {
+    const f = await fixture()
+    const post = (path: string, body: Record<string, unknown>) =>
+      fetch(`${f.base}${path}`, {
+        method: 'POST',
+        headers: { origin: f.base, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const spam = async (path: string, total: number, batch = 80) => {
+      for (let sent = 0; sent < total; sent += batch) {
+        const replies = await Promise.all(Array.from({ length: batch }, () => post(path, {})))
+        expect(replies.every((reply) => reply.status === 400)).toBe(true)
+      }
+    }
+    await spam('/rc/pair/request', 1200)
+    expect((await post('/rc/pair/request', {})).status).toBe(429)
+
+    const qr = f.pairing.issue()
+    const requested = await post('/rc/pair/request', { token: qr.token })
+    expect(requested.status).toBe(200)
+    const claim = (await requested.json()) as { id: string; key: string }
+    const pending = await post('/rc/pair/claim', { id: claim.id, key: claim.key })
+    expect(pending.status).toBe(200)
+    expect(await pending.json()).toEqual({ state: 'pending' })
+    f.pairing.approve(claim.id)
+    const approved = await post('/rc/pair/claim', { id: claim.id, key: claim.key })
+    expect(approved.status).toBe(200)
+    expect(approved.headers.get('set-cookie')).toContain('dsh_rc=')
+  })
+  it('does not charge ticket-bound claims to the shared loopback global bucket', async () => {
+    const f = await fixture()
+    const rates = (f.gateway as unknown as { rates: Map<string, { count: number; until: number }> }).rates
+    rates.set('pair-claim:global:127.0.0.1', { count: 6000, until: Date.now() + 60_000 })
+    const post = (path: string, body: Record<string, unknown>) =>
+      fetch(`${f.base}${path}`, {
+        method: 'POST',
+        headers: { origin: f.base, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const qr = f.pairing.issue()
+    const requested = await post('/rc/pair/request', { token: qr.token })
+    expect(requested.status).toBe(200)
+    const claim = (await requested.json()) as { id: string; key: string }
+    expect((await post('/rc/pair/claim', { id: claim.id, key: claim.key })).status).toBe(200)
   })
 })
 it('normalizes every close code ws refuses to send', () => {
@@ -944,5 +1080,24 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     })
     expect(manageRes.status).toBe(200)
     expect(seenCallers).toEqual([{ action: 'status', local: false, callerDeviceId: deviceId }])
+  })
+  it('keeps identified boot reports available after anonymous loopback reports exhaust their fallback', async () => {
+    const f = await fixture()
+    const report = (body: Record<string, unknown>, cookie?: string) =>
+      fetch(`${f.base}/rc/boot-report`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+        body: JSON.stringify(body),
+      })
+    for (let sent = 0; sent < 600; sent += 60) {
+      const replies = await Promise.all(Array.from({ length: 60 }, () => report({})))
+      expect(replies.every((reply) => reply.status === 204)).toBe(true)
+    }
+    expect((await report({})).status).toBe(429)
+    // An unpaired page still has its own origin bucket.
+    expect((await report({ origin: 'https://dsh.example' })).status).toBe(204)
+    // A paired device has its own device bucket and is unaffected by the flood.
+    for (let i = 0; i < 30; i += 1) expect((await report({}, f.cookie)).status).toBe(204)
+    expect((await report({}, f.cookie)).status).toBe(429)
   })
 })

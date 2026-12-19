@@ -118,6 +118,13 @@ export class ServiceWsForwarder {
       const negotiated = socket.protocol
       this.io.send({ t: 'ws.ack', id, ok: true, ...(negotiated ? { protocol: negotiated } : {}) })
     })
+    // Protocol ping/pong frames prove the socket is alive even when the application is idle.
+    socket.on('ping', () => {
+      if (this.calls.get(id) === call) this.touch(id, call)
+    })
+    socket.on('pong', () => {
+      if (this.calls.get(id) === call) this.touch(id, call)
+    })
     socket.on('message', (data: RawData, isBinary: boolean) => {
       if (this.calls.get(id) !== call) return
       this.touch(id, call)

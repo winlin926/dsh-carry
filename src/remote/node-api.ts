@@ -71,12 +71,6 @@ export interface NodePublicIdentity {
   publicKey: string
 }
 
-/** Every error the node answers with; the panel turns `code` into a sentence. */
-export interface ApiErrorBody {
-  code: string
-  message: string
-}
-
 /** Body of `POST /v1/hosts`. A Host registers with `deviceId === hostId`. */
 export interface HostRegistration {
   deviceId: string

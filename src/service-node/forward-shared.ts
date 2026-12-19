@@ -5,7 +5,8 @@ import { upstreamRequestHeaders, loopbackOrigin } from '../upstream-http.js'
 
 /** Bridge from HTTP/WS forwarders back to the active ServiceNode tunnel socket. */
 export interface ServiceTunnelIo {
-  send: (frame: TunnelFrame, payload?: Uint8Array) => void
+  /** False means the frame could not be queued (for example it exceeded the tunnel header limit). */
+  send: (frame: TunnelFrame, payload?: Uint8Array) => boolean
   resolveTarget: (
     headers: TunnelHeaders,
     device?: TunnelRelayDevice,

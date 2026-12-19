@@ -1,18 +1,23 @@
 import { createECDH, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Agent, fetch as undiciFetch } from 'undici'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PREVIEW_WORKER_PATH, previewWorkerScript } from '../src/preview-worker.js'
 import {
   type CordisLikeContext,
+  createPinnedLookup,
   createVapidAuthHeader,
   DEFAULT_FOREGROUND_GRACE_MS,
   decryptWebPushPayload,
   encryptWebPushPayload,
   loadOrCreateVapidKeys,
   MAX_PUSH_PAYLOAD_BYTES,
+  isProxyAllowedPushHost,
   type PushFetch,
+  type PushProxyFetch,
   SessionPushObserver,
   SubscriptionStore,
   validatePushEndpoint,
@@ -196,9 +201,12 @@ describe('Web Push crypto, VAPID, and SSRF validation', () => {
     expect(validatePushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/abc').origin).toBe(
       'https://updates.push.services.mozilla.com',
     )
+    expect(validatePushEndpoint('https://fcm.googleapis.com:443/fcm/send/abc').port).toBe('')
 
     const blocked = [
       'http://fcm.googleapis.com/fcm/send/abc',
+      'https://fcm.googleapis.com:8443/fcm/send/abc',
+      'https://web.push.apple.com:444/Q1234',
       'https://127.0.0.1/push',
       'https://192.168.1.1/push',
       'https://10.0.0.5/push',
@@ -850,5 +858,113 @@ describe('Web Push send-time SSRF protection', () => {
     expect(redirectMode).toBe('error')
     expect(result.ok).toBe(false)
     expect(result.error).toContain('redirect')
+  })
+
+  it('pins the validated addresses into the direct transport and its socket lookup', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://rebind.example.com/send/a')
+    const lookup = vi.fn(async () => [{ address: '142.250.190.78', family: 4 }])
+    let pinned: readonly { address: string; family: number }[] | undefined
+    const fetchImpl: PushFetch = async (_input, _init, addresses) => {
+      pinned = addresses
+      return new Response(null, { status: 201 })
+    }
+    const engine = new WebPushEngine({ vapid, fetchImpl, lookup })
+    const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+    expect(result).toMatchObject({ ok: true, status: 201 })
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(pinned).toEqual([{ address: '142.250.190.78', family: 4 }])
+
+    const pinnedLookup = createPinnedLookup([{ address: '142.250.190.78', family: 4 }]) as unknown as (
+      hostname: string,
+      options: { all?: boolean; family?: number },
+      callback: (error: unknown, address: unknown, family?: number) => void,
+    ) => void
+    const one = await new Promise<{ address: unknown; family: unknown }>((resolve, reject) => {
+      pinnedLookup('rebind.example.com', { family: 4 }, (error, address, family) =>
+        error ? reject(error) : resolve({ address, family }),
+      )
+    })
+    expect(one).toEqual({ address: '142.250.190.78', family: 4 })
+    const all = await new Promise<unknown>((resolve, reject) => {
+      pinnedLookup('rebind.example.com', { all: true }, (error, addresses) =>
+        error ? reject(error) : resolve(addresses),
+      )
+    })
+    expect(all).toEqual([{ address: '142.250.190.78', family: 4 }])
+  })
+
+  it('rejects arbitrary endpoint domains when an outbound proxy is configured', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://attacker.example/send/a')
+    const proxyFetch = vi.fn(async () => new Response(null, { status: 201 }))
+    const directFetch = vi.fn(async () => new Response(null, { status: 201 }))
+    const engine = new WebPushEngine({
+      vapid,
+      fetchImpl: directFetch,
+      proxyFetchImpl: proxyFetch,
+      resolveProxy: async () => 'http://127.0.0.1:7890',
+      lookup: async () => [{ address: '93.184.216.34', family: 4 }],
+    })
+    const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+    expect(result.ok).toBe(false)
+    expect(result.error).toMatch(/proxy/i)
+    expect(proxyFetch).not.toHaveBeenCalled()
+    expect(directFetch).not.toHaveBeenCalled()
+    expect(isProxyAllowedPushHost('fcm.googleapis.com')).toBe(true)
+    expect(isProxyAllowedPushHost('wns2-par02p.notify.windows.com')).toBe(true)
+    expect(isProxyAllowedPushHost('attacker.example')).toBe(false)
+  })
+
+  it('uses the proxy transport only for allowlisted push providers', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/a')
+    const proxyFetch: PushProxyFetch = vi.fn(async (_input, _init, proxyUrl) => {
+      expect(proxyUrl).toBe('http://127.0.0.1:7890')
+      return new Response(null, { status: 201 })
+    })
+    const directFetch = vi.fn(async () => new Response(null, { status: 500 }))
+    const engine = new WebPushEngine({
+      vapid,
+      fetchImpl: directFetch,
+      proxyFetchImpl: proxyFetch,
+      resolveProxy: async () => 'http://127.0.0.1:7890',
+      lookup: async () => [{ address: '142.250.190.78', family: 4 }],
+    })
+    const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+    expect(result).toMatchObject({ ok: true, status: 201 })
+    expect(proxyFetch).toHaveBeenCalledTimes(1)
+    expect(directFetch).not.toHaveBeenCalled()
+  })
+
+  it('pins the actual socket lookup to validated addresses while preserving the Host header', async () => {
+    let seenHost = ''
+    const server = createServer((req, res) => {
+      seenHost = req.headers.host ?? ''
+      res.end('pinned')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as { port: number }).port
+    try {
+      const agent = new Agent({
+        connect: {
+          lookup: createPinnedLookup([
+            { address: '127.0.0.1', family: 4 },
+          ]) as unknown as import('node:net').LookupFunction,
+        },
+      })
+      try {
+        const response = await undiciFetch(`http://rebind.invalid:${port}/push`, {
+          dispatcher: agent,
+        } as unknown as import('undici').RequestInit)
+        expect(await response.text()).toBe('pinned')
+        expect(seenHost).toBe(`rebind.invalid:${port}`)
+      } finally {
+        await agent.close()
+      }
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

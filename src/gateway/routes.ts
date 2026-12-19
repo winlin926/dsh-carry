@@ -43,26 +43,40 @@ export class GatewayRoutes {
     return createHash('sha256').update(value).digest('base64url')
   }
 
-  private allowPair(isClaim: boolean, credential: unknown, ip: string): boolean {
-    const limits = isClaim ? PAIR_LIMITS.claim : PAIR_LIMITS.request
-    const bucket = isClaim ? 'pair-claim' : 'pair-request'
-    if (typeof credential === 'string' && credential && credential.length <= 512) {
-      if (!this.rate(`${bucket}:ticket`, this.digest(credential), limits.ticket)) return false
-    }
-    return this.rate(bucket, `global:${ip}`, limits.global)
+  /** Only a direct peer address is a real client identity; loopback is the shared local proxy. */
+  private realClientIp(req: IncomingMessage): string | undefined {
+    const address = req.socket.remoteAddress
+    return address && !isLoopback(address) ? address : undefined
   }
 
-  private allowBootReport(input: Record<string, unknown>, deviceId: string | undefined, ip: string): boolean {
-    const identity =
-      typeof input.hostId === 'string' && input.hostId
+  private allowPair(isClaim: boolean, credential: unknown, req: IncomingMessage): boolean {
+    const limits = isClaim ? PAIR_LIMITS.claim : PAIR_LIMITS.request
+    const bucket = isClaim ? 'pair-claim' : 'pair-request'
+    const ip = this.realClientIp(req)
+    if (typeof credential === 'string' && credential && credential.length <= 512) {
+      if (!this.rate(`${bucket}:ticket`, this.digest(credential), limits.ticket)) return false
+      // Credential-bearing traffic is isolated per ticket. Behind a local reverse proxy every
+      // client shares loopback, so a shared global bucket there would let one unpaired caller
+      // block all pairing. A direct peer still gets its own per-IP breaker.
+      return !ip || this.rate(bucket, `global:${ip}`, limits.global)
+    }
+    return this.rate(bucket, ip ? `global:${ip}` : 'fallback:loopback', limits.global)
+  }
+
+  private allowBootReport(input: Record<string, unknown>, deviceId: string | undefined, req: IncomingMessage): boolean {
+    const identity = deviceId
+      ? `device:${deviceId}`
+      : typeof input.hostId === 'string' && input.hostId
         ? `host:${input.hostId}`
-        : deviceId
-          ? `device:${deviceId}`
-          : typeof input.origin === 'string' && input.origin
-            ? `origin:${input.origin}`
-            : undefined
+        : typeof input.origin === 'string' && input.origin
+          ? `origin:${input.origin}`
+          : undefined
     if (identity && !this.rate('boot-report:identity', this.digest(identity), BOOT_REPORT_IDENTITY_LIMIT)) return false
-    return this.rate('boot-report', `global:${ip}`, BOOT_REPORT_GLOBAL_LIMIT)
+    const ip = this.realClientIp(req)
+    if (ip) return this.rate('boot-report', `global:${ip}`, BOOT_REPORT_GLOBAL_LIMIT)
+    // Reports with a device/origin identity are already bounded by their own bucket; only
+    // identity-less garbage shares the loopback fallback breaker.
+    return identity ? true : this.rate('boot-report', 'fallback:loopback', BOOT_REPORT_GLOBAL_LIMIT)
   }
 
   async acme(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
@@ -161,12 +175,11 @@ export class GatewayRoutes {
 
   async pair(req: IncomingMessage, res: ServerResponse, url: URL, publicRequest: boolean): Promise<void> {
     const isClaim = url.pathname.endsWith('/claim')
-    const ip = req.socket.remoteAddress ?? 'unknown'
     let input: Record<string, unknown>
     try {
       input = await body(req)
     } catch (error) {
-      if (!this.allowPair(isClaim, undefined, ip)) {
+      if (!this.allowPair(isClaim, undefined, req)) {
         json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
         return
       }
@@ -175,7 +188,7 @@ export class GatewayRoutes {
       json(res, 400, { error: message })
       return
     }
-    if (!this.allowPair(isClaim, isClaim ? input.id : input.token, ip)) {
+    if (!this.allowPair(isClaim, isClaim ? input.id : input.token, req)) {
       json(res, 429, { error: '请求过于频繁，请稍后再试。', code: 'pairing_busy' })
       return
     }
@@ -204,6 +217,7 @@ export class GatewayRoutes {
             publicRequest ? 'public' : 'lan',
             publicRequest,
             publicRequest && this.options.ephemeral?.() === true,
+            typeof input.retryKey === 'string' ? input.retryKey : undefined,
           ),
         )
       } else {
@@ -234,7 +248,7 @@ export class GatewayRoutes {
     } catch {
       /* a malformed report is dropped, never a reason to fail the page */
     }
-    if (!this.allowBootReport(input, reporter?.id, req.socket.remoteAddress ?? 'unknown')) {
+    if (!this.allowBootReport(input, reporter?.id, req)) {
       json(res, 429, { error: '请求过于频繁，请稍后再试。' })
       return
     }

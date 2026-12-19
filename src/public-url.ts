@@ -1,35 +1,72 @@
+import { BlockList, isIP } from 'node:net'
+
+/** IANA special-purpose ranges that are not ordinary public destinations. */
+const NON_PUBLIC = new BlockList()
+for (const [network, prefix] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10], // RFC 6598 carrier-grade NAT, also used by Tailscale
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.0.2.0', 24],
+  ['192.31.196.0', 24],
+  ['192.52.193.0', 24],
+  ['192.88.99.0', 24],
+  ['192.168.0.0', 16],
+  ['192.175.48.0', 24],
+  ['198.18.0.0', 15], // RFC 2544 benchmarking, commonly a TUN proxy range
+  ['198.51.100.0', 24],
+  ['203.0.113.0', 24],
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved, includes broadcast
+] as const)
+  NON_PUBLIC.addSubnet(network, prefix, 'ipv4')
+for (const [network, prefix] of [
+  ['::', 96], // unspecified, loopback and deprecated IPv4-compatible
+  ['64:ff9b::', 96], // NAT64 well-known prefix
+  ['64:ff9b:1::', 48], // local-use NAT64
+  ['100::', 64], // discard-only
+  ['2001:2::', 48], // benchmarking
+  ['2001:10::', 28], // ORCHID
+  ['2001:20::', 28], // ORCHIDv2
+  ['2001:db8::', 32], // documentation
+  ['3fff::', 20], // documentation
+  ['fc00::', 7], // unique local
+  ['fe80::', 10], // link local
+  ['fec0::', 10], // deprecated site local
+  ['ff00::', 8], // multicast
+] as const)
+  NON_PUBLIC.addSubnet(network, prefix, 'ipv6')
+
+function mappedIPv4(host: string): string | undefined {
+  const match = /^::ffff:(?:([0-9]{1,3}(?:\.[0-9]{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(host)
+  if (!match) return undefined
+  if (match[1]) return match[1]
+  const high = Number.parseInt(match[2]!, 16),
+    low = Number.parseInt(match[3]!, 16)
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
+}
+
 export function isPrivateHostname(hostname: string): boolean {
   const host = hostname
     .replace(/^\[|\]$/g, '')
     .toLowerCase()
     .replace(/\.+$/, '')
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
-  if (
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^127\./.test(host) ||
-    /^0\./.test(host) ||
-    /^169\.254\./.test(host)
-  )
-    return true
-  const match = /^172\.(\d+)\./.exec(host)
-  if (match && Number(match[1]) >= 16 && Number(match[1]) <= 31) return true
-  if (host === '::' || host === '::1' || /^f[cd][0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host))
-    return true
-  const mapped = /^::ffff:(?:([0-9]{1,3}(?:[.][0-9]{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(host)
-  if (!mapped) return false
-  if (mapped[1]) return isPrivateHostname(mapped[1])
-  const high = Number.parseInt(mapped[2]!, 16),
-    first = high >> 8,
-    second = high & 0xff
-  return (
-    first === 0 ||
-    first === 10 ||
-    first === 127 ||
-    (first === 192 && second === 168) ||
-    (first === 172 && second >= 16 && second <= 31) ||
-    (first === 169 && second === 254)
-  )
+  const family = isIP(host)
+  if (family === 4) return NON_PUBLIC.check(host, 'ipv4')
+  if (family === 6) {
+    if (host.includes('%')) return true
+    // IPv4-mapped addresses are classified by the embedded IPv4 address.
+    if (host.startsWith('::ffff:')) {
+      const mapped = mappedIPv4(host)
+      return !mapped || NON_PUBLIC.check(mapped, 'ipv4')
+    }
+    return NON_PUBLIC.check(host, 'ipv6')
+  }
+  return false
 }
 
 /** Only an HTTPS origin can be used; no paths, credentials or private destinations. */

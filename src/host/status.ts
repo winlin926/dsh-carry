@@ -18,7 +18,14 @@ export function pairingEntryStatus(
   const service = publicEntry?.kind === 'service' ? publicEntry : undefined
   const ticket =
     service?.connected && service.ticket && service.ticket.expiresAt > Date.now() ? service.ticket : undefined
-  const gateway = publicEntry && publicEntry.kind !== 'service' && publicEntry.reachable ? publicEntry : undefined
+  // A fixed public gateway is the entry the user configured and the QR code was issued for. A slow or
+  // failed outbound probe is a warning, not a reason to silently replace its address with a LAN URL that
+  // a phone on another network cannot reach. Quick tunnels are different: their temporary URL only
+  // exists while their provider reports it ready and reachable.
+  const gateway =
+    publicEntry && publicEntry.kind !== 'service' && (publicEntry.kind === 'gateway' || publicEntry.reachable)
+      ? publicEntry
+      : undefined
   const entry: Mode = ticket || gateway ? 'public' : 'lan'
   if (!local) return { entry, expiresAt: undefined, links: [] }
 

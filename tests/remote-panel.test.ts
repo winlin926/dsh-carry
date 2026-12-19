@@ -624,6 +624,37 @@ it('shows an update pill and confirmation dialog directly in the header', async 
   expect(showToast).toHaveBeenCalledWith('已更新到 1.1.0，重启 DSH 后生效', 4200)
 })
 
+it('labels an uncertain update distinctly from a failed update check', () => {
+  const snapshot = {
+    phase: 'error',
+    statusCode: 'uncertain',
+    installed: '1.0.1',
+    latest: '1.0.2',
+    checkedAt: now,
+    progress: null,
+    message: '更新结果不确定',
+    messageText: { zh: '更新结果不确定', en: 'Update status uncertain' },
+    detail: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+    detailText: {
+      zh: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
+      en: 'timeout Open DSH Plugin Manager to check the installed version before retrying.',
+    },
+    confirm: false,
+    busy: false,
+  } as const
+  const store = { subscribe: () => () => {}, snapshot: () => snapshot }
+  const header = PanelHeader({
+    version: '1.0.1',
+    store: store as never,
+    showToast: () => {},
+    locale: { resolveText: ({ zh }) => zh, getSnapshot: () => ({ revision: 0 }), subscribe: () => () => {} },
+  })
+  const pill = findElements(header, (el) => String(el.props.className ?? '').includes('dsrc-ver-pill'))[0]!
+  expect(textOf(pill)).toContain('更新结果不确定')
+  expect(textOf(pill)).not.toContain('更新检查失败')
+  expect(pill.props['data-phase']).toBe('error')
+})
+
 it('offers remote access and shows the active route, device controls and pairing date', () => {
   const lanBar = QuickPublicBar({
     state: status,

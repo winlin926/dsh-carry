@@ -3,7 +3,7 @@ import { runInNewContext } from 'node:vm'
 import { expect, it } from 'vitest'
 import { pairingPage } from '../src/pages.js'
 
-it('still times out and aborts pairing requests when AbortSignal.timeout is unavailable', async () => {
+it('times out ambiguous pairing requests after 30 seconds and leaves a retry available', async () => {
   const page = pairingPage()
   const element = () => ({
     textContent: '',
@@ -66,7 +66,7 @@ it('still times out and aborts pairing requests when AbortSignal.timeout is unav
   }) as Promise<void>
   await expect.poll(() => signal !== undefined).toBe(true)
   expect(signal!.aborted).toBe(false)
-  const pending = [...timers.entries()].filter(([, timer]) => timer.delay === 8000)
+  const pending = [...timers.entries()].filter(([, timer]) => timer.delay === 30000)
   expect(pending).toHaveLength(1)
   timers.delete(pending[0]![0])
   pending[0]![1].callback()

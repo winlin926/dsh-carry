@@ -8,73 +8,21 @@ import {
   type AndroidReleaseManifest,
   type LocalizedText,
 } from '../../shared/manage-contract.js'
-import { clientText, localizedMessage, type ClientLocale } from '../model.js'
-import { useText } from './Primitives.js'
+import { clientText, localizedMessage, requestManage, type ClientLocale } from '../model.js'
+import { PhoneGlyphIcon, RefreshIcon, useText } from './Primitives.js'
 
-const MANAGE_ROUTE = '/api/dsh-remote-connect/manage'
 const INFO_REQUEST_TIMEOUT_MS = 20_000
 const PREPARE_REQUEST_TIMEOUT_MS = 180_000
 
 type AndroidManageAction = 'androidAppInfo' | 'androidAppPrepareLan'
 
-/** POST to the same Host manage route used by model.ts `command()`, but preserving Android result shapes. */
+/** Android download result shapes stay intact; transport, timeout and error mapping live in model.ts. */
 export async function requestAndroidManage<T extends { ok?: boolean; localized?: LocalizedText; error?: string }>(
   action: AndroidManageAction,
   locale?: ClientLocale,
   timeoutMs = action === 'androidAppPrepareLan' ? PREPARE_REQUEST_TIMEOUT_MS : INFO_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
-  const transport =
-    (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined
-  let response: Response
-  try {
-    response = await transport(MANAGE_ROUTE, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action }),
-      ...(controller ? { signal: controller.signal } : {}),
-    })
-  } catch (failure) {
-    const name = (failure as { name?: string } | null)?.name
-    throw new Error(
-      name === 'AbortError' || name === 'TimeoutError'
-        ? clientText(locale, '请求超时，请检查网络后重试。', 'The request timed out. Check your network and try again.')
-        : clientText(locale, '无法连接到电脑，请稍后重试。', 'Could not reach the computer. Please try again.'),
-    )
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-  let parsed: unknown
-  try {
-    parsed = await response.json()
-  } catch {
-    parsed = undefined
-  }
-  const data =
-    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : undefined
-  const localized =
-    data &&
-    typeof data.localized === 'object' &&
-    data.localized !== null &&
-    typeof (data.localized as Record<string, unknown>).zh === 'string' &&
-    typeof (data.localized as Record<string, unknown>).en === 'string'
-      ? clientText(locale, (data.localized as LocalizedText).zh, (data.localized as LocalizedText).en)
-      : undefined
-  if (!response.ok) {
-    throw new Error(
-      localized ??
-        (typeof data?.error === 'string' && data.error ? data.error : undefined) ??
-        clientText(locale, `请求失败（HTTP ${response.status}）`, `Request failed (HTTP ${response.status})`),
-    )
-  }
-  if (!data) {
-    throw new Error(clientText(locale, '电脑返回了无法识别的响应。', 'The computer returned an unrecognized response.'))
-  }
-  return data as unknown as T
+  return await requestManage<T>({ action }, locale, { timeoutMs, allowOkFalse: true })
 }
 
 function formatExpiryTime(expiresAt: number, locale?: ClientLocale): string {
@@ -107,23 +55,6 @@ type LanState =
   | { phase: 'error'; message: string }
 
 type DownloadChannel = 'github' | 'lan'
-
-function RefreshGlyph() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
-      <path d="M21 3v5h-5" />
-    </svg>
-  )
-}
 
 export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.ReactElement {
   const text = useText(locale)
@@ -331,18 +262,7 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
   const head = (
     <header className="dsrc-android-head">
       <div className="dsrc-android-app-icon" aria-hidden="true">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.75}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x={6} y={2.5} width={12} height={19} rx={2.6} />
-          <path d="M12 18h.01" />
-        </svg>
+        <PhoneGlyphIcon />
       </div>
       <h3 id={titleId}>{text('获取 Android App', 'Get the Android App')}</h3>
       <p id={descId}>{text('手机扫码即可下载安装', 'Scan with your phone to install')}</p>
@@ -359,18 +279,7 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
         title={text('获取 Android App', 'Get the Android App')}
         onClick={openDialog}
       >
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.7}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x={6} y={2.5} width={12} height={19} rx={2.5} />
-          <path d="M12 18h.01" />
-        </svg>
+        <PhoneGlyphIcon />
         <span>{text('获取 App', 'Get the App')}</span>
       </button>
 
@@ -547,7 +456,7 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
                         data-action="regenerate-lan-download"
                         onClick={prepareLan}
                       >
-                        <RefreshGlyph />
+                        <RefreshIcon />
                         {text('重新生成', 'Regenerate')}
                       </button>
                       <span className="dsrc-android-overlay-hint">{text('二维码已过期', 'QR code expired')}</span>
@@ -560,7 +469,7 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
                         data-action="retry-lan-download"
                         onClick={prepareLan}
                       >
-                        <RefreshGlyph />
+                        <RefreshIcon />
                         {text('重试', 'Retry')}
                       </button>
                       <span className="dsrc-android-overlay-hint">
@@ -598,7 +507,7 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
                         aria-label={text('刷新局域网二维码', 'Refresh LAN QR code')}
                         onClick={prepareLan}
                       >
-                        <RefreshGlyph />
+                        <RefreshIcon />
                       </button>
                     </>
                   ) : (

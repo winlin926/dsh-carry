@@ -637,7 +637,7 @@ describe('public node config', () => {
       identityChange: null,
     })
   })
-  it('refuses identity changes that cannot be compared', () => {
+  it('marks protocol-1 to protocol-2 identity changes for explicit confirmation', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
     const v1 = config.add({
@@ -650,8 +650,28 @@ describe('public node config', () => {
       hostId: HOST_ID,
       fingerprint: FINGERPRINT,
     })
-    expect(() => config.markIdentityChange(v1.id, NODE_IDENTITY)).toThrow(/协议 1/)
+    expect(() => config.markIdentityChange(v1.id, { ...NODE_IDENTITY, id: HOST_ID })).toThrow(/身份无效/)
     expect(() => config.confirmIdentity(v1.id)).toThrow(/没有待确认/)
+    expect(() => config.adoptIdentity(v1.id, NODE_IDENTITY)).toThrow(/需要用户确认/)
+    const blocked = config.markIdentityChange(v1.id, NODE_IDENTITY)
+    expect(blocked).toMatchObject({
+      protocol: 1,
+      node: null,
+      hostId: HOST_ID,
+      fingerprint: FINGERPRINT,
+      identityChange: { from: { id: HOST_ID, fingerprint: FINGERPRINT }, to: NODE_IDENTITY },
+    })
+    expect(config.blocked(v1.id)).toBe(true)
+    const reopened = store(file)
+    expect(reopened.blocked(v1.id)).toBe(true)
+    expect(reopened.confirmIdentity(v1.id)).toMatchObject({
+      protocol: 2,
+      node: NODE_IDENTITY,
+      hostId: null,
+      fingerprint: null,
+      identityChange: null,
+    })
+    expect(reopened.blocked(v1.id)).toBe(false)
     const v2 = config.add({
       url: 'https://node.example.com',
       kind: 'gateway',

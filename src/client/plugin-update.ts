@@ -655,12 +655,6 @@ export function explainFailureText(detail: string): LocalizedText {
   return t(readable, readable)
 }
 
-/** The manager's failure text can be a whole Node stack; the card has one line to give. */
-export function explainFailure(detail: string, locale?: Pick<ClientLocale, 'resolveText'>): string {
-  const localized = explainFailureText(detail)
-  return clientText(locale, localized.zh, localized.en)
-}
-
 /** Everything the card renders, derived from the snapshot so the component stays dumb and bilingual. */
 export function updateCard(snapshot: UpdateSnapshot, locale?: Pick<ClientLocale, 'resolveText'>): UpdateCard {
   const version = snapshot.installed ?? clientText(locale, '未知', 'Unknown')

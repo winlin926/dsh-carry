@@ -111,6 +111,31 @@ describe('KeepAwakeController', () => {
     }
   })
 
+  it('reacquires a fresh helper when an off and on sync overlap', async () => {
+    const children: FakeChild[] = []
+    const spawn: KeepAwakeSpawn = () => {
+      const child = createFakeChild(true)
+      children.push(child)
+      queueMicrotask(() => child.stdout.write('READY\n'))
+      return child as unknown as ChildProcess
+    }
+    const controller = new KeepAwakeController({ platform: 'linux', spawn })
+    try {
+      expect(await controller.sync(true)).toEqual({ supported: true, active: true })
+      const off = controller.sync(false)
+      const onAgain = controller.sync(true)
+      await off
+      await onAgain
+      await new Promise<void>((resolve) => setImmediate(resolve))
+
+      expect(children).toHaveLength(2)
+      expect(children[0]!.stdin.writableEnded).toBe(true)
+      expect(controller.status()).toEqual({ supported: true, active: true })
+    } finally {
+      await controller.dispose()
+    }
+  })
+
   it('uses Linux systemd-inhibit --what=idle:sleep and gracefully degrades when D-Bus/logind is unavailable', async () => {
     const calls: Array<{ file: string; args: string[] }> = []
     const spawn: KeepAwakeSpawn = (file, args) => {

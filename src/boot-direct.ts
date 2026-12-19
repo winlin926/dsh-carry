@@ -38,6 +38,10 @@ const UPLOAD_HIGH_WATER = 128 * 1024
 const UPLOAD_LOW_WATER = 32 * 1024
 const DOWNLOAD_HIGH_WATER = 256 * 1024
 const MAX_CELLULAR_ICE_FAILURES = 3
+/** A public entry can take several seconds to answer; only a missing response is a probe failure. */
+const UPSTREAM_PROBE_TIMEOUT_MS = 10_000
+const CONNECT_TIMEOUT_MS = 30_000
+const OFFER_TIMEOUT_MS = 15_000
 
 export function remoteDirect(options: RemoteDirectOptions) {
   const encoder = new TextEncoder()
@@ -121,7 +125,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const started = Date.now()
     const abort = new AbortController()
     upstreamAbort = abort
-    const timer = options.setTimeout(() => abort.abort(), 2_000)
+    const timer = options.setTimeout(() => abort.abort(), UPSTREAM_PROBE_TIMEOUT_MS)
     let wakeAfterProbe = false
     publicProbe = options
       .fetch(options.signalPath, { method: 'GET', cache: 'no-store', signal: abort.signal, redirect: 'error' })
@@ -563,7 +567,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     failures = 0
     connectTimer = options.setTimeout(() => {
       if (peer === local) reset('直连协商超时。', true)
-    }, 15_000)
+    }, CONNECT_TIMEOUT_MS)
     dataChannel.onmessage = (event) => {
       if (peer !== local) return
       const data: unknown = event.data
@@ -602,7 +606,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     })
     if (peer !== local) return
     const abort = new AbortController()
-    const timeout = options.setTimeout(() => abort.abort(), 8_000)
+    const timeout = options.setTimeout(() => abort.abort(), OFFER_TIMEOUT_MS)
     try {
       const response = await options.fetch(options.signalPath, {
         method: 'POST',

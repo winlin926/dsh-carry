@@ -736,6 +736,11 @@ describe('NodeRow per-action busy state and English i18n', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abortErr))
     try {
       await expect(command({ action: 'status' }, en)).rejects.toThrow('Connection to the computer timed out')
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+      await expect(command({ action: 'status' }, en)).rejects.toThrow('Could not reach the computer')
+      await expect(command({ action: 'status' }, { resolveText: ({ zh }) => zh })).rejects.toThrow(
+        '无法连接到电脑，请检查网络后重试。',
+      )
       vi.stubGlobal(
         'fetch',
         vi.fn().mockResolvedValue(new Response('{}', { status: 502, headers: { 'content-type': 'application/json' } })),

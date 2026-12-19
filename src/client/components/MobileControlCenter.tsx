@@ -22,6 +22,7 @@ import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import {
   ActionFeedback,
   ConfirmDialog,
+  CopyIcon,
   DeviceIcon,
   InlineNotice,
   PencilIcon,
@@ -37,6 +38,38 @@ const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
 const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
 const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
 const PWA_SW_PATH = '/rc/pwa-sw.js'
+const PUSH_WORKER_TIMEOUT_MS = 10_000
+
+/** `serviceWorker.ready` never rejects when no worker activates; bound it with a deadline. */
+export async function waitForPushRegistration<T>(
+  registration: T | null | undefined,
+  timeoutMs = PUSH_WORKER_TIMEOUT_MS,
+  failureMessage = '推送服务启动超时，请稍后重试。',
+): Promise<T> {
+  if (!registration) throw new Error(failureMessage)
+  if ((registration as unknown as ServiceWorkerRegistration).active) return registration
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(failureMessage)), timeoutMs)
+  })
+  try {
+    return await Promise.race([navigator.serviceWorker.ready.then(() => registration), timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+async function cleanupLocalPushSubscription(): Promise<void> {
+  try {
+    const sw = globalThis.navigator?.serviceWorker
+    if (!sw || typeof sw.getRegistration !== 'function') return
+    const reg = await sw.getRegistration()
+    const existing = await reg?.pushManager?.getSubscription()
+    await existing?.unsubscribe()
+  } catch {
+    /* local unsubscribe is best-effort once the Host revoked the subscription */
+  }
+}
 
 export interface NativeBackgroundNotifyState {
   enabled: boolean
@@ -359,8 +392,13 @@ export function MobileControlCenter({
     tone: 'warn' | 'danger'
     text: string
   } | null>(null)
+  const [androidAppFallback, setAndroidAppFallback] = React.useState(false)
+  const androidDownloadSession = React.useRef(0)
   const androidAppEligible = androidBrowser && !nativeBridge && !androidAppDismissed
   React.useEffect(() => {
+    androidDownloadSession.current += 1
+    setAndroidAppBusy(false)
+    setAndroidAppFallback(false)
     if (!androidAppEligible) {
       setAndroidAppInfo(null)
       setAndroidAppNotice(null)
@@ -384,18 +422,36 @@ export function MobileControlCenter({
       })
     return () => {
       cancelled = true
+      androidDownloadSession.current += 1
     }
   }, [androidAppEligible, locale])
   const handleDismissAndroidApp = () => {
+    androidDownloadSession.current += 1
     writeStorage(ANDROID_APP_DISMISSED_KEY, '1')
     setAndroidAppDismissed(true)
     setAndroidAppInfo(null)
     setAndroidAppNotice(null)
+    setAndroidAppFallback(false)
+    setAndroidAppBusy(false)
+  }
+  const handleGithubAndroidDownload = () => {
+    const info = androidAppInfo
+    if (!info) return
+    setAndroidAppNotice(null)
+    setAndroidAppFallback(false)
+    if (!triggerAndroidApkDownload(info.manifest.apkUrl)) {
+      setAndroidAppNotice({
+        tone: 'danger',
+        text: text('无法打开下载链接，请稍后重试。', 'Could not open the download link. Please try again.'),
+      })
+    }
   }
   const handleDownloadAndroidApp = async () => {
     const info = androidAppInfo
     if (!info || androidAppBusy) return
+    const session = androidDownloadSession.current
     setAndroidAppNotice(null)
+    setAndroidAppFallback(false)
     if (weChatBrowser) {
       setAndroidAppNotice({
         tone: 'warn',
@@ -410,6 +466,7 @@ export function MobileControlCenter({
       setAndroidAppBusy(true)
       try {
         const prepared = await requestAndroidManage<AndroidLanDownloadInfo>('androidAppPrepareLan', locale)
+        if (session !== androidDownloadSession.current) return
         if (prepared?.ok !== true || typeof prepared.url !== 'string') {
           throw new Error(text('准备局域网下载失败，请重试。', 'Could not prepare the LAN download. Please try again.'))
         }
@@ -426,6 +483,7 @@ export function MobileControlCenter({
           throw new Error(text('无法开始下载，请稍后重试。', 'Could not start the download. Please try again.'))
         }
       } catch (failure) {
+        if (session !== androidDownloadSession.current) return
         setAndroidAppNotice({
           tone: 'danger',
           text:
@@ -433,8 +491,9 @@ export function MobileControlCenter({
               ? failure.message
               : text('准备局域网下载失败，请重试。', 'Could not prepare the LAN download. Please try again.'),
         })
+        setAndroidAppFallback(true)
       } finally {
-        setAndroidAppBusy(false)
+        if (session === androidDownloadSession.current) setAndroidAppBusy(false)
       }
       return
     }
@@ -580,13 +639,27 @@ export function MobileControlCenter({
       // Request permission BEFORE awaiting serviceWorker registration so mobile browsers preserve the user gesture.
       const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
       if (permission !== 'granted') {
-        setPushGuide('blocked')
+        if (permission === 'denied') {
+          setPushGuide('blocked')
+        } else {
+          setPushGuide(null)
+          setPushError(
+            text(
+              '未开启通知权限，可稍后再次开启。',
+              'Notifications were not enabled. You can turn them on again later.',
+            ),
+          )
+        }
         return
       }
       setPushGuide(null)
 
-      await navigator.serviceWorker.register(PWA_SW_PATH, { scope: '/' })
-      const reg = await navigator.serviceWorker.ready
+      const registration = await navigator.serviceWorker.register(PWA_SW_PATH, { scope: '/' })
+      const reg = await waitForPushRegistration(
+        registration,
+        PUSH_WORKER_TIMEOUT_MS,
+        text('推送服务启动超时，请稍后重试。', 'Push service did not start in time. Please try again.'),
+      )
       let sub: PushSubscription | null = null
       try {
         sub = await reg.pushManager.getSubscription()
@@ -673,13 +746,7 @@ export function MobileControlCenter({
         writeStorage(LOCAL_NOTIFY_KEY, '0')
         writeStorage(PUSH_ENABLED_KEY, '0')
         globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-        try {
-          const reg = await navigator.serviceWorker?.ready
-          const existing = await reg?.pushManager?.getSubscription()
-          await existing?.unsubscribe()
-        } catch {
-          /* local unsubscribe is best-effort once the Host revoked the subscription */
-        }
+        void cleanupLocalPushSubscription()
       } catch (failure) {
         setPushError(
           failure instanceof Error
@@ -1115,7 +1182,19 @@ export function MobileControlCenter({
             </div>
             {androidAppNotice ? (
               <div className="dsrc-m-app-notice">
-                <InlineNotice tone={androidAppNotice.tone}>{androidAppNotice.text}</InlineNotice>
+                <InlineNotice
+                  tone={androidAppNotice.tone}
+                  action={
+                    androidAppFallback && androidAppInfo
+                      ? {
+                          label: text('改用 GitHub 下载', 'Download from GitHub'),
+                          onClick: handleGithubAndroidDownload,
+                        }
+                      : undefined
+                  }
+                >
+                  {androidAppNotice.text}
+                </InlineNotice>
               </div>
             ) : null}
           </div>
@@ -1282,20 +1361,7 @@ export function MobileControlCenter({
               void copy(remoteDiagnostics(remote), 'diagnostics')
             }}
           >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={2}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <rect x={9} y={9} width={13} height={13} rx={2} />
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-            </svg>
+            <CopyIcon />
             <span>{text('复制诊断摘要', 'Copy diagnostics')}</span>
           </button>
           <ActionFeedback feedback={feedback} target="diagnostics" />

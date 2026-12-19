@@ -26,13 +26,10 @@ const light = `
   --rc-teal: #16845c;
   --rc-violet: #7050c8;
   --rc-warm: #a75d19;
-  --rc-slate: #5d6b7a;
   --rc-danger: var(--dsw-alias-state-error-primary,#B34337);
   --rc-success: var(--dsw-alias-state-success-primary,#177654);
-  --rc-warning: var(--rc-warm);
   --rc-indigo-soft: color-mix(in srgb,var(--rc-indigo) 8%,var(--rc-paper));
   --rc-teal-soft: color-mix(in srgb,var(--rc-teal) 8%,var(--rc-paper));
-  --rc-violet-soft: color-mix(in srgb,var(--rc-violet) 8%,var(--rc-paper));
   --rc-warm-soft: color-mix(in srgb,var(--rc-warm) 7%,var(--rc-paper));
 `
 
@@ -64,12 +61,10 @@ const dark = `
   --rc-teal: #52c997;
   --rc-violet: #b7a5f5;
   --rc-warm: #e4ae75;
-  --rc-slate: #9aa7b4;
   --rc-danger: var(--dsw-alias-state-error-primary,#EF9181);
   --rc-success: var(--dsw-alias-state-success-primary,#83d2a6);
   --rc-indigo-soft: color-mix(in srgb,var(--rc-indigo) 10%,var(--rc-paper));
   --rc-teal-soft: color-mix(in srgb,var(--rc-teal) 10%,var(--rc-paper));
-  --rc-violet-soft: color-mix(in srgb,var(--rc-violet) 10%,var(--rc-paper));
   --rc-warm-soft: color-mix(in srgb,var(--rc-warm) 10%,var(--rc-paper));
 `
 
@@ -160,96 +155,6 @@ export const tokens = `
 .dsrc [role="button"]:focus-visible {
   outline: 2px solid var(--rc-accent);
   outline-offset: 2px;
-}
-
-.dsrc-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-  margin-bottom: 4px;
-}
-
-.dsrc-dialog .dsrc-head {
-  padding-right: 44px;
-}
-
-.dsrc-head-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.dsrc-sub {
-  font-size: 12px;
-  color: var(--rc-muted);
-  margin-top: 3px !important;
-  flex-basis: 100%;
-}
-
-.dsrc-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex: none;
-  border: 1px solid var(--rc-line);
-  border-radius: 999px;
-  background: var(--rc-fill);
-  padding: 3px 10px;
-  color: var(--rc-muted);
-  font-size: 12px;
-  line-height: 20px;
-  white-space: nowrap;
-  transition: background .2s ease,color .2s ease,border-color .2s ease,filter .15s ease;
-}
-
-.dsrc-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  background: currentColor;
-  border-radius: 50%;
-}
-
-.dsrc-badge[data-state=ready] {
-  border-color: color-mix(in srgb,var(--rc-teal) 36%,transparent);
-  background: color-mix(in srgb,var(--rc-teal) 15%,transparent);
-  color: var(--rc-teal);
-  font-weight: 550;
-}
-
-.dsrc-badge[data-state=busy] {
-  border-color: color-mix(in srgb,var(--rc-indigo) 26%,transparent);
-  background: var(--rc-indigo-soft);
-  color: var(--rc-indigo);
-}
-
-.dsrc-badge[data-state=busy] .dsrc-dot {
-  animation: dsrc-pulse 1.1s ease-in-out infinite;
-}
-
-.dsrc-badge[data-state=blocked] {
-  border-color: color-mix(in srgb,var(--rc-warm) 30%,transparent);
-  background: var(--rc-warm-soft);
-  color: var(--rc-warm);
-}
-
-.dsrc-badge[data-state=error] {
-  border-color: color-mix(in srgb,var(--rc-danger) 30%,transparent);
-  background: color-mix(in srgb,var(--rc-danger) 8%,transparent);
-  color: var(--rc-danger);
-}
-
-.dsrc-surface {
-  display: block;
-  min-width: 0;
-  border: 1px solid var(--rc-line);
-  border-radius: 13px;
-  padding: 15px;
-  background: var(--rc-paper);
 }
 
 .dsrc-tabpanel-anim {

@@ -27,6 +27,7 @@ export function pairingScript(
     retry = false
   let claim,
     timer,
+    retryKey = '',
     started = false,
     running = false,
     finished = false
@@ -116,6 +117,7 @@ export function pairingScript(
     clearStoredClaim()
     token = null
     claim = undefined
+    retryKey = ''
     clearTimeout(timer)
     for (const controller of inFlight) controller.abort()
     inFlight.clear()
@@ -125,18 +127,29 @@ export function pairingScript(
   const post = (path, data) => {
     const Controller = globalThis.AbortController
     const controller = Controller ? new Controller() : null
-    const timeout = setTimeout(() => controller?.abort(), 8000)
+    // A public entry can legitimately take several seconds to answer. A late response is ambiguous,
+    // not proof the request failed, so give it enough time to arrive before offering a safe retry.
+    const timeout = setTimeout(() => controller?.abort(), 30000)
     if (controller) inFlight.add(controller)
     return fetch(path, {
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(data),
-      signal: controller?.signal ?? AbortSignal.timeout?.(8000),
+      signal: controller?.signal ?? AbortSignal.timeout?.(30000),
     }).finally(() => {
       clearTimeout(timeout)
       if (controller) inFlight.delete(controller)
     })
+  }
+  function newRetryKey() {
+    try {
+      if (crypto.randomUUID) return crypto.randomUUID()
+      const bytes = crypto.getRandomValues(new Uint8Array(16))
+      return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
+    } catch {
+      return Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2)
+    }
   }
   function refused(data, submitting) {
     if (data?.code === 'fingerprint_mismatch') return finish('mismatch')
@@ -172,7 +185,11 @@ export function pairingScript(
         show('sending')
         submitting = true
         if (location.hash) history.replaceState(null, '', location.pathname + location.search)
-        const response = await post('/rc/pair/request', fingerprint ? { token, model, fingerprint } : { token, model })
+        if (!retryKey) retryKey = newRetryKey()
+        const response = await post(
+          '/rc/pair/request',
+          fingerprint ? { token, model, fingerprint, retryKey } : { token, model, retryKey },
+        )
         const data = await response.json().catch(() => null)
         if (!response.ok) return refused(data, true)
         if (
@@ -199,9 +216,9 @@ export function pairingScript(
       if (data?.state !== 'pending') return show('network', true)
       waiting = true
     } catch {
-      // The first request may have reached the computer even if its response was lost.
-      if (submitting) finish('unknown')
-      else show('network', true)
+      // The request may have reached the computer even if the response was lost. Keep the ticket and
+      // retry key: the Host returns the same pending claim for a retry, so approval cannot be stranded.
+      show('network', true)
     } finally {
       running = false
       if (waiting && !document.hidden) timer = setTimeout(check, 1500)
