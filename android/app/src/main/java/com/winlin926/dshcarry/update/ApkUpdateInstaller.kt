@@ -8,7 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import com.winlin926.dshcarry.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -53,7 +52,7 @@ sealed interface InstallResult {
  * FileProvider content:// URI to the system package installer.
  *
  * Verification order:
- * 1. HTTPS allowlist + manual redirects; stream to *.apk.part with a 64 MiB cap (Content-Length + actual bytes).
+ * 1. HTTPS allowlist + manual redirects; stream to *.apk.part with a 160 MiB cap (Content-Length + actual bytes).
  * 2. File size == manifest.size and SHA-256(file) == manifest.sha256.
  * 3. Installed app signing certificate SHA-256 == manifest.signerSha256.
  * 4. Downloaded APK signing certificate SHA-256 (via getPackageArchiveInfo) == installed signer == manifest signer.
@@ -62,10 +61,7 @@ sealed interface InstallResult {
  * The optional progress callback receives monotonically non-decreasing percentages 0..100 on the
  * thread executing the download (Dispatchers.IO for [install], the caller's thread for [installBlocking]).
  */
-class ApkUpdateInstaller(
-    context: Context,
-    private val maxApkBytes: Long = BuildConfig.UPDATE_MAX_APK_BYTES,
-) {
+class ApkUpdateInstaller(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
 
     /** Must match the provider authority declared in AndroidManifest.xml. */
@@ -249,8 +245,8 @@ class ApkUpdateInstaller(
                     return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status")
                 }
                 val declared = connection.contentLengthLong
-                if (declared > maxApkBytes) {
-                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK Content-Length $declared exceeds $maxApkBytes bytes limit")
+                if (declared > UpdateManifest.MAX_APK_BYTES) {
+                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK Content-Length $declared exceeds 160 MiB limit")
                 }
                 if (declared >= 0L && declared != manifest.size) {
                     return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK Content-Length $declared does not match manifest size ${manifest.size}")
@@ -264,8 +260,8 @@ class ApkUpdateInstaller(
                                 val count = input.read(buffer)
                                 if (count < 0) break
                                 total += count.toLong()
-                                if (total > maxApkBytes) {
-                                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK exceeds $maxApkBytes bytes limit")
+                                if (total > UpdateManifest.MAX_APK_BYTES) {
+                                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK exceeds 160 MiB limit")
                                 }
                                 if (total > manifest.size) {
                                     return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK exceeds manifest size ${manifest.size}")

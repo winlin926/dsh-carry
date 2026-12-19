@@ -32,27 +32,8 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
-    }
-
-    flavorDimensions += "engine"
-    productFlavors {
-        create("standard") {
-            dimension = "engine"
-            buildConfigField("String", "BROWSER_ENGINE", "\"webview\"")
-            buildConfigField("long", "UPDATE_MAX_APK_BYTES", "67108864L")
-            buildConfigField("String", "UPDATE_MANIFEST_ASSET", "\"android-update.json\"")
-            buildConfigField("String", "UPDATE_MIRROR_URL", "\"https://cdn.jsdelivr.net/gh/winlin926/dsh-carry@main/android/update-latest.json\"")
-        }
-        create("gecko") {
-            dimension = "engine"
-            applicationIdSuffix = ".gecko"
-            ndk {
-                abiFilters += listOf("arm64-v8a")
-            }
-            buildConfigField("String", "BROWSER_ENGINE", "\"gecko\"")
-            buildConfigField("long", "UPDATE_MAX_APK_BYTES", "167772160L")
-            buildConfigField("String", "UPDATE_MANIFEST_ASSET", "\"android-update-gecko.json\"")
-            buildConfigField("String", "UPDATE_MIRROR_URL", "\"https://cdn.jsdelivr.net/gh/winlin926/dsh-carry@main/android/update-gecko-latest.json\"")
+        ndk {
+            abiFilters += listOf("arm64-v8a")
         }
     }
 
@@ -86,6 +67,9 @@ android {
         buildConfig = true
     }
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -98,20 +82,13 @@ kotlin {
     }
 }
 
-androidComponents {
-    onVariants(selector().withFlavor("engine" to "gecko")) { variant ->
-        variant.packaging.jniLibs.useLegacyPackaging.set(true)
-    }
-}
-
 dependencies {
     implementation("androidx.core:core-ktx:1.13.0")
-    implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.activity:activity-compose:1.8.0")
     implementation(platform("androidx.compose:compose-bom:2024.09.03"))
     implementation("androidx.compose.material3:material3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
-    "geckoImplementation"("org.mozilla.geckoview:geckoview-arm64-v8a:150.0.20260511200624") {
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:150.0.20260511200624") {
         exclude(group = "com.google.android.gms", module = "play-services-fido")
     }
     testImplementation("junit:junit:4.13.2")

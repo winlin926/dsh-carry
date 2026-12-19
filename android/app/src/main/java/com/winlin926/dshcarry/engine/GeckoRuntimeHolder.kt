@@ -150,15 +150,17 @@ internal object GeckoRuntimeHolder {
                 .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
                 .accept(
                     { ext ->
-                        if (ext != null) {
-                            ext.setMessageDelegate(cookieMessageDelegate, COOKIE_NATIVE_APP)
+                        mainHandler.post {
+                            if (ext != null) {
+                                ext.setMessageDelegate(cookieMessageDelegate, COOKIE_NATIVE_APP)
+                            }
+                            val callbacks = synchronized(lock) {
+                                bridgeExtension = ext
+                                extensionInstalling = false
+                                ArrayList(extensionWaiters).also { extensionWaiters.clear() }
+                            }
+                            callbacks.forEach { it(ext) }
                         }
-                        val callbacks = synchronized(lock) {
-                            bridgeExtension = ext
-                            extensionInstalling = false
-                            ArrayList(extensionWaiters).also { extensionWaiters.clear() }
-                        }
-                        callbacks.forEach { it(ext) }
                     },
                     { error ->
                         Log.w(TAG, "Failed to install built-in bridge WebExtension", error)

@@ -10,7 +10,7 @@ export const MIN_PUBLIC_PORT = 1024
 export const MAX_PUBLIC_PORT = 65535
 export const ANDROID_APP_PACKAGE_ID = 'com.winlin926.dshcarry'
 export const ANDROID_APP_RELEASES_URL = 'https://github.com/winlin926/dsh-carry/releases'
-export const ANDROID_APK_MAX_BYTES = 64 * 1024 * 1024
+export const ANDROID_APK_MAX_BYTES = 160 * 1024 * 1024
 
 export function isValidCustomPublicPort(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= MIN_PUBLIC_PORT && value <= MAX_PUBLIC_PORT

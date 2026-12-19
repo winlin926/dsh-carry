@@ -142,8 +142,8 @@ function urlNotAllowedError(): AndroidApkError {
 function tooLargeError(): AndroidApkError {
   return new AndroidApkError(
     'TOO_LARGE',
-    'Android 安装包超过 64 MiB 上限，已拒绝下载。',
-    'The Android package exceeds the 64 MiB limit and was rejected.',
+    'Android 安装包超过 160 MiB 上限，已拒绝下载。',
+    'The Android package exceeds the 160 MiB limit and was rejected.',
   )
 }
 

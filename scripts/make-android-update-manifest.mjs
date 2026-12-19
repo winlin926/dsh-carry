@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 export const UPDATE_MANIFEST_SCHEMA_VERSION = 1
 export const PACKAGE_ID = 'com.winlin926.dshcarry'
 export const MIN_SDK = 26
-export const APK_MAX_BYTES = 64 * 1024 * 1024
+export const APK_MAX_BYTES = 160 * 1024 * 1024
 export const RELEASE_REPOSITORY = 'winlin926/dsh-carry'
 export const DEFAULT_APK_PATH = 'android/app/build/outputs/apk/release/app-release.apk'
 export const DEFAULT_NOTES_PATH = 'docs/release-notes.md'
@@ -108,11 +108,11 @@ export function inspectApk(apkPath) {
   if (!stats.isFile()) fail(`APK path is not a regular file: ${path}`)
   if (stats.size <= 0) fail(`APK is empty: ${path}`)
   if (stats.size > APK_MAX_BYTES) {
-    fail(`APK is ${stats.size} bytes, exceeding the ${APK_MAX_BYTES}-byte (64 MiB) limit`)
+    fail(`APK is ${stats.size} bytes, exceeding the ${APK_MAX_BYTES}-byte (160 MiB) limit`)
   }
   const bytes = readFileSync(path)
   if (bytes.length !== stats.size) fail(`APK changed while reading: ${path}`)
-  if (bytes.length > APK_MAX_BYTES) fail(`APK exceeds the ${APK_MAX_BYTES}-byte (64 MiB) limit`)
+  if (bytes.length > APK_MAX_BYTES) fail(`APK exceeds the ${APK_MAX_BYTES}-byte (160 MiB) limit`)
   const sha256 = createHash('sha256').update(bytes).digest('hex')
   return { size: bytes.length, sha256 }
 }

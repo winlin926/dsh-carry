@@ -108,11 +108,6 @@
     <string name="session_error_title">连接遇到问题</string>
     <string name="session_action_reload">重新加载</string>
     <string name="session_action_back_to_hosts">返回主机列表</string>
-    <string name="webview_too_old_title">系统 WebView 过旧</string>
-    <string name="webview_too_old_message">当前系统 WebView 过旧（%1$s），无法可靠显示 DSH 界面。请升级“Android System WebView”、改用 DSH Carry (Gecko) 兼容版，或先在浏览器中打开。</string>
-    <string name="webview_too_old_unknown_version">版本未知</string>
-    <string name="webview_too_old_update">升级系统 WebView</string>
-    <string name="webview_too_old_open_browser">在浏览器中打开</string>
 
     <!-- 通知（通知模块共用的渠道与文案） -->
     <string name="notify_channel_status_name">DSH Carry 后台提醒</string>

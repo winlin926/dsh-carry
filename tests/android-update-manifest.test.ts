@@ -87,7 +87,7 @@ describe('inspectApk', () => {
     expect(() => inspectApk(dir)).toThrow(/not a regular file/)
   })
 
-  it('rejects an APK larger than 64 MiB', () => {
+  it('rejects an APK larger than 160 MiB', () => {
     const apk = join(dir, 'huge.apk')
     const fd = openSync(apk, 'w')
     try {
@@ -95,7 +95,7 @@ describe('inspectApk', () => {
     } finally {
       closeSync(fd)
     }
-    expect(APK_MAX_BYTES).toBe(64 * 1024 * 1024)
+    expect(APK_MAX_BYTES).toBe(160 * 1024 * 1024)
     expect(() => inspectApk(apk)).toThrow(/exceeding/)
   })
 })

@@ -112,11 +112,6 @@
     <string name="session_error_title">Connection problem</string>
     <string name="session_action_reload">Reload</string>
     <string name="session_action_back_to_hosts">Back to hosts</string>
-    <string name="webview_too_old_title">System WebView is too old</string>
-    <string name="webview_too_old_message">System WebView is too old (%1$s) to render DSH reliably. Update “Android System WebView”, use the DSH Carry (Gecko) build, or open this page in your browser for now.</string>
-    <string name="webview_too_old_unknown_version">version unknown</string>
-    <string name="webview_too_old_update">Update System WebView</string>
-    <string name="webview_too_old_open_browser">Open in browser</string>
 
     <!-- Notifications (channels and content shared with the notify module) -->
     <string name="notify_channel_status_name">DSH Carry background alerts</string>

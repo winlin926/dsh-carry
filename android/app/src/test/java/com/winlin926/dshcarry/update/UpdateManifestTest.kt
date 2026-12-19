@@ -56,7 +56,7 @@ class UpdateManifestTest {
                 overrides = mapOf(
                     "sha256" to "\"$upperSha\"",
                     "signerSha256" to "\"$upperSigner\"",
-                    "size" to "67108864",
+                    "size" to "167772160",
                     "minSdk" to "36",
                     "publishedAt" to "\"2026-01-02T03:04:05+08:00\"",
                 ),
@@ -68,7 +68,7 @@ class UpdateManifestTest {
         assertEquals("1.2.3", manifest.versionName)
         assertEquals(36, manifest.minSdk)
         assertEquals("https://github.com/winlin926/dsh-carry/releases/download/v1.2.3/dsh-carry-v1.2.3.apk", manifest.apkUrl)
-        assertEquals(67108864L, manifest.size)
+        assertEquals(167772160L, manifest.size)
         assertEquals(sha, manifest.sha256)
         assertEquals(signer, manifest.signerSha256)
         assertEquals("2026-01-02T03:04:05+08:00", manifest.publishedAt)
@@ -220,12 +220,12 @@ class UpdateManifestTest {
     }
 
     @Test
-    fun rejectsSizeOutsideOneByteTo64MiB() {
-        for (value in listOf("0", "-1", "-100", "67108865", "999999999999", "1.5", "1e6", "\"123\"", "null")) {
+    fun rejectsSizeOutsideOneByteTo160MiB() {
+        for (value in listOf("0", "-1", "-100", "167772161", "999999999999", "1.5", "1e6", "\"123\"", "null")) {
             assertError(UpdateManifestError.INVALID_SIZE, manifestJson(mapOf("size" to value)))
         }
         assertError(UpdateManifestError.INVALID_SIZE, manifestJson(remove = setOf("size")))
-        assertEquals(67108864L, UpdateManifest.parse(manifestJson(mapOf("size" to "67108864"))).size)
+        assertEquals(167772160L, UpdateManifest.parse(manifestJson(mapOf("size" to "167772160"))).size)
     }
 
     @Test
@@ -334,37 +334,5 @@ class UpdateManifestTest {
         assertEquals(sha, UpdateManifest.normalizeSha256(sha))
         assertNull(UpdateManifest.normalizeSha256("abc"))
         assertNull(UpdateManifest.normalizeSha256(shaColoned))
-    }
-
-    @Test
-    fun supportsFlavorScopedPackageIdAndSizeCap() {
-        val geckoPackage = "com.winlin926.dshcarry.gecko"
-        val geckoMaxBytes = 160L * 1024L * 1024L
-        val geckoJson = manifestJson(
-            overrides = mapOf(
-                "packageId" to "\"$geckoPackage\"",
-                "size" to "94371840",
-            ),
-        )
-        val parsed = UpdateManifest.parse(
-            geckoJson,
-            expectedPackageId = geckoPackage,
-            maxApkBytes = geckoMaxBytes,
-        )
-        assertEquals(geckoPackage, parsed.packageId)
-        assertEquals(94371840L, parsed.size)
-
-        // Standard manifest must be rejected by the Gecko flavor validator (prevents engine downgrade).
-        val standardError = assertThrows(UpdateManifestException::class.java) {
-            UpdateManifest.parse(
-                manifestJson(),
-                expectedPackageId = geckoPackage,
-                maxApkBytes = geckoMaxBytes,
-            )
-        }
-        assertEquals(UpdateManifestError.INVALID_PACKAGE_ID, standardError.code)
-
-        // Gecko manifest must be rejected by the standard flavor validator.
-        assertError(UpdateManifestError.INVALID_PACKAGE_ID, geckoJson)
     }
 }

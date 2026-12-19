@@ -106,7 +106,7 @@ data class UpdateManifest(
         const val PACKAGE_ID = "com.winlin926.dshcarry"
         const val MIN_SUPPORTED_SDK = 26
         const val MAX_SUPPORTED_SDK = 100
-        const val MAX_APK_BYTES = 64L * 1024L * 1024L
+        const val MAX_APK_BYTES = 160L * 1024L * 1024L
         const val MAX_DOCUMENT_CHARS = 256 * 1024
         const val MAX_NOTES_CHARS = 20_000
 
@@ -122,11 +122,7 @@ data class UpdateManifest(
          * Parses and validates an update manifest.
          * @throws UpdateManifestException with a stable [UpdateManifestError] code.
          */
-        fun parse(
-            json: String,
-            expectedPackageId: String = PACKAGE_ID,
-            maxApkBytes: Long = MAX_APK_BYTES,
-        ): UpdateManifest {
+        fun parse(json: String): UpdateManifest {
             val root = try {
                 StrictJson.parse(json)
             } catch (e: JsonSyntaxException) {
@@ -149,7 +145,7 @@ data class UpdateManifest(
                 )
             }
             val packageId = requireString(fields, "packageId", UpdateManifestError.INVALID_PACKAGE_ID)
-            if (packageId != expectedPackageId) {
+            if (packageId != PACKAGE_ID) {
                 throw UpdateManifestException(UpdateManifestError.INVALID_PACKAGE_ID, "Unexpected packageId: $packageId")
             }
             val versionCodeLong = requireLong(fields, "versionCode", UpdateManifestError.INVALID_VERSION_CODE)
@@ -169,7 +165,7 @@ data class UpdateManifest(
                 throw UpdateManifestException(UpdateManifestError.INVALID_APK_URL, "apkUrl is not an allowlisted HTTPS URL")
             }
             val size = requireLong(fields, "size", UpdateManifestError.INVALID_SIZE)
-            if (size < 1L || size > maxApkBytes) {
+            if (size < 1L || size > MAX_APK_BYTES) {
                 throw UpdateManifestException(UpdateManifestError.INVALID_SIZE, "APK size is out of range: $size")
             }
             val sha256Raw = requireString(fields, "sha256", UpdateManifestError.INVALID_SHA256)

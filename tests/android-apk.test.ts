@@ -179,7 +179,7 @@ describe('Android update manifest validation and HTTPS allowlist', () => {
     ['apkUrl userinfo', { apkUrl: 'https://github.com@evil.example/dsh-carry.apk' }],
     ['apkUrl non-default port', { apkUrl: 'https://github.com:444/dsh-carry.apk' }],
     ['size zero', { size: 0 }],
-    ['size over 64 MiB', { size: ANDROID_APK_MAX_BYTES + 1 }],
+    ['size over 160 MiB', { size: ANDROID_APK_MAX_BYTES + 1 }],
     ['size fractional', { size: 12.5 }],
     ['sha256 short', { sha256: 'a'.repeat(63) }],
     ['sha256 non-hex', { sha256: 'g'.repeat(64) }],
@@ -577,7 +577,7 @@ describe('APK cache verification, streaming limits and LAN tokens', () => {
     expect(f.calls.length).toBeGreaterThan(callsBefore)
   })
 
-  it('rejects Content-Length above 64 MiB before reading the body and rejects oversized streams', async () => {
+  it('rejects Content-Length above 160 MiB before reading the body and rejects oversized streams', async () => {
     const storage = tempDir()
     const f = fakeReleaseFetch({
       apk: () =>
@@ -594,7 +594,7 @@ describe('APK cache verification, streaming limits and LAN tokens', () => {
     expect(existsSync(join(cacheDir, 'dsh-carry-v1.2.3.apk'))).toBe(false)
     expect(readdirSync(cacheDir)).toEqual([])
 
-    // No Content-Length: the streamed byte counter enforces the hard 64 MiB ceiling.
+    // No Content-Length: the streamed byte counter enforces the hard 160 MiB ceiling.
     const hugeManifest = makeManifest({ size: ANDROID_APK_MAX_BYTES, sha256: '1'.repeat(64) })
     const huge = Buffer.alloc(ANDROID_APK_MAX_BYTES + 1, 1)
     const hugeFetch = fakeReleaseFetch({

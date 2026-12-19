@@ -59,7 +59,6 @@ import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
-import com.winlin926.dshcarry.engine.CompatPreflight
 import com.winlin926.dshcarry.engine.EngineSchemes
 import com.winlin926.dshcarry.engine.SessionBrowserEngine
 import com.winlin926.dshcarry.engine.SessionEngineHost
@@ -71,7 +70,7 @@ import com.winlin926.dshcarry.notify.NotificationPrefs
 import org.json.JSONObject
 import java.util.Locale
 
-/** Main session container. Hosts either System WebView (`standard`) or GeckoView (`gecko`). */
+/** Main session container backed by bundled GeckoView 150. */
 class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private lateinit var store: HostStore
     override var expectedOrigin: String = ""
@@ -83,9 +82,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         get() = BuildConfig.VERSION_NAME
 
     private var invalidLaunchMessage: String? = null
-    private var compatPreflight = CompatPreflight()
-    private var compatibilityBlocked by mutableStateOf(false)
-    private var compatibilityMessage by mutableStateOf<String?>(null)
     private var engine: SessionBrowserEngine? = null
     private var pageError by mutableStateOf<String?>(null)
     private var lastDiscoveryAt: Long = 0L
@@ -107,7 +103,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         enableEdgeToEdge()
         store = HostStore(applicationContext)
         parseLaunchIntent(intent)
-        prepareEngineCompatibility()
         if (BuildConfig.DEBUG) {
             BrowserEngineFactory.enableDebugInspection()
         }
@@ -136,24 +131,13 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
-                    if (compatibilityBlocked) {
-                        ErrorOverlay(
-                            title = stringResource(R.string.webview_too_old_title),
-                            message = compatibilityMessage ?: stringResource(R.string.webview_too_old_message, ""),
-                            onRetry = { initialUrlValue?.let { openInBrowser(Uri.parse(it)) } },
-                            retryLabel = stringResource(R.string.webview_too_old_open_browser),
-                            onSecondary = { openWebViewUpdate() },
-                            secondaryLabel = stringResource(R.string.webview_too_old_update),
-                            onBack = { returnToHostList(clearTask = false) },
-                        )
-                    } else if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
+                    if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
                         AndroidView(
                             factory = {
                                 val created = BrowserEngineFactory.createSessionEngine(
                                     activity = this@SessionWebViewActivity,
                                     host = this@SessionWebViewActivity,
                                     backgroundColor = pageBackground.toArgb(),
-                                    initialPreflight = compatPreflight,
                                 )
                                 engine = created
                                 created.loadInitial()
@@ -216,32 +200,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
-    private fun prepareEngineCompatibility() {
-        if (expectedOrigin.isEmpty() || initialUrlValue == null) return
-        val decision = BrowserEngineFactory.prepareCompatibility(this)
-        compatPreflight = decision
-        if (decision.mustBlock) {
-            blockForOldWebView(decision.chromeMajor)
-        }
-    }
-
-    private fun blockForOldWebView(chromeMajor: Int?) {
-        compatibilityBlocked = true
-        val version = chromeMajor?.let { "Chrome $it" } ?: getString(R.string.webview_too_old_unknown_version)
-        compatibilityMessage = getString(R.string.webview_too_old_message, version)
-    }
-
-    private fun openWebViewUpdate() {
-        val packageId = "com.google.android.webview"
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageId")))
-        } catch (_: ActivityNotFoundException) {
-            openInBrowser(Uri.parse("https://play.google.com/store/apps/details?id=$packageId"))
-        } catch (_: SecurityException) {
-            openInBrowser(Uri.parse("https://play.google.com/store/apps/details?id=$packageId"))
-        }
-    }
-
     private fun registerHost(origin: String) {
         val host = Uri.parse(origin).host ?: origin
         val kind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
@@ -256,9 +214,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             .put("permissionGranted", NotificationMonitorService.hasNotificationPermission(this))
             .toString()
     }
-
-    /** Called by DshCarryNativeBridge on the main thread after its origin check. */
-    fun setBackgroundNotifyEnabledFromBridge(enabled: Boolean): Boolean = setBackgroundNotifyEnabled(enabled)
 
     /** Called by the engine native bridge on the main thread after its origin check. */
     override fun setBackgroundNotifyEnabled(enabled: Boolean): Boolean {
@@ -352,12 +307,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun onLanding(url: String) {
         handleLanding(url)
-    }
-
-    override fun onCompatibilityBlocked(chromeMajor: Int?) {
-        mainHandler.post {
-            blockForOldWebView(chromeMajor)
-        }
     }
 
     override fun openExternalUrl(uri: Uri) {

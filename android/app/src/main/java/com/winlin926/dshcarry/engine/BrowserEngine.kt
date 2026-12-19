@@ -4,15 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 
-/**
- * Result of pre-flight engine compatibility checks before loading a session.
- * The `gecko` flavor always returns [NATIVE] since it bundles its own modern engine.
- */
-data class CompatPreflight(
-    val chromeMajor: Int? = null,
-    val mustBlock: Boolean = false,
-)
-
 /** Callbacks from a [SessionBrowserEngine] back to the hosting activity. */
 interface SessionEngineHost {
     val expectedOrigin: String
@@ -22,7 +13,6 @@ interface SessionEngineHost {
     fun onPageError(message: String)
     fun onSslError()
     fun onLanding(url: String)
-    fun onCompatibilityBlocked(chromeMajor: Int?)
     fun openExternalUrl(uri: Uri)
     fun openExternalScheme(uri: Uri)
     fun openPreview(url: String): Boolean
@@ -36,7 +26,7 @@ interface SessionEngineHost {
     fun returnToHostList(clearTask: Boolean)
 }
 
-/** Main session rendering engine abstraction implemented per product flavor (`standard` vs `gecko`). */
+/** Main session rendering engine abstraction backed by GeckoView. */
 interface SessionBrowserEngine {
     val view: View
 

@@ -135,8 +135,8 @@ docker compose up -d --build
 - **手机锁屏消息推送支持哪些设备？**
   - **iPhone / iPad**：用 Safari 打开外网 HTTPS 地址后「添加到主屏幕」，即可原生支持锁屏推送（走苹果 APNs，国内直连可用）。
   - **Android**：带谷歌服务框架（GMS）且可访问 FCM 的浏览器支持离线锁屏推送；无谷歌服务的国产安卓手机会自动降级为浏览器前台直连通知。
-- **部分旧系统 WebView 机型（如华为/荣耀 Chrome 99）渲染错位或卡顿怎么办？**
-  - Android 工程提供两个构建变体：`standard`（默认，复用系统 WebView，约 3 MB）与 `gecko`（内置 GeckoView 150，`arm64-v8a`，包名 `com.winlin926.dshcarry.gecko`，原生支持 CSS Anchor Positioning 等现代特性且不依赖升级系统 WebView）。可通过 `./gradlew assembleGeckoDebug` 自行构建。
+- **旧系统 WebView 机型（如华为/荣耀 Chrome 99）渲染错位或卡顿怎么办？**
+  - Android 客户端统一内置 **GeckoView 150**（`arm64-v8a`，包名 `com.winlin926.dshcarry`），原生支持 CSS Anchor Positioning 等现代特性，不依赖升级系统 WebView，也无需兼容补丁。可通过 `./gradlew assembleDebug` 自行构建。
 - **支持 SSH 反向隧道或远端 Linux 服务器吗？**
   - 有 VPS 时可直接用 `ssh -R 127.0.0.1:43128:127.0.0.1:43128` 搭配 Caddy 接入（见 [Caddy 教程](docs/public-access-caddy.md)）；在远端 Linux 上运行 DSH 时，直接在该服务器安装本插件扫码即可。
 
