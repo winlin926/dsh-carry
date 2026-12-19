@@ -29,6 +29,7 @@
     <string name="hostlist_status_checking">Checking…</string>
     <string name="hostlist_status_online">Online · %1$d ms</string>
     <string name="hostlist_status_offline">Offline</string>
+    <string name="hostlist_status_unknown">Status uncertain</string>
     <string name="hostlist_last_used">Last used: %1$s</string>
     <string name="hostlist_last_used_never">Never</string>
     <string name="hostlist_relative_just_now">Just now</string>
@@ -53,6 +54,7 @@
     <string name="settings_section_connection">Connection</string>
     <string name="settings_section_about">About</string>
     <string name="settings_version_label">v%1$s</string>
+    <string name="settings_version_with_engine_label">v%1$s · %2$s</string>
     <string name="host_detail_title">Host Details</string>
     <string name="host_detail_section_name">Name</string>
     <string name="host_detail_section_info">Connection</string>
@@ -76,6 +78,7 @@
     <!-- QR scanner -->
     <string name="qr_permission_required">Allow camera access in Settings to scan QR codes</string>
     <string name="qr_scan_prompt">Scan the pairing QR code on your computer</string>
+    <string name="qr_scanner_hint">Align the QR code inside the frame to scan automatically</string>
     <string name="qr_scanner_unavailable">Could not open camera. Go back to enter the address manually.</string>
     <string name="qr_invalid_pairing_code">Invalid QR code. Scan the pairing code on your computer.</string>
     <string name="qr_error_title">Unable to connect</string>
@@ -109,6 +112,11 @@
     <string name="session_error_title">Connection problem</string>
     <string name="session_action_reload">Reload</string>
     <string name="session_action_back_to_hosts">Back to hosts</string>
+    <string name="webview_too_old_title">System WebView is too old</string>
+    <string name="webview_too_old_message">System WebView is too old (%1$s) to render DSH reliably. Update “Android System WebView”, use the DSH Carry (Gecko) build, or open this page in your browser for now.</string>
+    <string name="webview_too_old_unknown_version">version unknown</string>
+    <string name="webview_too_old_update">Update System WebView</string>
+    <string name="webview_too_old_open_browser">Open in browser</string>
 
     <!-- Notifications (channels and content shared with the notify module) -->
     <string name="notify_channel_status_name">DSH Carry background alerts</string>
@@ -163,6 +171,7 @@
     <string name="update_install_started_toast">System installer opened. Follow the prompt to update.</string>
     <string name="update_install_error_checksum">Update file is damaged. Please try again.</string>
     <string name="update_install_error_signer">Update file is damaged. Please try again.</string>
+    <string name="update_debug_build_unavailable">Debug builds cannot install signed release updates. Install a release build to use in-app updates.</string>
     <string name="update_install_error_too_large">Update file is too large. Download it from GitHub Releases.</string>
     <string name="update_install_error_size">Update file is damaged. Please try again.</string>
     <string name="update_install_error_network">Download failed. Check your network and try again.</string>

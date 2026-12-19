@@ -122,7 +122,11 @@ data class UpdateManifest(
          * Parses and validates an update manifest.
          * @throws UpdateManifestException with a stable [UpdateManifestError] code.
          */
-        fun parse(json: String): UpdateManifest {
+        fun parse(
+            json: String,
+            expectedPackageId: String = PACKAGE_ID,
+            maxApkBytes: Long = MAX_APK_BYTES,
+        ): UpdateManifest {
             val root = try {
                 StrictJson.parse(json)
             } catch (e: JsonSyntaxException) {
@@ -145,7 +149,7 @@ data class UpdateManifest(
                 )
             }
             val packageId = requireString(fields, "packageId", UpdateManifestError.INVALID_PACKAGE_ID)
-            if (packageId != PACKAGE_ID) {
+            if (packageId != expectedPackageId) {
                 throw UpdateManifestException(UpdateManifestError.INVALID_PACKAGE_ID, "Unexpected packageId: $packageId")
             }
             val versionCodeLong = requireLong(fields, "versionCode", UpdateManifestError.INVALID_VERSION_CODE)
@@ -165,7 +169,7 @@ data class UpdateManifest(
                 throw UpdateManifestException(UpdateManifestError.INVALID_APK_URL, "apkUrl is not an allowlisted HTTPS URL")
             }
             val size = requireLong(fields, "size", UpdateManifestError.INVALID_SIZE)
-            if (size < 1L || size > MAX_APK_BYTES) {
+            if (size < 1L || size > maxApkBytes) {
                 throw UpdateManifestException(UpdateManifestError.INVALID_SIZE, "APK size is out of range: $size")
             }
             val sha256Raw = requireString(fields, "sha256", UpdateManifestError.INVALID_SHA256)

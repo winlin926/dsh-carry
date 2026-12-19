@@ -335,4 +335,36 @@ class UpdateManifestTest {
         assertNull(UpdateManifest.normalizeSha256("abc"))
         assertNull(UpdateManifest.normalizeSha256(shaColoned))
     }
+
+    @Test
+    fun supportsFlavorScopedPackageIdAndSizeCap() {
+        val geckoPackage = "com.winlin926.dshcarry.gecko"
+        val geckoMaxBytes = 160L * 1024L * 1024L
+        val geckoJson = manifestJson(
+            overrides = mapOf(
+                "packageId" to "\"$geckoPackage\"",
+                "size" to "94371840",
+            ),
+        )
+        val parsed = UpdateManifest.parse(
+            geckoJson,
+            expectedPackageId = geckoPackage,
+            maxApkBytes = geckoMaxBytes,
+        )
+        assertEquals(geckoPackage, parsed.packageId)
+        assertEquals(94371840L, parsed.size)
+
+        // Standard manifest must be rejected by the Gecko flavor validator (prevents engine downgrade).
+        val standardError = assertThrows(UpdateManifestException::class.java) {
+            UpdateManifest.parse(
+                manifestJson(),
+                expectedPackageId = geckoPackage,
+                maxApkBytes = geckoMaxBytes,
+            )
+        }
+        assertEquals(UpdateManifestError.INVALID_PACKAGE_ID, standardError.code)
+
+        // Gecko manifest must be rejected by the standard flavor validator.
+        assertError(UpdateManifestError.INVALID_PACKAGE_ID, geckoJson)
+    }
 }

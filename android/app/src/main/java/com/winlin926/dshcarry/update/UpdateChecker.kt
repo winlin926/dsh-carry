@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import com.winlin926.dshcarry.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -113,6 +114,11 @@ class UpdateChecker(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val transport: UpdateTransport = UrlConnectionUpdateTransport,
     private val minCheckIntervalMs: Long = DEFAULT_MIN_CHECK_INTERVAL_MS,
+    private val expectedPackageId: String = BuildConfig.APPLICATION_ID,
+    private val maxApkBytes: Long = BuildConfig.UPDATE_MAX_APK_BYTES,
+    private val primaryManifestUrl: String = primaryManifestUrlFor(BuildConfig.UPDATE_MANIFEST_ASSET),
+    private val mirrorManifestUrl: String = BuildConfig.UPDATE_MIRROR_URL,
+    private val manifestAssetName: String = BuildConfig.UPDATE_MANIFEST_ASSET,
 ) {
     constructor(context: Context) : this(
         preferences = context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
@@ -163,7 +169,7 @@ class UpdateChecker(
         var anyNoRelease = false
         var apiNoRelease = false
 
-        for (url in listOf(PRIMARY_MANIFEST_URL, MIRROR_MANIFEST_URL)) {
+        for (url in listOf(primaryManifestUrl, mirrorManifestUrl)) {
             when (val outcome = fetchManifest(url)) {
                 is FetchOutcome.Ok -> return toResult(outcome.manifest)
                 is FetchOutcome.NotFound -> anyNoRelease = true
@@ -219,7 +225,13 @@ class UpdateChecker(
                 in 200..299 -> {
                     val text = fetched.body?.let { String(it, Charsets.UTF_8) } ?: ""
                     try {
-                        FetchOutcome.Ok(UpdateManifest.parse(text))
+                        FetchOutcome.Ok(
+                            UpdateManifest.parse(
+                                text,
+                                expectedPackageId = expectedPackageId,
+                                maxApkBytes = maxApkBytes,
+                            ),
+                        )
                     } catch (e: UpdateManifestException) {
                         FetchOutcome.Failed(UpdateCheckError.INVALID_MANIFEST, "${e.code.name}: ${e.message}")
                     }
@@ -287,7 +299,7 @@ class UpdateChecker(
         for (item in assets.items) {
             val obj = item as? JsonValue.Obj ?: continue
             val name = (obj.fields["name"] as? JsonValue.Str)?.value ?: continue
-            if (name != MANIFEST_ASSET_NAME) continue
+            if (name != manifestAssetName) continue
             val url = (obj.fields["browser_download_url"] as? JsonValue.Str)?.value
                 ?: return AssetLookup.Failed(UpdateCheckError.INVALID_MANIFEST, "Release asset has no browser_download_url")
             if (!UpdateUrlPolicy.isAllowedHttpsUrl(url)) {
@@ -330,6 +342,9 @@ class UpdateChecker(
         const val MAX_MANIFEST_BYTES = 64 * 1024
         const val MAX_RELEASE_API_BYTES = 256 * 1024
         private const val USER_AGENT = "dsh-carry-android"
+
+        fun primaryManifestUrlFor(assetName: String): String =
+            "https://github.com/winlin926/dsh-carry/releases/latest/download/$assetName"
 
         /** Reads the installed app's versionCode (longVersionCode on API 28+, legacy versionCode before). */
         fun installedVersionCode(context: Context): Int {

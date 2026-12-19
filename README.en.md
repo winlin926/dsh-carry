@@ -135,6 +135,8 @@ docker compose up -d --build
 - **Which phones support lock-screen push notifications?**
   - **iOS / iPadOS**: Open the HTTPS remote URL in Safari and choose **Add to Home Screen** (native APNs push).
   - **Android**: Browsers with Google Play Services / FCM reachability support background Web Push; devices without GMS automatically fall back to direct foreground notifications.
+- **What if a device ships a locked old System WebView (e.g. Huawei/Honor Chromium 99)?**
+  - The Android project defines two flavors: `standard` (default, uses System WebView, ~3 MB) and `gecko` (bundles GeckoView 150 for `arm64-v8a`, package `com.winlin926.dshcarry.gecko`, with native CSS Anchor Positioning and modern rendering without updating System WebView). Build it locally with `./gradlew assembleGeckoDebug`.
 - **SSH tunnels or remote Linux servers?**
   - Forward with `ssh -R 127.0.0.1:43128:127.0.0.1:43128` behind Caddy ([Caddy guide](docs/public-access-caddy.en.md)), or install `dsh-carry` directly on the remote Linux host running DSH.
 

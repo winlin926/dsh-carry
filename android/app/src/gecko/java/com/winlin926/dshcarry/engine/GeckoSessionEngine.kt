@@ -1,0 +1,522 @@
+package com.winlin926.dshcarry.engine
+
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.net.HostUrlPolicy
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
+import java.util.Locale
+
+/**
+ * GeckoView implementation of [SessionBrowserEngine] for the `gecko` flavor.
+ * Only the primary session registers the built-in `dshCarryNative` message delegate;
+ * popup sessions and PreviewActivity never receive it.
+ */
+internal class GeckoSessionEngine(
+    private val activity: ComponentActivity,
+    private val host: SessionEngineHost,
+    backgroundColor: Int,
+) : SessionBrowserEngine {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val runtime = BrowserEngineFactory.runtime(activity)
+    private val geckoView = GeckoView(activity)
+    private val session: GeckoSession
+    private var canNavigateBack = false
+    private var currentUrl: String? = null
+    private var initialLoadTriggered = false
+    private var destroyed = false
+    private var attachedExtension: WebExtension? = null
+    private var activeBridgePort: WebExtension.Port? = null
+
+    private var popupView: GeckoView? = null
+    private var popupSession: GeckoSession? = null
+
+    private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
+    private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
+
+    override val view: View
+        get() = geckoView
+
+    private val bridgePortDelegate = object : WebExtension.PortDelegate {
+        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+            if (destroyed) return
+            val senderUrl = port.sender.url ?: return
+            if (!HostUrlPolicy.sameOrigin(senderUrl, host.expectedOrigin)) {
+                port.disconnect()
+                return
+            }
+            val payload = message as? JSONObject ?: return
+            when (payload.optString("type")) {
+                "setKeepScreenOn" -> {
+                    host.applyKeepScreenOn(payload.optBoolean("enabled", false))
+                }
+                "openPreview" -> {
+                    val raw = payload.optString("url", "").trim()
+                    if (raw.isEmpty()) return
+                    val target = if (raw.startsWith("/") && !raw.startsWith("//")) host.expectedOrigin + raw else raw
+                    if (HostUrlPolicy.isWorkspacePreviewUrl(target, host.expectedOrigin)) {
+                        host.openPreview(target)
+                    }
+                }
+                "openHostList" -> {
+                    host.returnToHostList(clearTask = true)
+                }
+                "setBackgroundNotifyEnabled" -> {
+                    host.setBackgroundNotifyEnabled(payload.optBoolean("enabled", false))
+                    pushBridgeState(port)
+                }
+            }
+        }
+
+        override fun onDisconnect(port: WebExtension.Port) {
+            if (activeBridgePort === port) {
+                activeBridgePort = null
+            }
+        }
+    }
+
+    private val bridgeMessageDelegate = object : WebExtension.MessageDelegate {
+        override fun onConnect(port: WebExtension.Port) {
+            if (destroyed) {
+                port.disconnect()
+                return
+            }
+            val senderUrl = port.sender.url
+            if (senderUrl == null || !HostUrlPolicy.sameOrigin(senderUrl, host.expectedOrigin)) {
+                port.disconnect()
+                return
+            }
+            activeBridgePort = port
+            port.setDelegate(bridgePortDelegate)
+            val initMsg = JSONObject()
+                .put("type", "init")
+                .put("expectedOrigin", host.expectedOrigin)
+                .put("bridgeVersion", 1)
+                .put("platform", "android")
+                .put("appVersion", host.appVersion)
+                .put("bgNotifyState", host.getBackgroundNotifyStateJson())
+            runCatching { port.postMessage(initMsg) }
+        }
+    }
+
+    init {
+        geckoView.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+        )
+        geckoView.setBackgroundColor(backgroundColor)
+        geckoView.coverUntilFirstPaint(backgroundColor)
+
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(false)
+            .allowJavascript(true)
+            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .build()
+        session = GeckoSession(settings)
+        configureDelegates(session)
+        session.open(runtime)
+        geckoView.setSession(session)
+        GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
+    }
+
+    private fun configureDelegates(target: GeckoSession) {
+        target.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                canNavigateBack = canGoBack
+            }
+
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                currentUrl = url
+                if (url != null) {
+                    host.onLanding(url)
+                    if (HostUrlPolicy.sameOrigin(url, host.expectedOrigin)) {
+                        GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
+                    }
+                }
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny>? {
+                // Only intercept top-level navigations; allow same-page subframes.
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+                if (request.isRedirect && request.uri == "about:blank") {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+                val uri = Uri.parse(request.uri)
+                val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                if (scheme == "about" || scheme == "blob" || scheme == "data") {
+                    if (scheme == "blob" && !isAllowedBlob(request.uri)) {
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+                if (scheme != "http" && scheme != "https") {
+                    if (scheme in EngineSchemes.SAFE_EXTERNAL_SCHEMES) host.openExternalScheme(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (!HostUrlPolicy.sameOrigin(request.uri, host.expectedOrigin)) {
+                    host.openExternalUrl(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (HostUrlPolicy.isWorkspacePreviewUrl(request.uri, host.expectedOrigin)) {
+                    if (!host.openPreview(request.uri)) host.openExternalUrl(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onSubframeLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny>? = GeckoResult.fromValue(AllowOrDeny.ALLOW)
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (uri.isEmpty() || uri == "about:blank" || isAllowedBlob(uri)) {
+                    return GeckoResult.fromValue(createPopupSession())
+                }
+                val parsed = Uri.parse(uri)
+                val scheme = parsed.scheme?.lowercase(Locale.ROOT)
+                if (scheme == "http" || scheme == "https") {
+                    if (HostUrlPolicy.sameOrigin(uri, host.expectedOrigin) &&
+                        HostUrlPolicy.isWorkspacePreviewUrl(uri, host.expectedOrigin)
+                    ) {
+                        if (!host.openPreview(uri)) host.openExternalUrl(parsed)
+                    } else {
+                        host.openExternalUrl(parsed)
+                    }
+                }
+                return null
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError,
+            ): GeckoResult<String>? {
+                if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+                    // Security invariant: never bypass TLS/certificate errors.
+                    host.onSslError()
+                } else {
+                    host.onPageError(activity.getString(R.string.session_error_load_failed, error.code))
+                }
+                return null
+            }
+        }
+
+        target.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val contentDisposition = response.headers.entries
+                    .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
+                    ?.value
+                val contentType = response.headers.entries
+                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                    ?.value
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                host.handleDownload(
+                    url = response.uri,
+                    userAgent = null,
+                    contentDisposition = contentDisposition,
+                    mimetype = contentType,
+                )
+            }
+        }
+
+        target.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (!success) return
+                val url = currentUrl ?: return
+                host.onLanding(url)
+                if (HostUrlPolicy.sameOrigin(url, host.expectedOrigin)) {
+                    GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
+                }
+            }
+        }
+
+        target.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onFilePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FilePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+                val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                pendingFilePrompt = prompt
+                pendingFileResult = result
+
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    val mimeTypes = prompt.mimeTypes?.filter { it.isNotBlank() }.orEmpty()
+                    when (mimeTypes.size) {
+                        0 -> type = "*/*"
+                        1 -> type = mimeTypes[0]
+                        else -> {
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
+                        }
+                    }
+                    if (prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                if (!host.launchFileChooser(intent)) {
+                    pendingFilePrompt = null
+                    pendingFileResult = null
+                    result.complete(prompt.dismiss())
+                }
+                return result
+            }
+        }
+
+        target.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission,
+            ): GeckoResult<Int>? {
+                val sameOrigin = HostUrlPolicy.sameOrigin(perm.uri, host.expectedOrigin)
+                val decision = if (sameOrigin && (
+                        perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ||
+                            perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ||
+                            perm.permission == GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS
+                        )
+                ) {
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                } else {
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                }
+                return GeckoResult.fromValue(decision)
+            }
+        }
+    }
+
+    private fun createPopupSession(): GeckoSession {
+        dismissPopup()
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(false)
+            .allowJavascript(true)
+            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .build()
+        val popup = GeckoSession(settings)
+        // Deliberately NO bridge message delegate on popup sessions.
+        popup.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny>? {
+                val url = request.uri
+                if (url == "about:blank" || isAllowedBlob(url)) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                }
+                val uri = Uri.parse(url)
+                val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                if (scheme == "http" || scheme == "https") {
+                    if (HostUrlPolicy.sameOrigin(url, host.expectedOrigin) &&
+                        HostUrlPolicy.isWorkspacePreviewUrl(url, host.expectedOrigin)
+                    ) {
+                        if (!host.openPreview(url)) host.openExternalUrl(uri)
+                    } else {
+                        host.openExternalUrl(uri)
+                    }
+                }
+                mainHandler.post { dismissPopup() }
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError,
+            ): GeckoResult<String>? {
+                if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+                    mainHandler.post { dismissPopup() }
+                }
+                return null
+            }
+        }
+        popup.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                mainHandler.post { dismissPopup() }
+            }
+        }
+        popup.open(runtime)
+        val pv = GeckoView(activity).apply {
+            fitsSystemWindows = true
+            setBackgroundColor(Color.WHITE)
+            setSession(popup)
+        }
+        popupSession = popup
+        popupView = pv
+        val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content)
+        contentRoot.addView(
+            pv,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        return popup
+    }
+
+    override fun setBackgroundColor(color: Int) {
+        geckoView.setBackgroundColor(color)
+    }
+
+    override fun ensureLayoutParams() {
+        val lp = geckoView.layoutParams
+        if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+            geckoView.layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+    }
+
+    override fun loadInitial() {
+        if (initialLoadTriggered) return
+        initialLoadTriggered = true
+        // Wait for the built-in WebExtension to attach its session delegate before the initial load
+        // so content.js runs at document_start on the very first navigation.
+        GeckoRuntimeHolder.ensureBridgeExtension(activity) { extension ->
+            if (destroyed) return@ensureBridgeExtension
+            if (extension != null) {
+                attachedExtension = extension
+                session.webExtensionController.setMessageDelegate(extension, bridgeMessageDelegate, BRIDGE_NAME)
+            } else {
+                Log.w(TAG, "Proceeding without native bridge extension")
+            }
+            session.loadUri(host.initialUrl)
+        }
+    }
+
+    override fun reloadOrLoadInitial() {
+        if (currentUrl != null) {
+            session.reload()
+        } else {
+            initialLoadTriggered = false
+            loadInitial()
+        }
+    }
+
+    override fun canGoBack(): Boolean = canNavigateBack
+
+    override fun goBack() {
+        session.goBack()
+    }
+
+    override fun hasPopup(): Boolean = popupSession != null
+
+    override fun dismissPopup() {
+        val pv = popupView
+        val ps = popupSession
+        popupView = null
+        popupSession = null
+        if (pv != null) {
+            (pv.parent as? ViewGroup)?.removeView(pv)
+            runCatching { pv.releaseSession() }
+        }
+        if (ps != null) {
+            runCatching {
+                ps.stop()
+                ps.close()
+            }
+        }
+    }
+
+    override fun deliverFileChooserResult(resultCode: Int, data: Intent?) {
+        val prompt = pendingFilePrompt ?: return
+        val result = pendingFileResult ?: return
+        pendingFilePrompt = null
+        pendingFileResult = null
+        if (resultCode != ComponentActivity.RESULT_OK || data == null) {
+            result.complete(prompt.dismiss())
+            return
+        }
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uris.add(it) }
+            }
+        } else {
+            data.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) {
+            result.complete(prompt.dismiss())
+        } else {
+            result.complete(prompt.confirm(activity.applicationContext, uris.toTypedArray()))
+        }
+    }
+
+    override fun notifyStateChanged() {
+        val port = activeBridgePort ?: return
+        mainHandler.post {
+            if (!destroyed) pushBridgeState(port)
+        }
+    }
+
+    private fun pushBridgeState(port: WebExtension.Port) {
+        val msg = JSONObject()
+            .put("type", "state")
+            .put("bgNotifyState", host.getBackgroundNotifyStateJson())
+        runCatching { port.postMessage(msg) }
+    }
+
+    override fun onResume() {
+        session.setActive(true)
+        popupSession?.setActive(true)
+    }
+
+    override fun onPause() {
+        session.setActive(false)
+        popupSession?.setActive(false)
+    }
+
+    override fun destroy() {
+        destroyed = true
+        pendingFileResult?.complete(pendingFilePrompt?.dismiss())
+        pendingFilePrompt = null
+        pendingFileResult = null
+        dismissPopup()
+        activeBridgePort?.let { runCatching { it.disconnect() } }
+        activeBridgePort = null
+        attachedExtension?.let { ext ->
+            runCatching { session.webExtensionController.setMessageDelegate(ext, null, BRIDGE_NAME) }
+        }
+        attachedExtension = null
+        runCatching { geckoView.releaseSession() }
+        runCatching {
+            session.stop()
+            session.close()
+        }
+    }
+
+    private fun isAllowedBlob(url: String): Boolean =
+        EngineSchemes.isAllowedBlobUrl(url, host.expectedOrigin, HostUrlPolicy::sameOrigin)
+
+    companion object {
+        private const val BRIDGE_NAME = "dshCarryNative"
+        private const val TAG = "DshCarryGecko"
+    }
+}

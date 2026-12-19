@@ -17,8 +17,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.webkit.CookieManager
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.ui.SessionWebViewActivity
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -236,15 +236,12 @@ class NotificationMonitorService : Service() {
         if (exec.isShutdown) return
         val requestGeneration = generation
         val visible = appVisible.get()
-        // Read only this origin's WebView cookies, on the main thread, and never log or persist them.
-        val cookie = try {
-            CookieManager.getInstance().getCookie(origin)
-        } catch (_: RuntimeException) {
-            null
-        }
+        val appCtx = applicationContext
         requestInFlight = true
         try {
             exec.execute {
+                // Read only this origin's engine cookies off the main thread, and never log or persist them.
+                val cookie = BrowserEngineFactory.cookieStore(appCtx).getCookieHeader(origin)
                 val result = if (cookie.isNullOrBlank()) {
                     HeartbeatResult.Failure
                 } else {

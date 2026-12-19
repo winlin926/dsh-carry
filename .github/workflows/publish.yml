@@ -159,16 +159,16 @@ jobs:
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.code }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleStandardRelease
       - name: Verify release APK signature
         id: verify_apk
         if: ${{ steps.signing.outputs.ready == 'true' }}
         run: |
           set -euo pipefail
-          APK="android/app/build/outputs/apk/release/app-release.apk"
+          APK="android/app/build/outputs/apk/standard/release/app-standard-release.apk"
           if [ ! -f "$APK" ]; then
             echo "::error::Expected signed release APK not found at $APK"
-            ls -la android/app/build/outputs/apk/release || true
+            ls -la android/app/build/outputs/apk/standard/release || true
             exit 1
           fi
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -196,7 +196,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          APK="android/app/build/outputs/apk/release/app-release.apk"
+          APK="android/app/build/outputs/apk/standard/release/app-standard-release.apk"
           if [ -z "${ANDROID_SIGNER_SHA256:-}" ]; then
             echo "::error::Signer #1 certificate SHA-256 digest is missing; refusing to publish an update manifest"
             exit 1
@@ -224,7 +224,7 @@ jobs:
           set -euo pipefail
           VERSION=$(node -p 'require("./package.json").version')
           ASSET="dsh-carry-v${VERSION}.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "$ASSET"
+          cp android/app/build/outputs/apk/standard/release/app-standard-release.apk "$ASSET"
           sha256sum --binary "$ASSET" > "$ASSET.sha256"
           sha256sum --check "$ASSET.sha256"
           test -s android-update.json

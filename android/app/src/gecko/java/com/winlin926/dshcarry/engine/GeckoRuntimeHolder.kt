@@ -1,0 +1,283 @@
+package com.winlin926.dshcarry.engine
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.winlin926.dshcarry.BuildConfig
+import com.winlin926.dshcarry.net.HostUrlPolicy
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Process-wide GeckoRuntime owner plus the built-in WebExtension cookie port.
+ * Cookie headers live strictly in RAM and are never persisted to disk or logged.
+ */
+internal object GeckoRuntimeHolder {
+    private const val TAG = "DshCarryGecko"
+    private const val EXTENSION_URI = "resource://android/assets/extensions/dsh-carry-bridge/"
+    private const val EXTENSION_ID = "dsh-carry-bridge@winlin926.local"
+    private const val COOKIE_NATIVE_APP = "dshCarryCookies"
+    private const val COOKIE_FETCH_TIMEOUT_MS = 3_500L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val lock = Any()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var runtime: GeckoRuntime? = null
+
+    @Volatile
+    private var bridgeExtension: WebExtension? = null
+
+    @Volatile
+    private var extensionInstalling = false
+
+    @Volatile
+    private var cookiePort: WebExtension.Port? = null
+
+    private val extensionWaiters = mutableListOf<(WebExtension?) -> Unit>()
+    private val cookieCache = ConcurrentHashMap<String, String>()
+    private val pendingCookieWaiters = ConcurrentHashMap<String, CountDownLatch>()
+    private val pendingCookieResults = ConcurrentHashMap<String, String>()
+    private val trackedOrigins = ConcurrentHashMap.newKeySet<String>()
+
+    private val cookiePortDelegate = object : WebExtension.PortDelegate {
+        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+            val json = message as? JSONObject ?: return
+            if (json.optString("type") != "cookies") return
+            val rawOrigin = json.optString("origin", "")
+            val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
+            val cookie = json.optString("cookie", "")
+            if (cookie.isNotEmpty()) {
+                cookieCache[origin] = cookie
+            } else {
+                cookieCache.remove(origin)
+            }
+            val requestId = json.optString("id", "").takeIf { it.isNotEmpty() && it != "null" }
+            if (requestId != null) {
+                pendingCookieResults[requestId] = cookie
+                pendingCookieWaiters.remove(requestId)?.countDown()
+            }
+        }
+
+        override fun onDisconnect(port: WebExtension.Port) {
+            if (cookiePort === port) {
+                cookiePort = null
+            }
+        }
+    }
+
+    private val cookieMessageDelegate = object : WebExtension.MessageDelegate {
+        override fun onConnect(port: WebExtension.Port) {
+            if (port.sender.environmentType != WebExtension.MessageSender.ENV_TYPE_EXTENSION) {
+                port.disconnect()
+                return
+            }
+            cookiePort = port
+            port.setDelegate(cookiePortDelegate)
+            // Re-subscribe any origins tracked before a port reconnect.
+            for (origin in trackedOrigins) {
+                sendCookieCommand("trackOrigin", origin, requestId = null)
+            }
+        }
+    }
+
+    fun initContext(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
+
+    /** Must be called on the main thread. */
+    fun getOrCreate(context: Context): GeckoRuntime {
+        val ctx = context.applicationContext
+        initContext(ctx)
+        runtime?.let { return it }
+        synchronized(lock) {
+            runtime?.let { return it }
+            val settings = GeckoRuntimeSettings.Builder()
+                .remoteDebuggingEnabled(BuildConfig.DEBUG)
+                .consoleOutput(BuildConfig.DEBUG)
+                .automaticFontSizeAdjustment(true)
+                .build()
+            val created = GeckoRuntime.create(ctx, settings)
+            runtime = created
+            // Kick off built-in extension install eagerly so the first page load sees it promptly.
+            ensureBridgeExtension(ctx) {}
+            return created
+        }
+    }
+
+    /** Installs/reuses the built-in WebExtension and delivers it on the main thread. */
+    fun ensureBridgeExtension(context: Context, onReady: (WebExtension?) -> Unit) {
+        val ctx = context.applicationContext
+        initContext(ctx)
+        val deliver: (WebExtension?) -> Unit = { ext ->
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                onReady(ext)
+            } else {
+                mainHandler.post { onReady(ext) }
+            }
+        }
+        bridgeExtension?.let {
+            deliver(it)
+            return
+        }
+        val runOnMain = Runnable {
+            bridgeExtension?.let {
+                onReady(it)
+                return@Runnable
+            }
+            synchronized(lock) {
+                extensionWaiters.add(onReady)
+                if (extensionInstalling) return@Runnable
+                extensionInstalling = true
+            }
+            val rt = getOrCreate(ctx)
+            rt.webExtensionController
+                .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
+                .accept(
+                    { ext ->
+                        if (ext != null) {
+                            ext.setMessageDelegate(cookieMessageDelegate, COOKIE_NATIVE_APP)
+                        }
+                        val callbacks = synchronized(lock) {
+                            bridgeExtension = ext
+                            extensionInstalling = false
+                            ArrayList(extensionWaiters).also { extensionWaiters.clear() }
+                        }
+                        callbacks.forEach { it(ext) }
+                    },
+                    { error ->
+                        Log.w(TAG, "Failed to install built-in bridge WebExtension", error)
+                        val callbacks = synchronized(lock) {
+                            extensionInstalling = false
+                            ArrayList(extensionWaiters).also { extensionWaiters.clear() }
+                        }
+                        callbacks.forEach { it(null) }
+                    },
+                )
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runOnMain.run()
+        } else {
+            mainHandler.post(runOnMain)
+        }
+    }
+
+    fun trackOriginCookies(origin: String) {
+        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
+        trackedOrigins.add(normalized)
+        val ctx = appContext ?: return
+        ensureBridgeExtension(ctx) {
+            sendCookieCommand("trackOrigin", normalized, requestId = null)
+        }
+    }
+
+    fun getCachedCookieHeader(origin: String): String? = cookieCache[origin]?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Reads the current Cookie header for [origin] (including HttpOnly cookies).
+     * Never blocks the main thread; when called from a worker thread and the cache is cold
+     * (e.g. sticky NotificationMonitorService restart), queries the built-in WebExtension.
+     */
+    fun getCookieHeader(urlOrOrigin: String): String? {
+        val origin = HostUrlPolicy.normalizeHostOrigin(urlOrOrigin) ?: return null
+        val cached = getCachedCookieHeader(origin)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            trackOriginCookies(origin)
+            return cached
+        }
+        if (cached != null) return cached
+        val ctx = appContext ?: return null
+        trackedOrigins.add(origin)
+        val requestId = UUID.randomUUID().toString()
+        val latch = CountDownLatch(1)
+        pendingCookieWaiters[requestId] = latch
+        val posted = mainHandler.post {
+            ensureBridgeExtension(ctx) { ext ->
+                if (ext == null) {
+                    pendingCookieWaiters.remove(requestId)?.countDown()
+                } else if (!sendCookieCommand("getCookies", origin, requestId)) {
+                    // Background port is still connecting; retry briefly once ready.
+                    mainHandler.postDelayed({
+                        if (!sendCookieCommand("getCookies", origin, requestId)) {
+                            pendingCookieWaiters.remove(requestId)?.countDown()
+                        }
+                    }, 350L)
+                }
+            }
+        }
+        if (!posted) {
+            pendingCookieWaiters.remove(requestId)
+            return null
+        }
+        try {
+            latch.await(COOKIE_FETCH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            pendingCookieWaiters.remove(requestId)
+        }
+        val fetched = pendingCookieResults.remove(requestId)
+        return fetched?.takeIf { it.isNotEmpty() } ?: getCachedCookieHeader(origin)
+    }
+
+    fun clearDataForOrigin(origin: String) {
+        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
+        cookieCache.remove(normalized)
+        trackedOrigins.remove(normalized)
+        val host = Uri.parse(normalized).host ?: return
+        val ctx = appContext ?: return
+        val clearAction = Runnable {
+            sendCookieCommand("forgetOrigin", normalized, requestId = null)
+            val rt = runtime ?: getOrCreate(ctx)
+            rt.storageController.clearDataFromHost(host, StorageController.ClearFlags.ALL)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            clearAction.run()
+        } else {
+            val done = AtomicReference<Boolean>(false)
+            val latch = CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    clearAction.run()
+                    done.set(true)
+                } finally {
+                    latch.countDown()
+                }
+            }
+            try {
+                latch.await(2, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private fun sendCookieCommand(type: String, origin: String, requestId: String?): Boolean {
+        val port = cookiePort ?: return false
+        return try {
+            val msg = JSONObject()
+                .put("type", type)
+                .put("origin", origin)
+            if (requestId != null) msg.put("id", requestId)
+            port.postMessage(msg)
+            true
+        } catch (_: RuntimeException) {
+            false
+        }
+    }
+}

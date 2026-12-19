@@ -1,0 +1,121 @@
+(() => {
+  'use strict';
+
+  const COOKIE_PATHS = ['/', '/rc', '/rc/workspace-preview', '/rc/workspace-file'];
+  const trackedOrigins = new Set();
+  let port = null;
+  let reconnectTimer = null;
+  let changeTimer = null;
+
+  function hostnameOf(origin) {
+    try {
+      return new URL(origin).hostname.toLowerCase();
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  function domainMatches(cookieDomain, hostname) {
+    if (!cookieDomain || !hostname) return false;
+    const normalized = cookieDomain.toLowerCase().replace(/^\.+/, '');
+    if (!normalized) return false;
+    return hostname === normalized || hostname.endsWith('.' + normalized);
+  }
+
+  async function readCookieHeader(origin) {
+    const byName = new Map();
+    for (const path of COOKIE_PATHS) {
+      try {
+        const list = await browser.cookies.getAll({ url: origin + path });
+        for (const item of list) {
+          if (item && typeof item.name === 'string' && item.name && !byName.has(item.name)) {
+            byName.set(item.name, typeof item.value === 'string' ? item.value : '');
+          }
+        }
+      } catch (_err) {
+        // Ignore individual path failures; keep best-effort cookies collected so far.
+      }
+    }
+    const pairs = [];
+    for (const [name, value] of byName.entries()) {
+      pairs.push(`${name}=${value}`);
+    }
+    return pairs.join('; ');
+  }
+
+  function safePost(message) {
+    if (!port) return;
+    try {
+      port.postMessage(message);
+    } catch (_err) {
+      // Port may have disconnected while the app is tearing down.
+    }
+  }
+
+  async function pushCookies(origin, id) {
+    const cookie = await readCookieHeader(origin);
+    safePost({
+      type: 'cookies',
+      id: id || null,
+      origin,
+      cookie,
+    });
+  }
+
+  function connect() {
+    if (port) return;
+    try {
+      port = browser.runtime.connectNative('dshCarryCookies');
+    } catch (_err) {
+      scheduleReconnect();
+      return;
+    }
+    port.onMessage.addListener((message) => {
+      if (!message || typeof message !== 'object') return;
+      const origin = typeof message.origin === 'string' ? message.origin : '';
+      if (!origin) return;
+      if (message.type === 'getCookies') {
+        trackedOrigins.add(origin);
+        void pushCookies(origin, typeof message.id === 'string' ? message.id : null);
+      } else if (message.type === 'trackOrigin') {
+        trackedOrigins.add(origin);
+        void pushCookies(origin, null);
+      } else if (message.type === 'forgetOrigin') {
+        trackedOrigins.delete(origin);
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      port = null;
+      scheduleReconnect();
+    });
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer !== null) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, 1000);
+  }
+
+  browser.cookies.onChanged.addListener((changeInfo) => {
+    if (trackedOrigins.size === 0) return;
+    const cookieDomain = changeInfo && changeInfo.cookie ? changeInfo.cookie.domain : '';
+    const affected = [];
+    for (const origin of trackedOrigins) {
+      if (!cookieDomain || domainMatches(cookieDomain, hostnameOf(origin))) {
+        affected.push(origin);
+      }
+    }
+    if (affected.length === 0) return;
+    if (changeTimer !== null) clearTimeout(changeTimer);
+    changeTimer = setTimeout(() => {
+      changeTimer = null;
+      for (const origin of affected) {
+        void pushCookies(origin, null);
+      }
+    }, 80);
+  });
+
+  connect();
+})();

@@ -2,19 +2,8 @@ package com.winlin926.dshcarry.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import android.net.http.SslError
 import android.os.Bundle
-import android.view.ViewGroup
-import android.webkit.SslErrorHandler
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -52,19 +41,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.PreviewBrowserEngine
+import com.winlin926.dshcarry.engine.PreviewEngineHost
 import com.winlin926.dshcarry.net.HostUrlPolicy
-import java.io.ByteArrayInputStream
 import java.util.Locale
 
 /**
- * Isolated preview WebView. This activity never calls addJavascriptInterface.
- * Only same-origin /rc/workspace-preview/... navigations and same-origin requests are loaded.
+ * Isolated preview activity. Neither flavor attaches any JS/WebExtension native bridge.
+ * Only same-origin /rc/workspace-preview/... navigations are allowed.
  */
-class PreviewActivity : ComponentActivity() {
-    private var expectedOrigin: String = ""
-    private var initialUrl: String? = null
+class PreviewActivity : ComponentActivity(), PreviewEngineHost {
+    override var expectedOrigin: String = ""
+        private set
+    private var initialUrlValue: String? = null
+    override val initialUrl: String
+        get() = initialUrlValue.orEmpty()
+
     private var invalidLaunchMessage: String? = null
-    private var previewWebView: WebView? = null
+    private var engine: PreviewBrowserEngine? = null
     private var currentUrl by mutableStateOf<String?>(null)
     private var previewError by mutableStateOf<String?>(null)
     private var previewTitle by mutableStateOf<String?>(null)
@@ -74,12 +69,12 @@ class PreviewActivity : ComponentActivity() {
         enableEdgeToEdge()
         parseLaunchIntent(intent)
         if (BuildConfig.DEBUG) {
-            WebView.setWebContentsDebuggingEnabled(true)
+            BrowserEngineFactory.enableDebugInspection()
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                val wv = previewWebView
-                if (wv != null && wv.canGoBack()) wv.goBack() else finish()
+                val active = engine
+                if (active != null && active.canGoBack()) active.goBack() else finish()
             }
         })
         setContent {
@@ -99,7 +94,7 @@ class PreviewActivity : ComponentActivity() {
         }
         expectedOrigin = origin
         if (urlRaw != null && HostUrlPolicy.isWorkspacePreviewUrl(urlRaw, origin)) {
-            initialUrl = urlRaw
+            initialUrlValue = urlRaw
             currentUrl = urlRaw
         } else {
             invalidLaunchMessage = getString(R.string.preview_error_invalid_url)
@@ -154,17 +149,22 @@ class PreviewActivity : ComponentActivity() {
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                if (expectedOrigin.isNotEmpty() && initialUrl != null) {
+                if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
                     AndroidView(
-                        factory = { createPreviewWebView(pageBackground.toArgb()) },
-                        update = { wv ->
-                            wv.setBackgroundColor(pageBackground.toArgb())
-                            val lp = wv.layoutParams
-                            if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
-                                wv.layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
+                        factory = {
+                            val created = BrowserEngineFactory.createPreviewEngine(
+                                activity = this@PreviewActivity,
+                                host = this@PreviewActivity,
+                                backgroundColor = pageBackground.toArgb(),
+                            )
+                            engine = created
+                            created.loadInitial()
+                            created.view
+                        },
+                        update = {
+                            engine?.let { active ->
+                                active.setBackgroundColor(pageBackground.toArgb())
+                                active.ensureLayoutParams()
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -187,6 +187,22 @@ class PreviewActivity : ComponentActivity() {
         }
     }
 
+    override fun onUrlChanged(url: String) {
+        currentUrl = url
+    }
+
+    override fun onTitleChanged(title: String?) {
+        previewTitle = title
+    }
+
+    override fun onSslError() {
+        previewError = getString(R.string.preview_error_ssl)
+    }
+
+    override fun onLoadError(errorCode: Int) {
+        previewError = getString(R.string.preview_error_load_failed, errorCode)
+    }
+
     private fun canOpenInBrowser(): Boolean {
         val url = currentUrl ?: return false
         return HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)
@@ -207,122 +223,24 @@ class PreviewActivity : ComponentActivity() {
         }
     }
 
-    private fun createPreviewWebView(backgroundColor: Int): WebView {
-        val wv = WebView(this)
-        // Chromium derives the initial viewport from layout params; wrap_content can yield a 0-height viewport.
-        wv.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT,
-        )
-        wv.setBackgroundColor(backgroundColor)
-        wv.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = false
-            allowContentAccess = false
-            allowFileAccessFromFileURLs = false
-            allowUniversalAccessFromFileURLs = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            setSupportMultipleWindows(false)
-            javaScriptCanOpenWindowsAutomatically = false
-        }
-        // Deliberately NO addJavascriptInterface on this isolated preview WebView.
-        wv.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                val uri = request?.url ?: return true
-                val scheme = uri.scheme?.lowercase(Locale.ROOT)
-                if (scheme != "http" && scheme != "https") return true
-                val url = uri.toString()
-                return !(HostUrlPolicy.sameOrigin(url, expectedOrigin) && HostUrlPolicy.isWorkspacePreviewPath(url, expectedOrigin))
-            }
-
-            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                val uri = request?.url ?: return null
-                val scheme = uri.scheme?.lowercase(Locale.ROOT)
-                if (scheme == "http" || scheme == "https") {
-                    val url = uri.toString()
-                    if (!HostUrlPolicy.sameOrigin(url, expectedOrigin)) return forbiddenResponse()
-                    if (request?.isForMainFrame == true) {
-                        val initialWithoutFragment = initialUrl?.substringBefore('#')
-                        val allowedMain = url == initialWithoutFragment || HostUrlPolicy.isWorkspacePreviewPath(url, expectedOrigin)
-                        if (!allowedMain) return forbiddenResponse()
-                    }
-                    return null
-                }
-                if (scheme == "file" || scheme == "content") return forbiddenResponse()
-                return null
-            }
-
-            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                super.onPageStarted(view, url, favicon)
-                if (url != null && HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)) {
-                    currentUrl = url
-                    previewTitle = null
-                }
-            }
-
-            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                super.doUpdateVisitedHistory(view, url, isReload)
-                if (url != null && HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)) currentUrl = url
-            }
-
-            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler, error: SslError?) {
-                // Security invariant: never call handler.proceed().
-                handler.cancel()
-                previewError = getString(R.string.preview_error_ssl)
-            }
-
-            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request?.isForMainFrame == true) {
-                    previewError = getString(R.string.preview_error_load_failed, error?.errorCode ?: 0)
-                }
-            }
-        }
-        wv.webChromeClient = object : WebChromeClient() {
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                super.onReceivedTitle(view, title)
-                previewTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-            }
-        }
-        previewWebView = wv
-        wv.loadUrl(initialUrl!!)
-        return wv
-    }
-
-    private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
-        "text/plain",
-        "utf-8",
-        403,
-        "Forbidden",
-        emptyMap(),
-        ByteArrayInputStream(ByteArray(0)),
-    )
-
     private fun retryPreview() {
         previewError = null
-        val wv = previewWebView ?: return
-        val current = wv.url
-        if (current != null) wv.reload() else initialUrl?.let { wv.loadUrl(it) }
+        engine?.reloadOrLoadInitial()
     }
 
     override fun onPause() {
         super.onPause()
-        previewWebView?.onPause()
+        engine?.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        previewWebView?.onResume()
+        engine?.onResume()
     }
 
     override fun onDestroy() {
-        previewWebView?.let { wv ->
-            wv.stopLoading()
-            wv.destroy()
-        }
-        previewWebView = null
+        engine?.destroy()
+        engine = null
         super.onDestroy()
     }
 

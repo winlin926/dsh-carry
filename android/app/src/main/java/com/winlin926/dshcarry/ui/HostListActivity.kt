@@ -100,9 +100,11 @@ import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
+import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.update.ApkUpdateInstaller
 import com.winlin926.dshcarry.update.InstallError
@@ -118,6 +120,7 @@ private sealed class ProbeUiState {
     object Checking : ProbeUiState()
     data class Online(val latencyMs: Long) : ProbeUiState()
     object Offline : ProbeUiState()
+    object Unknown : ProbeUiState()
 }
 
 private sealed interface UpdateUiState {
@@ -255,15 +258,19 @@ class HostListActivity : ComponentActivity() {
             isRefreshing = false
             return
         }
-        probeStates = origins.associateWith { ProbeUiState.Checking }
+        // Keep a previously confirmed Online badge while rechecking; a timeout must not downgrade it.
+        val previousStates = probeStates
+        probeStates = origins.associateWith { origin ->
+            previousStates[origin]?.takeIf { it is ProbeUiState.Online } ?: ProbeUiState.Checking
+        }
         val batch = probeClient.probeAll(origins) { origin, result ->
             mainHandler.post {
                 // Stale callbacks from a cancelled/superseded batch are dropped here as well.
                 if (generation != probeGeneration) return@post
-                val state = if (result.online) {
-                    ProbeUiState.Online(result.latencyMs ?: 0L)
-                } else {
-                    ProbeUiState.Offline
+                val state = when (result.outcome) {
+                    ProbeOutcome.ONLINE -> ProbeUiState.Online(result.latencyMs ?: 0L)
+                    ProbeOutcome.OFFLINE -> ProbeUiState.Offline
+                    ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it is ProbeUiState.Online } ?: ProbeUiState.Unknown
                 }
                 probeStates = probeStates + (origin to state)
             }
@@ -292,6 +299,14 @@ class HostListActivity : ComponentActivity() {
 
     /** Manual checks always show a result dialog; automatic checks are silent unless an update exists. */
     private fun checkForUpdates(manual: Boolean) {
+        if (BuildConfig.DEBUG) {
+            // The debug APK is signed with the local debug key and can never replace a signed release.
+            if (manual) {
+                updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
+                showUpdateDialog = true
+            }
+            return
+        }
         if (installRunning) return
         if (updateCheckRunning) {
             if (manual) {
@@ -358,6 +373,11 @@ class HostListActivity : ComponentActivity() {
     }
 
     private fun startInstall(manifest: UpdateManifest) {
+        if (BuildConfig.DEBUG) {
+            updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
+            showUpdateDialog = true
+            return
+        }
         if (installRunning || updateCheckRunning) return
         installRunning = true
         showUpdateDialog = true
@@ -1117,7 +1137,11 @@ private fun SettingsScreen(
                     onClick = onCheckUpdates,
                 ) {
                     Text(
-                        stringResource(R.string.settings_version_label, versionName),
+                        stringResource(
+                            R.string.settings_version_with_engine_label,
+                            versionName,
+                            BrowserEngineFactory.ENGINE_LABEL,
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1265,11 +1289,12 @@ private fun ProbeStatus(state: ProbeUiState) {
         ProbeUiState.Checking -> stringResource(R.string.hostlist_status_checking)
         is ProbeUiState.Online -> stringResource(R.string.hostlist_status_online, state.latencyMs)
         ProbeUiState.Offline -> stringResource(R.string.hostlist_status_offline)
+        ProbeUiState.Unknown -> stringResource(R.string.hostlist_status_unknown)
     }
     // colorScheme.secondary is exactly #16845C in light and #52C997 in dark.
     val color = if (state is ProbeUiState.Online) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (state is ProbeUiState.Online || state is ProbeUiState.Offline) {
+        if (state is ProbeUiState.Online || state is ProbeUiState.Offline || state is ProbeUiState.Unknown) {
             Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(color))
             Spacer(Modifier.width(5.dp))
         }
