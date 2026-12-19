@@ -59,7 +59,7 @@ Key behaviors in Caddy v2:
 - **Automatic HTTPS**: As long as DNS resolves to the VPS and ports `80`/`443` are open, Caddy automatically provisions and renews Let's Encrypt / ZeroSSL certificates and redirects HTTP to HTTPS.
 - **Native WebSockets**: `reverse_proxy` proxies WebSocket upgrades out of the box—no manual `Upgrade` header rules needed.
 - **Immediate SSE streaming**: Caddy auto-detects `text/event-stream`, and `flush_interval -1` guarantees streaming model responses flush without buffering. If you add `encode gzip zstd`, exclude SSE paths or omit `encode` (the gateway already compresses static text/WS traffic itself).
-- **Preserve the `Host` header**: For plain `http://` upstreams (`127.0.0.1:43128`), Caddy passes the original `Host: dsh.example.com` header through by default, which `dsh-carry` checks against your configured public origin. Do **not** override `Host` to `127.0.0.1:43128`.
+- **Preserve the `Host` header**: For plain `http://` upstreams (`127.0.0.1:43128`), Caddy passes the original `Host: dsh.example.com` header through by default, which `dsh-carry` checks against your configured public origin. Do **not** override `Host` to `127.0.0.1:43128`: a forwarded request whose `Host` is not the configured public domain is rejected with 403 at the entry point instead of loading the page and then failing pairing, API calls, and WebSockets.
 
 Validate and reload Caddy:
 

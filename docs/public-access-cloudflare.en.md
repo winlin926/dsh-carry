@@ -89,7 +89,7 @@ ingress:
   - CLI flag: `cloudflared tunnel --protocol http2 run dsh-carry`
   - Or add `protocol: http2` to `config.yml` (if installed as a system service, pass `--protocol http2` in the daemon arguments).
 - **Error `1033` (Argo Tunnel error) or `404`/`403`**:
-  `1033` means `cloudflared` is offline or the route isn't bound yet. `404`/`403` usually means the wrong local port was configured or `httpHostHeader` overrode the `Host` header (`dsh-carry` checks `Host` against `dsh.example.com`).
+  `1033` means `cloudflared` is offline or the route isn't bound yet. `404`/`403` usually means the wrong local port was configured or `httpHostHeader` overrode the `Host` header (`dsh-carry` checks `Host` against `dsh.example.com`; a forwarded request with a rewritten `Host` is rejected with 403 at the entry point).
 - **WAF Challenges & Cloudflare Access caveats**:
   - Cloudflare proxies WebSockets and SSE natively, but Managed/JS WAF Challenges break WebSocket upgrades (`403`). Bypass interactive challenges on `dsh.example.com` if needed.
   - **Avoid putting Cloudflare Access login redirects (`302`) in front of `https://dsh.example.com`:** `dsh-carry` treats any `3xx` redirect on `/.well-known/dsh-remote` as a configuration error, and `dsh-carry` already enforces dual-device host fingerprint confirmation plus `Secure; HttpOnly; SameSite=Lax` cookies before exposing DSH.

@@ -275,14 +275,14 @@ v2 客户端的检测结果分三种：
 | `lastCheckOk` | boolean | 最近一次探测是否成功；从未探测为 `false` |
 | `lastCheckError` | string \| null | 最近一次失败的中文原因；成功或未探测为 null |
 | `pending` | boolean | `true` 表示尚未探测。迁移来的候选节点恒为 `true`，探测成功后写回 `false` |
-| `identityChange` | object \| null | `null` 或 `{ "from": …, "to": …, "detectedAt": <ms> }`。v2 节点保存完整 `node` 身份，v1 节点保存 `{ "id", "fingerprint" }` 扁平身份；存在时该节点**不可设为当前、不参与连接**，直到用户确认 |
+| `identityChange` | object \| null | `null` 或 `{ "from": …, "to": …, "detectedAt": <ms> }`。v2 节点保存完整 `node` 身份，v1 节点保存 `{ "id", "fingerprint" }` 扁平身份（`from` 为当前扁平身份，`to` 可为新的扁平身份或待确认的 v2 `node` 身份）；存在时该节点**不可设为当前、不参与连接**，直到用户确认 |
 
 迁移与状态规则：
 
 1. 读取 `version: 1` 文件：逐条转换，`node` 补 `null`，其余字段原样保留（`current`、`pending`、检测结果、`addedAt` 都不丢），内存中按 v2 使用，下一次写入时落盘为 `version: 2`。
-2. 首次遇到 v2 发现文档、而记录 `node` 为 `null`：**静默采纳**节点身份（写入 `node`、`protocol: 2`），不算「身份变化」，不需要用户确认——v1 记录此前没有节点身份可比。
-3. 记录已有节点身份（v2 的 `node.id`，或 v1 的 `hostId`/`fingerprint`），检测到不同的身份：不覆盖旧身份；写 `identityChange`，`lastCheckOk: false`、`lastCheckError` =「节点身份已变化，需要重新确认。」；若该记录是 `current`，保持 `current` 但禁止连接，面板显示待确认。
-4. 用户确认（`manage` 动作 `confirmPublicNodeIdentity{id}`）：采纳 `identityChange.to`（v1 节点更新 `hostId`/`fingerprint`），清空 `identityChange`，重新检测一次；不删除设备授权与服务凭据，也不要求手机重新配对。
+2. 首次遇到 v2 发现文档、而记录没有任何身份（`node` 与 `hostId`/`fingerprint` 均为 `null`）：**静默采纳**节点身份（写入 `node`、`protocol: 2`），不算「身份变化」。v1 记录已有扁平身份时，只有 v2 的 `id` 与 `fingerprint` 都与已保存值一致才可原地升级；不一致则按下一条记录身份变化，等待用户确认。
+3. 记录已有节点身份（v2 的 `node.id`，或 v1 的 `hostId`/`fingerprint`），检测到不同的身份（含 v1 节点改为不同公钥的 v2 身份）：不覆盖旧身份；写 `identityChange`，`lastCheckOk: false`、`lastCheckError` =「节点身份已变化，需要重新确认。」；若该记录是 `current`，保持 `current` 但禁止连接，面板显示待确认。
+4. 用户确认（`manage` 动作 `confirmPublicNodeIdentity{id}`）：采纳 `identityChange.to`（v1 扁平身份更新 `hostId`/`fingerprint`；v1→v2 目标则升级为完整 `node` 身份），清空 `identityChange`，重新检测一次。若确认的是 v1 扁平身份、而复探测到不同的 v2 公钥，会生成新的待确认 `identityChange`，必须再次确认，不能静默替换。确认不删除设备授权与服务凭据，也不要求手机重新配对。
 5. 已确认的 v2 记录若检测到 `protocol: 1`（节点降级）：不自动降级。保留 `node` 与 `protocol: 2`，置 `lastCheckOk: false`、`lastCheckError` =「节点已降级为旧版协议，需要重新检测。」，面板提示重新检测；不删除记录、不改 `current`。
 6. 删除节点：先尽力 `DELETE /v1/hosts/:hostId`，失败不阻断本地删除；随后删除本机节点记录和对应服务凭据。
 7. 切换节点：旧节点授权保留；新节点需扫码配对，不迁移设备授权（不变）。
@@ -371,7 +371,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 ## 13. 一致性与测试要求
 
 - 插件侧：v2 网关/服务文档解析；`node` 与 `publicKey` 自校验；未知协议、缺 `node`、指纹不符、能力缺失全部拒绝；v1 网关、v1 服务（单主机）仍可检测并记录且 `protocol` 字段正确。
-- 插件侧：记录迁移（v1 文件 → v2 内存 → 采纳 v2 身份不要求确认）；身份变化写 `identityChange` 且 `current` 仍指向该记录；`confirmPublicNodeIdentity` 后清空并可连接；降级检测不删除记录；切换节点不串授权；删除节点仍触发撤销；面板显示节点指纹与信任文案，`identityChange` 时「设为当前」被禁用。
+- 插件侧：记录迁移（v1 文件 → v2 内存 → 无身份的记录采纳 v2 身份不要求确认，已有 v1 扁平身份且值不一致时必须确认）；身份变化写 `identityChange` 且 `current` 仍指向该记录；`confirmPublicNodeIdentity` 采纳已确认目标并清空待确认状态（确认后复探测到不同 v2 公钥需再次确认）；降级检测不删除记录；切换节点不串授权；删除节点仍触发撤销；面板显示节点指纹与信任文案，`identityChange` 时「设为当前」被禁用。
 - 服务端：节点身份跨重启稳定（同一 `node-identity.json`）；两台主机注册后 `/.well-known/dsh-remote` 的 `node` 不变；v1 模式（未升级）仍返回旧结构。
 - 服务端：两个 Host 的凭据、设备、配对与隧道互不可见；A 的凭据不能注销或操作 B；`pair.request` 仍带 `verificationCode`（兼容）但 web 配对页不再显示；双端确认、拒绝、过期、重放全部覆盖；未配置注册令牌即可注册；限流生效（第 N 次注册 429）。
 - 集成：`tsc`/`build`/全量测试、Compose 配置校验、镜像构建、本机启动冒烟、浏览器只跑节点设置与自建服务器配对。

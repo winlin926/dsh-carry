@@ -57,7 +57,7 @@ dsh.example.com {
 - **自动 HTTPS**：DNS 解析指向 VPS 且 `80`/`443` 可达时，Caddy 会自动申请与续期 Let's Encrypt / ZeroSSL 证书并把 HTTP 自动跳转到 HTTPS。
 - **WebSocket 原生转发**：Caddy v2 的 `reverse_proxy` 默认支持 WebSocket 升级（无需额外手写 `Upgrade`/`Connection` 头）。
 - **流式输出不缓冲（SSE）**：Caddy 默认对 `text/event-stream` 禁用缓冲；显式加上 `flush_interval -1` 可确保模型流式响应第一时间到达手机。注意如果你自行添加了 `encode gzip zstd`，请同时排除 SSE 流以免被缓冲，或者干脆不加全局 `encode`（插件自身已对文本资源与 WebSocket 做压缩）。
-- **保持原始 `Host` 头**：上例指向 `http://` 上游（`127.0.0.1:43128`）时，Caddy 默认原样透传客户端请求的 `Host: dsh.example.com`，`dsh-carry` 正是依据它校验来访域名是否受信任。**不要**把 `Host` 改写成 `127.0.0.1:43128`。
+- **保持原始 `Host` 头**：上例指向 `http://` 上游（`127.0.0.1:43128`）时，Caddy 默认原样透传客户端请求的 `Host: dsh.example.com`，`dsh-carry` 正是依据它校验来访域名是否受信任。**不要**把 `Host` 改写成 `127.0.0.1:43128`；带 `X-Forwarded-*` 等转发头但 `Host` 不是已配置公网域名的请求会在入口直接返回 403，不会再出现页面能打开但配对、接口和 WebSocket 失败的情况。
 
 重载 Caddy 使配置生效：
 

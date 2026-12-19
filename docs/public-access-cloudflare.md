@@ -91,7 +91,7 @@ ingress:
   - 命令行加参数：`cloudflared tunnel --protocol http2 run dsh-carry`
   - 或在 `config.yml` 顶层加上 `protocol: http2`（若已安装为系统服务，需在服务启动参数里加上 `--protocol http2`）。
 - **访问返回 `1033`（Argo Tunnel error）或 `404`**：
-  `1033` 通常说明 `cloudflared` 进程未连上 Cloudflare 或路线还未保存；`404` / `403` 多半是转发错了端口，或隧道配置中用 `httpHostHeader` 篡改了原本应为 `dsh.example.com` 的 `Host` 请求头。
+  `1033` 通常说明 `cloudflared` 进程未连上 Cloudflare 或路线还未保存；`404` / `403` 多半是转发错了端口，或隧道配置中用 `httpHostHeader` 篡改了原本应为 `dsh.example.com` 的 `Host` 请求头。带转发头但 `Host` 不是已配置公网域名的请求会在入口直接返回 403。
 - **WAF / Cloudflare Access 拦截问题**：
   - Cloudflare 默认支持 WebSocket 与 SSE，但如果开启了严格 WAF 或人机质询（Managed/JS Challenge），会造成 WebSocket 握手失败（`403`）。可在 Cloudflare Rules 中为 `dsh.example.com` 跳过交互式质询。
   - **不要直接在域名最外层套需登录跳转（`302`）的 Cloudflare Access**：`dsh-carry` 探测 `/.well-known/dsh-remote` 时禁止任何 `3xx` 重定向（会判定配置无效），且网关自身已有双端主机指纹确认与绑定 `Secure; HttpOnly; SameSite=Lax` 的设备 Cookie。
