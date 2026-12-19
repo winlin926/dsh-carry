@@ -177,7 +177,7 @@ export function QuickTunnelDrawer({
             </a>
             <button
               type="button"
-              className="dsrc-button"
+              className="dsrc-button dsrc-ink-btn"
               disabled={disabled}
               onClick={() => {
                 setShowInstall(false)
@@ -212,7 +212,7 @@ export function QuickTunnelDrawer({
           </button>
           <button
             type="button"
-            className="dsrc-button"
+            className="dsrc-button dsrc-ink-btn"
             disabled={disabled}
             onClick={() => {
               void act('quickPublicStart', { provider })
@@ -423,7 +423,7 @@ export function CustomDomainDrawer({
           disabled={disabled}
           onChange={(event) => setDraft(event.currentTarget.value)}
         />
-        <button type="submit" className="dsrc-button" disabled={disabled || !trimmed || invalid}>
+        <button type="submit" className="dsrc-button dsrc-ink-btn" disabled={disabled || !trimmed || invalid}>
           {domains.length === 0
             ? workingAction === 'activatePublicDomain'
               ? text('启用中…', 'Enabling…')
@@ -464,7 +464,12 @@ export function CustomDomainDrawer({
                   if (portError) setPortError('')
                 }}
               />
-              <button type="button" className="dsrc-ghost-sm" disabled={disabled} onClick={() => void commitPort()}>
+              <button
+                type="button"
+                className="dsrc-ghost-sm dsrc-ink-btn"
+                disabled={disabled}
+                onClick={() => void commitPort()}
+              >
                 {text('保存', 'Save')}
               </button>
               <button type="button" className="dsrc-ghost-sm" disabled={disabled} onClick={cancelPort}>
@@ -712,7 +717,7 @@ export function RelayNodesDrawer({
                     </div>
                     <button
                       type="button"
-                      className="dsrc-button"
+                      className="dsrc-button dsrc-ink-btn"
                       disabled={disabled}
                       onClick={() => {
                         void act('confirmPublicNodeIdentity', { id: node.id })
@@ -743,7 +748,7 @@ export function RelayNodesDrawer({
             if (draftError) setDraftError('')
           }}
         />
-        <button type="submit" className="dsrc-button" disabled={disabled || !draft.trim()}>
+        <button type="submit" className="dsrc-button dsrc-ink-btn" disabled={disabled || !draft.trim()}>
           {workingAction === 'addPublicNode' ? text('添加中…', 'Adding…') : text('添加服务器', 'Add')}
         </button>
       </form>
@@ -848,7 +853,7 @@ export function ProxyDrawer({
           />
           <button
             type="button"
-            className="dsrc-button"
+            className="dsrc-button dsrc-ink-btn"
             disabled={disabled}
             onClick={() => {
               void act('preferences', { proxyMode: 'manual', proxy: proxyValue.trim() }).then((ok) => {

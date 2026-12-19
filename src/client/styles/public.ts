@@ -399,7 +399,7 @@ export const publicSettings = `
   font: 12px/18px ui-monospace,Consolas,monospace;
   padding: 1px 6px;
   border-radius: 5px;
-  background: var(--rc-fill);
+  background: var(--rc-paper);
   color: var(--rc-ink);
   overflow-wrap: anywhere;
 }
@@ -407,7 +407,7 @@ export const publicSettings = `
 .dsrc-port-chip {
   appearance: none;
   border: 1px dashed color-mix(in srgb,var(--rc-ink) 18%,transparent);
-  background: var(--rc-fill);
+  background: var(--rc-paper);
   border-radius: 6px;
   padding: 1px 7px;
   display: inline-flex;
@@ -647,15 +647,15 @@ export const publicSettings = `
   flex: none;
 }
 
-/* Confirmation buttons inside route drawers use a restrained ink fill. */
-.dsrc-net-drawer .dsrc-button {
+/* Primary confirmation buttons inside route drawers use a restrained ink fill. */
+.dsrc-net-drawer .dsrc-ink-btn {
   background: #18181b;
-  border-color: #18181b;
+  border: 1px solid #18181b;
   color: #ffffff !important;
   font-weight: 580;
 }
 
-.dsrc-net-drawer .dsrc-button:hover:not(:disabled) {
+.dsrc-net-drawer .dsrc-ink-btn:hover:not(:disabled) {
   background: #27272a;
   border-color: #27272a;
   color: #ffffff !important;
@@ -663,26 +663,26 @@ export const publicSettings = `
 }
 
 @media (prefers-color-scheme: dark) {
-  .dsrc-net-drawer .dsrc-button {
+  .dsrc-net-drawer .dsrc-ink-btn {
     background: #f4f4f5;
-    border-color: #f4f4f5;
+    border: 1px solid #f4f4f5;
     color: #18181b !important;
   }
 
-  .dsrc-net-drawer .dsrc-button:hover:not(:disabled) {
+  .dsrc-net-drawer .dsrc-ink-btn:hover:not(:disabled) {
     background: #e4e4e7;
     border-color: #e4e4e7;
     color: #18181b !important;
   }
 }
 
-:is([data-theme="dark"],.dark,[data-ds-dark-theme]) .dsrc-net-drawer .dsrc-button {
+ :is([data-theme="dark"],.dark,[data-ds-dark-theme]) .dsrc-net-drawer .dsrc-ink-btn {
   background: #f4f4f5;
-  border-color: #f4f4f5;
+  border: 1px solid #f4f4f5;
   color: #18181b !important;
 }
 
-:is([data-theme="dark"],.dark,[data-ds-dark-theme]) .dsrc-net-drawer .dsrc-button:hover:not(:disabled) {
+ :is([data-theme="dark"],.dark,[data-ds-dark-theme]) .dsrc-net-drawer .dsrc-ink-btn:hover:not(:disabled) {
   background: #e4e4e7;
   border-color: #e4e4e7;
   color: #18181b !important;
