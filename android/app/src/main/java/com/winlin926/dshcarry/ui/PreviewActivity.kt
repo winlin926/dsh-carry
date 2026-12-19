@@ -24,15 +24,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +44,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.winlin926.dshcarry.BuildConfig
@@ -60,6 +67,7 @@ class PreviewActivity : ComponentActivity() {
     private var previewWebView: WebView? = null
     private var currentUrl by mutableStateOf<String?>(null)
     private var previewError by mutableStateOf<String?>(null)
+    private var previewTitle by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,6 +109,7 @@ class PreviewActivity : ComponentActivity() {
     @Composable
     private fun PreviewScreen() {
         val pageBackground = dshPageBackground()
+        val title = previewTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.preview_title_default)
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -110,20 +119,40 @@ class PreviewActivity : ComponentActivity() {
                 .imePadding(),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { finish() }) {
-                    androidx.compose.material3.Text(stringResource(R.string.action_back))
+                IconButton(onClick = { finish() }) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_arrow_back),
+                        contentDescription = stringResource(R.string.action_back),
+                        tint = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = { openInBrowser() },
-                    enabled = canOpenInBrowser(),
-                ) {
-                    androidx.compose.material3.Text(stringResource(R.string.preview_open_in_browser))
+                Text(
+                    title,
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val externalEnabled = canOpenInBrowser()
+                IconButton(onClick = { openInBrowser() }, enabled = externalEnabled) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_open_external),
+                        contentDescription = stringResource(R.string.preview_open_in_browser),
+                        tint = MaterialTheme.colorScheme.onBackground.copy(alpha = if (externalEnabled) 1f else 0.38f),
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
             }
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 if (expectedOrigin.isNotEmpty() && initialUrl != null) {
                     AndroidView(
@@ -228,7 +257,10 @@ class PreviewActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (url != null && HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)) currentUrl = url
+                if (url != null && HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)) {
+                    currentUrl = url
+                    previewTitle = null
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -248,7 +280,12 @@ class PreviewActivity : ComponentActivity() {
                 }
             }
         }
-        wv.webChromeClient = WebChromeClient()
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                previewTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
         previewWebView = wv
         wv.loadUrl(initialUrl!!)
         return wv

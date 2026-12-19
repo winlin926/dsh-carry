@@ -7,9 +7,8 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_connect">Connect</string>
     <string name="action_save">Save</string>
-    <string name="action_rename">Rename</string>
+    <string name="action_paste">Paste</string>
     <string name="action_delete">Delete</string>
-    <string name="action_refresh">Refresh</string>
     <string name="action_settings">Settings</string>
     <string name="toast_no_browser">No browser found</string>
     <string name="toast_browser_blocked">Blocked</string>
@@ -45,7 +44,6 @@
         <item quantity="one">%1$d day ago</item>
         <item quantity="other">%1$d days ago</item>
     </plurals>
-    <string name="hostlist_actions_subtitle_fingerprint">%1$s · Fingerprint %2$s</string>
     <string name="hostlist_badge_relay">Relay</string>
     <string name="hostlist_badge_lan">LAN</string>
     <string name="hostlist_badge_public">Public</string>
@@ -55,16 +53,21 @@
     <string name="settings_section_connection">Connection</string>
     <string name="settings_section_about">About</string>
     <string name="settings_version_label">v%1$s</string>
+    <string name="host_detail_title">Host Details</string>
+    <string name="host_detail_section_name">Name</string>
+    <string name="host_detail_section_info">Connection</string>
+    <string name="host_detail_label_address">Address</string>
+    <string name="host_detail_label_kind">Route</string>
+    <string name="host_detail_label_fingerprint">Fingerprint</string>
+    <string name="host_detail_saved_toast">Name saved</string>
+    <string name="host_detail_copied_toast">Address copied</string>
     <string name="hostlist_manual_dialog_title">Connect to host</string>
-    <string name="hostlist_manual_dialog_description">Paste the full /pair link from your computer, or enter a paired host address.</string>
     <string name="hostlist_manual_dialog_label">Pairing link or host address</string>
-    <string name="hostlist_manual_dialog_placeholder">https://…/pair#pair=… or http://192.168.1.10:43128</string>
+    <string name="hostlist_manual_dialog_placeholder">192.168.1.10:43128</string>
+    <string name="hostlist_manual_hint">Pairing link or LAN address</string>
     <string name="hostlist_error_empty">Enter a pairing link or host address.</string>
     <string name="hostlist_error_invalid_pairing">Invalid pairing link. Paste the complete /pair link and try again.</string>
     <string name="hostlist_error_invalid_address">Invalid address. Enter a valid host address.</string>
-    <string name="hostlist_rename_dialog_title">Rename host</string>
-    <string name="hostlist_rename_dialog_label">Host name</string>
-    <string name="hostlist_error_name_empty">Name cannot be empty</string>
     <string name="hostlist_error_rename_failed">Rename failed. Please try again.</string>
     <string name="hostlist_delete_dialog_title">Delete host?</string>
     <string name="hostlist_delete_dialog_text">This removes “%1$s” and clears its sign-in cookies. You will need to scan or enter the address again to pair.</string>
@@ -82,6 +85,7 @@
     <string name="preview_error_invalid_origin">Invalid preview origin</string>
     <string name="preview_error_invalid_url">Invalid preview URL or it does not belong to the current host</string>
     <string name="preview_open_in_browser">Open in browser / Share link</string>
+    <string name="preview_title_default">Preview</string>
     <string name="preview_error_unable_to_open">Unable to open preview</string>
     <string name="preview_error_ssl">Unsecure connection blocked</string>
     <string name="preview_error_load_failed">Preview failed to load (%1$d). Go back and try again.</string>

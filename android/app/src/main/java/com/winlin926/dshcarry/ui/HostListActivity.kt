@@ -1,6 +1,9 @@
 package com.winlin926.dshcarry.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Resources
 import android.net.Uri
@@ -40,12 +43,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -57,14 +59,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,17 +73,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
@@ -137,6 +144,7 @@ class HostListActivity : ComponentActivity() {
     private var installRunning = false
     private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
     private var showUpdateDialog by mutableStateOf(false)
+    private var isRefreshing by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -155,8 +163,9 @@ class HostListActivity : ComponentActivity() {
                     autoConnectLastHost = autoConnectLastHost,
                     updateState = updateUiState,
                     showUpdateDialog = showUpdateDialog,
+                    isRefreshing = isRefreshing,
                     versionName = BuildConfig.VERSION_NAME,
-                    onRefresh = { refresh() },
+                    onRefresh = { refresh(userInitiated = true) },
                     onAutoConnectChange = { enabled ->
                         store.setAutoConnectLastHost(enabled)
                         autoConnectLastHost = enabled
@@ -217,9 +226,10 @@ class HostListActivity : ComponentActivity() {
         return true
     }
 
-    /** Reloads hosts and restarts the live probe batch (onResume, refresh button, rename/delete). */
-    private fun refresh() {
+    /** Reloads hosts and restarts the live probe batch (onResume, pull-to-refresh, rename/delete). */
+    private fun refresh(userInitiated: Boolean = false) {
         reloadHosts()
+        if (userInitiated) isRefreshing = true
         startProbes()
     }
 
@@ -235,10 +245,11 @@ class HostListActivity : ComponentActivity() {
         val origins = hosts.map { it.origin }
         if (origins.isEmpty()) {
             probeStates = emptyMap()
+            isRefreshing = false
             return
         }
         probeStates = origins.associateWith { ProbeUiState.Checking }
-        activeBatch = probeClient.probeAll(origins) { origin, result ->
+        val batch = probeClient.probeAll(origins) { origin, result ->
             mainHandler.post {
                 // Stale callbacks from a cancelled/superseded batch are dropped here as well.
                 if (generation != probeGeneration) return@post
@@ -250,6 +261,14 @@ class HostListActivity : ComponentActivity() {
                 probeStates = probeStates + (origin to state)
             }
         }
+        activeBatch = batch
+        // Dismiss the pull-to-refresh indicator only after every probe in this batch has settled.
+        Thread({
+            batch.await()
+            mainHandler.post {
+                if (generation == probeGeneration) isRefreshing = false
+            }
+        }, "dsh-probe-wait").apply { isDaemon = true }.start()
     }
 
     private fun openOrigin(origin: String) {
@@ -399,6 +418,7 @@ class HostListActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HostListScreen(
     hosts: List<HostRecord>,
@@ -406,6 +426,7 @@ private fun HostListScreen(
     autoConnectLastHost: Boolean,
     updateState: UpdateUiState,
     showUpdateDialog: Boolean,
+    isRefreshing: Boolean,
     versionName: String,
     onRefresh: () -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
@@ -421,11 +442,18 @@ private fun HostListScreen(
     onInstallUpdate: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
 ) {
-    var showManual by rememberSaveable { mutableStateOf(false) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var actionTarget by remember { mutableStateOf<HostRecord?>(null) }
-    var renameTarget by remember { mutableStateOf<HostRecord?>(null) }
+    var page by rememberSaveable { mutableStateOf("list") }
+    var detailHostId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<HostRecord?>(null) }
+    val detailHost = hosts.firstOrNull { it.id == detailHostId }
+
+    BackHandler(enabled = page != "list") { page = "list" }
+    LaunchedEffect(page, detailHostId, hosts) {
+        if (page == "detail" && detailHost == null) {
+            page = "list"
+            detailHostId = null
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -433,28 +461,40 @@ private fun HostListScreen(
             .background(MaterialTheme.colorScheme.background)
             .systemBarsPadding(),
     ) {
-        if (showSettings) {
-            BackHandler { showSettings = false }
-            SettingsScreen(
+        when (page) {
+            "settings" -> SettingsScreen(
                 versionName = versionName,
                 autoConnectLastHost = autoConnectLastHost,
                 onAutoConnectChange = onAutoConnectChange,
-                onManualEntry = {
-                    showSettings = false
-                    showManual = true
-                },
+                onManualEntry = { page = "manual" },
                 onCheckUpdates = onCheckUpdates,
-                onBack = { showSettings = false },
+                onBack = { page = "list" },
             )
-        } else {
-            Column(modifier = Modifier.fillMaxSize()) {
+            "manual" -> ManualConnectScreen(
+                onBack = { page = "list" },
+                onOpenPairing = { url ->
+                    page = "list"
+                    onOpenPairing(url)
+                },
+                onOpenOrigin = { origin ->
+                    page = "list"
+                    onOpenOrigin(origin)
+                },
+            )
+            "detail" -> detailHost?.let { host ->
+                HostDetailScreen(
+                    host = host,
+                    onBack = { page = "list" },
+                    onRename = onRename,
+                    onDelete = { deleteTarget = host },
+                )
+            }
+            else -> Column(modifier = Modifier.fillMaxSize()) {
                 HostListTopBar(
                     hostCount = hosts.size,
-                    onRefresh = onRefresh,
-                    onSettings = { showSettings = true },
+                    onSettings = { page = "settings" },
                 )
                 if (hosts.isEmpty()) {
-                    // Empty body scrolls on small screens; the CTA dock stays pinned below it.
                     LazyColumn(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
@@ -464,28 +504,37 @@ private fun HostListScreen(
                     }
                     EmptyCtaDock(
                         onScan = onScan,
-                        onManualEntry = { showManual = true },
+                        onManualEntry = { page = "manual" },
                     )
                 } else {
-                    LazyColumn(
+                    PullToRefreshBox(
+                        isRefreshing = isRefreshing,
+                        onRefresh = onRefresh,
                         modifier = Modifier.weight(1f).fillMaxWidth(),
-                        // 112dp tail keeps the last card clear of the bottom-right FAB at max scroll.
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        items(hosts, key = { it.id }) { host ->
-                            HostCard(
-                                host = host,
-                                probeState = probeStates[host.origin] ?: ProbeUiState.Checking,
-                                onClick = { onOpenHost(host) },
-                                onMore = { actionTarget = host },
-                            )
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            // 112dp tail keeps the last card clear of the bottom-right FAB at max scroll.
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(hosts, key = { it.id }) { host ->
+                                HostCard(
+                                    host = host,
+                                    probeState = probeStates[host.origin] ?: ProbeUiState.Checking,
+                                    onClick = { onOpenHost(host) },
+                                    onMore = {
+                                        detailHostId = host.id
+                                        page = "detail"
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        if (!showSettings && hosts.isNotEmpty()) {
+        if (page == "list" && hosts.isNotEmpty()) {
             ExtendedFloatingActionButton(
                 onClick = onScan,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 20.dp),
@@ -508,50 +557,18 @@ private fun HostListScreen(
         }
     }
 
-    actionTarget?.let { host ->
-        HostActionsSheet(
-            host = host,
-            onDismiss = { actionTarget = null },
-            onRename = {
-                actionTarget = null
-                renameTarget = host
-            },
-            onDelete = {
-                actionTarget = null
-                deleteTarget = host
-            },
-        )
-    }
-
-    if (showManual) {
-        ManualEntryDialog(
-            onDismiss = { showManual = false },
-            onOpenPairing = { url ->
-                showManual = false
-                onOpenPairing(url)
-            },
-            onOpenOrigin = { origin ->
-                showManual = false
-                onOpenOrigin(origin)
-            },
-        )
-    }
-
-    renameTarget?.let { host ->
-        RenameDialog(
-            host = host,
-            onDismiss = { renameTarget = null },
-            onConfirm = { newName -> onRename(host.id, newName).also { ok -> if (ok) renameTarget = null } },
-        )
-    }
-
-    deleteTarget?.let { host ->
+    deleteTarget?.let { target ->
         DeleteDialog(
-            host = host,
+            host = target,
             onDismiss = { deleteTarget = null },
             onConfirm = {
-                onDelete(host.id)
+                val id = target.id
                 deleteTarget = null
+                onDelete(id)
+                if (detailHostId == id) {
+                    detailHostId = null
+                    page = "list"
+                }
             },
         )
     }
@@ -684,7 +701,6 @@ private fun GuideStep(number: String, text: String) {
 @Composable
 private fun HostListTopBar(
     hostCount: Int,
-    onRefresh: () -> Unit,
     onSettings: () -> Unit,
 ) {
     Row(
@@ -714,16 +730,6 @@ private fun HostListTopBar(
             }
         }
         Spacer(Modifier.weight(1f))
-        if (hostCount > 0) {
-            IconButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = stringResource(R.string.action_refresh),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
         IconButton(onClick = onSettings) {
             Icon(
                 painter = painterResource(R.drawable.ic_settings),
@@ -743,11 +749,22 @@ private fun HostCard(
     onClick: () -> Unit,
     onMore: () -> Unit,
 ) {
+    val offline = probeState is ProbeUiState.Offline
+    val container = if (offline) {
+        lerp(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.background, 0.26f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (offline) {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = container),
+        border = BorderStroke(1.dp, borderColor),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Row(
@@ -758,10 +775,10 @@ private fun HostCard(
                     onLongClick = onMore,
                     onClick = onClick,
                 )
-                .padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                .padding(start = 16.dp, end = 2.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f).alpha(if (offline) 0.56f else 1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -773,7 +790,7 @@ private fun HostCard(
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            host.origin,
+                            displayHostAddress(host.origin),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -792,119 +809,227 @@ private fun HostCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            // Separate click target: the overflow button opens the sheet without opening the host.
-            IconButton(onClick = onMore) {
+            Spacer(Modifier.width(4.dp))
+            // Separate click target: the horizontal overflow opens host details without opening the host.
+            IconButton(onClick = onMore, modifier = Modifier.size(38.dp)) {
                 Icon(
-                    imageVector = Icons.Filled.MoreVert,
+                    painter = painterResource(R.drawable.ic_more_horiz),
                     contentDescription = stringResource(R.string.hostlist_card_menu_description, host.name),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
     }
 }
 
-/** Shared Material 3 sheet chrome: pure white / #2C2C2E surface, 24dp top corners, no tonal tint. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DshBottomSheet(
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
+private fun SecondaryPageTopBar(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(
+                painter = painterResource(R.drawable.ic_arrow_back),
+                contentDescription = stringResource(R.string.action_back),
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+    }
+}
+
+/** Full-screen pushed host details page, sharing the grouped settings visual language. */
+@Composable
+private fun HostDetailScreen(
+    host: HostRecord,
+    onBack: () -> Unit,
+    onRename: (String, String) -> Boolean,
+    onDelete: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-        content = content,
+    val context = LocalContext.current
+    var draft by remember(host.id) { mutableStateOf(host.name) }
+    val trimmed = draft.trim()
+    val canSave = trimmed.isNotEmpty() && trimmed != host.name
+    val saveName: () -> Unit = {
+        if (canSave) {
+            if (onRename(host.id, trimmed)) {
+                draft = trimmed
+                Toast.makeText(context, context.getString(R.string.host_detail_saved_toast), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, context.getString(R.string.hostlist_error_rename_failed), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val fingerprint = host.fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.take(8)?.uppercase(Locale.ROOT)
+    Column(
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+    ) {
+        SecondaryPageTopBar(title = stringResource(R.string.host_detail_title), onBack = onBack)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            SettingsSection(title = stringResource(R.string.host_detail_section_name)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { saveName() }),
+                        modifier = Modifier.weight(1f).padding(vertical = 14.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = saveName,
+                        enabled = canSave,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                            disabledContentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    ) {
+                        Text(
+                            stringResource(R.string.action_save),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            SettingsSection(title = stringResource(R.string.host_detail_section_info)) {
+                DetailInfoRow(
+                    label = stringResource(R.string.host_detail_label_address),
+                    value = host.origin,
+                    monospace = true,
+                    onClick = {
+                        try {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("host-origin", host.origin))
+                            Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {
+                            // Clipboard access can be unavailable while the app is not in the foreground.
+                        }
+                    },
+                )
+                DetailInfoRowDivider()
+                DetailInfoRow(
+                    label = stringResource(R.string.host_detail_label_kind),
+                    value = hostRouteLabel(host),
+                )
+                if (fingerprint != null) {
+                    DetailInfoRowDivider()
+                    DetailInfoRow(
+                        label = stringResource(R.string.host_detail_label_fingerprint),
+                        value = fingerprint,
+                        monospace = true,
+                    )
+                }
+            }
+            Surface(
+                onClick = onDelete,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.hostlist_delete_action),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailInfoRow(
+    label: String,
+    value: String,
+    monospace: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            value,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                fontSize = if (monospace) 12.5.sp else 14.sp,
+            ),
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DetailInfoRowDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 16.dp),
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
     )
 }
 
 @Composable
-private fun SheetHeader(title: String, subtitle: String? = null) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp, bottom = 12.dp),
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (subtitle != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SheetRow(
-    iconRes: Int,
-    label: String,
-    modifier: Modifier = Modifier,
-    contentColor: Color = MaterialTheme.colorScheme.onSurface,
-) {
-    Row(
-        modifier = modifier.fillMaxWidth().height(52.dp).padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(Modifier.width(16.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = contentColor,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun HostActionsSheet(
-    host: HostRecord,
-    onDismiss: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    DshBottomSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 16.dp),
-        ) {
-            SheetHeader(title = host.name, subtitle = hostActionsSubtitle(host))
-            SheetRow(
-                iconRes = R.drawable.ic_edit,
-                label = stringResource(R.string.action_rename),
-                modifier = Modifier.clickable(onClick = onRename),
-            )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 24.dp),
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-            SheetRow(
-                iconRes = R.drawable.ic_delete,
-                label = stringResource(R.string.hostlist_delete_action),
-                modifier = Modifier.clickable(onClick = onDelete),
-                contentColor = MaterialTheme.colorScheme.error,
-            )
-        }
+private fun hostRouteLabel(host: HostRecord): String {
+    val hostName = Uri.parse(host.origin).host ?: ""
+    val isPrivate = HostUrlPolicy.isPrivateOrLoopbackHost(hostName)
+    return when {
+        host.kind == HostRecord.KIND_SERVICE -> stringResource(R.string.hostlist_badge_relay)
+        host.kind == HostRecord.KIND_LAN || isPrivate -> stringResource(R.string.hostlist_badge_lan)
+        else -> stringResource(R.string.hostlist_badge_public)
     }
 }
 
@@ -921,26 +1046,7 @@ private fun SettingsScreen(
     Column(
         modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Text(
-                stringResource(R.string.action_settings),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-        }
+        SecondaryPageTopBar(title = stringResource(R.string.action_settings), onBack = onBack)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -1160,13 +1266,15 @@ private fun relativeLastUsed(timestamp: Long, now: Long): String {
     }
 }
 
-@Composable
-private fun hostActionsSubtitle(host: HostRecord): String {
-    val fingerprint = host.fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.take(8)?.uppercase(Locale.ROOT)
-    return if (fingerprint != null) {
-        stringResource(R.string.hostlist_actions_subtitle_fingerprint, host.origin, fingerprint)
-    } else {
-        host.origin
+/** Cards show only host[:port]; the full origin stays visible and copyable in host details. */
+private fun displayHostAddress(origin: String): String {
+    return try {
+        val uri = URI(origin)
+        val host = uri.host ?: return origin
+        val port = uri.port
+        if (port >= 0) "$host:$port" else host
+    } catch (_: Exception) {
+        origin
     }
 }
 
@@ -1206,60 +1314,138 @@ private fun SourceBadge(host: HostRecord) {
 }
 
 @Composable
-private fun ManualEntryDialog(
-    onDismiss: () -> Unit,
+private fun ManualConnectScreen(
+    onBack: () -> Unit,
     onOpenPairing: (String) -> Unit,
     onOpenOrigin: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val resources = context.resources
     var input by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    val resources = LocalContext.current.resources
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        title = { Text(stringResource(R.string.hostlist_manual_dialog_title)) },
-        text = {
-            Column {
+    Column(
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+    ) {
+        SecondaryPageTopBar(title = stringResource(R.string.hostlist_manual_dialog_title), onBack = onBack)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
                 Text(
-                    stringResource(R.string.hostlist_manual_dialog_description),
-                    style = MaterialTheme.typography.bodyMedium,
+                    stringResource(R.string.hostlist_manual_dialog_label),
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = {
-                        input = it
-                        error = null
-                    },
-                    label = { Text(stringResource(R.string.hostlist_manual_dialog_label)) },
-                    placeholder = { Text(stringResource(R.string.hostlist_manual_dialog_placeholder)) },
-                    isError = error != null,
-                    singleLine = false,
-                    maxLines = 4,
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                )
-                error?.let { message ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicTextField(
+                            value = input,
+                            onValueChange = {
+                                input = it
+                                error = null
+                            },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+                            decorationBox = { innerTextField ->
+                                Box {
+                                    if (input.isEmpty()) {
+                                        Text(
+                                            stringResource(R.string.hostlist_manual_dialog_placeholder),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            onClick = {
+                                try {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val clip = clipboard?.primaryClip
+                                    if (clip != null && clip.itemCount > 0) {
+                                        val pasted = clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
+                                        if (pasted.isNotEmpty()) {
+                                            input = pasted
+                                            error = null
+                                        }
+                                    }
+                                } catch (_: Exception) {
+                                    // Clipboard access can be unavailable while the app is not in the foreground.
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            tonalElevation = 0.dp,
+                        ) {
+                            Text(
+                                stringResource(R.string.action_paste),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                 }
+                error?.let { message ->
+                    Text(
+                        message,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    stringResource(R.string.hostlist_manual_hint),
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                error = submitManualInput(input, onOpenPairing, onOpenOrigin, resources)
-            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) {
-                Text(stringResource(R.string.action_connect))
+            Button(
+                onClick = {
+                    error = submitManualInput(input, onOpenPairing, onOpenOrigin, resources)
+                },
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(
+                    stringResource(R.string.action_connect),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Text(stringResource(R.string.action_cancel)) }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -1433,57 +1619,6 @@ private fun looksLikePairingAttempt(raw: String): Boolean {
     } catch (_: Exception) {
         false
     }
-}
-
-@Composable
-private fun RenameDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: (String) -> Boolean) {
-    var name by remember { mutableStateOf(host.name) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val resources = LocalContext.current.resources
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        title = { Text(stringResource(R.string.hostlist_rename_dialog_title)) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = {
-                        name = it
-                        error = null
-                    },
-                    label = { Text(stringResource(R.string.hostlist_rename_dialog_label)) },
-                    singleLine = true,
-                    isError = error != null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                error?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                if (name.isBlank()) {
-                    error = resources.getString(R.string.hostlist_error_name_empty)
-                } else if (onConfirm(name)) {
-                    onDismiss()
-                } else {
-                    error = resources.getString(R.string.hostlist_error_rename_failed)
-                }
-            }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer)) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Text(stringResource(R.string.action_cancel)) }
-        },
-    )
 }
 
 @Composable

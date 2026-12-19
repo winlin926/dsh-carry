@@ -7,9 +7,8 @@
     <string name="action_cancel">取消</string>
     <string name="action_connect">连接</string>
     <string name="action_save">保存</string>
-    <string name="action_rename">重命名</string>
+    <string name="action_paste">粘贴</string>
     <string name="action_delete">删除</string>
-    <string name="action_refresh">刷新</string>
     <string name="action_settings">设置</string>
     <string name="toast_no_browser">未找到浏览器</string>
     <string name="toast_browser_blocked">已拒绝打开浏览器</string>
@@ -41,7 +40,6 @@
     <plurals name="hostlist_relative_days_ago">
         <item quantity="other">%1$d 天前</item>
     </plurals>
-    <string name="hostlist_actions_subtitle_fingerprint">%1$s · 指纹 %2$s</string>
     <string name="hostlist_badge_relay">中继</string>
     <string name="hostlist_badge_lan">局域网</string>
     <string name="hostlist_badge_public">公网</string>
@@ -51,16 +49,21 @@
     <string name="settings_section_connection">连接</string>
     <string name="settings_section_about">关于</string>
     <string name="settings_version_label">v%1$s</string>
+    <string name="host_detail_title">主机详情</string>
+    <string name="host_detail_section_name">名称</string>
+    <string name="host_detail_section_info">连接信息</string>
+    <string name="host_detail_label_address">地址</string>
+    <string name="host_detail_label_kind">方式</string>
+    <string name="host_detail_label_fingerprint">指纹</string>
+    <string name="host_detail_saved_toast">已保存名称</string>
+    <string name="host_detail_copied_toast">已复制地址</string>
     <string name="hostlist_manual_dialog_title">连接主机</string>
-    <string name="hostlist_manual_dialog_description">粘贴电脑上的完整 /pair 配对链接，或输入已配对的主机地址。</string>
     <string name="hostlist_manual_dialog_label">配对链接或主机地址</string>
-    <string name="hostlist_manual_dialog_placeholder">https://…/pair#pair=… 或 http://192.168.1.10:43128</string>
+    <string name="hostlist_manual_dialog_placeholder">192.168.1.10:43128</string>
+    <string name="hostlist_manual_hint">支持配对链接或局域网地址</string>
     <string name="hostlist_error_empty">请输入配对链接或主机地址。</string>
     <string name="hostlist_error_invalid_pairing">配对链接无效，请粘贴完整的 /pair 链接后重试。</string>
     <string name="hostlist_error_invalid_address">地址无效，请输入正确的主机地址。</string>
-    <string name="hostlist_rename_dialog_title">重命名主机</string>
-    <string name="hostlist_rename_dialog_label">主机名称</string>
-    <string name="hostlist_error_name_empty">名称不能为空</string>
     <string name="hostlist_error_rename_failed">重命名失败，请重试</string>
     <string name="hostlist_delete_dialog_title">删除主机？</string>
     <string name="hostlist_delete_dialog_text">将移除「%1$s」并清除该主机的登录 Cookie，之后需要重新扫码或输入地址配对。</string>
@@ -78,6 +81,7 @@
     <string name="preview_error_invalid_origin">预览地址无效</string>
     <string name="preview_error_invalid_url">预览地址无效或不属于当前主机</string>
     <string name="preview_open_in_browser">在浏览器打开 / 分享链接</string>
+    <string name="preview_title_default">预览</string>
     <string name="preview_error_unable_to_open">无法打开预览</string>
     <string name="preview_error_ssl">连接不安全，已阻止访问</string>
     <string name="preview_error_load_failed">预览加载失败，请返回重试（错误码 %1$d）。</string>
