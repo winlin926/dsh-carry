@@ -15,6 +15,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -32,7 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -443,11 +450,15 @@ private fun HostListScreen(
     onOpenReleases: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf("list") }
+    var manualParentPage by rememberSaveable { mutableStateOf("list") }
     var detailHostId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteTarget by remember { mutableStateOf<HostRecord?>(null) }
     val detailHost = hosts.firstOrNull { it.id == detailHostId }
 
-    BackHandler(enabled = page != "list") { page = "list" }
+    val navigateBack: () -> Unit = {
+        page = if (page == "manual") manualParentPage else "list"
+    }
+    BackHandler(enabled = page != "list") { navigateBack() }
     LaunchedEffect(page, detailHostId, hosts) {
         if (page == "detail" && detailHost == null) {
             page = "list"
@@ -461,17 +472,41 @@ private fun HostListScreen(
             .background(MaterialTheme.colorScheme.background)
             .systemBarsPadding(),
     ) {
-        when (page) {
+        AnimatedContent(
+            targetState = page,
+            transitionSpec = {
+                val forward = when {
+                    initialState == "list" && targetState != "list" -> true
+                    initialState != "list" && targetState == "list" -> false
+                    initialState == "settings" && targetState == "manual" -> true
+                    initialState == "manual" && targetState == "settings" -> false
+                    else -> targetState != "list"
+                }
+                if (forward) {
+                    (slideInHorizontally(tween(260)) { it } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(260)) { -it / 3 } + fadeOut(tween(160)))
+                } else {
+                    (slideInHorizontally(tween(260)) { -it } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(260)) { it } + fadeOut(tween(160)))
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "host-page-transition",
+        ) { currentPage ->
+        when (currentPage) {
             "settings" -> SettingsScreen(
                 versionName = versionName,
                 autoConnectLastHost = autoConnectLastHost,
                 onAutoConnectChange = onAutoConnectChange,
-                onManualEntry = { page = "manual" },
+                onManualEntry = {
+                    manualParentPage = "settings"
+                    page = "manual"
+                },
                 onCheckUpdates = onCheckUpdates,
                 onBack = { page = "list" },
             )
             "manual" -> ManualConnectScreen(
-                onBack = { page = "list" },
+                onBack = navigateBack,
                 onOpenPairing = { url ->
                     page = "list"
                     onOpenPairing(url)
@@ -504,7 +539,10 @@ private fun HostListScreen(
                     }
                     EmptyCtaDock(
                         onScan = onScan,
-                        onManualEntry = { page = "manual" },
+                        onManualEntry = {
+                            manualParentPage = "list"
+                            page = "manual"
+                        },
                     )
                 } else {
                     PullToRefreshBox(
@@ -533,6 +571,7 @@ private fun HostListScreen(
                     }
                 }
             }
+        }
         }
         if (page == "list" && hosts.isNotEmpty()) {
             ExtendedFloatingActionButton(
@@ -1230,7 +1269,7 @@ private fun ProbeStatus(state: ProbeUiState) {
     // colorScheme.secondary is exactly #16845C in light and #52C997 in dark.
     val color = if (state is ProbeUiState.Online) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
     Row(verticalAlignment = Alignment.CenterVertically) {
-        if (state is ProbeUiState.Online) {
+        if (state is ProbeUiState.Online || state is ProbeUiState.Offline) {
             Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(color))
             Spacer(Modifier.width(5.dp))
         }
@@ -1323,8 +1362,11 @@ private fun ManualConnectScreen(
     val resources = context.resources
     var input by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    val submitInput: () -> Unit = {
+        error = submitManualInput(input, onOpenPairing, onOpenOrigin, resources)
+    }
     Column(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding(),
     ) {
         SecondaryPageTopBar(title = stringResource(R.string.hostlist_manual_dialog_title), onBack = onBack)
         Column(
@@ -1367,6 +1409,8 @@ private fun ManualConnectScreen(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { submitInput() }),
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
@@ -1432,9 +1476,7 @@ private fun ManualConnectScreen(
                 )
             }
             Button(
-                onClick = {
-                    error = submitManualInput(input, onOpenPairing, onOpenOrigin, resources)
-                },
+                onClick = submitInput,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {

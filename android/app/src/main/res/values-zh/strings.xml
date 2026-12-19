@@ -27,7 +27,7 @@
     <string name="hostlist_scan_add">扫码添加</string>
     <string name="hostlist_status_checking">检测中…</string>
     <string name="hostlist_status_online">在线 · %1$d ms</string>
-    <string name="hostlist_status_offline">● 离线</string>
+    <string name="hostlist_status_offline">离线</string>
     <string name="hostlist_last_used">最近访问：%1$s</string>
     <string name="hostlist_last_used_never">尚未访问</string>
     <string name="hostlist_relative_just_now">刚刚</string>

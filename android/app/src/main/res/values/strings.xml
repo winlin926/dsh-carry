@@ -28,7 +28,7 @@
     <string name="hostlist_scan_add">Scan to add</string>
     <string name="hostlist_status_checking">Checking…</string>
     <string name="hostlist_status_online">Online · %1$d ms</string>
-    <string name="hostlist_status_offline">● Offline</string>
+    <string name="hostlist_status_offline">Offline</string>
     <string name="hostlist_last_used">Last used: %1$s</string>
     <string name="hostlist_last_used_never">Never</string>
     <string name="hostlist_relative_just_now">Just now</string>
