@@ -14,7 +14,6 @@ const copy = {
   addHost: ['+ 添加电脑', '+ Add computer'],
   manage: ['管理', 'Manage'],
   done: ['完成', 'Done'],
-  loading: ['正在加载已配对主机…', 'Loading paired computers…'],
   unpairedCount: ['尚未配对电脑', 'No paired computers'],
   unpairedHeading: ['当前浏览器尚未配对电脑', 'This browser is not paired yet'],
   unpairedBody: [

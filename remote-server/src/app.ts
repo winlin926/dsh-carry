@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net'
 import { TUNNEL_PATH } from '../../src/remote/tunnel-protocol.js'
 import { AuthService } from './auth.js'
 import { loadConfig, type Config } from './config.js'
-import { openDatabase, type Database } from './db.js'
+import { Database } from './db.js'
 import { ApiError, rateLimited } from './errors.js'
 import { registerDiscoveryRoutes } from './http/routes/discovery.js'
 import { registerHostRoutes } from './http/routes/hosts.js'
@@ -78,7 +78,7 @@ async function handleRequest(
               : null
           if (relationships.length === 1 && !bound) {
             const onlyHostId = relationships[0]!.host_id
-            services.sessions.selectHost(session.session.credential_hash, onlyHostId)
+            services.repos.updateSessionHost(session.session.credential_hash, onlyHostId)
             session.session.bound_host_id = onlyHostId
             bound = onlyHostId
           }
@@ -150,13 +150,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
   // (and independently of) any Host registration, and never changes afterwards.
   const nodeIdentity = loadOrCreateNodeIdentity(config.dataDir)
   const pairingKey = loadOrCreatePairingKey(config.dataDir)
-  const db = openDatabase(config.databasePath)
+  const db = new Database(config.databasePath)
   const repos = new Repositories(db)
   const sessions = new SessionService(repos, config)
   const auth = new AuthService(repos, config, sessions)
   const pairing = new PairingService(repos, config, sessions, pairingKey)
   const limiter = new RateLimiter()
-  const tunnel = new TunnelHub({ config, logger, repos, auth, pairing })
+  const tunnel = new TunnelHub({ config, logger, repos, auth, pairing, limiter })
   const tunnelProxy = new TunnelProxy({ config, logger, auth, repos, limiter, hub: tunnel })
   tunnel.addFrameHandler(tunnelProxy)
 

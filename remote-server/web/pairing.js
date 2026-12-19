@@ -75,6 +75,10 @@ const copy = {
     '浏览器无法加载设备身份。请用支持 WebCrypto 和网站存储的浏览器重新扫码。',
     'This browser could not load its device identity. Scan again in a browser with WebCrypto and site storage enabled.',
   ],
+  x25519Unavailable: [
+    '当前浏览器不支持配对所需的 X25519 加密能力。请更新浏览器，或改用系统 Chrome / Safari 打开此配对链接。',
+    'This browser does not support X25519 encryption required for pairing. Update your browser or open this link in system Chrome / Safari.',
+  ],
   mismatch: [
     '主机指纹和二维码不一致。请在电脑上核对后重新扫码。',
     'The computer fingerprint differs from the QR code. Check it on your computer and scan again.',
@@ -289,7 +293,14 @@ async function loadIdentity() {
     }
   }
   if (!crypto.subtle) throw new Error('当前浏览器不支持 WebCrypto，无法完成配对。')
-  const keys = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])
+  let keys
+  try {
+    keys = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])
+  } catch {
+    const failure = new Error('当前浏览器不支持 X25519，无法完成配对。')
+    failure.code = 'X25519_UNAVAILABLE'
+    throw failure
+  }
   const spki = await crypto.subtle.exportKey('spki', keys.publicKey)
   const pkcs8 = await crypto.subtle.exportKey('pkcs8', keys.privateKey)
   const identity = {
@@ -552,8 +563,8 @@ async function connect(context) {
   try {
     identity = await loadIdentity()
     target = await fingerprintOf(context.hostIdentityKey)
-  } catch {
-    showFailure('identityUnavailable')
+  } catch (error) {
+    showFailure(error?.code === 'X25519_UNAVAILABLE' ? 'x25519Unavailable' : 'identityUnavailable')
     return
   }
   const deviceName = currentDeviceName()
@@ -577,8 +588,8 @@ async function connect(context) {
   let proof
   try {
     proof = await createPairingProof(identity, context.ticket)
-  } catch {
-    showFailure('identityUnavailable')
+  } catch (error) {
+    showFailure(error?.name === 'NotSupportedError' ? 'x25519Unavailable' : 'identityUnavailable')
     return
   }
 

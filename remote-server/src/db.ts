@@ -188,7 +188,3 @@ export class Database {
     this.sqlite.close()
   }
 }
-
-export function openDatabase(path: string): Database {
-  return new Database(path)
-}

@@ -8,7 +8,9 @@ import type { Config } from '../config.js'
 import { ApiError, errorBody } from '../errors.js'
 import type { Logger } from '../logger.js'
 import type { PairingService } from '../pairing.js'
+import type { RateLimiter } from '../rate-limit.js'
 import type { HostRow, Repositories } from '../repositories.js'
+import { clientIp } from '../security.js'
 import {
   HOST_TO_NODE_FRAME_TYPES,
   TUNNEL_BACKPRESSURE_HIGH_WATER,
@@ -39,6 +41,7 @@ export interface TunnelHubDeps {
   repos: Repositories
   auth: AuthService
   pairing: PairingService
+  limiter: RateLimiter
 }
 
 interface HostConnection {
@@ -107,6 +110,15 @@ export class TunnelHub {
       }
       if (req.method !== 'GET') {
         this.rejectSocket(socket, 405)
+        return
+      }
+      const decision = this.deps.limiter.take(
+        'tunnel-upgrade',
+        clientIp(req, this.deps.config),
+        this.deps.config.limits.upgrade,
+      )
+      if (!decision.allowed) {
+        this.rejectSocket(socket, 429)
         return
       }
       let host: HostRow
@@ -398,8 +410,26 @@ export class TunnelHub {
         })
         return
       }
-      this.deps.pairing.hostDecision(host, requestId, approve)
+      const before = this.deps.repos.findPairingRequest(requestId)
+      const status = this.deps.pairing.hostDecision(host, requestId, approve)
+      // Re-acknowledge a retried decision after the terminal frame may have been lost on the tunnel.
+      if (approve && before?.state === 'complete' && status.complete) {
+        this.sendHostFrame(connection.hostId, {
+          t: 'pair.complete',
+          requestId,
+          clientDeviceId: before.client_device_id,
+          clientIdentityKey: before.client_identity_key,
+        })
+      }
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === 'PAIRING_REJECTED' &&
+        typeof requestId === 'string' &&
+        requestId
+      ) {
+        this.sendHostFrame(connection.hostId, { t: 'pair.reject', requestId })
+      }
       this.deps.logger.warn({
         event: 'tunnel.pair.decision.failed',
         hostId: connection.hostId,
@@ -422,6 +452,8 @@ export class TunnelHub {
       for (const deviceId of affected) {
         this.notifyDeviceRevoked(connection.hostId, deviceId)
       }
+      // Acknowledge the Host's control frame so it can stop retrying this revocation.
+      this.sendHostFrame(connection.hostId, { t: 'pair.revoked', clientDeviceId })
       this.deps.logger.info({
         event: 'tunnel.pair.revoked',
         hostId: connection.hostId,
@@ -519,7 +551,10 @@ export class TunnelHub {
 
   private rejectSocket(socket: Duplex, status: number): void {
     const body = JSON.stringify(
-      errorBody(status === 401 ? 'AUTH_REQUIRED' : 'UPGRADE_REJECTED', 'The tunnel upgrade was rejected.'),
+      errorBody(
+        status === 401 ? 'AUTH_REQUIRED' : status === 429 ? 'RATE_LIMITED' : 'UPGRADE_REJECTED',
+        'The tunnel upgrade was rejected.',
+      ),
     )
     const head = [
       `HTTP/1.1 ${status} ${STATUS_TEXT[status] ?? 'Error'}`,

@@ -90,7 +90,7 @@ export function sendBuffer(
   res: ServerResponse,
   status: number,
   body: Uint8Array,
-  options: ResponseOptions & { contentType: string; etag?: string },
+  options: ResponseOptions & { contentType: string },
 ): void {
   const headers: Record<string, string> = {
     ...baseHeaders(),
@@ -99,7 +99,6 @@ export function sendBuffer(
     'content-length': String(body.byteLength),
     ...options.headers,
   }
-  if (options.etag) headers.etag = options.etag
   res.writeHead(status, headers)
   res.end(options.head ? undefined : Buffer.from(body))
 }

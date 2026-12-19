@@ -16,10 +16,6 @@ export interface NodeIdentity {
   readonly fingerprint: string
   /** Base64URL(SPKI DER) of the Ed25519 public key. */
   readonly publicKey: string
-  /** ISO 8601 timestamp of the first creation. */
-  readonly createdAt: string
-  /** Absolute path of the persisted identity document. */
-  readonly file: string
 }
 
 const DAMAGED = '节点身份文件已损坏'
@@ -36,15 +32,13 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Turn a validated record plus its public key into the runtime identity. */
-function identityFrom(record: { publicKey: string; createdAt: string }, file: string): NodeIdentity {
+/** Turn a validated record into the runtime identity. */
+function identityFrom(record: { publicKey: string }): NodeIdentity {
   const identity = deriveHostIdentity(record.publicKey)
   return {
     nodeId: identity.hostId,
     fingerprint: identity.fingerprint,
     publicKey: record.publicKey,
-    createdAt: record.createdAt,
-    file,
   }
 }
 
@@ -73,7 +67,7 @@ function loadIdentity(file: string): NodeIdentity {
   if (decodeEd25519SpkiBase64Url(parsed.data.publicKey) === null) {
     throw damaged(file, 'publicKey 不是合法的 Ed25519 SPKI DER 公钥')
   }
-  return identityFrom(parsed.data, file)
+  return identityFrom(parsed.data)
 }
 
 /**
@@ -107,5 +101,5 @@ export function loadOrCreateNodeIdentity(dataDir: string, now: () => Date = () =
     rmSync(temporary, { force: true })
     throw new Error(`节点身份文件写入失败：${file}（${describe(error)}）`)
   }
-  return identityFrom(validated.data, file)
+  return identityFrom(validated.data)
 }

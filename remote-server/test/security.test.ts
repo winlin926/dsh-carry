@@ -1,5 +1,9 @@
+import './fresh-dist.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import {
   api,
@@ -198,6 +202,25 @@ test('damaged cookies and hostile headers never produce 500s', async () => {
     assert.match(String(landing.headers.get('content-security-policy')), /script-src 'unsafe-inline'/u)
   } finally {
     await node.stop()
+  }
+})
+
+test('default WEB_DIR resolves from the module location even when the process starts in another directory', async () => {
+  const previous = process.cwd()
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-relay-cwd-'))
+  let node: Awaited<ReturnType<typeof startNode>> | undefined
+  try {
+    process.chdir(temp)
+    node = await startNode()
+    assert.equal(node.app.config.webDir, resolve(import.meta.dirname, '..', 'web'))
+    const page = await api(node.baseUrl, 'GET', '/pair')
+    assert.equal(page.status, 200)
+    assert.match(page.text, /--accent:/u)
+    assert.doesNotMatch(page.text, /此节点只提供中继 API/u)
+  } finally {
+    process.chdir(previous)
+    await node?.stop()
+    await rm(temp, { recursive: true, force: true })
   }
 })
 

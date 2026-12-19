@@ -13,8 +13,6 @@ export interface PairingKey {
   readonly privateKey: KeyObject
   /** Base64URL(SPKI DER) of the X25519 public key. */
   readonly publicKey: string
-  /** Absolute path of the persisted key document. */
-  readonly file: string
 }
 
 const PAIRING_KEY_DAMAGED = '配对密钥文件已损坏'
@@ -26,12 +24,6 @@ const pairingKeySchema = z
     publicKey: z.string(),
   })
   .strict()
-
-interface PairingKeyRecord {
-  version: 1
-  privateKey: string
-  publicKey: string
-}
 
 export function pairingKeyPath(dataDir: string): string {
   return join(dataDir, PAIRING_KEY_FILE)
@@ -87,7 +79,7 @@ function loadPairingKey(file: string): PairingKey {
   const derived = toBase64Url(createPublicKey(privateKey).export({ format: 'der', type: 'spki' }))
   if (derived !== parsed.data.publicKey) throw damaged(file, 'publicKey 与 privateKey 不匹配')
 
-  return { privateKey, publicKey: parsed.data.publicKey, file }
+  return { privateKey, publicKey: parsed.data.publicKey }
 }
 
 /**
@@ -101,7 +93,7 @@ export function loadOrCreatePairingKey(dataDir: string): PairingKey {
   if (existsSync(file)) return loadPairingKey(file)
 
   const pair = generateKeyPairSync('x25519')
-  const record: PairingKeyRecord = {
+  const record = {
     version: 1,
     privateKey: toBase64Url(pair.privateKey.export({ format: 'der', type: 'pkcs8' })),
     publicKey: toBase64Url(pair.publicKey.export({ format: 'der', type: 'spki' })),
@@ -118,5 +110,5 @@ export function loadOrCreatePairingKey(dataDir: string): PairingKey {
     rmSync(temporary, { force: true })
     throw new Error(`配对密钥文件写入失败：${file}（${describe(error)}）`)
   }
-  return { privateKey: pair.privateKey, publicKey: record.publicKey, file }
+  return { privateKey: pair.privateKey, publicKey: record.publicKey }
 }

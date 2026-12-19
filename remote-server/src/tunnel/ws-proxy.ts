@@ -180,15 +180,7 @@ export class WsTunnelProxy {
         this.rejectSocket(socket, 405, errorBody('METHOD_NOT_ALLOWED', 'Method not allowed.'))
         return
       }
-      if (!originAllowed(req, this.deps.config)) {
-        this.rejectSocket(socket, 403, errorBody('CROSS_ORIGIN_REJECTED', 'Cross-origin upgrades are not allowed.'))
-        return
-      }
-      const session = this.deps.auth.sessionFromRequest(req)
-      if (!session) {
-        this.rejectSocket(socket, 401, errorBody('AUTH_REQUIRED', SESSION_REQUIRED_MESSAGE))
-        return
-      }
+      // Count every upgrade attempt before authentication so invalid cookies cannot bypass the limiter.
       const decision = this.deps.limiter.take(
         'upgrade',
         clientIp(req, this.deps.config),
@@ -196,6 +188,15 @@ export class WsTunnelProxy {
       )
       if (!decision.allowed) {
         this.rejectSocket(socket, 429, errorBody('RATE_LIMITED', 'Too many upgrade attempts; retry later.', true))
+        return
+      }
+      if (!originAllowed(req, this.deps.config)) {
+        this.rejectSocket(socket, 403, errorBody('CROSS_ORIGIN_REJECTED', 'Cross-origin upgrades are not allowed.'))
+        return
+      }
+      const session = this.deps.auth.sessionFromRequest(req)
+      if (!session) {
+        this.rejectSocket(socket, 401, errorBody('AUTH_REQUIRED', SESSION_REQUIRED_MESSAGE))
         return
       }
       const deviceId = session.device.device_id

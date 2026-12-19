@@ -1,3 +1,4 @@
+import './fresh-dist.ts'
 import { isNodeOwnedPath } from '../dist/remote-server/src/tunnel/paths.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
@@ -1146,6 +1147,8 @@ test('Host -> Node pair.revoked deletes only that host relationship, rebinds cle
 
     const aClosed = once(wsA.ws, 'close', { signal: AbortSignal.timeout(5_000) })
     a.hostClient.send({ t: 'pair.revoked', clientDeviceId: phoneDeviceId })
+    const ack = await a.hostClient.nextOfType('pair.revoked')
+    assert.deepEqual(ack.frame, { t: 'pair.revoked', clientDeviceId: phoneDeviceId })
     assert.equal((await aClosed)[0], 4004)
 
     // Device session still works for Host B and bound_host_id cleanly rebound to Host B.
@@ -1487,6 +1490,49 @@ test('a hello with an unsupported tunnel protocol is closed with 4002', async ()
     assert.equal(code, 4002)
     assert.equal(reason.toString(), 'tunnel protocol unsupported')
     assert.equal(node.app.services.tunnel.isHostOnline(host.host.hostId), false)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('rate limits unauthenticated device upgrades and tunnel upgrades independently before auth', async () => {
+  const node = await startNode()
+  const statusOf = (url: string, headers: Record<string, string>): Promise<number> =>
+    new Promise((resolve) => {
+      let settled = false
+      const finish = (status: number): void => {
+        if (settled) return
+        settled = true
+        resolve(status)
+      }
+      const ws = new WebSocket(url, { headers })
+      ws.on('unexpected-response', (_req, res) => {
+        res.resume()
+        finish(res.statusCode ?? 0)
+        ws.terminate()
+      })
+      ws.on('open', () => {
+        finish(101)
+        ws.terminate()
+      })
+      ws.on('error', () => finish(-1))
+      ws.on('close', () => finish(-1))
+    })
+  try {
+    const port = nodePort(node)
+    const deviceUrl = `ws://127.0.0.1:${port}/api/ws/rate-limited`
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      assert.equal(await statusOf(deviceUrl, {}), 401)
+    }
+    assert.equal(await statusOf(deviceUrl, {}), 429)
+
+    // A separate bucket: exhausting device upgrades must not block Host tunnel attempts.
+    const tunnelUrl = `ws://127.0.0.1:${port}/v1/tunnel`
+    const invalid = { authorization: 'Bearer invalid-host-credential-token' }
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      assert.equal(await statusOf(tunnelUrl, invalid), 401)
+    }
+    assert.equal(await statusOf(tunnelUrl, invalid), 429)
   } finally {
     await node.stop()
   }

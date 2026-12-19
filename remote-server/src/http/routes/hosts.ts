@@ -13,7 +13,7 @@ import { baseHeaders, readJsonBody, sendJson } from '../util.js'
  * access beyond the newly created Host's own credential.
  */
 export function registerHostRoutes(router: Router, services: AppServices): void {
-  const { config, nodeIdentity, repos, sessions, auth, limiter, tunnelProxy, tunnel, logger } = services
+  const { config, nodeIdentity, repos, auth, limiter, tunnelProxy, tunnel, logger } = services
 
   router.add('POST', NODE_API.hosts.pattern, async (ctx) => {
     const decision = limiter.take('host-registration', ctx.ip, config.limits.hostRegistration)
@@ -107,7 +107,7 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
       throw ApiError.forbidden('RELATIONSHIP_NOT_FOUND', 'There is no active pairing with this Host.')
     }
     const previousHostId = context.session.bound_host_id
-    sessions.selectHost(context.session.credential_hash, hostId)
+    repos.updateSessionHost(context.session.credential_hash, hostId)
     if (previousHostId && previousHostId !== hostId) {
       tunnelProxy.closeDeviceOnHost(previousHostId, context.device.device_id)
     }
@@ -130,7 +130,7 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
         throw ApiError.notFound('RELATIONSHIP_NOT_FOUND', 'There is no active pairing with this Host.')
       }
       repos.revokeRelationship(hostId, deviceId, Date.now())
-      sessions.revokeHostDevice(hostId, deviceId)
+      repos.deleteSessionsForHostDevice(hostId, deviceId)
     })
     tunnelProxy.closeDeviceOnHost(hostId, deviceId)
     if (tunnel.supportsDirect(hostId)) tunnel.sendHostFrame(hostId, { t: 'pair.revoked', clientDeviceId: deviceId })

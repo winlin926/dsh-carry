@@ -1,3 +1,4 @@
+import './fresh-dist.ts'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from 'node:crypto'
@@ -1194,4 +1195,111 @@ test('pairing.js rejects an invalid device name before clearing the QR hash and 
   assert.equal(location.hash, originalHash)
   assert.equal(cleared, clearedBeforeBlank)
   assert.equal(claimCalls().length, 1)
+})
+
+test('pairing.js reports a clear X25519-unavailable message instead of a generic identity failure', async () => {
+  const html = await fetchPairingPage()
+  const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
+  assert.ok(script)
+  const relayPublicKey = generateKeyPairSync('x25519')
+    .publicKey.export({ format: 'der', type: 'spki' })
+    .toString('base64url')
+  const elements = new Map<string, any>()
+  const get = (id: string) => {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        textContent: '',
+        value: '',
+        disabled: false,
+        hidden: false,
+        className: '',
+        lang: '',
+        dataset: {},
+        addEventListener: () => {},
+      })
+    }
+    return elements.get(id)
+  }
+  const sandbox: any = {
+    document: Object.assign(new EventTarget(), {
+      documentElement: { lang: '' },
+      hidden: false,
+      getElementById: get,
+      querySelectorAll: () => [],
+    }),
+    window: new EventTarget(),
+    location: { hash: '', pathname: '/pair', search: '', replace: () => {} },
+    URLSearchParams,
+    AbortController,
+    crypto: {
+      getRandomValues: (bytes: Uint8Array) => crypto.getRandomValues(bytes),
+      subtle: {
+        generateKey: async () => {
+          throw new TypeError('Unsupported algorithm')
+        },
+      },
+    },
+    atob,
+    btoa,
+    TextEncoder,
+    navigator: { language: 'zh-CN', userAgent: '', maxTouchPoints: 0 },
+    history: { replaceState: () => {} },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    fetch: async (path: string) => {
+      if (path === '/v1/config')
+        return Response.json({ name: 'Test relay', kind: 'service', pairingKey: relayPublicKey })
+      throw new Error(`Unexpected request ${path}`)
+    },
+  }
+  runInNewContext(`${script}\n;globalThis.__pairingTest = { connect, loadIdentity, copy }`, sandbox)
+  let failure: any
+  try {
+    await sandbox.__pairingTest.loadIdentity()
+  } catch (error) {
+    failure = error
+  }
+  assert.ok(failure, 'loadIdentity must fail when X25519 is unavailable')
+  assert.equal(failure.code, 'X25519_UNAVAILABLE')
+  assert.match(sandbox.__pairingTest.copy.x25519Unavailable[0], /X25519/u)
+  assert.match(sandbox.__pairingTest.copy.x25519Unavailable[1], /X25519/u)
+
+  await sandbox.__pairingTest.connect({ ticket: randomToken(), hostIdentityKey: randomIdentityKey() })
+  assert.match(get('status').textContent, /X25519/u)
+  assert.equal(get('confirm').hidden, true)
+})
+
+test('retried Host decisions receive terminal acknowledgements after an acknowledgement was lost', async () => {
+  const node = await startNode()
+  try {
+    const paired = await completePairing(node)
+    try {
+      paired.hostClient.send({ t: 'pair.approve', requestId: paired.claim.requestId })
+      const complete = await paired.hostClient.nextOfType('pair.complete')
+      assert.equal(complete.frame.requestId, paired.claim.requestId)
+    } finally {
+      paired.hostClient.close()
+    }
+
+    const host = await registerHost(node, hostRegistration())
+    const hostClient = await TestHost.connect(node, host)
+    try {
+      const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
+      const client = { deviceId: randomDeviceId(), name: '重试手机', platform: 'ios', identityKey: randomIdentityKey() }
+      const claim = await api(node.baseUrl, 'POST', '/v1/pairings/claim', {
+        body: claimBodyFor(node, ticket.json.ticket, client),
+      })
+      await hostClient.nextOfType('pair.request')
+      hostClient.send({ t: 'pair.reject', requestId: claim.json.requestId })
+      assert.equal((await hostClient.nextOfType('pair.reject')).frame.requestId, claim.json.requestId)
+      hostClient.send({ t: 'pair.reject', requestId: claim.json.requestId })
+      assert.equal((await hostClient.nextOfType('pair.reject')).frame.requestId, claim.json.requestId)
+    } finally {
+      hostClient.close()
+    }
+  } finally {
+    await node.stop()
+  }
 })

@@ -4,7 +4,7 @@
  * directly in SQLite (the same cascading deletion `DELETE /v1/hosts/:hostId` performs).
  */
 import { loadConfig } from '../config.js'
-import { openDatabase } from '../db.js'
+import { Database } from '../db.js'
 import { Repositories } from '../repositories.js'
 
 function fail(message: string, code: number): void {
@@ -19,7 +19,7 @@ function main(): void {
     return
   }
   const config = loadConfig(process.env)
-  const database = openDatabase(config.databasePath)
+  const database = new Database(config.databasePath)
   try {
     const repos = new Repositories(database)
     if (!repos.findHostById(hostId)) {

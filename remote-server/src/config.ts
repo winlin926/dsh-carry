@@ -1,4 +1,6 @@
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import pkg from '../package.json' with { type: 'json' }
 import { CAPABILITY_VALUES, type Capability } from './contract.js'
 import type { LogLevel } from './logger.js'
@@ -41,8 +43,6 @@ export interface Config {
     upgrade: RateLimitRule
   }
 }
-
-const MAX_PAIRING_TTL_MS = 5 * 60_000
 
 function readString(env: NodeJS.ProcessEnv, name: string): string | null {
   const raw = env[name]
@@ -149,25 +149,35 @@ function readVersion(env: NodeJS.ProcessEnv): string {
   return raw
 }
 
+/** Resolve the bundled web assets from this module, not from whatever directory launched the process. */
+function defaultWebDir(): string {
+  let directory = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = join(directory, 'web')
+    if (existsSync(join(candidate, 'index.html'))) return candidate
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  return resolve(process.cwd(), 'web')
+}
+
 /**
  * Build the runtime configuration from environment variables. Throws
  * `ConfigError` with an actionable message; the process exits non-zero.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const dataDir = resolve(readString(env, 'DATA_DIR') ?? './data')
+  const configuredWebDir = readString(env, 'WEB_DIR')
   const publicOrigin = readOrigin(env)
   const allowedOrigins = readAllowedOrigins(env)
-  if (publicOrigin && !allowedOrigins.includes(publicOrigin)) allowedOrigins.unshift(publicOrigin)
   const pairingTicketTtlMs = readInt(env, 'PAIRING_TICKET_TTL_SECONDS', 300, 30, 300) * 1_000
-  if (pairingTicketTtlMs > MAX_PAIRING_TTL_MS) {
-    throw new ConfigError('PAIRING_TICKET_TTL_SECONDS must not exceed 300.')
-  }
   return {
     port: readInt(env, 'PORT', 8787, 0, 65_535),
     bindHost: readString(env, 'BIND_HOST') ?? '0.0.0.0',
     dataDir,
     databasePath: resolve(dataDir, 'remote-server.sqlite'),
-    webDir: resolve(process.cwd(), readString(env, 'WEB_DIR') ?? 'web'),
+    webDir: configuredWebDir ? resolve(process.cwd(), configuredWebDir) : defaultWebDir(),
     publicOrigin,
     allowedOrigins,
     trustProxy: readBoolean(env, 'TRUST_PROXY', false),

@@ -44,18 +44,6 @@ export class ApiError extends Error {
   static payloadTooLarge(code: string, message: string): ApiError {
     return new ApiError(413, code, message)
   }
-
-  static tooManyRequests(code: string, message: string, retryAfterMs?: number): ApiError {
-    return new ApiError(429, code, message, retryAfterMs)
-  }
-
-  static notImplemented(code: string, message: string): ApiError {
-    return new ApiError(501, code, message)
-  }
-
-  static internal(message = 'Internal server error.'): ApiError {
-    return new ApiError(500, 'INTERNAL', message)
-  }
 }
 
 export function rateLimited(retryAfterMs: number): ApiError {

@@ -1,3 +1,4 @@
+import './fresh-dist.ts'
 import assert from 'node:assert/strict'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import WebSocket from 'ws'
 import { encodeTunnelFrame, type TunnelHelloFrame } from '../dist/src/remote/tunnel-protocol.js'
-import { openDatabase } from '../dist/remote-server/src/db.js'
+import { Database } from '../dist/remote-server/src/db.js'
 import {
   api,
   completePairing,
@@ -1380,7 +1381,7 @@ async function makeLegacyDatabase(boundHostId: boolean): Promise<{ dir: string; 
 test('a v1 database upgrades to v2 and gains the bound_host_id column', async () => {
   const fixture = await makeLegacyDatabase(false)
   try {
-    const db = openDatabase(fixture.path)
+    const db = new Database(fixture.path)
     try {
       const columns = db.sqlite.prepare('PRAGMA table_info(device_sessions)').all() as Array<{ name: string }>
       assert.equal(
@@ -1408,7 +1409,7 @@ test('a v1 database upgrades to v2 and gains the bound_host_id column', async ()
 test('migration v2 is idempotent when the column exists but its version row is missing', async () => {
   const fixture = await makeLegacyDatabase(true)
   try {
-    const first = openDatabase(fixture.path)
+    const first = new Database(fixture.path)
     try {
       const columns = first.sqlite.prepare('PRAGMA table_info(device_sessions)').all() as Array<{ name: string }>
       assert.equal(columns.filter((column) => column.name === 'bound_host_id').length, 1)
@@ -1419,7 +1420,7 @@ test('migration v2 is idempotent when the column exists but its version row is m
     } finally {
       first.close()
     }
-    const second = openDatabase(fixture.path)
+    const second = new Database(fixture.path)
     try {
       const columns = second.sqlite.prepare('PRAGMA table_info(device_sessions)').all() as Array<{ name: string }>
       assert.equal(columns.filter((column) => column.name === 'bound_host_id').length, 1)

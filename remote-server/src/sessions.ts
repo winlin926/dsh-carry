@@ -42,7 +42,6 @@ export class SessionService {
     const { token, hash } = createToken(32)
     const expiresAt = now + this.config.sessionTtlMs
     this.repos.insertSession({ credentialHash: hash, deviceId, boundOrigin, hostId, now, expiresAt })
-    this.repos.touchSession(hash, now)
     return { token, expiresAt }
   }
 
@@ -62,15 +61,11 @@ export class SessionService {
 
     let refreshedCookie: string | undefined
     let resolvedSession = session
-    if (session.expires_at - now < SESSION_RENEWAL_THRESHOLD_MS) {
-      const extended = now + this.config.sessionTtlMs
-      if (extended > session.expires_at) {
-        this.repos.extendSession(hash, extended, now)
-        resolvedSession = { ...session, expires_at: extended, last_seen_at: now }
-        refreshedCookie = formatSessionCookie(token, extended, now)
-      } else {
-        this.repos.touchSession(hash, now)
-      }
+    const extended = now + this.config.sessionTtlMs
+    if (session.expires_at - now < SESSION_RENEWAL_THRESHOLD_MS && extended > session.expires_at) {
+      this.repos.extendSession(hash, extended, now)
+      resolvedSession = { ...session, expires_at: extended, last_seen_at: now }
+      refreshedCookie = formatSessionCookie(token, extended, now)
     } else {
       this.repos.touchSession(hash, now)
     }
@@ -83,13 +78,5 @@ export class SessionService {
   /** Remove a single session (logout/revocation of one browser credential). */
   revokeToken(token: string): void {
     this.repos.deleteSession(hashToken(token))
-  }
-
-  revokeHostDevice(hostId: string, deviceId: string): void {
-    this.repos.deleteSessionsForHostDevice(hostId, deviceId)
-  }
-
-  selectHost(credentialHash: string, hostId: string): void {
-    this.repos.updateSessionHost(credentialHash, hostId)
   }
 }
