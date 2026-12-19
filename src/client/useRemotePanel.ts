@@ -464,7 +464,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           : target === 'diagnostics'
             ? text('已复制诊断摘要', 'Diagnostics copied')
             : target.startsWith('pub-')
-              ? text('已复制外网地址', 'Public URL copied')
+              ? text('已复制外网地址，已配对设备可直接打开', 'Public URL copied. Paired devices can open it directly.')
               : text('已复制', 'Copied')
       showToast(message, 2200)
       return

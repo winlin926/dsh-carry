@@ -181,12 +181,12 @@ it('renders Settings-style PublicTab with 5 method rows, fastest latency badge, 
     'proxy',
   ])
   const treeText = textOf(tree)
-  expect(treeText).toContain('P2P 加密直连')
-  expect(treeText).toContain('免注册，一键生成外网链接')
-  expect(treeText).toContain('接入自己的 HTTPS 域名（反代）')
-  expect(treeText).toContain('通过自己的 VPS / 服务器中转')
+  expect(treeText).toContain('固定加密地址，长期稳定直连')
+  expect(treeText).toContain('免注册，一键生成临时链接')
+  expect(treeText).toContain('绑定已有域名反代到本机')
+  expect(treeText).toContain('通过个人服务器中转，支持多机切换')
   expect(treeText).toContain('网络代理')
-  expect(treeText).toContain('外网通道连不上时，走本地代理')
+  expect(treeText).toContain('外网检测或通道异常时走本地代理')
   expect(treeText).not.toContain('点对点加密直连')
   expect(treeText).not.toContain('推荐')
   expect(findElements(tree, (el) => el.props.className === 'dsrc-net-rec-tag')).toHaveLength(0)
@@ -328,7 +328,7 @@ it.each(['zh', 'en'] as const)(
       findElements(root, (el) => String(el.props.className).split(' ').includes(value))[0]!
     expect(textOf(byClass(tree, 'dsrc-host-name'))).toBe(status.hostAlias)
     const route = byClass(tree, 'dsrc-host-status')
-    expect(textOf(route)).toBe(language === 'zh' ? '局域网已就绪' : 'LAN ready')
+    expect(textOf(route)).toBe(language === 'zh' ? '局域网已就绪 · 192.168.0.3:1234' : 'LAN ready · 192.168.0.3:1234')
     ;(route.props.onClick as () => void)()
     expect(onOpenPublic).toHaveBeenCalledOnce()
     const awakeWrap = byClass(tree, 'dsrc-host-awake')
@@ -632,7 +632,7 @@ it('offers remote access and shows the active route, device controls and pairing
     onOpenPublic: () => {},
     act: async () => true,
   })
-  expect(textOf(lanBar)).toContain('当前仅局域网可用')
+  expect(textOf(lanBar)).toContain('当前仅限局域网')
   expect(textOf(lanBar)).toContain('一键开启外网')
 
   const publicState: Status = {

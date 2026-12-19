@@ -70,6 +70,15 @@ export function HostControls({
   const awakeTone = keepAwake && enabled ? 'is-active' : keepAwake && !enabled ? 'is-armed' : ''
 
   const channel = resolveActivePublicChannel(state, currentNode, locale)
+  const lanBase = state.links?.[0]?.base
+  let lanEndpoint = ''
+  if (lanBase) {
+    try {
+      lanEndpoint = new URL(lanBase).host
+    } catch {
+      lanEndpoint = lanBase.replace(/^https?:\/\//, '').replace(/\/$/, '')
+    }
+  }
   const status =
     connectionState === 'busy'
       ? text('正在处理…', 'Working…')
@@ -80,7 +89,9 @@ export function HostControls({
             ? channel.ms !== undefined
               ? `${channel.short} · ${channel.ms} ms`
               : channel.short
-            : text('局域网已就绪', 'LAN ready')
+            : lanEndpoint
+              ? text(`局域网已就绪 · ${lanEndpoint}`, `LAN ready · ${lanEndpoint}`)
+              : text('局域网已就绪', 'LAN ready')
           : domainBlocked
             ? text('需要配置域名', 'Domain required')
             : text('连接已关闭', 'Connection off')
@@ -142,7 +153,6 @@ export function HostControls({
             onClick={onOpenPublic}
             title={text('管理外网访问', 'Manage remote access')}
           >
-            <span className="dsrc-dot" aria-hidden="true" />
             <span>{status}</span>
           </button>
         </div>
@@ -198,16 +208,6 @@ export function HostControls({
           disabled={disabled}
           onClick={enabled ? stopConnection : start}
         >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeWidth={2}
-            aria-hidden="true"
-          >
-            <path d="M12 3v9M6.5 5.9a8.5 8.5 0 1 0 11 0" />
-          </svg>
           {enabled
             ? workingAction === 'stop'
               ? text('关闭中…', 'Stopping…')

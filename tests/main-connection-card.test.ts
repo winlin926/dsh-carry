@@ -123,7 +123,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
   // Compact NIC trigger opens floating popover without shifting card height.
   const toggle = render().find(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))!
   expect(toggle.props['aria-expanded']).toBe(false)
-  expect(textContent(toggle)).toContain(language === 'zh' ? '同一 Wi-Fi' : 'Same Wi-Fi')
+  expect(textContent(toggle)).toContain(language === 'zh' ? '局域网' : 'LAN')
   expect(toggle.props.title).toContain('192.168.1.2')
   toggle.props.onClick?.({ stopPropagation: noop })
   const expanded = render()
@@ -147,7 +147,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
 
   state.links = [selected]
   expect(render().some(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))).toBe(false)
-  expect(textContent(renderTree())).toContain(language === 'zh' ? '同一 Wi-Fi' : 'Same Wi-Fi')
+  expect(textContent(renderTree())).toContain(language === 'zh' ? '局域网' : 'LAN')
 
   // Expired state keeps blurred QR frame with an explicit regenerate overlay and disabled copy button.
   state.enabled = true

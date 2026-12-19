@@ -145,7 +145,7 @@ export const layout = `
 }
 
 .dsrc-kv-label {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--rc-muted);
 }
 
@@ -345,7 +345,7 @@ export const layout = `
 
 .dsrc-action-feedback {
   color: var(--rc-teal);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
 }

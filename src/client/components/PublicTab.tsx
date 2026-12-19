@@ -7,7 +7,7 @@ import {
   type PublicNode,
   type Status,
 } from '../model.js'
-import { InlineNotice, useText } from './Primitives.js'
+import { InlineNotice, LinkIcon, useText } from './Primitives.js'
 import {
   CustomDomainDrawer,
   ProxyDrawer,
@@ -90,17 +90,6 @@ export function PublicTab({
         ? text('手动设置', 'Manual')
         : text('不使用', 'Off')
 
-  const onlineLanMs = state.devices.find((d) => d.online && (d.route === 'direct' || d.route === 'lan'))?.latencyMs
-  const currentRouteLabel = !state.enabled
-    ? text('未开启', 'Off')
-    : chosen
-      ? chosen.ms !== undefined
-        ? `${chosen.short} · ${chosen.ms} ms`
-        : chosen.short
-      : onlineLanMs !== undefined
-        ? text(`局域网 · ${Math.round(onlineLanMs)} ms`, `LAN · ${Math.round(onlineLanMs)} ms`)
-        : text('局域网', 'LAN')
-
   const handleQuickSwitch = (id: PublicChannelId) => {
     if (disabled) return
     if (id === 'tailscale' || id === 'cloudflared') {
@@ -162,11 +151,11 @@ export function PublicTab({
       } else {
         rightText = `${stateLabel.split(' · ')[0]} · ${probeRes.ms} ms`
       }
-      rightTone = probeRes.ms < 60 ? 'is-ok' : 'is-fair'
+      rightTone = probeRes.ms < 60 || isCurrent ? 'is-ok' : 'is-fair'
     }
 
     return (
-      <div key={id} data-net-row={id}>
+      <div key={id} data-net-row={id} className={id === 'proxy' ? 'pub-row-wrap is-footer-util' : 'pub-row-wrap'}>
         <div className={open ? 'dsrc-net-row-bar is-open' : 'dsrc-net-row-bar'}>
           <button
             type="button"
@@ -184,6 +173,7 @@ export function PublicTab({
               <span className="dsrc-net-row-desc">{desc}</span>
             </span>
             <span className={`dsrc-net-row-right ${rightTone}`}>
+              {isCurrent && !probing ? <span className="dsrc-net-dot" aria-hidden="true" /> : null}
               <span>{rightText}</span>
               <span className="dsrc-net-chev" aria-hidden="true">
                 ›
@@ -215,19 +205,42 @@ export function PublicTab({
   return (
     <div className="dsrc-net-panel" data-section="public-access">
       <div className="dsrc-net-hero">
-        <div className="dsrc-net-hero-stats">
-          <div className="dsrc-net-stat">
-            <span className="dsrc-net-stat-label">{text('外网状态', 'Remote status')}</span>
-            <span className={chosen ? 'dsrc-net-stat-val is-ok' : 'dsrc-net-stat-val'}>
-              {chosen ? text('已就绪', 'Ready') : state.enabled ? text('仅局域网', 'LAN only') : text('未开启', 'Off')}
-            </span>
-          </div>
-          <div className="dsrc-net-stat">
-            <span className="dsrc-net-stat-label">{text('当前入口', 'Active entry')}</span>
-            <span className={state.enabled ? 'dsrc-net-stat-val is-ok' : 'dsrc-net-stat-val'}>{currentRouteLabel}</span>
+        <div className="dsrc-net-head-identity">
+          <div className="dsrc-net-head-info">
+            <div className="dsrc-net-head-title">
+              <span className={chosen ? 'dsrc-net-head-dot' : 'dsrc-net-head-dot is-off'} aria-hidden="true" />
+              <span>
+                {chosen
+                  ? text(`外网已开启 · ${chosen.short}`, `Remote access on · ${chosen.short}`)
+                  : text('外网未开启', 'Remote access off')}
+              </span>
+              {chosen?.ms !== undefined ? <span className="dsrc-net-head-ms">{`· ${chosen.ms} ms`}</span> : null}
+            </div>
+            <div className="dsrc-net-head-sub">
+              {chosen ? (
+                <button
+                  type="button"
+                  className="dsrc-inline-url-btn"
+                  title={text('点击复制外网地址，已配对设备可直接打开', 'Copy public URL for paired devices')}
+                  onClick={() => {
+                    void copy(chosen.url, 'pub-top-url')
+                  }}
+                >
+                  <span>{chosen.url}</span>
+                  <LinkIcon />
+                </button>
+              ) : (
+                <span>
+                  {text(
+                    '当前仅限局域网连接，开启后出门用流量也能连',
+                    'LAN only right now. Turn it on to connect on the go.',
+                  )}
+                </span>
+              )}
+            </div>
           </div>
         </div>
-        <div className="dsrc-actions">
+        <div className="dsrc-actions dsrc-host-actions">
           {qpInProgress ? (
             <TunnelProgressBar
               phase={qpPhase}
@@ -253,6 +266,7 @@ export function PublicTab({
               >
                 {probing ? text('测速中…', 'Testing…') : text('检测延迟', 'Test latency')}
               </button>
+              <span className="dsrc-host-divider" aria-hidden="true" />
               {chosen ? (
                 <button
                   type="button"
@@ -294,144 +308,129 @@ export function PublicTab({
         </InlineNotice>
       ) : null}
 
-      {chosen ? (
-        <div className="dsrc-net-hero-url">
-          <div className="dsrc-url-bar">
-            <code>{chosen.url}</code>
-            <button
-              type="button"
-              className="dsrc-button"
-              onClick={() => {
-                void copy(chosen.url, 'pub-top-url')
-              }}
-            >
-              {text('复制', 'Copy')}
-            </button>
-          </div>
-        </div>
-      ) : null}
+      <div className="pub-list-body">
+        {renderRow(
+          'tailscale',
+          text('Tailscale 固定地址', 'Tailscale fixed tunnel'),
+          text('固定加密地址，长期稳定直连', 'Fixed encrypted address for stable direct access'),
+          text(
+            '安装后自动分配固定 HTTPS 地址，适合长期稳定外网直连',
+            'Persistent HTTPS address via local Tailscale Funnel',
+          ),
+          tsBusy
+            ? text('开启中…', 'Starting…')
+            : tsReady
+              ? tsMs !== undefined
+                ? text(`已开启 · ${tsMs} ms`, `Active · ${tsMs} ms`)
+                : text('已开启', 'Active')
+              : text('未开启', 'Off'),
+          tsReady,
+          <QuickTunnelDrawer
+            provider="tailscale"
+            state={state}
+            isActive={tsReady}
+            isBusy={tsBusy}
+            disabled={disabled}
+            workingAction={workingAction}
+            copy={copy}
+            act={act}
+            locale={locale}
+          />,
+        )}
 
-      {renderRow(
-        'tailscale',
-        text('Tailscale 固定地址', 'Tailscale fixed tunnel'),
-        text('P2P 加密直连', 'Encrypted P2P connection'),
-        text(
-          '安装后自动分配固定 HTTPS 地址，适合长期稳定外网直连',
-          'Persistent HTTPS address via local Tailscale Funnel',
-        ),
-        tsBusy
-          ? text('开启中…', 'Starting…')
-          : tsReady
-            ? tsMs !== undefined
-              ? text(`已开启 · ${tsMs} ms`, `Active · ${tsMs} ms`)
+        {renderRow(
+          'cloudflared',
+          text('Cloudflare 临时通道', 'Cloudflare temp tunnel'),
+          text('免注册，一键生成临时链接', 'No signup, one-click temporary link'),
+          text(
+            '免费免账号一键拉起，适合临时外出使用（重启后地址会变）',
+            'Free zero-account temporary tunnel (resets on restart)',
+          ),
+          cfBusy
+            ? text('开启中…', 'Starting…')
+            : cfReady
+              ? cfMs !== undefined
+                ? text(`已开启 · ${cfMs} ms`, `Active · ${cfMs} ms`)
+                : text('已开启', 'Active')
+              : text('未开启', 'Off'),
+          cfReady,
+          <QuickTunnelDrawer
+            provider="cloudflared"
+            state={state}
+            isActive={cfReady}
+            isBusy={cfBusy}
+            disabled={disabled}
+            workingAction={workingAction}
+            copy={copy}
+            act={act}
+            locale={locale}
+          />,
+        )}
+
+        {renderRow(
+          'domain',
+          text('自定义域名', 'Custom domain'),
+          text('绑定已有域名反代到本机', 'Point your own domain to this computer'),
+          text(
+            `将自有 https:// 域名转发到本机 127.0.0.1:${port}，例如：FRP（SakuraFrp / 自建 frp）、ZeroNews、cpolar、花生壳、Cloudflare 固定隧道、Caddy / Nginx 反代或家庭公网 DDNS`,
+            `Forward any https:// domain to 127.0.0.1:${port}, e.g. FRP, ZeroNews, cpolar, Cloudflare Named Tunnel, Caddy / Nginx, or DDNS`,
+          ),
+          domReady
+            ? domMs !== undefined
+              ? text(`已开启 · ${domMs} ms`, `Active · ${domMs} ms`)
               : text('已开启', 'Active')
-            : text('未开启', 'Off'),
-        tsReady,
-        <QuickTunnelDrawer
-          provider="tailscale"
-          state={state}
-          isActive={tsReady}
-          isBusy={tsBusy}
-          disabled={disabled}
-          workingAction={workingAction}
-          copy={copy}
-          act={act}
-          locale={locale}
-        />,
-      )}
+            : savedDomains.length > 1
+              ? text(`已配置 ${savedDomains.length} 个`, `${savedDomains.length} saved`)
+              : savedDomains.length === 1
+                ? text('已配置', 'Configured')
+                : text('未配置', 'Not set'),
+          domReady,
+          <CustomDomainDrawer
+            state={state}
+            domainInput={domainInput}
+            isActive={domReady}
+            disabled={disabled}
+            workingAction={workingAction}
+            workingNode={workingNode}
+            act={act}
+            locale={locale}
+          />,
+        )}
 
-      {renderRow(
-        'cloudflared',
-        text('Cloudflare 临时通道', 'Cloudflare temp tunnel'),
-        text('免注册，一键生成外网链接', 'Zero-signup instant public URL'),
-        text(
-          '免费免账号一键拉起，适合临时外出使用（重启后地址会变）',
-          'Free zero-account temporary tunnel (resets on restart)',
-        ),
-        cfBusy
-          ? text('开启中…', 'Starting…')
-          : cfReady
-            ? cfMs !== undefined
-              ? text(`已开启 · ${cfMs} ms`, `Active · ${cfMs} ms`)
+        {renderRow(
+          'relay',
+          text('自建服务器', 'Self-hosted server'),
+          text('通过个人服务器中转，支持多机切换', 'Relay through your own server with multi-host switching'),
+          text('用自己的服务器中转连接，支持手机端切换多台电脑', 'Own relay server with multi-host switching'),
+          relReady
+            ? relMs !== undefined
+              ? text(`已开启 · ${relMs} ms`, `Active · ${relMs} ms`)
               : text('已开启', 'Active')
-            : text('未开启', 'Off'),
-        cfReady,
-        <QuickTunnelDrawer
-          provider="cloudflared"
-          state={state}
-          isActive={cfReady}
-          isBusy={cfBusy}
-          disabled={disabled}
-          workingAction={workingAction}
-          copy={copy}
-          act={act}
-          locale={locale}
-        />,
-      )}
+            : identityChanged
+              ? text('身份待确认', 'Review needed')
+              : text('未开启', 'Off'),
+          relReady,
+          <RelayNodesDrawer
+            state={state}
+            isRelayActive={relReady}
+            disabled={disabled}
+            workingAction={workingAction}
+            workingNode={workingNode}
+            act={act}
+            locale={locale}
+          />,
+        )}
 
-      {renderRow(
-        'domain',
-        text('自定义域名', 'Custom domain'),
-        text('接入自己的 HTTPS 域名（反代）', 'Connect your own HTTPS domain (reverse proxy)'),
-        text(
-          `将自有 https:// 域名转发到本机 127.0.0.1:${port}，例如：FRP（SakuraFrp / 自建 frp）、ZeroNews、cpolar、花生壳、Cloudflare 固定隧道、Caddy / Nginx 反代或家庭公网 DDNS`,
-          `Forward any https:// domain to 127.0.0.1:${port}, e.g. FRP, ZeroNews, cpolar, Cloudflare Named Tunnel, Caddy / Nginx, or DDNS`,
-        ),
-        domReady
-          ? domMs !== undefined
-            ? text(`已启用 · ${domMs} ms`, `Active · ${domMs} ms`)
-            : text('已启用', 'Active')
-          : savedDomains.length > 1
-            ? text(`已配置 ${savedDomains.length} 个`, `${savedDomains.length} saved`)
-            : savedDomains.length === 1
-              ? text('已配置', 'Configured')
-              : text('未配置', 'Not set'),
-        domReady,
-        <CustomDomainDrawer
-          state={state}
-          domainInput={domainInput}
-          isActive={domReady}
-          disabled={disabled}
-          workingAction={workingAction}
-          workingNode={workingNode}
-          act={act}
-          locale={locale}
-        />,
-      )}
-
-      {renderRow(
-        'relay',
-        text('自建服务器', 'Self-hosted server'),
-        text('通过自己的 VPS / 服务器中转', 'Relay via your own VPS or server'),
-        text('用自己的服务器中转连接，支持手机端切换多台电脑', 'Own relay server with multi-host switching'),
-        relReady
-          ? relMs !== undefined
-            ? text(`已连接 · ${relMs} ms`, `Connected · ${relMs} ms`)
-            : text('已连接', 'Connected')
-          : identityChanged
-            ? text('身份待确认', 'Review needed')
-            : text('未开启', 'Off'),
-        relReady,
-        <RelayNodesDrawer
-          state={state}
-          isRelayActive={relReady}
-          disabled={disabled}
-          workingAction={workingAction}
-          workingNode={workingNode}
-          act={act}
-          locale={locale}
-        />,
-      )}
-
-      {renderRow(
-        'proxy',
-        text('网络代理', 'Network proxy'),
-        text('外网通道连不上时，走本地代理', 'Use a local proxy when remote routes fail'),
-        text('用于检测域名、申请证书和发送手机通知', 'Used for domain checks, cert renewal & Web Push'),
-        proxyLabel,
-        false,
-        <ProxyDrawer state={state} disabled={disabled} workingAction={workingAction} act={act} locale={locale} />,
-      )}
+        {renderRow(
+          'proxy',
+          text('网络代理', 'Network proxy'),
+          text('外网检测或通道异常时走本地代理', 'Use local proxy when remote checks or tunnels fail'),
+          text('用于检测域名、申请证书和发送手机通知', 'Used for domain checks, cert renewal & Web Push'),
+          proxyLabel,
+          false,
+          <ProxyDrawer state={state} disabled={disabled} workingAction={workingAction} act={act} locale={locale} />,
+        )}
+      </div>
     </div>
   )
 }

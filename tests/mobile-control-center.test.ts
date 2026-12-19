@@ -11,12 +11,7 @@ import {
   subscribeBackgroundNotifyRefresh,
   urlBase64ToUint8Array,
 } from '../src/client/components/MobileControlCenter.js'
-import {
-  AndroidAppDialog,
-  formatAndroidSize,
-  requestAndroidManage,
-  shortAndroidDigest,
-} from '../src/client/components/AndroidAppDialog.js'
+import { AndroidAppDialog, requestAndroidManage } from '../src/client/components/AndroidAppDialog.js'
 import { PanelHeader } from '../src/client/components/PanelHeader.js'
 import type { ClientLocale, RemoteSnapshot, Status } from '../src/client/model.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
@@ -52,11 +47,14 @@ interface AnyProps {
   title?: string
   role?: string
   'aria-pressed'?: boolean
+  'aria-selected'?: boolean
   'data-section'?: string
   'data-action'?: string
+  'data-active'?: string
   'data-badge'?: string
   'data-banner'?: string
   'data-line'?: string
+  title?: string
   onClick?: (event?: any) => void
   onChange?: (event: { currentTarget: { value?: string; checked?: boolean } }) => void
   onConfirm?: () => void
@@ -1287,159 +1285,319 @@ describe('Android App desktop dialog', () => {
   const jsonResponse = (payload: unknown, status = 200) =>
     new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
 
-  it('formats sizes and short digests', () => {
-    expect(formatAndroidSize(12 * 1024 * 1024)).toBe('12.0 MiB')
-    expect(formatAndroidSize(2048)).toBe('2.0 KiB')
-    expect(formatAndroidSize(512)).toBe('512 B')
-    expect(shortAndroidDigest('a'.repeat(64))).toBe(`${'a'.repeat(16)}…`)
-  })
+  const openFromTrigger = async (fetchImpl: ReturnType<typeof vi.fn>) => {
+    transportHolder.__DSH_TRANSPORT__ = { fetch: fetchImpl }
+    reactHookState.reset()
+    reactHookState.beginRender()
+    const tree = AndroidAppDialog({ locale: zhLocale })
+    const nodes = walk(tree)
+    expect(textOf(tree)).not.toContain('正在获取下载信息…')
+    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled())
+  }
 
-  it('requests info only after clicking, then switches to a LAN download QR state', async () => {
+  it('uses the minimal trigger, skeleton loading state, and a metadata-free GitHub dialog', async () => {
     const calls: Array<Record<string, unknown>> = []
-    const expiresAt = Date.now() + 30 * 60_000
-    transportHolder.__DSH_TRANSPORT__ = {
-      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-        calls.push(body)
-        if (body.action === 'androidAppPrepareLan') {
-          return jsonResponse({
-            ok: true,
-            url: `http://192.168.1.5:43128/rc/app-download/${'t'.repeat(43)}`,
-            versionName: '1.2.3',
-            versionCode: 10203,
-            size: manifest.size,
-            sha256: manifest.sha256,
-            expiresAt,
-          })
-        }
-        return jsonResponse(availableInfo)
-      }),
-    }
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+      return jsonResponse(availableInfo)
+    })
+    transportHolder.__DSH_TRANSPORT__ = { fetch: fetchMock }
     reactHookState.reset()
     reactHookState.beginRender()
     let tree = AndroidAppDialog({ locale: zhLocale })
     let nodes = walk(tree)
     expect(calls).toHaveLength(0)
     expect(nodes.some((el) => el.type === 'dialog')).toBe(false)
-    const openButton = nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!
-    expect(openButton).toBeDefined()
-    expect(textOf(openButton)).toContain('Android App')
-    openButton.props.onClick?.()
-    await vi.waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0]).toEqual({ action: 'androidAppInfo' })
-    await vi.waitFor(() => {
-      reactHookState.beginRender()
-      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('v1.2.3')
-    })
+    const trigger = nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!
+    expect(textOf(trigger)).toBe('获取 App')
+    expect(trigger.props.title).toBe('获取 Android App')
+    trigger.props.onClick?.()
+
     reactHookState.beginRender()
     tree = AndroidAppDialog({ locale: zhLocale })
-    nodes = walk(tree)
-    expect(nodes.some((el) => el.type === 'dialog')).toBe(true)
     let output = textOf(tree)
-    expect(output).toContain('v1.2.3')
-    expect(output).toContain('12.0 MiB')
-    expect(output).toContain(shortAndroidDigest(manifest.sha256))
-    expect(output).toContain('GitHub 直连下载')
-    expect(output).toContain('支持后台通知')
-    expect(output).toContain('正在生成二维码…')
-    const prepareButton = nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!
-    expect(textOf(prepareButton)).toContain('通过电脑局域网中转下载')
+    nodes = walk(tree)
+    expect(output).toContain('获取 Android App')
+    expect(output).toContain('手机扫码即可下载安装')
+    expect(output).toContain('正在获取下载信息…')
+    expect(nodes.some((el) => el.props.className === 'dsrc-android-qr-skeleton')).toBe(true)
+    expect(output).not.toContain('v1.2.3')
 
-    prepareButton.props.onClick?.()
-    await vi.waitFor(() => expect(calls).toHaveLength(2))
-    expect(calls[1]).toEqual({ action: 'androidAppPrepareLan' })
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('电脑局域网高速下载')
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('直接从 GitHub 下载安装包')
     })
     reactHookState.beginRender()
     tree = AndroidAppDialog({ locale: zhLocale })
     nodes = walk(tree)
     output = textOf(tree)
-    expect(output).toContain('电脑局域网高速下载')
-    expect(output).toContain('30 分钟内有效')
-    expect(output).toContain('有效期至')
-    expect(output).toContain('改用 GitHub 直连')
-    const directButton = nodes.find((el) => textOf(el) === '改用 GitHub 直连')!
-    directButton.props.onClick?.()
+    expect(calls[0]).toEqual({ action: 'androidAppInfo' })
+    expect(output).toContain('获取 Android App')
+    expect(output).toContain('手机扫码即可下载安装')
+    expect(output).toContain('GitHub 直连')
+    expect(output).toContain('局域网高速')
+    expect(output).toContain('直接从 GitHub 下载安装包')
+    expect(output).toContain('v1.2.3')
+    expect(output).toContain('直接下载 APK')
+    expect(output).toContain('GitHub Releases')
+    expect(output).not.toContain('12.0 MiB')
+    expect(output).not.toContain(manifest.sha256)
+    expect(output).not.toContain('支持后台通知')
+    expect(output).not.toContain('复制完整摘要')
+    expect(nodes.some((el) => String(el.props.className ?? '').includes('dsrc-android-eyebrow'))).toBe(false)
+    expect(nodes.some((el) => String(el.props.className ?? '').includes('dsrc-android-meta'))).toBe(false)
+    const tabs = nodes.filter((el) => el.props.role === 'tab')
+    expect(tabs).toHaveLength(2)
+    expect(textOf(tabs[0]!)).toContain('GitHub 直连')
+    expect(tabs[0]!.props['aria-selected']).toBe(true)
+    expect(tabs[1]!.props['aria-selected']).toBe(false)
+    expect(tabs[1]!.props.disabled).toBeFalsy()
+    expect(nodes.some((el) => el.props.className === 'dsrc-android-seg-dot')).toBe(true)
+    expect(nodes.some((el) => String(el.props.className ?? '').includes('dsrc-android-seg-thumb'))).toBe(false)
+    const links = nodes.filter((el) => el.type === 'a')
+    expect(links.some((el) => el.props.href === manifest.apkUrl)).toBe(true)
+    expect(links.some((el) => el.props.href === 'https://github.com/winlin926/dsh-carry/releases')).toBe(true)
+  })
+
+  it('prepares LAN on demand with a glass loading overlay, then shows expiry caption and refresh', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const pendingPrepares: Array<(response: Response) => void> = []
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      calls.push(body)
+      if (body.action === 'androidAppPrepareLan') {
+        return await new Promise<Response>((resolve) => pendingPrepares.push(resolve))
+      }
+      return jsonResponse(availableInfo)
+    })
+    await openFromTrigger(fetchMock)
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('直接从 GitHub 下载安装包')
+    })
+    reactHookState.beginRender()
+    let nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!.props.onClick?.()
+    await vi.waitFor(() => expect(pendingPrepares).toHaveLength(1))
+    expect(calls[1]).toEqual({ action: 'androidAppPrepareLan' })
+
+    reactHookState.beginRender()
+    let tree = AndroidAppDialog({ locale: zhLocale })
+    nodes = walk(tree)
+    let output = textOf(tree)
+    expect(output).toContain('正在准备局域网通道…')
+    const loadingStage = nodes.find((el) => String(el.props.className ?? '').startsWith('dsrc-android-qr-stage'))!
+    expect(loadingStage.props.className).toContain('is-dimmed')
+
+    pendingPrepares[0]!(
+      jsonResponse({
+        ok: true,
+        url: `http://192.168.1.5:43128/rc/app-download/${'t'.repeat(43)}`,
+        versionName: '1.2.3',
+        versionCode: 10203,
+        size: manifest.size,
+        sha256: manifest.sha256,
+        expiresAt: Date.now() + 30 * 60_000,
+      }),
+    )
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('局域网下扫码 · 有效至')
+    })
+    reactHookState.beginRender()
+    tree = AndroidAppDialog({ locale: zhLocale })
+    nodes = walk(tree)
+    output = textOf(tree)
+    expect(output).toContain('局域网下扫码 · 有效至')
+    expect(output).not.toContain('30 分钟内有效')
+    expect(output).not.toContain('旧二维码立即失效')
+    expect(output).not.toContain('改用 GitHub 直连')
+    expect(output).not.toContain('通过电脑局域网中转下载')
+    expect(nodes.some((el) => el.props.className === 'dsrc-android-caption-dot')).toBe(true)
+    expect(nodes.some((el) => el.props['data-action'] === 'refresh-lan-download')).toBe(true)
+
+    nodes.find((el) => el.props['data-action'] === 'select-github')!.props.onClick?.()
     reactHookState.beginRender()
     output = textOf(AndroidAppDialog({ locale: zhLocale }))
-    expect(output).toContain('GitHub 直连下载')
-    expect(output).not.toContain('电脑局域网高速下载')
-  })
-
-  it('keeps GitHub direct download when LAN relay fails and shows the localized error', async () => {
-    transportHolder.__DSH_TRANSPORT__ = {
-      fetch: vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-        if (body.action === 'androidAppPrepareLan') {
-          return jsonResponse(
-            {
-              code: 'ANDROID_CHECKSUM_MISMATCH',
-              error: 'Android 安装包 SHA-256 校验失败，已删除临时文件。',
-              localized: {
-                zh: 'Android 安装包 SHA-256 校验失败，已删除临时文件。',
-                en: 'Android package SHA-256 verification failed; the temporary file was removed.',
-              },
-            },
-            422,
-          )
-        }
-        return jsonResponse(availableInfo)
-      }),
-    }
-    reactHookState.reset()
+    expect(output).toContain('直接从 GitHub 下载安装包')
     reactHookState.beginRender()
-    let nodes = walk(AndroidAppDialog({ locale: zhLocale }))
-    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
-    await vi.waitFor(() => {
-      reactHookState.beginRender()
-      nodes = walk(AndroidAppDialog({ locale: zhLocale }))
-      expect(nodes.some((el) => el.props['data-action'] === 'prepare-lan-download')).toBe(true)
-    })
+    nodes = walk(AndroidAppDialog({ locale: zhLocale }))
     nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!.props.onClick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(pendingPrepares).toHaveLength(1)
+    expect(calls).toHaveLength(2)
+
+    reactHookState.beginRender()
+    nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    nodes.find((el) => el.props['data-action'] === 'refresh-lan-download')!.props.onClick?.()
+    await vi.waitFor(() => expect(pendingPrepares).toHaveLength(2))
+    pendingPrepares[1]!(
+      jsonResponse({
+        ok: true,
+        url: `http://192.168.1.5:43128/rc/app-download/${'u'.repeat(43)}`,
+        versionName: '1.2.3',
+        versionCode: 10203,
+        size: manifest.size,
+        sha256: manifest.sha256,
+        expiresAt: Date.now() + 30 * 60_000,
+      }),
+    )
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('SHA-256 校验失败')
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('局域网下扫码 · 有效至')
     })
-    reactHookState.beginRender()
-    const tree = AndroidAppDialog({ locale: zhLocale })
-    const output = textOf(tree)
-    expect(output).toContain('GitHub 直连下载')
-    expect(output).toContain('通过电脑局域网中转下载')
-    expect(walk(tree).some((el) => el.type === 'dialog')).toBe(true)
   })
 
-  it('shows a graceful unpublished state and closes with Escape', async () => {
-    transportHolder.__DSH_TRANSPORT__ = {
-      fetch: vi.fn(async () =>
-        jsonResponse({
-          ok: true,
-          status: 'not-published',
-          releasesUrl: 'https://github.com/winlin926/dsh-carry/releases',
-          lan: { available: false, reason: { zh: '请先开启远程连接。', en: 'Turn on Remote Control first.' } },
-          checkedAt: 1_800_000_000_000,
-        }),
-      ),
-    }
-    reactHookState.reset()
-    reactHookState.beginRender()
-    let nodes = walk(AndroidAppDialog({ locale: zhLocale }))
-    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
+  it('disables LAN with a reason or default hint and never prepares when unavailable', async () => {
+    const fetchWithReason = vi.fn(async () =>
+      jsonResponse({
+        ...availableInfo,
+        lan: { available: false, reason: { zh: '请先开启远程连接。', en: 'Turn on Remote Control first.' } },
+      }),
+    )
+    await openFromTrigger(fetchWithReason)
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('正式签名包尚未发布')
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('直接从 GitHub 下载安装包')
+    })
+    reactHookState.beginRender()
+    let nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    let lanTab = nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!
+    expect(lanTab.props.disabled).toBe(true)
+    expect(lanTab.props.title).toBe('请先开启远程连接。')
+    lanTab.props.onClick?.()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fetchWithReason).toHaveBeenCalledTimes(1)
+
+    const fetchWithoutReason = vi.fn(async () => jsonResponse({ ...availableInfo, lan: { available: false } }))
+    await openFromTrigger(fetchWithoutReason)
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('直接从 GitHub 下载安装包')
+    })
+    reactHookState.beginRender()
+    nodes = walk(AndroidAppDialog({ locale: zhLocale }))
+    lanTab = nodes.find((el) => el.props['data-action'] === 'prepare-lan-download')!
+    expect(lanTab.props.disabled).toBe(true)
+    expect(lanTab.props.title).toBe('开启远程连接后可用')
+  })
+
+  it('shows the expired LAN overlay and regenerates the link', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      calls.push(body)
+      if (body.action === 'androidAppPrepareLan') {
+        return jsonResponse({
+          ok: true,
+          url: `http://192.168.1.5:43128/rc/app-download/${'e'.repeat(43)}`,
+          versionName: '1.2.3',
+          versionCode: 10203,
+          size: manifest.size,
+          sha256: manifest.sha256,
+          expiresAt: Date.now() - 1000,
+        })
+      }
+      return jsonResponse(availableInfo)
+    })
+    await openFromTrigger(fetchMock)
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('直接从 GitHub 下载安装包')
+    })
+    reactHookState.beginRender()
+    walk(AndroidAppDialog({ locale: zhLocale }))
+      .find((el) => el.props['data-action'] === 'prepare-lan-download')!
+      .props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('二维码已过期')
     })
     reactHookState.beginRender()
     const tree = AndroidAppDialog({ locale: zhLocale })
-    nodes = walk(tree)
+    const nodes = walk(tree)
     const output = textOf(tree)
-    expect(output).toContain('正式签名包尚未发布')
-    expect(output).toContain('请先开启远程连接。')
+    expect(output).toContain('重新生成')
+    expect(output).toContain('局域网临时链接已失效')
+    const stage = nodes.find((el) => String(el.props.className ?? '').startsWith('dsrc-android-qr-stage'))!
+    expect(stage.props.className).toContain('is-dimmed')
+    const regenerate = nodes.find((el) => el.props['data-action'] === 'regenerate-lan-download')!
+    expect(regenerate).toBeDefined()
+    regenerate.props.onClick?.()
+    await vi.waitFor(() => expect(calls).toHaveLength(3))
+  })
+
+  it('keeps the dialog open with a retryable LAN error instead of showing technical details', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      calls.push(body)
+      if (body.action === 'androidAppPrepareLan') {
+        return jsonResponse(
+          {
+            code: 'ANDROID_DOWNLOAD_FAILED',
+            error: '局域网中转暂不可用。',
+            localized: { zh: '局域网中转暂不可用。', en: 'LAN relay is temporarily unavailable.' },
+          },
+          422,
+        )
+      }
+      return jsonResponse(availableInfo)
+    })
+    await openFromTrigger(fetchMock)
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('直接从 GitHub 下载安装包')
+    })
+    reactHookState.beginRender()
+    walk(AndroidAppDialog({ locale: zhLocale }))
+      .find((el) => el.props['data-action'] === 'prepare-lan-download')!
+      .props.onClick?.()
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('局域网中转暂不可用。')
+    })
+    reactHookState.beginRender()
+    const tree = AndroidAppDialog({ locale: zhLocale })
+    const nodes = walk(tree)
+    expect(textOf(tree)).toContain('局域网通道暂时不可用')
+    expect(textOf(tree)).not.toContain('SHA-256')
+    expect(nodes.some((el) => el.props['data-action'] === 'retry-lan-download')).toBe(true)
+    expect(nodes.some((el) => el.type === 'dialog')).toBe(true)
+    nodes.find((el) => el.props['data-action'] === 'retry-lan-download')!.props.onClick?.()
+    await vi.waitFor(() => expect(calls).toHaveLength(3))
+  })
+
+  it('shows a minimal unpublished state and closes with Escape', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        ok: true,
+        status: 'not-published',
+        releasesUrl: 'https://github.com/winlin926/dsh-carry/releases',
+        lan: { available: false, reason: { zh: '请先开启远程连接。', en: 'Turn on Remote Control first.' } },
+        checkedAt: 1_800_000_000_000,
+      }),
+    )
+    await openFromTrigger(fetchMock)
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('暂未发布安装包')
+    })
+    reactHookState.beginRender()
+    const tree = AndroidAppDialog({ locale: zhLocale })
+    const nodes = walk(tree)
+    const output = textOf(tree)
+    expect(output).toContain('暂未发布安装包')
+    expect(output).toContain('正式版发布后，这里会自动显示下载二维码。')
+    expect(output).toContain('前往 GitHub Releases')
+    expect(output).not.toContain('请先开启远程连接。')
+    expect(output).not.toContain('v1.2.3')
     const releasesLink = nodes.find(
       (el) => el.type === 'a' && el.props.href === 'https://github.com/winlin926/dsh-carry/releases',
     )!
     expect(releasesLink).toBeDefined()
+    expect(releasesLink.props.className).toContain('dsrc-android-pill-btn')
     const dialog = nodes.find((el) => el.type === 'dialog')!
     const preventDefault = vi.fn()
     const stopPropagation = vi.fn()
@@ -1453,38 +1611,43 @@ describe('Android App desktop dialog', () => {
     expect(preventDefault).toHaveBeenCalled()
     expect(stopPropagation).toHaveBeenCalled()
     reactHookState.beginRender()
-    nodes = walk(AndroidAppDialog({ locale: zhLocale }))
-    expect(nodes.some((el) => el.type === 'dialog')).toBe(false)
+    expect(walk(AndroidAppDialog({ locale: zhLocale })).some((el) => el.type === 'dialog')).toBe(false)
   })
 
-  it('surfaces a readable error from a failed manage request', async () => {
-    transportHolder.__DSH_TRANSPORT__ = {
-      fetch: vi.fn(async () =>
-        jsonResponse(
-          {
-            code: 'ANDROID_DOWNLOAD_FAILED',
-            error: '无法连接更新服务器。',
-            localized: { zh: '无法连接更新服务器。', en: 'Could not reach the update server.' },
-          },
-          502,
-        ),
+  it('shows the generic error state with retry and releases link', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(
+        {
+          code: 'ANDROID_DOWNLOAD_FAILED',
+          error: '无法连接更新服务器。',
+          localized: { zh: '无法连接更新服务器。', en: 'Could not reach the update server.' },
+        },
+        502,
       ),
-    }
+    )
+    transportHolder.__DSH_TRANSPORT__ = { fetch: fetchMock }
     await expect(requestAndroidManage('androidAppInfo', zhLocale)).rejects.toThrow('无法连接更新服务器。')
-    reactHookState.reset()
-    reactHookState.beginRender()
-    const nodes = walk(AndroidAppDialog({ locale: zhLocale }))
-    nodes.find((el) => el.props.className === 'dsrc-android-app-btn')!.props.onClick?.()
+    await openFromTrigger(fetchMock)
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('无法连接更新服务器。')
+      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('暂时无法获取下载信息')
     })
     reactHookState.beginRender()
-    const output = textOf(AndroidAppDialog({ locale: zhLocale }))
+    const tree = AndroidAppDialog({ locale: zhLocale })
+    const nodes = walk(tree)
+    const output = textOf(tree)
+    expect(output).toContain('暂时无法获取下载信息')
+    expect(output).toContain('请检查网络连接后重试。')
     expect(output).toContain('重试')
-    expect(output).toContain('GitHub Releases')
+    expect(output).toContain('前往 GitHub Releases')
+    expect(output).not.toContain('无法连接更新服务器。')
+    expect(output).not.toContain('SHA-256')
+    const retry = nodes.find((el) => el.props['data-action'] === 'retry-info')!
+    expect(retry).toBeDefined()
+    const callsBefore = fetchMock.mock.calls.length
+    retry.props.onClick?.()
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBe(callsBefore + 1))
   })
-
   it('renders the Android App entry only in the local desktop PanelHeader', () => {
     reactHookState.reset()
     reactHookState.beginRender()

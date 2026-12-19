@@ -1,16 +1,7 @@
 import * as React from 'react'
 import { address, nodeHost, shortHostLabel, type ClientLocale, type PublicNode, type Status } from '../model.js'
 import type { PublicMethodRowId } from './PublicTab.js'
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  GlobeIcon,
-  InlineNotice,
-  LinkIcon,
-  RefreshIcon,
-  WifiIcon,
-  useText,
-} from './Primitives.js'
+import { CheckIcon, ChevronDownIcon, InlineNotice, LinkIcon, RefreshIcon, useText } from './Primitives.js'
 
 interface MainConnectionCardProps {
   state: Status
@@ -184,7 +175,6 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       title={text('管理外网访问', 'Manage remote access')}
       onClick={() => openPublic()}
     >
-      <GlobeIcon />
       <span>{text('外网入口', 'Public')}</span>
     </button>
   ) : hasAltLinks && firstLink ? (
@@ -203,14 +193,12 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
         setShowNics((open) => !open)
       }}
     >
-      <WifiIcon />
-      <span>{text('同一 Wi-Fi', 'Same Wi-Fi')}</span>
+      <span>{text('局域网', 'LAN')}</span>
       <ChevronDownIcon />
     </button>
   ) : (
     <span className="dsrc-qr-mode-pill">
-      <WifiIcon />
-      <span>{text('同一 Wi-Fi', 'Same Wi-Fi')}</span>
+      <span>{text('局域网', 'LAN')}</span>
     </span>
   )
 
@@ -370,7 +358,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
         <InlineNotice tone="warn" action={{ label: text('检查', 'Check'), onClick: () => openPublic() }}>
           {state.publicUrlCheck?.error ??
             state.serviceNode?.lastError ??
-            text('正在检测外网入口，当前二维码可同一 Wi‑Fi 使用。', 'Checking public entry; QR works on same Wi-Fi.')}
+            text('正在检测外网入口，当前二维码可在局域网使用。', 'Checking public entry; QR works on LAN.')}
         </InlineNotice>
       ) : null}
     </section>

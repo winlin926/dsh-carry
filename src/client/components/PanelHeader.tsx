@@ -115,7 +115,6 @@ export function PanelHeader({
           ) : version ? (
             <span className="dsrc-ver-pill">{`v${version}`}</span>
           ) : null}
-          {store ? <AndroidAppDialog locale={locale} /> : null}
           <a
             className="dsrc-gh-icon-btn"
             href={GITHUB_URL}
@@ -129,15 +128,18 @@ export function PanelHeader({
         </div>
       </div>
 
-      {children ? (
+      {children || globalStatus || store ? (
         <div className="dsrc-tabs-row">
           {children}
-          {globalStatus ? (
-            <span className={globalStatus.cls ? `dsrc-global-status ${globalStatus.cls}` : 'dsrc-global-status'}>
-              <span className="dsrc-global-status-dot" aria-hidden="true" />
-              <span>{globalStatus.text}</span>
-            </span>
-          ) : null}
+          <div className="dsrc-tabs-right">
+            {globalStatus ? (
+              <span className={globalStatus.cls ? `dsrc-global-status ${globalStatus.cls}` : 'dsrc-global-status'}>
+                <span className="dsrc-global-status-dot" aria-hidden="true" />
+                <span>{globalStatus.text}</span>
+              </span>
+            ) : null}
+            {store ? <AndroidAppDialog locale={locale} /> : null}
+          </div>
         </div>
       ) : null}
 

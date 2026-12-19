@@ -4,7 +4,7 @@ export const connect = `
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding: 18px 20px 16px;
+  padding: 20px 22px 18px;
   gap: 0;
   width: 100%;
   min-width: 0;
@@ -19,11 +19,12 @@ export const connect = `
   gap: 8px;
   position: relative;
   min-height: 24px;
+  margin-bottom: 16px;
 }
 
 .dsrc-qr-topbar h3 {
-  font-size: 14.5px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 630;
   letter-spacing: -.01em;
   color: var(--rc-ink);
   margin: 0;
@@ -54,9 +55,9 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-qr-mode-pill.is-public {
-  border-color: color-mix(in srgb,var(--rc-teal) 32%,transparent);
-  background: color-mix(in srgb,var(--rc-teal) 11%,transparent);
-  color: var(--rc-teal);
+  border-color: var(--rc-hairline);
+  background: var(--rc-fill);
+  color: var(--rc-muted);
 }
 
 .dsrc-qr-mode-pill svg {
@@ -71,13 +72,14 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 
 .dsrc-qr-code {
   position: relative;
-  margin: auto 0 10px;
-  padding: 10px;
-  width: 168px;
-  height: 168px;
-  border-radius: 14px;
+  margin: 0;
+  padding: 12px;
+  width: 176px;
+  height: 176px;
+  border-radius: 16px;
   background: #ffffff;
   border: 1px solid var(--rc-hairline);
+  box-shadow: 0 3px 12px rgba(15,17,21,.04);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -176,15 +178,16 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-qr-expired-hint {
-  font-size: 11px;
+  font-size: 12px;
   color: #565c6e;
   font-weight: 500;
 }
 
 .dsrc-qr-copy-btn {
   width: auto;
-  min-width: 128px;
+  min-width: 0;
   height: 30px;
+  margin-top: 6px;
   margin-bottom: auto;
   display: inline-flex;
   align-items: center;
@@ -196,7 +199,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   background: transparent;
   color: var(--rc-muted);
   font-size: 12.5px;
-  font-weight: 530;
+  font-weight: 540;
   transition: background .18s ease,border-color .18s ease,color .18s ease,transform .12s ease;
 }
 
@@ -268,7 +271,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-nic-pop-head {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 550;
   color: var(--rc-muted);
   padding: 5px 9px 4px;
@@ -400,7 +403,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   border: 0;
   border-bottom: 1px solid var(--rc-hairline);
   border-radius: 0;
-  padding: 15px 20px;
+  padding: 13px 18px;
   background: transparent;
   display: flex;
   align-items: center;
@@ -420,13 +423,13 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 .dsrc-public-lead {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
 }
 
 .dsrc-sf-badge {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 9px;
   background: var(--rc-fill);
   color: var(--rc-muted);
@@ -441,8 +444,8 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-sf-badge svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
 }
 
 .dsrc-right-public-info {
@@ -454,24 +457,27 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 
 .dsrc-right-public-title {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 600;
   color: var(--rc-ink);
 }
 
 .dsrc-right-public-sub {
   font-size: 12px;
   color: var(--rc-muted);
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dsrc-summary-cta {
   border: 1px solid var(--rc-cta-border);
   border-radius: 8px;
-  padding: 6px 12px;
+  min-height: 32px;
+  padding: 5px 12px;
   background: var(--rc-cta-bg);
   color: var(--rc-cta-ink);
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
   flex: none;
   box-shadow: none;
@@ -501,8 +507,8 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 .dsrc-right-devices {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 20px 12px;
+  gap: 9px;
+  padding: 15px 18px 16px;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -595,7 +601,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   border-radius: 999px;
   background: color-mix(in srgb,var(--rc-accent) 13%,transparent);
   color: var(--rc-accent-text);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 580;
   line-height: 1.5;
   flex: none;
@@ -610,11 +616,11 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-device-list {
-  margin: 8px -6px 0;
-  padding: 0 6px;
+  margin: 8px 0 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 8px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -650,21 +656,26 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  border: 0;
-  border-radius: 8px;
-  padding: 9px 8px;
-  background: transparent;
+  border: 1px solid var(--rc-hairline);
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: var(--rc-fill);
   transition: background .14s ease;
 }
 
 .dsrc-device-row:hover:not(.is-pending) {
-  background: color-mix(in srgb,var(--rc-ink) 3.2%,transparent);
+  background: color-mix(in srgb,var(--rc-ink) 4%,var(--rc-fill));
+}
+
+.dsrc-device-row.is-offline {
+  opacity: .6;
 }
 
 .dsrc-device-row.is-pending {
   border-radius: 10px;
   margin-bottom: 4px;
   background: color-mix(in srgb,var(--rc-accent) 6.5%,var(--rc-paper));
+  border-color: color-mix(in srgb,var(--rc-accent) 22%,var(--rc-hairline));
 }
 
 .dsrc-device-left {
@@ -677,9 +688,9 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 
 .dsrc-dev-glyph {
   position: relative;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
   background: color-mix(in srgb,var(--rc-ink) 4%,transparent);
   color: var(--rc-muted);
   display: grid;
@@ -688,8 +699,8 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-dev-glyph.is-online {
-  background: color-mix(in srgb,var(--rc-teal) 10%,transparent);
-  color: var(--rc-teal);
+  background: color-mix(in srgb,var(--rc-ink) 4%,transparent);
+  color: var(--rc-muted);
 }
 
 .dsrc-dev-glyph.is-pending {
@@ -732,7 +743,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-pending-sub {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--rc-muted);
   line-height: 1.3;
 }
@@ -758,7 +769,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   border: 1px solid var(--rc-line);
   background: var(--rc-paper);
   color: var(--rc-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 550;
   white-space: nowrap;
   transition: background .15s ease,color .15s ease,border-color .15s ease,filter .15s ease;
@@ -782,7 +793,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 
 .dsrc-device-info strong {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 
@@ -803,25 +814,35 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 .dsrc-device-pill {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 550;
+  gap: 5px;
+  padding: 0;
+  border-radius: 0;
+  font-size: 12px;
+  font-weight: 560;
   line-height: 18px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--rc-teal);
-  background: color-mix(in srgb,var(--rc-teal) 9%,transparent);
+  background: transparent;
+}
+
+.dsrc-device-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
 .dsrc-device-pill[data-tone="fair"] {
   color: var(--rc-warm);
-  background: color-mix(in srgb,var(--rc-warm) 11%,transparent);
+  background: transparent;
 }
 
 .dsrc-device-pill[data-tone="poor"] {
   color: var(--rc-danger);
-  background: color-mix(in srgb,var(--rc-danger) 10%,transparent);
+  background: transparent;
 }
 
 .dsrc-icon-ops:not([hidden]) {
@@ -1167,7 +1188,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   border: 1px solid transparent;
   background: transparent;
   color: var(--rc-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
@@ -1195,7 +1216,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 
 .dsrc-onboard-sep {
   color: var(--rc-line);
-  font-size: 11px;
+  font-size: 12px;
   user-select: none;
 }
 
@@ -1261,7 +1282,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-onboard-note {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--rc-muted);
   line-height: 1.4;
 }

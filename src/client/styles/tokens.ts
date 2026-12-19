@@ -110,7 +110,7 @@ export const tokens = `
   line-height: 1.55;
   width: 100%;
   min-width: 0;
-  max-width: 680px;
+  max-width: 720px;
   margin: 0 auto;
 }
 
@@ -125,16 +125,16 @@ export const tokens = `
 }
 
 .dsrc h2 {
-  font-size: 20px;
-  line-height: 1.4;
+  font-size: 18px;
+  line-height: 1.35;
   font-weight: 650;
-  letter-spacing: -.015em;
+  letter-spacing: -.02em;
 }
 
 .dsrc h3 {
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 1.5;
-  font-weight: 650;
+  font-weight: 630;
   letter-spacing: -.01em;
 }
 
@@ -253,7 +253,16 @@ export const tokens = `
 }
 
 .dsrc-tabpanel-anim {
-  animation: dsrc-fade-slide .22s cubic-bezier(.22,1,.36,1);
+  animation: dsrc-tab-fade .16s ease;
+}
+
+@keyframes dsrc-tab-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @keyframes dsrc-fade-slide {
@@ -342,7 +351,7 @@ export const tokens = `
   background: var(--rc-hint-bg);
   border: 1px solid var(--rc-hint-border);
   color: #f4f5f8;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 450;
   line-height: 1.45;
   white-space: normal;

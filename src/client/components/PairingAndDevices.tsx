@@ -63,7 +63,7 @@ export function QuickPublicBar({
         ? `${chosen.name} · ${chosen.ms} ms`
         : chosen.name
       : state.enabled
-        ? text('当前仅局域网可用', 'LAN only')
+        ? text('当前仅限局域网', 'LAN only')
         : text('在其他网络上使用手机连接', 'Connect from another network')
 
   if (failure) {
@@ -268,7 +268,7 @@ export function AuthorizedDevicesSection({
                             ? text('手机已确认', 'Phone confirmed')
                             : text('待手机确认', 'Waiting on phone')
                         }`
-                      : text('同一 Wi-Fi 配对请求', 'Same Wi-Fi pairing')}
+                      : text('局域网配对请求', 'LAN pairing request')}
                   </span>
                   {request.via === 'public' && state.node.fingerprintGroups ? (
                     <span className="dsrc-pending-fp" title={state.node.fingerprint}>
@@ -430,7 +430,7 @@ export function DeviceRow({
   const pairedTitle = text(`配对于 ${when(device.createdAt, locale)}`, `Paired ${when(device.createdAt, locale)}`)
 
   return (
-    <div className="dsrc-device-row">
+    <div className={device.online ? 'dsrc-device-row' : 'dsrc-device-row is-offline'}>
       <div className="dsrc-device-left">
         <span className={device.online ? 'dsrc-dev-glyph is-online' : 'dsrc-dev-glyph'} aria-hidden="true">
           <PhoneGlyphIcon />
