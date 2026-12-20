@@ -511,7 +511,7 @@ internal class GeckoSessionEngine(
             startUpstreamLoad()
         } else {
             Thread({
-                val lan = host.awaitLanEntry(600L)
+                val lan = host.awaitLanEntry(1200L)
                 mainHandler.post {
                     if (destroyed) return@post
                     if (lan != null) {
@@ -565,6 +565,12 @@ internal class GeckoSessionEngine(
             initialLoadTriggered = false
             loadInitial()
         }
+    }
+
+    override fun loadUrl(url: String) {
+        if (destroyed) return
+        LaunchTiming.mark("load_url", mapOf("url" to url.substringBefore('?').take(160)))
+        session.loadUri(url)
     }
 
     override fun canGoBack(): Boolean = canNavigateBack

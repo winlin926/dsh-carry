@@ -80,6 +80,9 @@ interface SessionBrowserEngine {
     fun ensureLayoutParams()
     fun loadInitial()
     fun reloadOrLoadInitial()
+
+    /** Navigates to a retry-selected origin after a failed/stalled launch. */
+    fun loadUrl(url: String)
     fun canGoBack(): Boolean
     fun goBack()
     fun hasPopup(): Boolean

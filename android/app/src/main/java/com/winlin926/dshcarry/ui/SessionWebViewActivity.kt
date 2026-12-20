@@ -119,7 +119,10 @@ import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /** Main session container backed by bundled GeckoView 150. */
@@ -164,7 +167,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var lastTimedBootStage: BootStage? = null
     @Volatile private var lanProbeTarget: String? = null
     @Volatile private var lanProbeResult: String? = null
-    private val lanProbeLatch = CountDownLatch(1)
+    @Volatile private var lanProbeLatch = CountDownLatch(1)
+    private val lanProbeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val loadingTimeoutRunnable = Runnable {
         if (!isDestroyed && loadingShown && loadingHomeTarget) {
@@ -229,6 +233,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         })
         if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
             beginLoading(SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin))
+            startLanEntryProbe()
         }
         setContent {
             DshCarryTheme {
@@ -244,34 +249,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     // frame so the system splash hands off to the Compose hero without a blank frame.
                     var attachEngine by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
-                        // Start the LAN probe while the first splash frame is being composed. Its IO
-                        // work overlaps the first frame and Gecko init, so Wi-Fi wake-up latency does
-                        // not delay the public fallback.
-                        val lanTarget = rememberedLanOriginForFastEntry()
-                        lanProbeTarget = lanTarget
-                        if (lanTarget != null) {
-                            LaunchTiming.mark("lan_probe_start", mapOf("origin" to lanTarget))
-                            launch(Dispatchers.IO) {
-                                val started = SystemClock.uptimeMillis()
-                                val result = LanFastProbe.probe(lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
-                                val elapsed = SystemClock.uptimeMillis() - started
-                                if (result.online) {
-                                    lanProbeResult = lanTarget
-                                    LaunchTiming.mark(
-                                        "lan_probe_ok",
-                                        mapOf("origin" to lanTarget, "latencyMs" to result.latencyMs, "elapsedMs" to elapsed),
-                                    )
-                                } else {
-                                    LaunchTiming.mark(
-                                        "lan_probe_failed",
-                                        mapOf("origin" to lanTarget, "elapsedMs" to elapsed, "outcome" to result.outcome.name),
-                                    )
-                                }
-                                lanProbeLatch.countDown()
-                            }
-                        } else {
-                            lanProbeLatch.countDown()
-                        }
                         withFrameNanos { }
                         LaunchTiming.mark("compose_first_frame")
                         // Next frame after the splash is presented: warm Gecko without waiting for an
@@ -405,23 +382,61 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     private fun rememberedLanOriginForFastEntry(): String? {
-        if (!loadingHomeTarget || expectedOrigin.isEmpty()) return null
-        val record = store.findByOrigin(hostOrigin)
-            ?: store.getAll().firstOrNull { item -> item.effectiveRoutes().any { it.origin == expectedOrigin } }
+        val canonical = hostOrigin.ifEmpty { expectedOrigin }
+        if (!loadingHomeTarget || canonical.isEmpty()) return null
+        val record = store.findByOrigin(canonical)
+            ?: store.getAll().firstOrNull { item -> item.effectiveRoutes().any { it.origin == canonical } }
         return LanEntryPolicy.select(
             record = record,
-            currentOrigin = expectedOrigin,
+            currentOrigin = canonical,
             networkType = LaunchTiming.detectNetworkType(applicationContext),
             pairingLaunch = intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true,
         )
+    }
+
+    private fun startLanEntryProbe() {
+        val target = rememberedLanOriginForFastEntry()
+        lanProbeTarget = target
+        lanProbeResult = null
+        val latch = CountDownLatch(1)
+        lanProbeLatch = latch
+        if (target == null) {
+            latch.countDown()
+            return
+        }
+        LaunchTiming.mark("lan_probe_start", mapOf("origin" to target))
+        lanProbeScope.launch { runLanProbe(target, latch) }
+    }
+
+    private suspend fun runLanProbe(lanTarget: String, latch: CountDownLatch): Boolean {
+        val started = SystemClock.uptimeMillis()
+        val result = LanFastProbe.probe(lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
+        val elapsed = SystemClock.uptimeMillis() - started
+        val online = result.online
+        if (online) {
+            lanProbeResult = lanTarget
+            LaunchTiming.mark(
+                "lan_probe_ok",
+                mapOf("origin" to lanTarget, "latencyMs" to result.latencyMs, "elapsedMs" to elapsed),
+            )
+        } else {
+            lanProbeResult = null
+            LaunchTiming.mark(
+                "lan_probe_failed",
+                mapOf("origin" to lanTarget, "elapsedMs" to elapsed, "outcome" to result.outcome.name),
+            )
+        }
+        latch.countDown()
+        return online
     }
 
     override val lanEntryTarget: String? get() = lanProbeTarget
 
     override fun awaitLanEntry(timeoutMs: Long): String? {
         if (lanProbeTarget == null) return null
+        val latch = lanProbeLatch
         return try {
-            lanProbeLatch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
             lanProbeResult
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -435,6 +450,14 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         expectedOrigin = normalized
         initialUrlValue = "$normalized/"
         LaunchTiming.mark("lan_entry_selected", mapOf("origin" to normalized, "hostOrigin" to hostOrigin))
+        GeckoRuntimeHolder.trackOriginCookies(normalized)
+    }
+
+    private fun useCanonicalOrigin(origin: String) {
+        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
+        expectedOrigin = normalized
+        initialUrlValue = "$normalized/"
+        LaunchTiming.mark("canonical_entry_selected", mapOf("origin" to normalized))
         GeckoRuntimeHolder.trackOriginCookies(normalized)
     }
 
@@ -810,11 +833,63 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         pageLoaded = false
         bootState = null
         launchStalled = false
+        launchSlow = false
         lastTimedBootStage = null
         LaunchTiming.mark("launch_retry")
-        val target = currentPageUrl ?: initialUrlValue
-        beginLoading(SessionPagePolicy.isWorkspaceHome(target, expectedOrigin))
-        engine?.reloadOrLoadInitial()
+        val pairingLaunch = intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true
+        if (pairingLaunch) {
+            val target = currentPageUrl ?: initialUrlValue
+            beginLoading(SessionPagePolicy.isWorkspaceHome(target, expectedOrigin))
+            engine?.reloadOrLoadInitial()
+            return
+        }
+        val canonical = hostOrigin.ifEmpty { expectedOrigin }
+        beginLoading(true)
+        if (canonical.isEmpty()) {
+            engine?.reloadOrLoadInitial()
+            return
+        }
+        val lanTarget = rememberedLanOriginForFastEntry()
+        if (lanTarget == null) {
+            loadRetryOrigin(canonical)
+            return
+        }
+        val latch = CountDownLatch(1)
+        lanProbeLatch = latch
+        lanProbeTarget = lanTarget
+        lanProbeResult = null
+        LaunchTiming.mark("lan_probe_start", mapOf("origin" to lanTarget, "retry" to true))
+        lanProbeScope.launch {
+            val online = runLanProbe(lanTarget, latch)
+            var copied = false
+            if (online) {
+                val started = SystemClock.uptimeMillis()
+                copied = GeckoRuntimeHolder.mirrorCookie(canonical, lanTarget, 650L)
+                LaunchTiming.mark(
+                    "retry_lan_cookie_mirror",
+                    mapOf("ok" to copied, "elapsedMs" to (SystemClock.uptimeMillis() - started)),
+                )
+            }
+            mainHandler.post {
+                if (isDestroyed || isFinishing) return@post
+                val useLan = online && copied
+                val origin = if (useLan) lanTarget else canonical
+                if (useLan) useLanEntry(lanTarget) else useCanonicalOrigin(canonical)
+                currentPageUrl = initialUrlValue
+                LaunchTiming.mark(
+                    "retry_load",
+                    mapOf("target" to if (useLan) "lan" else "upstream", "origin" to origin),
+                )
+                engine?.loadUrl(initialUrlValue ?: "$origin/")
+            }
+        }
+    }
+
+    private fun loadRetryOrigin(origin: String) {
+        useCanonicalOrigin(origin)
+        currentPageUrl = initialUrlValue
+        LaunchTiming.mark("retry_load", mapOf("target" to "upstream", "origin" to origin))
+        engine?.loadUrl(initialUrlValue ?: "$origin/")
     }
 
     private fun switchToHost(host: HostRecord) {
@@ -1014,6 +1089,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(loadingTimeoutRunnable)
+        lanProbeScope.cancel()
         engine?.destroy()
         engine = null
         super.onDestroy()
