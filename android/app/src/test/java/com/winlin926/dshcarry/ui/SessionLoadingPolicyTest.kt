@@ -12,14 +12,20 @@ class SessionLoadingPolicyTest {
     private val origin = "https://dsh2.sanlin.xin"
 
     @Test
-    fun workspaceHomeIsOnlySameOriginRoot() {
+    fun workspaceRoutesKeepNativeMaskExceptExplicitServicePages() {
         assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/", origin))
         assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/?rc=lan", origin))
         assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/#/chat", origin))
         assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin", origin))
+        assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/chat/1", origin))
+        assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/session/abc?x=1", origin))
+        assertTrue(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/index.html", origin))
         assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/pair#ticket=abc", origin))
         assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/hosts", origin))
-        assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/chat/1", origin))
+        assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/pair/", origin))
+        assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/hosts/abc", origin))
+        assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/rc/workspace-preview/abc/", origin))
+        assertFalse(SessionPagePolicy.isWorkspaceHome("https://dsh2.sanlin.xin/rc/workspace-file/abc", origin))
         assertFalse(SessionPagePolicy.isWorkspaceHome("https://github.com/", origin))
         assertFalse(SessionPagePolicy.isWorkspaceHome(null, origin))
         assertFalse(SessionPagePolicy.isWorkspaceHome("not a url", origin))

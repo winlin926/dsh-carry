@@ -14,6 +14,32 @@ const HEARTBEAT_INTERVAL_MS = 30_000
 const MAX_MISSED_PONGS = 3
 /** Bound the upstream WebSocket handshake so a stalled Host cannot pin both sockets forever. */
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 12_000
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
+const HASHED_ASSET_PATH = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
+const STATIC_ASSET_EXT = /\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
+const ASSET_REV = /^[\w-]{1,64}$/
+
+/** Versioned static assets can bypass revalidation even over plain HTTP on the LAN. */
+export function immutableAssetCacheControl(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined
+  let url: URL
+  try {
+    url = new URL(rawUrl, 'http://gateway.invalid')
+  } catch {
+    return undefined
+  }
+  if (HASHED_ASSET_PATH.test(url.pathname)) return IMMUTABLE_CACHE_CONTROL
+  const rev = url.searchParams.get('rev')
+  if (
+    rev !== null &&
+    ASSET_REV.test(rev) &&
+    STATIC_ASSET_EXT.test(url.pathname) &&
+    !/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/i.test(url.pathname)
+  ) {
+    return IMMUTABLE_CACHE_CONTROL
+  }
+  return undefined
+}
 
 /** `ws` throws on a close code it may not send, and a Host close frame can carry 1005/1006. */
 export function closeCode(code: number): number {
@@ -67,6 +93,10 @@ export class GatewayProxy {
         delete headers['transfer-encoding']
         rewriteLocation(headers, this.options.upstreamOrigin)
         const status = incoming.statusCode ?? 502
+        if ((req.method === 'GET' || req.method === 'HEAD') && (status === 200 || status === 304)) {
+          const immutable = immutableAssetCacheControl(req.url)
+          if (immutable) headers['cache-control'] = immutable
+        }
         // The Host now answers with ETag and 304, and a 304 must arrive without a body: it tells the
         // phone to reuse the copy it already has, which was this plugin's gzip variant.
         // A 304 carries no representation type, so it is always treated as the variant this gateway

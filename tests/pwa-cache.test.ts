@@ -509,7 +509,7 @@ describe('gateway proxy versioned asset passthrough', () => {
     for (const path of ['/assets/plain-abc12345.js', '/plugins/plain.js?rev=r1']) {
       const response = await getProxied(path)
       expect(response.status, path).toBe(200)
-      expect(response.headers.has('cache-control'), path).toBe(false)
+      expect(response.headers.get('cache-control'), path).toBe('public, max-age=31536000, immutable')
       expect(response.headers.get('etag'), path).toBe('"plain-etag"')
       expect(await response.text(), path).toContain('export const plain = 1')
     }

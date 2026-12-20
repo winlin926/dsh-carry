@@ -1501,7 +1501,7 @@ it('drives the native startup screen without creating any web boot DOM', async (
   facade.create({ boot: graph })
   const loading = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??one/client.js&rev=r1')
   f.advance(80)
-  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0, label: '正在初始化插件…', done: 0, total: 2 })
+  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0, label: '正在初始化插件…' })
   facade.load({ id: 'one/client' })
   f.advance(80)
   expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0.5, label: '正在初始化插件…', done: 1, total: 2 })

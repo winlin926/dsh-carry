@@ -169,6 +169,7 @@ export function installBootProgress(options: {
   }
 
   let graph: Graph | null = null
+  let graphReadyAt = -1
   let check: 'pending' | 'same' | 'changed' | 'first' | 'unavailable' | 'unknown' = 'pending'
   let counting: 'unknown' | 'watching' | 'absent' = 'unknown'
   let wrapped = false
@@ -257,6 +258,7 @@ export function installBootProgress(options: {
   const adopt = (snapshot: Graph | null): void => {
     if (!snapshot || graph) return
     graph = snapshot
+    graphReadyAt = performance.now()
     for (const [index, row] of snapshot.entries.entries()) rowAt.set(bare(row.id), index)
     for (const batch of snapshot.batches) {
       if (typeof batch?.url !== 'string' || !Array.isArray(batch.entries)) continue
@@ -292,6 +294,7 @@ export function installBootProgress(options: {
     const counted = counting === 'watching' && total > 0
     const done = registered.size
     const ratio = counted ? Math.max(0, Math.min(1, done / total)) : null
+    const showCounts = counted && (done >= 3 || (graphReadyAt >= 0 && performance.now() - graphReadyAt >= 150))
     const ready = completed || result === 'ready'
     let stage: NativeBootStage = 'connecting'
     let label = say('正在连接电脑…', 'Connecting to computer…')
@@ -328,8 +331,8 @@ export function installBootProgress(options: {
       stage,
       progress,
       label,
-      stage === 'updating' && counted ? done : null,
-      stage === 'updating' && counted ? total : null,
+      stage === 'updating' && showCounts ? done : null,
+      stage === 'updating' && showCounts ? total : null,
     )
   }
 

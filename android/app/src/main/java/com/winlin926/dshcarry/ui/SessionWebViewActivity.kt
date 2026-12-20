@@ -168,11 +168,13 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private val loadingTimeoutRunnable = Runnable {
         if (!isDestroyed && loadingShown && loadingHomeTarget) {
-            // Old hosts never report boot state: keep the short fallback to the official page.
-            // New hosts already sent progress, so treat the long timeout as a recoverable stall.
+            // Never uncover the official loading DOM: keep the native mask and offer recovery,
+            // even when an old host never reports any boot state.
             if (bootState == null) {
-                LaunchTiming.mark("legacy_timeout_fallback")
-                fadeOutLoading()
+                launchStalled = true
+                launchSlow = false
+                cancelSlowHint()
+                LaunchTiming.mark("launch_stalled", mapOf("reason" to "legacy_timeout"))
             } else {
                 launchStalled = true
                 launchSlow = false
@@ -322,7 +324,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                             )
                         }
                     }
-                    if (validLaunch && loadingShown && loadingHomeTarget) {
+                    if (validLaunch && loadingHomeTarget) {
                         AnimatedVisibility(
                             visible = loadingShown,
                             enter = EnterTransition.None,
@@ -1398,8 +1400,13 @@ internal object SessionPagePolicy {
 
     fun isWorkspaceHome(url: String?, expectedOrigin: String): Boolean {
         if (url == null || expectedOrigin.isEmpty() || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) return false
-        val path = pathOf(url) ?: return false
-        return path == "/" || path.isEmpty() || path == "/index.html"
+        val rawPath = pathOf(url) ?: return false
+        val path = rawPath.lowercase(Locale.ROOT).trimEnd('/').ifEmpty { "/" }
+        // Any same-origin route is a workspace route unless it is an explicit service/error page.
+        // Keep the native mask through deep routes until boot.js reports READY.
+        val excluded = listOf("/pair", "/hosts", "/rc/workspace-preview", "/rc/workspace-file")
+        if (excluded.any { path == it || path.startsWith("$it/") }) return false
+        return true
     }
 
     fun isPairingPage(url: String?, expectedOrigin: String): Boolean {
