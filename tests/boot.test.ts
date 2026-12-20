@@ -448,9 +448,8 @@ const storage = (map: Map<string, string>) => ({
 it('shows the full-screen startup scene outside the root and leaves pointer input unblocked', () => {
   const f = bootPage()
   expect(f.document.body.children).toContain(screenOf(f))
-  expect(lines(f).stage).toBe('正在连接电脑…')
-  expect(lines(f).count).toBe('')
-  expect(lines(f).detail).toBe('')
+  expect(lines(f).stage).toBe('正在检查插件变化…')
+  expect(lines(f).detail).toBe('正在读取插件清单…')
   expect(screenOf(f)!.id).toBe('dsh-rc-boot-screen')
   const style = f.document.head.children.find((node) => node.id === 'dsh-rc-boot-style')!.textContent
   expect(style).toContain('position:fixed;inset:0')
@@ -458,20 +457,12 @@ it('shows the full-screen startup scene outside the root and leaves pointer inpu
   expect(style).toContain('color:CanvasText')
   expect(style).toContain('color-scheme:light dark')
   expect(style).toContain('pointer-events:none')
-  expect(style).toContain('width:96px;height:96px')
-  expect(style).toContain('background:#fff')
-  expect(style).toContain('#dsh-rc-boot-screen .whale svg{display:block;width:78px;height:78px')
-  expect(style).toContain('height:6px')
-  expect(style).toContain('linear-gradient(90deg, #1D4EB8, #0E9CE4, #00D0FE)')
-  expect(style).toContain('animation:dsh-rc-halo-breathe 3.2s ease-in-out infinite')
-  expect(style).toContain('animation:dsh-rc-shimmer 1.8s ease-in-out infinite')
   // The logo is inlined: a blocked, slow or unpaired /favicon.svg must not blank the boot screen.
   expect(style).not.toContain('/favicon.svg')
   const whale = byClass(screenOf(f), 'whale')!
-  expect(whale.innerHTML).toContain('viewBox="210 210 604 604"')
-  expect(whale.innerHTML).toContain('stop-color="#00D0FE"')
-  expect(whale.innerHTML).toContain('stop-color="#1D4EB8"')
-  expect(whale.innerHTML).toContain('M20065 32084')
+  expect(whale.innerHTML).toMatch(
+    /<svg viewBox="0 0 50 50" fill="currentColor" aria-hidden="true"[^>]*><path d="M48\.8354 10\.0479[^"]+Z"\/><\/svg>/,
+  )
   f.mountBoot()
   expect(lines(f).screen!.parentElement).toBe(f.document.body)
   expect(f.root.children).toHaveLength(1)
@@ -503,7 +494,7 @@ it('switches boot-only themes, restores the device preference, and removes contr
 it('states the stage without a count when the Host published no graph, and keeps the reload with its own error area', () => {
   const f = bootPage()
   f.advance(3000)
-  expect(lines(f).stage).toBe('正在连接电脑…')
+  expect(lines(f).stage).toBe('无法核对插件变化')
   expect(lines(f).count).toBe('')
   const { spinner, card } = f.mountBoot()
   spinner.remove()
@@ -536,11 +527,10 @@ it('counts the parser batch the HTML facade queued before the graph row arrived'
   const { boot } = f.mountBoot()
   expect(boot.textContent).toContain('Loading plugins')
   facade.create({ boot: graph })
+  expect(lines(f).stage).toBe('首次核对完成')
   const loading = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??one/client.js&rev=r1')
   f.advance(80)
-  expect(lines(f).stage).toBe('正在更新界面组件…')
-  expect(lines(f).count).toBe('')
-  expect(lines(f).detail).toBe('')
+  expect(lines(f).count).toBe('2 / 3 个模块')
   expect(byClass(screenOf(f), 'fill')!.style.width).toBe((2 / 3) * 100 + '%')
   createElementScript(f).fire('load')
   await loading
@@ -558,21 +548,22 @@ it('counts every entry of one combo once and never a package-local chunk', async
   facade.create({ boot: graph })
   const loading = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??one/client.js,two/client.js&rev=r1')
   f.advance(400)
-  expect(lines(f).stage).toBe('正在更新界面组件…')
-  expect(lines(f).count).toBe('')
-  expect(lines(f).detail).toBe('')
-  expect(byClass(screenOf(f), 'fill')!.style.width).toBe('0%')
+  expect(lines(f).count).toBe('0 / 2 个模块')
+  expect(lines(f).detail).toBe('正在准备：one')
   facade.load({ id: 'one/client' })
   facade.load({ id: 'one/chunk-abc.js', chunk: 'chunk-abc.js' })
   facade.load({ id: 'one/client' })
   f.advance(80)
-  expect(byClass(screenOf(f), 'fill')!.style.width).toBe('50%')
+  expect(lines(f).count).toBe('1 / 2 个模块')
+  expect(lines(f).detail).toBe('正在准备：two')
   createElementScript(f).fire('load')
   await loading
   f.advance(80)
+  expect(lines(f).detail).toBe('刚完成：one')
   facade.load({ id: 'two/client' })
   f.advance(80)
-  expect(byClass(screenOf(f), 'fill')!.style.width).toBe('100%')
+  expect(lines(f).count).toBe('2 / 2 个模块')
+  expect(lines(f).detail).toBe('刚完成：two')
 })
 function createElementScript(f: ReturnType<typeof bootPage>): StandInElement {
   return f.document.head.children.at(-1)!
@@ -595,12 +586,12 @@ it('keeps counting when a partially executed batch falls back to one package', a
   const fallback = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??two/client.js&rev=r1')
   facade.load({ id: 'two/client' })
   f.advance(80)
-  expect(byClass(screenOf(f), 'fill')!.style.width).toBe('100%')
+  expect(lines(f).count).toBe('2 / 2 个模块')
   createElementScript(f).fire('load')
   await fallback
 })
 
-it('keeps the new startup copy free of package identifiers and module counts', async () => {
+it('uses a readable label for known DSH modules instead of their package identifiers', async () => {
   const { facade } = hostFacade()
   const graph = bootGraph('r1', ['@deepseek-ai/dsh-client-ui-theme'])
   const f = bootPage(undefined, {}, { boot: graph, loader: facade })
@@ -608,13 +599,11 @@ it('keeps the new startup copy free of package identifiers and module counts', a
   facade.create({ boot: graph })
   const loading = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??@deepseek-ai/dsh-client-ui-theme/client.js&rev=r1')
   f.advance(320)
-  expect(lines(f).stage).toBe('正在更新界面组件…')
-  expect(lines(f).detail).toBe('')
-  expect(lines(f).count).toBe('')
+  expect(lines(f).detail).toBe('正在准备：界面主题')
   facade.load({ id: '@deepseek-ai/dsh-client-ui-theme/client' })
   f.advance(80)
-  expect(byClass(screenOf(f), 'fill')!.style.width).toBe('100%')
-  expect(lines(f).detail).not.toContain('界面主题')
+  expect(lines(f).count).toBe('1 / 1 个模块')
+  expect(lines(f).detail).toBe('刚完成：界面主题')
   createElementScript(f).fire('load')
   await loading
 })
@@ -623,8 +612,7 @@ it('compares the manifest revision and stores a baseline only after the Host too
   const first = new Map<string, string>()
   const fresh = bootPage(undefined, {}, { boot: bootGraph('r1', ['one']), store: storage(first) })
   fresh.mountBoot()
-  fresh.advance(80)
-  expect(lines(fresh).stage).toBe('正在更新界面组件…')
+  expect(lines(fresh).stage).toBe('首次核对完成')
   expect(first.size).toBe(0)
   fresh.root.replaceChildren(fresh.createElement('main'))
   fresh.mutate()
@@ -635,17 +623,13 @@ it('compares the manifest revision and stores a baseline only after the Host too
     {},
     { boot: bootGraph('r1', ['one']), store: storage(new Map([['dsh-rc-boot-graph', 'r1']])) },
   )
-  same.mountBoot()
-  same.advance(80)
-  expect(lines(same).stage).toBe('正在打开对话…')
+  expect(lines(same).stage).toBe('插件清单未变化')
   const changed = bootPage(
     undefined,
     {},
     { boot: bootGraph('r2', ['one']), store: storage(new Map([['dsh-rc-boot-graph', 'r1']])) },
   )
-  changed.mountBoot()
-  changed.advance(80)
-  expect(lines(changed).stage).toBe('正在更新界面组件…')
+  expect(lines(changed).stage).toBe('插件清单有变化')
   const denied = bootPage(
     undefined,
     {},
@@ -661,16 +645,14 @@ it('compares the manifest revision and stores a baseline only after the Host too
       },
     },
   )
-  denied.mountBoot()
-  denied.advance(80)
-  expect(lines(denied).stage).toBe('正在更新界面组件…')
+  expect(lines(denied).stage).toBe('已读取本次插件清单')
 })
 
 it.each([
   ['returning', 'r2', false],
   ['updated plugins', 'r1', false],
   ['reduced motion', null, true],
-] as const)('finishes the startup screen as soon as the workspace mounts: %s', (_name, previous, reducedMotion) => {
+] as const)('removes the startup screen as soon as the workspace mounts: %s', (_name, previous, reducedMotion) => {
   const values = new Map(previous ? [['dsh-rc-boot-graph', previous]] : [])
   const f = bootPage(
     undefined,
@@ -681,17 +663,7 @@ it.each([
   expect(screenOf(f)).toBeDefined()
   f.root.replaceChildren(f.createElement('main'))
   f.mutate()
-  if (reducedMotion) {
-    expect(screenOf(f)).toBeUndefined()
-  } else {
-    expect(screenOf(f)!.attributes['data-ready']).toBe('true')
-    expect(screenOf(f)!.attributes['data-fade']).toBe('true')
-    expect(lines(f).stage).toBe('已就绪')
-    f.advance(99)
-    expect(screenOf(f)).toBeDefined()
-    f.advance(1)
-    expect(screenOf(f)).toBeUndefined()
-  }
+  expect(screenOf(f)).toBeUndefined()
   f.frame()
   f.frame()
   f.advance(3000)
@@ -717,10 +689,8 @@ it('keeps the first-visit completion when storage is blocked and the Host error 
   denied.mountBoot()
   denied.root.replaceChildren(denied.createElement('main'))
   denied.mutate()
-  expect(lines(denied).stage).toBe('已就绪')
-  expect(screenOf(denied)!.attributes['data-fade']).toBe('true')
-  denied.advance(100)
-  expect(screenOf(denied)).toBeUndefined()
+  denied.advance(320)
+  expect(lines(denied).stage).toBe('✓ 启动完成')
   const values = new Map([['dsh-rc-boot-graph', 'old']])
   const revisit = bootPage(undefined, {}, { boot, reducedMotion: true, store: storage(values) })
   const { card } = revisit.mountBoot()
@@ -731,7 +701,7 @@ it('keeps the first-visit completion when storage is blocked and the Host error 
   expect(values.get('dsh-rc-boot-graph')).toBe('old')
 })
 
-it('keeps a clean stage without a module denominator when the loader interface does not match', () => {
+it('names the graph size and no denominator when the loader interface does not match', () => {
   const graph = bootGraph('r1', ['one', 'two'])
   const f = bootPage(
     undefined,
@@ -749,25 +719,30 @@ it('keeps a clean stage without a module denominator when the loader interface d
   )
   f.mountBoot()
   f.advance(80)
-  expect(lines(f).stage).toBe('正在更新界面组件…')
-  expect(lines(f).count).toBe('')
+  expect(lines(f).count).toBe('共 2 个模块')
   f.advance(400)
-  expect(lines(f).count).toBe('')
+  expect(lines(f).count).toBe('共 2 个模块')
 })
 
-it('shows ready immediately and starts the smooth fade without any forced hold', () => {
+it('keeps the verdict for 320ms, then shows only the completion for 120ms before a 100ms fade', () => {
   const map = new Map<string, string>()
   const f = bootPage(undefined, {}, { boot: bootGraph('r1', ['one']), store: storage(map) })
   f.mountBoot()
   f.advance(100)
   f.root.replaceChildren(f.createElement('main'))
   f.mutate()
-  expect(lines(f).stage).toBe('已就绪')
+  f.advance(219)
+  expect(lines(f).stage).toBe('首次核对完成')
+  f.advance(1)
+  expect(lines(f).stage).toBe('✓ 启动完成')
   expect(lines(f).screen!.attributes['data-ready']).toBe('true')
-  expect(lines(f).screen!.attributes['data-fade']).toBe('true')
   expect(byClass(lines(f).screen, 'track')!.style.display).toBe('none')
-  expect(lines(f).detail).toBe('')
+  expect(lines(f).detail).toBe('工作区已就绪')
   expect(lines(f).count).toBe('')
+  f.advance(119)
+  expect(lines(f).screen!.attributes['data-fade']).toBeUndefined()
+  f.advance(1)
+  expect(lines(f).screen!.attributes['data-fade']).toBe('true')
   f.advance(99)
   expect(screenOf(f)).toBeDefined()
   f.advance(1)
@@ -775,32 +750,35 @@ it('shows ready immediately and starts the smooth fade without any forced hold',
   expect(map.get('dsh-rc-boot-graph')).toBe('r1')
 })
 
-it('completes immediately without waiting for a late plugin-check verdict', () => {
+it('holds a late plugin-check verdict for 320ms from when it first appears', () => {
   const f = bootPage(undefined, {}, { store: storage(new Map()), deferPaint: true })
   f.advance(500)
   f.window.__DSH_BOOT__ = bootGraph('r1', ['one'])
   f.mutate()
+  expect(lines(f).stage).toBe('首次核对完成')
   const { boot } = f.mountBoot()
   f.root.replaceChildren(f.createElement('main'))
   f.mutate()
-  expect(lines(f).stage).toBe('已就绪')
-  expect(screenOf(f)!.attributes['data-fade']).toBe('true')
-  f.advance(100)
-  expect(screenOf(f)).toBeUndefined()
+  f.advance(1000)
+  expect(lines(f).stage).toBe('首次核对完成')
+  f.frame()
+  f.frame()
+  f.advance(319)
+  expect(lines(f).stage).toBe('首次核对完成')
+  f.advance(1)
+  expect(lines(f).stage).toBe('✓ 启动完成')
   expect(boot.textContent).toContain('Loading plugins')
 })
 
 it('uses a stationary indeterminate marker and no transitions for reduced motion', () => {
   const script = bootScript()
   expect(script).toContain('@media(prefers-reduced-motion:reduce)')
-  expect(script).toContain('animation:dsh-rc-shimmer 1.8s ease-in-out infinite')
-  expect(script).toContain('animation:dsh-rc-halo-breathe 3.2s ease-in-out infinite')
-  expect(script).toContain('transition:width 280ms cubic-bezier(.22,.61,.36,1)')
+  expect(script).toContain('animation:dsh-rc-sweep 1.6s ease-in-out infinite')
+  expect(script).toContain('transition:width 180ms ease-out')
   expect(script).toContain('pointer-events:none')
   expect(script).toContain('aria-live')
   expect(script).toContain('background:Canvas;color:CanvasText')
   expect(script).toContain('data-ready=true')
-  expect(script).toContain('linear-gradient(90deg, #1D4EB8, #0E9CE4, #00D0FE)')
   expect(script).not.toContain('dsh-rc-pulse')
 })
 
@@ -829,7 +807,7 @@ it('observes native script transport while leaving retry and fallback to the Hos
   const script = f.document.head.children.at(-1)!
   expect(script.async).toBe(true)
   f.advance(80)
-  expect(lines(f).stage).toBe('正在更新界面组件…')
+  expect(lines(f).stage).toBe('正在加载模块')
   script.fire('error')
   expect(await first).toBeInstanceOf(Error)
   expect(f.document.head.children.filter((node) => node.tagName === 'SCRIPT')).toHaveLength(0)
@@ -839,7 +817,7 @@ it('observes native script transport while leaving retry and fallback to the Hos
   createElementScript(f).fire('load')
   await fallback
   f.advance(80)
-  expect(lines(f).stage).toBe('正在打开对话…')
+  expect(lines(f).stage).toBe('正在初始化插件')
   expect(f.requests).toHaveLength(0)
   expect(f.report()).toMatchObject({
     result: 'pending',
