@@ -2,7 +2,7 @@ import { ApiError } from '../errors.js'
 import type { SessionContext } from '../sessions.js'
 import type { TunnelHeaders } from '../../../src/remote/tunnel-protocol.js'
 
-export const HOST_OFFLINE_MESSAGE = '公网节点已连接，但本机没有响应。请确认 DSH 正在运行。'
+export const HOST_OFFLINE_MESSAGE = '自建服务器已连接，但本机没有响应。请确认 DSH 正在运行。'
 export const TUNNEL_CLOSED_MESSAGE = '隧道已断开，请重试。'
 export const TUNNEL_TIMEOUT_MESSAGE = '隧道请求超时，请稍后再试。'
 export const TUNNEL_CANCELLED_MESSAGE = '隧道请求已取消。'

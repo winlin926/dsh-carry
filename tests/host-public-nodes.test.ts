@@ -97,7 +97,7 @@ function discovery(options: DiscoveryOptions = {}): Response {
   return Response.json({
     protocol: 2,
     kind: options.kind ?? 'service',
-    name: options.name ?? '测试公网节点',
+    name: options.name ?? '测试自建服务器',
     version: options.version ?? '1.2.3',
     capabilities: ['pairing', 'cache'],
     node,
@@ -118,7 +118,7 @@ function legacyDiscovery(
   return Response.json({
     protocol: 1,
     kind: options.kind ?? 'gateway',
-    name: options.name ?? '旧版公网节点',
+    name: options.name ?? '旧版自建服务器',
     version: options.version ?? '0.5.1',
     capabilities: ['pairing', 'cache'],
     hostId: options.hostId ?? 'A'.repeat(43),
@@ -303,9 +303,9 @@ it('refuses to store a node that cannot be detected or is not HTTPS', () =>
     expect(existsSync(join(storage, 'public-nodes.json'))).toBe(false)
     const insecure = await command('addPublicNode', { url: 'http://plain.example.com' })
     expect(insecure).toMatchObject({ status: 200, ok: false })
-    expect(insecure.message).toBe('公网节点必须使用 https:// 地址。')
+    expect(insecure.message).toBe('自建服务器必须使用 https:// 地址。')
     const empty = await command('addPublicNode', {})
-    expect(empty).toMatchObject({ status: 400, error: '请填写公网节点地址。' })
+    expect(empty).toMatchObject({ status: 400, error: '请填写自建服务器地址。' })
   }))
 
 it('adds a detected service node, refuses duplicates, and shows it as the connecting current node', () =>
@@ -316,7 +316,7 @@ it('adds a detected service node, refuses duplicates, and shows it as the connec
     expect(added.node).toMatchObject({
       url: 'https://service.example.com',
       kind: 'service',
-      name: '测试公网节点',
+      name: '测试自建服务器',
       version: '1.2.3',
       protocol: 2,
       node: NODE_A,
@@ -331,7 +331,7 @@ it('adds a detected service node, refuses duplicates, and shows it as the connec
     expect(stored.nodes).toHaveLength(1)
     expect(stored.nodes[0]).toMatchObject({ protocol: 2, node: NODE_A, hostId: null, fingerprint: null })
     const duplicate = await command('addPublicNode', { url: 'https://service.example.com' })
-    expect(duplicate).toMatchObject({ status: 200, ok: false, message: '该公网节点已存在。' })
+    expect(duplicate).toMatchObject({ status: 200, ok: false, message: '该自建服务器已存在。' })
     const state = await command('status')
     expect(state.publicNodes).toMatchObject({ current: null, pendingReview: false })
     expect(state.publicNodes.list).toHaveLength(1)
@@ -361,7 +361,7 @@ it('re-checks a node and records both the successful and the failed probe', () =
     })
     expect(await command('checkPublicNode', { id: 'missing' })).toMatchObject({
       status: 400,
-      error: '公网节点不存在。',
+      error: '自建服务器不存在。',
     })
   }))
 
@@ -414,7 +414,7 @@ it('adopts the first node identity silently and records a later change as a bloc
     expect(listed.identityChange.detectedAt).toEqual(expect.any(Number))
     // A second probe must not rotate the stored identity: the user decides from the panel.
     expect((await command('checkPublicNode', { id: added.node.id })).message).toBe(
-      '公网节点的身份已变化，请先在面板确认。',
+      '自建服务器的身份已变化，请先在面板确认。',
     )
     expect((await command('status')).publicNodes.list[0].node).toEqual(NODE_A)
   }))
@@ -431,17 +431,17 @@ it('blocks a current node whose identity changed until the panel confirms it', (
     expect(blocked).toMatchObject({
       phase: 'error',
       links: [],
-      error: '公网节点的身份已变化，请先在面板确认。',
-      lastError: '公网节点的身份已变化，请先在面板确认。',
+      error: '自建服务器的身份已变化，请先在面板确认。',
+      lastError: '自建服务器的身份已变化，请先在面板确认。',
     })
     expect(blocked.qr).toBeUndefined()
     expect(blocked.serviceNode).toMatchObject({ connected: false })
     expect(blocked.expiresAt).toBeUndefined()
-    expect(await command('refresh')).toMatchObject({ status: 400, error: '公网节点的身份已变化，请先在面板确认。' })
-    expect(await command('start')).toMatchObject({ status: 400, error: '公网节点的身份已变化，请先在面板确认。' })
+    expect(await command('refresh')).toMatchObject({ status: 400, error: '自建服务器的身份已变化，请先在面板确认。' })
+    expect(await command('start')).toMatchObject({ status: 400, error: '自建服务器的身份已变化，请先在面板确认。' })
     expect(await command('setCurrentPublicNode', { id: added.node.id })).toMatchObject({
       status: 400,
-      error: '公网节点的身份已变化，请先在面板确认。',
+      error: '自建服务器的身份已变化，请先在面板确认。',
     })
     // Confirming adopts the identity the node presents now; the next probe agrees and the block clears.
     stubDiscovery(() => discovery({ identity: NODE_B }))
@@ -727,7 +727,7 @@ it('blocks a protocol-1 node whose flat identity changed and keeps the old ident
       },
     })
     expect((await command('checkPublicNode', { id: added.node.id })).message).toBe(
-      '公网节点的身份已变化，请先在面板确认。',
+      '自建服务器的身份已变化，请先在面板确认。',
     )
     expect((await command('setCurrentPublicNode', { id: added.node.id })).status).toBe(400)
     expect((await command('confirmPublicNodeIdentity', { id: added.node.id })).node).toMatchObject({
@@ -763,7 +763,7 @@ it('switches the current gateway node and keeps PublicAccess on the same domain'
     expect(changed.phase).toBe('off')
     expect(await command('setCurrentPublicNode', { id: 'missing' })).toMatchObject({
       status: 400,
-      error: '公网节点不存在。',
+      error: '自建服务器不存在。',
     })
   }))
 
@@ -824,7 +824,7 @@ it('removes a node, its Host credentials, and only the device authorizations sco
       expect(stored.nodes['https://node.example.com']).toBeUndefined()
       expect(await command('removePublicNode', { id: 'missing' })).toMatchObject({
         status: 400,
-        error: '公网节点不存在。',
+        error: '自建服务器不存在。',
       })
     },
     (storage) => {
@@ -855,7 +855,7 @@ it('keeps the panel usable when the node list file is damaged', () =>
     async ({ command }) => {
       const state = await command('status')
       expect(state.publicNodes).toEqual({ current: null, list: [], pendingReview: false })
-      expect(state.error).toContain('公网节点配置文件已损坏')
+      expect(state.error).toContain('自建服务器配置文件已损坏')
       const action = await command('addPublicNode', { url: 'https://service.example.com' })
       expect(action.status).toBe(400)
       expect(action.error).toBe(state.error)

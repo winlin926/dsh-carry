@@ -136,7 +136,7 @@ function readCapabilities(env: NodeJS.ProcessEnv): Capability[] {
 }
 
 function readName(env: NodeJS.ProcessEnv): string {
-  const raw = readString(env, 'NODE_NAME') ?? '我的公网节点'
+  const raw = readString(env, 'NODE_NAME') ?? '我的自建服务器'
   if ([...raw].length > 64) throw new ConfigError('NODE_NAME must be at most 64 characters.')
   return raw
 }

@@ -8,7 +8,7 @@ import { readLanTls, type LanTlsMaterial } from '../lan-tls.js'
 import { PairingService } from '../pairing.js'
 import { PUBLIC_PORT, PublicAccess } from '../public-access.js'
 import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.js'
-import type { PublicNodeDiscovery } from '../public-node.js'
+import type { DiscoveryRouteHint, PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
 import {
   ANDROID_APP_RELEASES_URL,
@@ -34,6 +34,7 @@ import {
   type HostUpstreamAuth,
   type HostUpstreamAuthentication,
   lanAddresses,
+  lanRouteHints,
 } from './network.js'
 import {
   isProxyMode,
@@ -177,7 +178,7 @@ export class HostController {
         legacyFile: join(options.storage, 'public-url.json'),
       })
     } catch (failure) {
-      this.publicNodesError = failure instanceof Error ? failure.message : '公网节点配置文件读取失败。'
+      this.publicNodesError = failure instanceof Error ? failure.message : '自建服务器配置文件读取失败。'
       this.error = this.publicNodesError
     }
 
@@ -214,7 +215,7 @@ export class HostController {
       beforeIssue: async () => {
         const plan = this.activePlan
         if (plan?.kind !== 'gateway' || plan.port !== this.publicPort || plan.origin !== this.access.savedDomain) {
-          throw new Error('请先开启固定公网连接，再申请证书。')
+          throw new Error('请先开启固定外网连接，再申请证书。')
         }
       },
       log: options.logWarn,
@@ -227,7 +228,7 @@ export class HostController {
       upstreamOrigin: options.upstreamOrigin,
       upstreamCookie: () => this.upstreamAuth.cookie(),
       pairing: this.pairing,
-      hostAlias: () => resolveHostAlias(this.preferences.hostAlias),
+      hostAlias: () => this.hostDisplayName(),
       resolveProxy: () => this.resolveProxy(),
       isDisposed: () => this.disposed,
       currentPlan: () => this.activePlan,
@@ -275,6 +276,10 @@ export class HostController {
     return this.resolveProxy()
   }
 
+  private hostDisplayName(): string {
+    return resolveHostAlias(this.preferences.hostAlias)
+  }
+
   private androidLanBase(preferredBase?: string): string | undefined {
     if (!this.gateway || !this.activePlan) return undefined
     const bases = this.lanURLs()
@@ -314,7 +319,7 @@ export class HostController {
       : {
           available: false,
           reason: {
-            zh: '当前通过公网、中继或代理访问，请使用 GitHub 直连下载 Android App。',
+            zh: '当前通过公网、自建服务器或代理访问，请使用 GitHub 直连下载 Android App。',
             en: 'This session uses a public, relay, or proxied route. Download the Android app directly from GitHub instead.',
           },
         }
@@ -430,7 +435,7 @@ export class HostController {
       const message = failure instanceof Error ? failure.message : '启动失败。'
       this.error =
         this.preferences.mode === 'public' && /请先填写固定公网域名/.test(message)
-          ? '未开启远程连接：旧版临时公共隧道已移除，请配置固定公网域名后再开启。'
+          ? '未开启远程连接：旧版临时公共隧道已移除，请配置自定义域名后再开启。'
           : message
     })
   }
@@ -517,7 +522,7 @@ export class HostController {
   }
 
   private nodeStore(): PublicNodeConfig {
-    if (!this.publicNodes) throw new Error(this.publicNodesError ?? '公网节点配置不可用。')
+    if (!this.publicNodes) throw new Error(this.publicNodesError ?? '自建服务器配置不可用。')
     return this.publicNodes
   }
 
@@ -525,7 +530,7 @@ export class HostController {
     try {
       this.pairing.migratePublicDevices(this.access.domain ? [this.access.domain] : [])
     } catch (failure) {
-      this.error = failure instanceof Error ? failure.message : '旧公网设备授权迁移失败。'
+      this.error = failure instanceof Error ? failure.message : '旧外网设备授权迁移失败。'
     }
   }
 
@@ -545,6 +550,35 @@ export class HostController {
     const bases = [...new Set(lanAddresses())].map((ip) => `http://${ip}:${port}`)
     const preferred = this.preferredLanBase
     return preferred && bases.includes(preferred) ? [preferred, ...bases.filter((base) => base !== preferred)] : bases
+  }
+
+  /** Discovery stays public metadata, but its optional route hints let the phone compare every reachable entry. */
+  private discoveryDocument(): PublicNodeDiscovery {
+    const routes: DiscoveryRouteHint[] = []
+    const seen = new Set<string>()
+    const add = (type: DiscoveryRouteHint['type'], raw: string) => {
+      if (routes.length >= 8) return
+      let origin: string
+      try {
+        const url = new URL(raw)
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return
+        origin = url.origin
+      } catch {
+        return
+      }
+      if (seen.has(origin)) return
+      seen.add(origin)
+      routes.push({ type, origin })
+    }
+    const plan = this.activePlan
+    if (plan?.kind === 'lan') {
+      for (const ip of lanRouteHints()) add('lan', `http://${ip}:${plan.port}`)
+    } else if (plan) {
+      add(plan.kind === 'service' ? 'selfhost' : 'public', plan.origin)
+      // The gateway listens on all interfaces, so the same port is also a LAN candidate when the phone is nearby.
+      for (const ip of lanRouteHints()) add('lan', `http://${ip}:${plan.port}`)
+    }
+    return { ...this.options.discovery, name: this.hostDisplayName(), routes }
   }
 
   selectLanAddress(base: unknown): void {
@@ -710,7 +744,7 @@ export class HostController {
   }
 
   async start(): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     await this.launch(this.savedLaunchPlan(this.preferences.mode), { replaceQuick: true })
   }
 
@@ -721,7 +755,7 @@ export class HostController {
     if (node?.identityChange) throw new Error(IDENTITY_CHANGE_ERROR)
     if (node?.kind === 'service') return { kind: 'service', origin: node.url, nodeId: node.id, port }
     const origin = this.access.savedDomain
-    if (!origin) throw new Error('请先添加公网节点并设为当前，再开启“公网连接”。')
+    if (!origin) throw new Error('请先添加自建服务器并设为当前，或配置自定义域名后再开启外网访问。')
     return { kind: 'gateway', origin, nodeId: node?.url === origin ? node.id : undefined, port: this.publicPort }
   }
 
@@ -730,7 +764,7 @@ export class HostController {
     { signal, replaceQuick }: { signal?: AbortSignal; replaceQuick?: boolean } = {},
   ): Promise<void> {
     if ((plan.kind === 'service' || (plan.kind === 'gateway' && plan.nodeId)) && !this.planNode(plan))
-      throw new Error('当前公网节点已不可用。')
+      throw new Error('当前自建服务器已不可用。')
     const publicGateway = plan.kind === 'gateway' || plan.kind === 'quick'
 
     await this.runTransition(async () => {
@@ -769,7 +803,7 @@ export class HostController {
             manage: this.options.onManage,
             index: () => this.renderIndex(),
             boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
-            discovery: this.options.discovery,
+            discovery: () => this.discoveryDocument(),
             lanTls: tls,
             addresses: lanAddresses,
             public: publicGateway
@@ -800,7 +834,7 @@ export class HostController {
           const code = (failure as NodeJS.ErrnoException).code ?? ''
           if (publicGateway && code === 'EADDRINUSE') {
             throw new Error(
-              `公网端口 ${plan.port} 已被占用：可能另一个 DSH 实例正在使用此端口，请先关闭它，或在「自定义域名」中修改转发端口。`,
+              `外网端口 ${plan.port} 已被占用：可能另一个 DSH 实例正在使用此端口，请先关闭它，或在「自定义域名」中修改转发端口。`,
             )
           }
           if (
@@ -905,7 +939,7 @@ export class HostController {
 
   /** Remove a saved custom domain; falls back to LAN if it was the active public gateway. */
   async removeCustomDomain(rawUrl: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     if (this.transitioning) throw new Error('请等待当前连接操作完成。')
     const origin = normalizePublicUrl(rawUrl)
     if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
@@ -919,7 +953,7 @@ export class HostController {
 
   /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */
   async activatePublicDomain(rawUrl: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     if (this.transitioning) throw new Error('请等待当前连接操作完成。')
     const origin = normalizePublicUrl(rawUrl)
     if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
@@ -946,7 +980,7 @@ export class HostController {
 
   /** Select a public node and activate public mode immediately (closing any active quick tunnel). */
   async activatePublicNode(id: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     if (this.transitioning) throw new Error('请等待当前连接操作完成。')
     const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
     await this.quickCoordinator.closeTunnel()
@@ -1009,7 +1043,7 @@ export class HostController {
   async refresh(): Promise<void> {
     if (this.currentNode()?.identityChange && !this.enabled) throw new Error(IDENTITY_CHANGE_ERROR)
     if (!this.enabled) throw new Error('请先开启远程连接。')
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     if (this.serviceCoordinator.isConnected) {
       await this.serviceCoordinator.issueServiceQr()
       const ticket = this.serviceCoordinator.ticket
@@ -1126,7 +1160,7 @@ export class HostController {
     const previous = this.preferences
     const previousDomain = this.access.savedDomain
     const previousDomains = this.access.savedDomains
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     if (this.transitioning && Object.keys(input).some((key) => key !== 'action'))
       throw new Error('请等待当前连接操作完成。')
 
@@ -1151,14 +1185,14 @@ export class HostController {
         next.hostAlias = sanitizeHostAlias(input.hostAlias)
       }
       if (input.publicPort !== undefined) {
-        if (this.quickCoordinator.isReady()) throw new Error('请先关闭当前一键公网通道，再修改转发端口。')
+        if (this.quickCoordinator.isReady()) throw new Error('请先关闭当前一键外网通道，再修改转发端口。')
         next.publicPort = parseCustomPublicPort(input.publicPort)
       }
       if (input.publicUrl !== undefined) {
         rawDomain = String(input.publicUrl)
         const nextDomain = normalizePublicUrl(rawDomain)
         if (this.enabled && this.activeMode === 'public' && nextDomain !== this.access.domain)
-          throw new Error('请先关闭远程连接，再修改公网域名。')
+          throw new Error('请先关闭远程连接，再修改自定义域名。')
         if (input.enablePublic === true) {
           const targetMode = nextDomain ? 'public' : 'lan'
           if (targetMode !== next.mode) delete next.quickProvider
@@ -1191,7 +1225,7 @@ export class HostController {
           if (added && !previousDomains.includes(added)) await this.access.removeDomain(added)
           await this.access.saveDomain(previousDomain ?? '')
         } catch {
-          throw new Error('偏好设置保存失败，且公网域名回滚失败，请检查配置文件。')
+          throw new Error('偏好设置保存失败，且自定义域名回滚失败，请检查配置文件。')
         }
       }
       throw failure
@@ -1222,17 +1256,17 @@ export class HostController {
     const target =
       rawUrl !== undefined ? normalizePublicUrl(rawUrl) : (this.publicGatewayPlan?.origin ?? this.access.savedDomain)
     if (rawUrl !== undefined && !target) throw new Error('请输入不带路径的 https:// 域名。')
-    if (!target) throw new Error('尚未配置公网域名。')
+    if (!target) throw new Error('尚未配置自定义域名。')
     return this.routeProbes.check(target, () => this.access.checkDomain(undefined, target))
   }
 
   requestCertificate(): void {
-    if (this.activePlan?.kind === 'quick') throw new Error('当前公网入口由隧道托管 HTTPS，无需申请证书。')
-    if (!this.access.savedDomain) throw new Error('请先保存固定公网域名。')
+    if (this.activePlan?.kind === 'quick') throw new Error('当前外网入口由隧道托管 HTTPS，无需申请证书。')
+    if (!this.access.savedDomain) throw new Error('请先保存自定义域名。')
     if (this.activePlan?.kind !== 'gateway' || this.activePlan.origin !== this.access.savedDomain)
-      throw new Error('请先开启“公网连接”，再申请证书。')
+      throw new Error('请先开启外网连接，再申请证书。')
     if (this.activePlan.port !== this.publicPort)
-      throw new Error('公网监听端口与固定域名转发目标不一致，请先修复端口配置。')
+      throw new Error('外网监听端口与自定义域名转发目标不一致，请先修复端口配置。')
     void this.access.certificates.ensure(true).catch(() => undefined)
   }
 
@@ -1297,7 +1331,7 @@ export class HostController {
     return {
       enabled: this.enabled,
       node: {
-        name: this.options.discovery.name,
+        name: this.hostDisplayName(),
         fingerprint: this.options.hostIdentity.fingerprint,
         fingerprintGroups: fingerprintGroupsOf(this.options.hostIdentity.fingerprint),
       },
@@ -1369,7 +1403,7 @@ export class HostController {
       entry,
       activeMode: this.activeMode,
       activePublicChannel,
-      hostAlias: resolveHostAlias(this.preferences.hostAlias),
+      hostAlias: this.hostDisplayName(),
       keepAwake: this.preferences.keepAwake,
       keepAwakeState: this.keepAwake.status(),
       currentDeviceId: local ? undefined : callerDeviceId,
@@ -1387,7 +1421,7 @@ export class HostController {
       publicPort: this.publicPort,
       customPublicPort: local ? (this.preferences.publicPort ?? null) : undefined,
       node: {
-        name: this.options.discovery.name,
+        name: this.hostDisplayName(),
         kind: this.options.discovery.kind,
         protocol: this.options.discovery.protocol,
         fingerprint: this.options.hostIdentity.fingerprint,

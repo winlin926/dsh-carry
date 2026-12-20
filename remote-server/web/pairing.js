@@ -20,15 +20,15 @@ const copy = {
   deviceNameLabel: ['设备名称', 'Device name'],
   deviceNameHint: ['配对后将显示在电脑端「设备」列表中。', 'Shown under Devices on your computer after pairing.'],
   trust: [
-    '节点终止 TLS，运营者可能看到转发的内容。本服务不提供端到端加密。请只使用你信任的节点。',
-    'TLS terminates at the relay. The operator may see forwarded content. This service does not provide end-to-end encryption. Use a relay you trust.',
+    '服务器终止 TLS，运营者可能看到转发的内容。本服务不提供端到端加密。请只使用你信任的服务器。',
+    'TLS terminates at the server. The operator may see forwarded content. This service does not provide end-to-end encryption. Use a server you trust.',
   ],
   confirmTitle: ['确认配对', 'Confirm pairing'],
   compare: [
     '请核对指纹与电脑端显示的一致。手机确认后，还须在电脑端点击「允许」。',
     'Compare the fingerprint with the one shown on your computer. After confirming on your phone, click Allow on your computer.',
   ],
-  node: ['公网节点', 'Public relay'],
+  node: ['服务器', 'Server'],
   kind: ['类型', 'Type'],
   fingerprint: ['目标主机指纹', 'Computer fingerprint'],
   expiry: ['有效期', 'Expires at'],
@@ -39,7 +39,7 @@ const copy = {
   retry: ['重试', 'Try again'],
   doneTitle: ['配对完成', 'Paired'],
   browser: ['网页浏览器', 'Web browser'],
-  connecting: ['正在连接中继…', 'Connecting to the relay…'],
+  connecting: ['正在连接自建服务器…', 'Connecting to the self-hosted server…'],
   requesting: ['正在向电脑发起配对…', 'Requesting pairing with the computer…'],
   compareStatus: ['指纹一致时，点击「确认是本机」。', 'Confirm only if the fingerprints match.'],
   confirming: ['正在提交手机确认…', 'Sending your confirmation…'],
@@ -51,8 +51,8 @@ const copy = {
     'The result is unavailable. Stay on this page and tap Try again when your connection returns.',
   ],
   decisionPending: [
-    '节点尚未收到手机的选择，请核对指纹后重新确认或拒绝。',
-    'The relay has no decision from this phone yet. Compare the fingerprint, then confirm or reject.',
+    '服务器尚未收到手机的选择，请核对指纹后重新确认或拒绝。',
+    'The server has no decision from this phone yet. Compare the fingerprint, then confirm or reject.',
   ],
   opening: ['配对完成，正在打开电脑上的 DSH。', 'Paired. Opening DSH on your computer…'],
   expired: [
@@ -68,8 +68,8 @@ const copy = {
     'This QR code is invalid. Generate a new QR code on your computer and scan it.',
   ],
   nodeUnavailable: [
-    '暂时无法连接中继。请检查网络后重试。',
-    'The relay is unreachable. Check your network and try again.',
+    '暂时无法连接自建服务器。请检查网络后重试。',
+    'The self-hosted server is unreachable. Check your network and try again.',
   ],
   identityUnavailable: [
     '浏览器无法加载设备身份。请用支持 WebCrypto 和网站存储的浏览器重新扫码。',
@@ -88,8 +88,8 @@ const copy = {
     'This browser has a different identity from the existing pairing. Check Devices under Remote Control on your computer.',
   ],
   hostOffline: [
-    '电脑尚未连上中继。请在电脑上确认已开启连接，再扫码。',
-    'The computer is offline. Make sure Remote Control is enabled on your computer, then scan again.',
+    '电脑尚未连上自建服务器。请在电脑上确认已开启连接，再扫码。',
+    'The computer is not connected to the self-hosted server yet. Make sure Remote Control is enabled on your computer, then scan again.',
   ],
   claimUnknown: [
     '未收到配对结果。请在电脑上检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。',
@@ -155,8 +155,34 @@ function deviceNameIssue(value) {
   return null
 }
 
-function detectDeviceName() {
+const INVALID_APP_MODEL =
+  /^(?:android|mobile|k|linux|unknown|generic|app|android app|firefox|chrome|safari|webkit|gecko|edge|opera|windows|mac|macintosh|iphone|ipad)(?:\s+[\d.]+)?$/i
+
+function cleanReportedModel(value) {
+  return typeof value === 'string' ? value.replace(/[^\p{L}\p{N} ._()+-]/gu, '').trim() : ''
+}
+
+function defaultDeviceName() {
   const ua = typeof navigator?.userAgent === 'string' ? navigator.userAgent : ''
+  let nativeName = ''
+  try {
+    const bridge = typeof window !== 'undefined' ? window.dshCarryNative : undefined
+    if (typeof bridge?.getDeviceName === 'function') {
+      const value = bridge.getDeviceName()
+      if (typeof value === 'string') nativeName = value
+    }
+  } catch {
+    // Optional native device name.
+  }
+  // DshCarry's WebView/GeckoView UA contains Firefox; the app must be named by its real model only.
+  if (nativeName.trim() || /\bDshCarry\b/i.test(ua)) {
+    const hinted = cleanReportedModel(nativeName)
+    const fromUa = cleanReportedModel(ua.match(/Android [\d.]+; ([^;)]+?)(?: Build\/[^;)]*)?[;)]/i)?.[1] || '')
+    const model = hinted || fromUa
+    if (model && !INVALID_APP_MODEL.test(model)) return Array.from(model).slice(0, 64).join('')
+    return 'Android App'
+  }
+
   const uad = navigator?.userAgentData
   const platform = typeof uad?.platform === 'string' ? uad.platform : ''
 
@@ -190,14 +216,14 @@ function currentDeviceName() {
   if (typeof input?.value === 'string') return input.value.trim()
   const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
   if (saved) return saved
-  return detectDeviceName() || t('browser')
+  return defaultDeviceName() || t('browser')
 }
 
 function initDeviceNameField() {
   const input = $('device-name')
   if (!input) return
   const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
-  const detected = detectDeviceName()
+  const detected = defaultDeviceName()
   input.value = saved || detected || t('browser')
   if (typeof input.addEventListener === 'function') {
     input.addEventListener('input', () => {
@@ -544,7 +570,7 @@ async function connect(context) {
   try {
     node = await json('/v1/config')
     if (!node || typeof node.name !== 'string' || !isBase64Url(node.pairingKey))
-      throw new Error('Invalid relay configuration')
+      throw new Error('Invalid self-hosted server configuration')
     setDot('ok')
     renderLanguage()
   } catch {

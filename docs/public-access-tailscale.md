@@ -17,7 +17,7 @@
 
 ---
 
-## 零基础 3 分钟开通 Tailscale（配合一键开启公网）
+## 零基础 3 分钟开通 Tailscale（配合一键开启外网）
 
 如果你从来没有用过 Tailscale，按下面 4 步就能免费拿到一个重启不变的固定公网 HTTPS 地址，**不需要买域名、不需要云服务器，也不用手动敲隧道命令或填写域名**。
 
@@ -262,4 +262,4 @@ function main(config) {
 ## 安全说明
 
 - `tailscale serve` 配合私密入口只允许登录你本人 Tailnet 的设备接入；`tailscale funnel` 会暴露公网 HTTPS 入口，依赖 `dsh-carry` 的双端主机指纹确认与 `Secure` 设备 Cookie 鉴权，只批准你自己的设备并随时在「设备」中撤销。
-- 经公网中继或 Funnel 转发时，TLS 在边缘或本机代理层终止；请勿把含有效 Auth Key 的配置或备份分享给他人。
+- 经公网转发或 Funnel 转发时，TLS 在边缘或本机代理层终止；请勿把含有效 Auth Key 的配置或备份分享给他人。

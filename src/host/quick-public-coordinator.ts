@@ -89,7 +89,7 @@ export class QuickPublicCoordinator {
   }
 
   private cleanupProblem(failure: unknown): { reason: string; reasonLocalized: LocalizedText; error: Error } {
-    const reason = failure instanceof Error ? failure.message : '公网隧道关闭失败，请重试。'
+    const reason = failure instanceof Error ? failure.message : '外网通道关闭失败，请重试。'
     const reasonLocalized =
       failure instanceof QuickPublicError && failure.reasonLocalized
         ? failure.reasonLocalized
@@ -147,7 +147,7 @@ export class QuickPublicCoordinator {
    * this computer. The pairing code appears only after that proof, never before.
    */
   start(preferredProvider?: QuickPublicProvider): void {
-    if (this.isInProgress()) throw new Error('一键开启公网正在进行，请稍候。')
+    if (this.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
     if (this.deps.isGatewayBusy()) throw new Error('连接操作正在进行，请稍后再试。')
     if (this._state.phase === 'ready' && (!preferredProvider || this._state.provider === preferredProvider)) return
     const abort = new AbortController()
@@ -228,7 +228,7 @@ export class QuickPublicCoordinator {
           )
         else if (failure instanceof Error)
           addProblem(failure.message, localized(failure.message, 'Could not enable public access.'))
-        else addProblem('一键开启公网失败。', localized('一键开启公网失败。', 'Could not enable public access.'))
+        else addProblem('一键开启外网失败。', localized('一键开启外网失败。', 'Could not enable public access.'))
       }
       let cleaned = true
       if (nextTunnel) {
@@ -237,7 +237,7 @@ export class QuickPublicCoordinator {
         } catch (cleanup) {
           cleaned = false
           this.rememberPendingTunnel(nextTunnel, opening?.provider ?? null)
-          const message = cleanup instanceof Error ? cleanup.message : '公网隧道关闭失败，请重试。'
+          const message = cleanup instanceof Error ? cleanup.message : '外网通道关闭失败，请重试。'
           if (!problems.includes(message))
             addProblem(
               message,
@@ -259,9 +259,9 @@ export class QuickPublicCoordinator {
           await this.deps.access.saveDomain(previousDomain ?? '')
         } catch {
           addProblem(
-            '原公网域名恢复失败，请在面板重新保存。',
+            '原自定义域名恢复失败，请在面板重新保存。',
             localized(
-              '原公网域名恢复失败，请在面板重新保存。',
+              '原自定义域名恢复失败，请在面板重新保存。',
               'Could not restore the previous public domain. Save it again in the panel.',
             ),
           )
@@ -387,9 +387,9 @@ export class QuickPublicCoordinator {
       const origin = normalizePublicUrl(opening.tunnel.url)
       if (!origin)
         throw new QuickPublicError(
-          '公网隧道没有返回有效地址。',
+          '外网通道没有返回有效地址。',
           undefined,
-          localized('公网隧道没有返回有效地址。', 'The public tunnel did not return a valid address.'),
+          localized('外网通道没有返回有效地址。', 'The public tunnel did not return a valid address.'),
         )
       this._state = {
         phase: 'starting',
@@ -410,10 +410,10 @@ export class QuickPublicCoordinator {
       signal.throwIfAborted()
       if (!reachable)
         throw new QuickPublicError(
-          '公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。',
+          '外网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。',
           undefined,
           localized(
-            '公网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。',
+            '外网地址已建立，但还没有验证通过：请检查电脑的出站网络或代理后重试。',
             'The public address is up but did not pass verification. Check outbound network or proxy and retry.',
           ),
         )

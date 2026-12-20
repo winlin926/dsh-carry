@@ -200,9 +200,6 @@ class HostProbeClientTest {
         val client = HostProbeClient(transport = transport)
         try {
             val invalid = listOf(
-                "http://example.com",
-                "http://example.com:8080",
-                "http://100.128.0.1",
                 "file:///etc/passwd",
                 "javascript:alert(1)",
                 "https://user:pass@example.com",
@@ -223,6 +220,25 @@ class HostProbeClientTest {
             assertEquals(0, opened.get())
             assertEquals(invalid.size, delivered.size)
             assertTrue(delivered.values.all { !it.online && it.latencyMs == null })
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun publicCleartextHttpReachesTransport() {
+        val opened = mutableListOf<String>()
+        val transport = ProbeTransport { origin, _, _ ->
+            opened.add(origin)
+            object : ProbeCall {
+                override fun execute(): ProbeResult = ProbeResult(online = true, latencyMs = 3L)
+                override fun cancel() = Unit
+            }
+        }
+        val client = HostProbeClient(transport = transport)
+        try {
+            assertTrue(client.probe("http://example.com:8080/path").online)
+            assertEquals(listOf("http://example.com:8080"), opened)
         } finally {
             client.close()
         }

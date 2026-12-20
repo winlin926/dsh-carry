@@ -1,0 +1,547 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Gateway } from '../src/gateway.js'
+import { PairingService } from '../src/pairing.js'
+import { previewWorkerScript } from '../src/preview-worker.js'
+import { unifiedWorkerScript } from '../src/pwa-paths.js'
+import { loopbackOrigin } from '../src/upstream-http.js'
+
+const ORIGIN = 'https://dsh.example'
+const ASSET_CACHE = 'dsh-rc-assets-v1'
+
+class MemoryCache {
+  private readonly entries = new Map<string, { request: Request; response: Response }>()
+
+  async match(request: Request | string): Promise<Response | undefined> {
+    const url = typeof request === 'string' ? request : request.url
+    return this.entries.get(url)?.response.clone()
+  }
+
+  async put(request: Request | string, response: Response): Promise<void> {
+    const url = typeof request === 'string' ? request : request.url
+    const stored = request instanceof Request ? request : new Request(url)
+    this.entries.set(url, { request: stored, response })
+  }
+
+  async keys(): Promise<Request[]> {
+    return [...this.entries.values()].map((entry) => entry.request)
+  }
+
+  async delete(request: Request | string): Promise<boolean> {
+    const url = typeof request === 'string' ? request : request.url
+    return this.entries.delete(url)
+  }
+
+  get size(): number {
+    return this.entries.size
+  }
+
+  urls(): string[] {
+    return [...this.entries.keys()]
+  }
+}
+
+class MemoryCacheStorage {
+  readonly buckets = new Map<string, MemoryCache>()
+
+  async open(name: string): Promise<MemoryCache> {
+    let bucket = this.buckets.get(name)
+    if (!bucket) {
+      bucket = new MemoryCache()
+      this.buckets.set(name, bucket)
+    }
+    return bucket
+  }
+
+  async keys(): Promise<string[]> {
+    return [...this.buckets.keys()]
+  }
+
+  async delete(name: string): Promise<boolean> {
+    return this.buckets.delete(name)
+  }
+
+  async has(name: string): Promise<boolean> {
+    return this.buckets.has(name)
+  }
+}
+
+function createWorker(
+  options: { storage?: MemoryCacheStorage; fetchImpl?: (request: Request) => Promise<Response> } = {},
+) {
+  const listeners = new Map<string, (event: any) => void>()
+  const storage = options.storage ?? new MemoryCacheStorage()
+  const calls: string[] = []
+  const fetchImpl = vi.fn(async (input: Request) => {
+    calls.push(input.url)
+    if (options.fetchImpl) return options.fetchImpl(input)
+    return new Response(`network:${input.url}`, {
+      status: 200,
+      headers: { 'content-type': 'text/javascript; charset=utf-8' },
+    })
+  })
+  let claimed = 0
+  const mockSelf = {
+    location: { origin: ORIGIN },
+    caches: storage,
+    skipWaiting: async () => undefined,
+    addEventListener: (name: string, fn: (event: any) => void) => {
+      listeners.set(name, fn)
+    },
+    clients: {
+      claim: async () => {
+        claimed++
+      },
+      get: async () => null,
+      matchAll: async () => [],
+    },
+  }
+  new Function('self', 'fetch', unifiedWorkerScript())(mockSelf, fetchImpl)
+  const dispatchFetch = async (request: Request) => {
+    let responded: Promise<Response> | undefined
+    const pending: Promise<unknown>[] = []
+    listeners.get('fetch')!({
+      request,
+      clientId: '',
+      respondWith: (value: Promise<Response>) => {
+        responded = value
+      },
+      waitUntil: (value: Promise<unknown>) => {
+        pending.push(value)
+      },
+    })
+    if (!responded) return { intercepted: false as const, response: undefined }
+    const response = await responded
+    await Promise.all(pending)
+    return { intercepted: true as const, response }
+  }
+  const activate = async () => {
+    const pending: Promise<unknown>[] = []
+    listeners.get('activate')!({
+      waitUntil: (value: Promise<unknown>) => {
+        pending.push(value)
+      },
+    })
+    await Promise.all(pending)
+  }
+  return { listeners, storage, calls, fetchImpl, dispatchFetch, activate, claimed: () => claimed }
+}
+
+const get = (path: string, init?: RequestInit) => new Request(ORIGIN + path, init)
+
+describe('unified service worker versioned asset cache', () => {
+  it('ships the same worker for both paths and keeps the existing handlers', () => {
+    const worker = createWorker()
+    expect(previewWorkerScript()).toBe(unifiedWorkerScript())
+    expect([...worker.listeners.keys()].sort()).toEqual(['activate', 'fetch', 'install', 'notificationclick', 'push'])
+    expect(unifiedWorkerScript()).toContain('dsh-rc-assets-v1')
+    expect(unifiedWorkerScript()).toContain('workspace-preview')
+  })
+
+  it('serves cacheable assets cache-first with zero network on a hit', async () => {
+    const worker = createWorker({
+      fetchImpl: async (request) =>
+        new Response(`network:${request.url}`, {
+          status: 200,
+          headers: {
+            'content-type': 'text/javascript; charset=utf-8',
+            'cache-control': 'public, max-age=31536000, immutable',
+            vary: 'accept-encoding',
+          },
+        }),
+    })
+    const path = '/assets/index-BX2k3_a9.js'
+    const first = await worker.dispatchFetch(get(path))
+    expect(first.intercepted).toBe(true)
+    expect(first.response!.status).toBe(200)
+    expect(await first.response!.text()).toBe(`network:${ORIGIN}${path}`)
+    expect(worker.calls).toEqual([`${ORIGIN}${path}`])
+    const bucket = worker.storage.buckets.get(ASSET_CACHE)!
+    expect(bucket.urls()).toEqual([`${ORIGIN}${path}`])
+
+    // A hit ignores Vary differences and never reaches the network.
+    const second = await worker.dispatchFetch(get(path, { headers: { 'accept-encoding': 'identity' } }))
+    expect(second.intercepted).toBe(true)
+    expect(second.response!.status).toBe(200)
+    expect(await second.response!.text()).toBe(`network:${ORIGIN}${path}`)
+    expect(worker.calls).toHaveLength(1)
+    expect(worker.fetchImpl).toHaveBeenCalledTimes(1)
+
+    // A 200 without any host cache-control header is still eligible.
+    const plainPath = '/plugins/plain.js?rev=r1'
+    const plainFirst = await worker.dispatchFetch(get(plainPath))
+    expect(await plainFirst.response!.text()).toBe(`network:${ORIGIN}${plainPath}`)
+    const plainSecond = await worker.dispatchFetch(get(plainPath))
+    expect(await plainSecond.response!.text()).toBe(`network:${ORIGIN}${plainPath}`)
+    expect(worker.calls).toHaveLength(2)
+  })
+
+  it('returns the network response before the background cache write and cleanup finish', async () => {
+    const storage = new MemoryCacheStorage()
+    const bucket = await storage.open(ASSET_CACHE)
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const originalPut = bucket.put.bind(bucket)
+    let puts = 0
+    bucket.put = async (request, response) => {
+      puts++
+      await gate
+      await originalPut(request, response)
+    }
+    const worker = createWorker({
+      storage,
+      fetchImpl: async (request) => new Response(`fresh:${new URL(request.url).search}`, { status: 200 }),
+    })
+    let responded: Promise<Response> | undefined
+    const pending: Promise<unknown>[] = []
+    worker.listeners.get('fetch')!({
+      request: get('/app.js?rev=r1'),
+      clientId: '',
+      respondWith: (value: Promise<Response>) => {
+        responded = value
+      },
+      waitUntil: (value: Promise<unknown>) => {
+        pending.push(value)
+      },
+    })
+    const response = await responded!
+    expect(await response.text()).toBe('fresh:?rev=r1')
+    expect(puts).toBe(1)
+    expect(pending).toHaveLength(1)
+    expect(bucket.size).toBe(0)
+    release()
+    await Promise.all(pending)
+    expect(bucket.urls()).toEqual([`${ORIGIN}/app.js?rev=r1`])
+  })
+
+  it('keeps cache write failures out of the response path without unhandled rejections', async () => {
+    const storage = new MemoryCacheStorage()
+    const bucket = await storage.open(ASSET_CACHE)
+    bucket.put = async () => {
+      throw new Error('quota exceeded')
+    }
+    const worker = createWorker({ storage })
+    let responded: Promise<Response> | undefined
+    worker.listeners.get('fetch')!({
+      request: get('/app.js?rev=r1'),
+      clientId: '',
+      respondWith: (value: Promise<Response>) => {
+        responded = value
+      },
+    })
+    const response = await responded!
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(`network:${ORIGIN}/app.js?rev=r1`)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(bucket.size).toBe(0)
+  })
+
+  it('accepts only same-origin GETs with a valid rev or hashed /assets filename outside excluded paths', async () => {
+    const worker = createWorker()
+    const allowed = [
+      '/app.js?rev=a',
+      `/app.js?rev=${'a'.repeat(64)}`,
+      '/app.js?rev=A_b-9',
+      '/plugins/??one/client.js&rev=r1',
+      '/plugins/??one/client.js,two/client.js&rev=batch',
+      '/assets/index-BX2k3_a9.js',
+      '/assets/app.3f9a2c1b.js',
+      '/assets/chunks/vendor-1a2b3c4d.js',
+      '/assets/app-abcdef.js',
+    ]
+    for (const path of allowed) {
+      const before = worker.calls.length
+      const result = await worker.dispatchFetch(get(path))
+      expect(result.intercepted, path).toBe(true)
+      expect(result.response!.status, path).toBe(200)
+      expect(worker.calls.length, path).toBe(before + 1)
+    }
+
+    const rejected = [
+      '/',
+      '/?rev=r1',
+      '/index.html',
+      '/index.html?rev=r1',
+      '/nested/index.html?rev=r1',
+      '/api',
+      '/api?rev=r1',
+      '/api/models?rev=r1',
+      '/rc',
+      '/rc/boot.js?rev=r1',
+      '/rc/pwa-sw.js?rev=r1',
+      '/.well-known/acme/challenge?rev=r1',
+      '/v1',
+      '/v1/models?rev=r1',
+      '/app.js',
+      '/plugins/??one/client.js',
+      '/app.js?rev=',
+      '/app.js?rev=bad%20rev',
+      '/app.js?rev=a.b',
+      '/app.js?rev=a%2Fb',
+      `/app.js?rev=${'a'.repeat(65)}`,
+      '/assets/app.js',
+      '/assets/app.js?rev=bad%20rev',
+      '/assets/logo.png',
+      '/assets/a-abc123.txt',
+      '/assets/app-abc123.js.map',
+      '/assets/foo%2F..%2Fapi%2Fsecret?rev=r1',
+      '/assets/foo%5C..%5Capi%5Csecret?rev=r1',
+      '/%2Fapi/secret?rev=r1',
+      '/assets/%E0%A4%A?rev=r1',
+    ]
+    const before = worker.calls.length
+    for (const path of rejected) {
+      const result = await worker.dispatchFetch(get(path))
+      expect(result.intercepted, path).toBe(false)
+    }
+    expect(worker.calls.length).toBe(before)
+
+    const crossOrigin = await worker.dispatchFetch(new Request(`https://other.example/app.js?rev=r1`))
+    expect(crossOrigin.intercepted).toBe(false)
+    const post = await worker.dispatchFetch(get('/app.js?rev=r1', { method: 'POST' }))
+    expect(post.intercepted).toBe(false)
+    expect(worker.calls.length).toBe(before)
+    const urls = worker.storage.buckets.get(ASSET_CACHE)?.urls() ?? []
+    for (const path of rejected) expect(urls).not.toContain(ORIGIN + path)
+  })
+
+  it('replaces old revisions of the same pathname in the background after storing a new rev', async () => {
+    const worker = createWorker({
+      fetchImpl: async (request) => new Response(`body:${new URL(request.url).search}`, { status: 200 }),
+    })
+    await worker.dispatchFetch(get('/other.js?rev=r9'))
+    await worker.dispatchFetch(get('/plugins/??a/client.js&rev=r9'))
+    await worker.dispatchFetch(get('/plugins/??b/client.js&rev=r9'))
+    // Another batch of the same rev shares the pathname and must survive.
+    let bucket = worker.storage.buckets.get(ASSET_CACHE)!
+    expect(bucket.size).toBe(3)
+
+    const next = await worker.dispatchFetch(get('/plugins/??a/client.js&rev=r10'))
+    expect(await next.response!.text()).toBe('body:??a/client.js&rev=r10')
+    bucket = worker.storage.buckets.get(ASSET_CACHE)!
+    expect(bucket.urls().sort()).toEqual(
+      [`${ORIGIN}/other.js?rev=r9`, `${ORIGIN}/plugins/??a/client.js&rev=r10`].sort(),
+    )
+
+    const callsBeforeHit = worker.calls.length
+    const hit = await worker.dispatchFetch(get('/plugins/??a/client.js&rev=r10'))
+    expect(await hit.response!.text()).toBe('body:??a/client.js&rev=r10')
+    expect(worker.calls.length).toBe(callsBeforeHit)
+    expect(worker.calls.filter((url) => url === `${ORIGIN}/plugins/??a/client.js&rev=r10`)).toHaveLength(1)
+  })
+
+  it('skips no-store, non-200, and does not evict an older rev when the new one is not stored', async () => {
+    const worker = createWorker({
+      fetchImpl: async (request) => {
+        const url = new URL(request.url)
+        if (url.pathname === '/nostore.js')
+          return new Response('secret', { status: 200, headers: { 'cache-control': 'private, no-store, max-age=0' } })
+        if (url.pathname === '/upper.js')
+          return new Response('secret', { status: 200, headers: { 'cache-control': 'NO-STORE' } })
+        if (url.pathname === '/missing.js') return new Response('missing', { status: 404 })
+        if (url.pathname === '/partial.js') return new Response('part', { status: 206 })
+        if (url.pathname === '/error.js') return new Response('boom', { status: 500 })
+        if (url.pathname === '/keep.js' && url.searchParams.get('rev') === 'r2')
+          return new Response('secret-v2', { status: 200, headers: { 'cache-control': 'no-store' } })
+        return new Response(`ok:${url.search}`, { status: 200 })
+      },
+    })
+    for (const path of [
+      '/nostore.js?rev=r1',
+      '/upper.js?rev=r1',
+      '/missing.js?rev=r1',
+      '/partial.js?rev=r1',
+      '/error.js?rev=r1',
+    ]) {
+      const before = worker.calls.length
+      const first = await worker.dispatchFetch(get(path))
+      const second = await worker.dispatchFetch(get(path))
+      expect(first.intercepted && second.intercepted, path).toBe(true)
+      expect(worker.calls.length, path).toBe(before + 2)
+    }
+    expect(worker.storage.buckets.get(ASSET_CACHE)?.size ?? 0).toBe(0)
+
+    const cached = await worker.dispatchFetch(get('/keep.js?rev=r1'))
+    expect(await cached.response!.text()).toBe('ok:?rev=r1')
+    const rejected = await worker.dispatchFetch(get('/keep.js?rev=r2'))
+    expect(await rejected.response!.text()).toBe('secret-v2')
+    const bucket = worker.storage.buckets.get(ASSET_CACHE)!
+    expect(bucket.urls()).toEqual([`${ORIGIN}/keep.js?rev=r1`])
+    const callsBefore = worker.calls.length
+    const hit = await worker.dispatchFetch(get('/keep.js?rev=r1'))
+    expect(await hit.response!.text()).toBe('ok:?rev=r1')
+    expect(worker.calls.length).toBe(callsBefore)
+  })
+
+  it('keeps at most 400 entries with FIFO eviction', async () => {
+    const worker = createWorker({
+      fetchImpl: async (request) => new Response(`asset:${new URL(request.url).pathname}`, { status: 200 }),
+    })
+    for (let i = 1; i <= 405; i++) {
+      const result = await worker.dispatchFetch(get(`/asset-${i}.js?rev=r${i}`))
+      expect(await result.response!.text()).toBe(`asset:/asset-${i}.js`)
+    }
+    const bucket = worker.storage.buckets.get(ASSET_CACHE)!
+    expect(bucket.size).toBe(400)
+    const urls = bucket.urls()
+    expect(urls).toHaveLength(400)
+    expect(urls[0]).toBe(`${ORIGIN}/asset-6.js?rev=r6`)
+    expect(urls[399]).toBe(`${ORIGIN}/asset-405.js?rev=r405`)
+    for (let i = 1; i <= 5; i++) expect(urls).not.toContain(`${ORIGIN}/asset-${i}.js?rev=r${i}`)
+  })
+
+  it('activate deletes old asset cache buckets but keeps the current and unrelated caches', async () => {
+    const storage = new MemoryCacheStorage()
+    const current = await storage.open(ASSET_CACHE)
+    await current.put(get('/assets/index-BX2k3_a9.js'), new Response('current', { status: 200 }))
+    for (const name of ['dsh-rc-assets-v0', 'dsh-rc-assets-legacy', 'other-app-cache']) {
+      const bucket = await storage.open(name)
+      await bucket.put(get('/assets/index-old.js'), new Response(name, { status: 200 }))
+    }
+    const worker = createWorker({ storage })
+    await worker.activate()
+    expect((await storage.keys()).sort()).toEqual(['dsh-rc-assets-v1', 'other-app-cache'])
+    expect(storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([`${ORIGIN}/assets/index-BX2k3_a9.js`])
+    expect(worker.claimed()).toBe(1)
+  })
+
+  it('keeps the workspace-preview branch ahead of asset caching', async () => {
+    const worker = createWorker()
+    const path = `/rc/workspace-preview/${'a'.repeat(43)}/index.html?rev=r1`
+    const first = await worker.dispatchFetch(get(path))
+    expect(first.intercepted).toBe(true)
+    expect(first.response!.status).toBe(200)
+    expect(worker.calls).toEqual([`${ORIGIN}${path}`])
+    expect(worker.storage.buckets.get(ASSET_CACHE)).toBeUndefined()
+    await worker.dispatchFetch(get(path))
+    expect(worker.calls).toHaveLength(2)
+  })
+})
+
+const cleanup: Array<() => Promise<unknown> | undefined> = []
+afterEach(async () => {
+  for (const fn of cleanup.splice(0).reverse()) await fn()
+})
+
+async function proxyFixture() {
+  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-pwa-cache-'))
+  cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+  let gateway: Gateway
+  let upstreamCalls = 0
+  const upstream = createServer((req, res) => {
+    upstreamCalls++
+    const url = new URL(req.url ?? '/', 'http://upstream.invalid')
+    if (url.pathname === '/assets/index-BX2k3_a9.js' || url.pathname === '/plugins/app.js') {
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'public, max-age=31536000, immutable',
+        etag: '"asset-etag"',
+      })
+      res.end(url.pathname.startsWith('/assets/') ? 'export const asset = 1' : 'export const plugin = 1')
+      return
+    }
+    if (url.pathname === '/assets/plain-abc12345.js' || url.pathname === '/plugins/plain.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', etag: '"plain-etag"' })
+      res.end('export const plain = 1')
+      return
+    }
+    if (url.pathname === '/api/state') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+      res.end('{"ok":true}')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'set-cookie': 'host-secret=should-never-reach-client',
+    })
+    res.end('{"dynamic":true}')
+  })
+  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  cleanup.push(async () => {
+    upstream.closeAllConnections()
+    await new Promise<void>((resolve) => upstream.close(() => resolve()))
+  })
+  const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: (id) => gateway.revoke(id) })
+  gateway = new Gateway({
+    pairing,
+    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+    upstreamCookie: () => 'host-private=secret',
+    manage: async () => ({}),
+    index: async () => '<!doctype html><html><body></body></html>',
+    boot: () => '',
+  })
+  await gateway.listen('127.0.0.1')
+  cleanup.push(() => gateway.close())
+  const claim = pairing.request(pairing.issue().token, 'Test phone')
+  pairing.approve(claim.id)
+  const credential = pairing.claim(claim.id, claim.key).credential!
+  const base = `http://127.0.0.1:${gateway.port}`
+  return { base, cookie: `dsh_rc=${credential}`, upstreamCalls: () => upstreamCalls }
+}
+
+describe('gateway proxy versioned asset passthrough', () => {
+  it('passes host cache headers through for rev/hash assets and never invents no-store', async () => {
+    const f = await proxyFixture()
+    const getProxied = (path: string, headers: Record<string, string> = {}) =>
+      fetch(`${f.base}${path}`, { headers: { cookie: f.cookie, 'accept-encoding': 'identity', ...headers } })
+
+    for (const path of ['/assets/index-BX2k3_a9.js', '/plugins/app.js?rev=r1', '/assets/index-BX2k3_a9.js?rev=r1']) {
+      const response = await getProxied(path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.get('cache-control'), path).toBe('public, max-age=31536000, immutable')
+      expect(response.headers.get('etag'), path).toBe('"asset-etag"')
+      expect(response.headers.get('content-type'), path).toContain('text/javascript')
+      expect(await response.text(), path).toContain('export const')
+    }
+
+    // The gzip leg also keeps the host cache headers untouched.
+    const gzipped = await getProxied('/plugins/app.js?rev=r2', { 'accept-encoding': 'gzip' })
+    expect(gzipped.status).toBe(200)
+    expect(gzipped.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(gzipped.headers.get('etag')).toBe('"asset-etag"')
+    expect(await gzipped.text()).toContain('export const plugin = 1')
+
+    for (const path of ['/assets/plain-abc12345.js', '/plugins/plain.js?rev=r1']) {
+      const response = await getProxied(path)
+      expect(response.status, path).toBe(200)
+      expect(response.headers.has('cache-control'), path).toBe(false)
+      expect(response.headers.get('etag'), path).toBe('"plain-etag"')
+      expect(await response.text(), path).toContain('export const plain = 1')
+    }
+
+    const state = await getProxied('/api/state')
+    expect(state.status).toBe(200)
+    expect(state.headers.get('cache-control')).toBe('no-store')
+    expect(await state.json()).toEqual({ ok: true })
+
+    const dynamic = await getProxied('/api/dynamic')
+    expect(dynamic.status).toBe(200)
+    expect(dynamic.headers.has('cache-control')).toBe(false)
+    expect(dynamic.headers.get('set-cookie')).not.toContain('host-secret')
+    expect(await dynamic.json()).toEqual({ dynamic: true })
+  })
+
+  it('keeps existing admission, same-origin, and header-stripping protections for static paths', async () => {
+    const f = await proxyFixture()
+    const before = f.upstreamCalls()
+    const unpaired = await fetch(`${f.base}/assets/index-BX2k3_a9.js`)
+    expect(unpaired.status).toBe(403)
+    expect(await unpaired.json()).toMatchObject({ code: 'unpaired' })
+    const crossSite = await fetch(`${f.base}/plugins/app.js?rev=r1`, {
+      headers: { cookie: f.cookie, origin: 'https://evil.example' },
+    })
+    expect(crossSite.status).toBe(403)
+    expect(f.upstreamCalls()).toBe(before)
+    const proxied = await fetch(`${f.base}/plugins/app.js?rev=r1`, {
+      headers: { cookie: f.cookie, 'accept-encoding': 'identity' },
+    })
+    expect(proxied.status).toBe(200)
+    expect(proxied.headers.get('set-cookie')).not.toContain('host-secret')
+    expect(f.upstreamCalls()).toBe(before + 1)
+  })
+})

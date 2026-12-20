@@ -24,9 +24,9 @@ export const FRPC_CERTIFICATE_DIR = join(
 
 /** The ways a public entry can fail, each with the line the panel shows. */
 export type PublicUrlFailure = 'unreachable' | 'identity' | 'tls' | 'incompatible'
-export const PUBLIC_UNREACHABLE_MESSAGE = '公网节点不可达，请确认隧道客户端正在运行，或检查域名配置。'
-export const PUBLIC_IDENTITY_MESSAGE = '公网入口不是本机：节点指纹与这台电脑不一致，请检查域名或隧道是否指向这台电脑。'
-export const PUBLIC_TLS_MESSAGE = '公网入口的证书或域名错误，请检查 HTTPS 证书和域名解析。'
+export const PUBLIC_UNREACHABLE_MESSAGE = '外网入口不可达，请确认隧道客户端正在运行，或检查域名配置。'
+export const PUBLIC_IDENTITY_MESSAGE = '外网入口不是本机：节点指纹与这台电脑不一致，请检查域名或隧道是否指向这台电脑。'
+export const PUBLIC_TLS_MESSAGE = '外网入口的证书或域名错误，请检查 HTTPS 证书和域名解析。'
 const OUTBOUND_RETIRE_MS = 60_000
 
 export interface PublicUrlCheck {
@@ -86,8 +86,8 @@ export class PublicAccess {
       log: options.log,
       beforeIssue: async (domain) => {
         if (domain !== (this.storedDomain ? new URL(this.storedDomain).hostname : undefined))
-          throw new Error('公网域名已变更，请按新域名重新申请证书。')
-        if (!this.active) throw new Error('远程连接未开启或公网监听已停止，不能申请证书。')
+          throw new Error('自定义域名已变更，请按新域名重新申请证书。')
+        if (!this.active) throw new Error('远程连接未开启或外网监听已停止，不能申请证书。')
         await options.beforeIssue?.()
       },
     })
@@ -188,7 +188,7 @@ export class PublicAccess {
    */
   async checkDomain(signal?: AbortSignal, domain = this.domain): Promise<PublicUrlCheck> {
     signal?.throwIfAborted()
-    if (!domain) throw new Error('尚未配置公网域名。')
+    if (!domain) throw new Error('尚未配置自定义域名。')
     const revision = domain === this.domain ? ++this.probeRevision : this.probeRevision
     const detection = await detectPublicNode(domain, {
       timeoutMs: 24_000,
@@ -243,7 +243,7 @@ export class PublicAccess {
           reachable: false,
           status: null,
           failure: 'incompatible',
-          error: detection.message?.trim() || '公网节点的协议、能力或类型与本插件不兼容，请更新插件或节点后重试。',
+          error: detection.message?.trim() || '外网入口的协议、能力或类型与本插件不兼容，请更新插件或服务后重试。',
         }
       // A malformed identity document, or a node document that is not this gateway.
       default:

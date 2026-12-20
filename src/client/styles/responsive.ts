@@ -40,13 +40,13 @@ export const responsive = `
 .dsrc-dialog {
   box-sizing: border-box;
   border: 1px solid var(--rc-dialog-border);
-  background: var(--rc-frame-bg,#ffffff);
+  background: var(--rc-frame-bg,#f4f3ee);
   color: var(--rc-ink);
   border-radius: 18px;
-  --rc-top: 20px;
-  --rc-inset: 22px;
+  --rc-top: 24px;
+  --rc-inset: 28px;
   padding: var(--rc-top) var(--rc-inset) var(--rc-inset);
-  width: min(728px,calc(100vw - 32px));
+  width: min(780px,calc(100vw - 32px));
   max-height: calc(100dvh - 40px);
   overflow: auto;
   font: 13px/1.55 var(--dsh-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);
@@ -118,7 +118,7 @@ export const responsive = `
 @container (max-width:610px) {
   .dsrc-tabs-row { flex-wrap: wrap; gap: 8px; }
   .dsrc-unified-home { grid-template-columns: minmax(0,1fr); margin-top: 12px; }
-  .dsrc-unified-left { min-height: 0; border-right: 0; border-bottom: 1px solid var(--rc-hairline); }
+  .dsrc-unified-left { height: auto; max-height: none; min-height: 0; overflow: visible; border-right: 0; border-bottom: 1px solid var(--rc-hairline); }
   .dsrc-unified-right { height: auto; max-height: none; overflow: visible; }
   .dsrc-right-devices { overflow: visible; }
   .dsrc-device-card { overflow: visible; }
@@ -276,6 +276,11 @@ export const responsive = `
     pointer-events: auto;
   }
 
+  .dsrc-qr-hover-refresh {
+    opacity: 1;
+    transform: scale(1);
+  }
+
   .dsrc-icon-btn {
     width: 36px;
     height: 36px;
@@ -429,13 +434,68 @@ export const responsive = `
   padding-right: 44px;
 }
 
+.dsrc-m-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .dsrc-m-head h2 {
   margin: 0;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 21px;
   line-height: 1.3;
   font-weight: 700;
   letter-spacing: -.025em;
   color: var(--rc-ink);
+}
+
+.dsrc-m-title-group .dsrc-ver-pill {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--rc-fill);
+  font-size: 11px;
+}
+
+.dsrc-m-gh-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  flex: none;
+  border-radius: 10px;
+}
+
+.dsrc-m-gh-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+@media (max-width:360px) {
+  .dsrc-m-head {
+    gap: 6px;
+  }
+
+  .dsrc-m-title-group {
+    gap: 4px;
+  }
+
+  .dsrc-m-head h2 {
+    font-size: 18px;
+  }
+
+  .dsrc-m-title-group .dsrc-ver-pill {
+    height: 19px;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
 }
 
 .dsrc-m-status-pill {

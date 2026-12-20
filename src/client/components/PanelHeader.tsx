@@ -140,7 +140,7 @@ export function PanelHeader({
                 <span>{globalStatus.text}</span>
               </span>
             ) : null}
-            {store ? <AndroidAppDialog locale={locale} /> : null}
+            {store ? <AndroidAppDialog locale={locale} version={version} /> : null}
           </div>
         </div>
       ) : null}

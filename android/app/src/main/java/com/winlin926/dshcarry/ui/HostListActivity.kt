@@ -1,19 +1,26 @@
 package com.winlin926.dshcarry.ui
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.res.Resources
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -102,10 +109,16 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.RouteHealth
+import com.winlin926.dshcarry.model.RouteProbe
+import com.winlin926.dshcarry.model.effectiveRoutes
+import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.notify.NotificationMonitorService
+import com.winlin926.dshcarry.notify.NotificationPrefs
 import com.winlin926.dshcarry.update.ApkUpdateInstaller
 import com.winlin926.dshcarry.update.InstallError
 import com.winlin926.dshcarry.update.InstallResult
@@ -123,7 +136,7 @@ private sealed class ProbeUiState {
     object Unknown : ProbeUiState()
 }
 
-private sealed interface UpdateUiState {
+internal sealed interface UpdateUiState {
     data object Idle : UpdateUiState
     data object Checking : UpdateUiState
     data object UpToDate : UpdateUiState
@@ -138,16 +151,33 @@ private const val MINUTE_MS = 60_000L
 private const val HOUR_MS = 60L * MINUTE_MS
 private const val DAY_MS = 24L * HOUR_MS
 
+/** Pure duplicate-launcher policy: a non-root HostList started from the home icon must bow out. */
+internal object HostListLaunchPolicy {
+    fun shouldFinishDuplicateLauncher(
+        isTaskRoot: Boolean,
+        action: String?,
+        hasLauncherCategory: Boolean,
+        skipAutoConnect: Boolean,
+    ): Boolean = !isTaskRoot &&
+        action == Intent.ACTION_MAIN &&
+        hasLauncherCategory &&
+        !skipAutoConnect
+}
+
 class HostListActivity : ComponentActivity() {
     private lateinit var store: HostStore
     private lateinit var probeClient: HostProbeClient
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
-    private var probeStates by mutableStateOf<Map<String, ProbeUiState>>(emptyMap())
+    private var probeStates by mutableStateOf<Map<String, RouteProbe>>(emptyMap())
     private var autoConnectLastHost by mutableStateOf(false)
+    private var backgroundKeepAlive by mutableStateOf(false)
+    private var batteryOptimizationIgnored by mutableStateOf(false)
     private var activeBatch: ProbeBatch? = null
     private var probeGeneration = 0L
-    private var autoConnectChecked = false
+    private var contentRendered = false
+    private var awaitingSessionReturn = false
+    private var pendingKeepAliveEnable = false
     private var autoUpdateChecked = false
     private var updateCheckRunning = false
     private var pendingManualUpdateResult = false
@@ -155,32 +185,85 @@ class HostListActivity : ComponentActivity() {
     private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
     private var showUpdateDialog by mutableStateOf(false)
     private var isRefreshing by mutableStateOf(false)
+    private var openManualSignal by mutableStateOf(0)
+
+    private val qrScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK &&
+            result.data?.getBooleanExtra(QrScanActivity.EXTRA_OPEN_MANUAL, false) == true
+        ) {
+            openManualSignal++
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val shouldEnable = pendingKeepAliveEnable
+        pendingKeepAliveEnable = false
+        if (shouldEnable) {
+            if (granted) {
+                enableBackgroundKeepAlive()
+            } else {
+                backgroundKeepAlive = false
+                Toast.makeText(this, getString(R.string.notify_permission_denied), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Re-tapping the desktop icon while a session is already above us must reveal that task
+        // instead of stacking a fresh HostList + SessionWebView pair on top.
+        if (HostListLaunchPolicy.shouldFinishDuplicateLauncher(
+                isTaskRoot = isTaskRoot,
+                action = intent?.action,
+                hasLauncherCategory = intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true,
+                skipAutoConnect = intent?.getBooleanExtra(EXTRA_SKIP_AUTO_CONNECT, false) == true,
+            )
+        ) {
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
+        syncSystemBarIcons()
         store = HostStore(applicationContext)
         probeClient = HostProbeClient()
         hosts = store.getAll()
         autoConnectLastHost = store.isAutoConnectLastHost()
-        // A restored instance already had its chance to auto-open; never bounce back after rotation.
-        autoConnectChecked = savedInstanceState != null
+        refreshBackgroundKeepAliveState()
+        refreshBatteryOptimizationState()
+        // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
+        if (savedInstanceState == null && tryAutoConnect()) {
+            awaitingSessionReturn = true
+            overridePendingTransition(0, 0)
+            return
+        }
+        renderHostListContent()
+    }
+
+    private fun renderHostListContent() {
+        if (contentRendered) return
+        contentRendered = true
         setContent {
             DshCarryTheme {
-                HostListScreen(
+                HostListRedesigned(
                     hosts = hosts,
                     probeStates = probeStates,
                     autoConnectLastHost = autoConnectLastHost,
+                    backgroundKeepAlive = backgroundKeepAlive,
+                    batteryOptimizationIgnored = batteryOptimizationIgnored,
                     updateState = updateUiState,
                     showUpdateDialog = showUpdateDialog,
                     isRefreshing = isRefreshing,
                     versionName = BuildConfig.VERSION_NAME,
+                    openManualSignal = openManualSignal,
                     onRefresh = { refresh(userInitiated = true) },
                     onAutoConnectChange = { enabled ->
                         store.setAutoConnectLastHost(enabled)
                         autoConnectLastHost = enabled
                     },
-                    onScan = { startActivity(Intent(this@HostListActivity, QrScanActivity::class.java)) },
+                    onBackgroundKeepAliveChange = { enabled -> updateBackgroundKeepAlive(enabled) },
+                    onBatteryOptimizationClick = { openBatteryOptimizationSettings() },
+                    onScan = { qrScanLauncher.launch(Intent(this@HostListActivity, QrScanActivity::class.java)) },
                     onOpenHost = { host -> openOrigin(host.origin) },
                     onRename = { id, name ->
                         val ok = store.rename(id, name)
@@ -216,24 +299,46 @@ class HostListActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (!::store.isInitialized) return
-        if (!autoConnectChecked) {
-            autoConnectChecked = true
-            if (tryAutoConnect()) return
-        }
+        syncSystemBarIcons()
+        refreshBatteryOptimizationState()
+        refreshBackgroundKeepAliveState()
+        // The session we just launched is still in front on the first pass; onPause clears this flag.
+        if (awaitingSessionReturn) return
+        renderHostListContent()
         refresh()
+        refreshDiscoveries()
         if (!autoUpdateChecked) {
             autoUpdateChecked = true
             checkForUpdates(manual = false)
         }
     }
 
-    /** Opens the most recently used host once on first launch when the user opted in. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!::store.isInitialized) return
+        awaitingSessionReturn = false
+        refreshBatteryOptimizationState()
+        refreshBackgroundKeepAliveState()
+        renderHostListContent()
+    }
+
+    override fun onPause() {
+        awaitingSessionReturn = false
+        super.onPause()
+    }
+
+    /** Opens the most recently used host on a fresh launch when auto-connect is enabled. */
     private fun tryAutoConnect(): Boolean {
         if (intent?.getBooleanExtra(EXTRA_SKIP_AUTO_CONNECT, false) == true) return false
         if (!store.isAutoConnectLastHost()) return false
         val recent = store.getAll().firstOrNull() ?: return false
-        openOrigin(recent.origin)
-        return true
+        return try {
+            openOrigin(recent.origin)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     /** Reloads hosts and restarts the live probe batch (onResume, pull-to-refresh, rename/delete). */
@@ -241,36 +346,34 @@ class HostListActivity : ComponentActivity() {
         reloadHosts()
         if (userInitiated) isRefreshing = true
         startProbes()
+        if (userInitiated) refreshDiscoveries()
     }
 
     private fun reloadHosts() {
         hosts = store.getAll()
         autoConnectLastHost = store.isAutoConnectLastHost()
+        refreshBackgroundKeepAliveState()
     }
 
     private fun startProbes() {
         val generation = ++probeGeneration
         activeBatch?.cancel()
         activeBatch = null
-        val origins = hosts.map { it.origin }
+        val origins = hosts.flatMap { host -> host.effectiveRoutes().map { it.origin } }.distinct()
         if (origins.isEmpty()) {
             probeStates = emptyMap()
             isRefreshing = false
             return
         }
-        // Keep a previously confirmed Online badge while rechecking; a timeout must not downgrade it.
-        val previousStates = probeStates
-        probeStates = origins.associateWith { origin ->
-            previousStates[origin]?.takeIf { it is ProbeUiState.Online } ?: ProbeUiState.Checking
-        }
+        probeStates = origins.associateWith { RouteProbe(RouteHealth.CHECKING) }
         val batch = probeClient.probeAll(origins) { origin, result ->
             mainHandler.post {
                 // Stale callbacks from a cancelled/superseded batch are dropped here as well.
                 if (generation != probeGeneration) return@post
                 val state = when (result.outcome) {
-                    ProbeOutcome.ONLINE -> ProbeUiState.Online(result.latencyMs ?: 0L)
-                    ProbeOutcome.OFFLINE -> ProbeUiState.Offline
-                    ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it is ProbeUiState.Online } ?: ProbeUiState.Unknown
+                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L)
+                    ProbeOutcome.OFFLINE -> RouteProbe(RouteHealth.OFFLINE)
+                    ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it.health == RouteHealth.ONLINE } ?: RouteProbe(RouteHealth.UNKNOWN)
                 }
                 probeStates = probeStates + (origin to state)
             }
@@ -295,6 +398,116 @@ class HostListActivity : ComponentActivity() {
             Intent(this, SessionWebViewActivity::class.java)
                 .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized),
         )
+    }
+
+    private fun refreshBackgroundKeepAliveState() {
+        val prefs = NotificationPrefs(applicationContext)
+        backgroundKeepAlive = prefs.getEnabled() && NotificationMonitorService.hasNotificationPermission(applicationContext)
+    }
+
+    private fun refreshBatteryOptimizationState() {
+        batteryOptimizationIgnored = try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            powerManager?.isIgnoringBatteryOptimizations(packageName) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun updateBackgroundKeepAlive(enabled: Boolean) {
+        if (!enabled) {
+            pendingKeepAliveEnable = false
+            NotificationMonitorService.stop(applicationContext)
+            backgroundKeepAlive = false
+            return
+        }
+        val runtimePermissionNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (runtimePermissionNeeded) {
+            pendingKeepAliveEnable = true
+            try {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Exception) {
+                pendingKeepAliveEnable = false
+                backgroundKeepAlive = false
+                Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        enableBackgroundKeepAlive()
+    }
+
+    private fun enableBackgroundKeepAlive() {
+        val target = resolveKeepAliveTarget()
+        if (target == null) {
+            backgroundKeepAlive = false
+            Toast.makeText(this, getString(R.string.hostlist_background_keepalive_no_host), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val enabled = NotificationMonitorService.enable(applicationContext, target.first, target.second)
+        backgroundKeepAlive = enabled
+        if (!enabled) {
+            Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun resolveKeepAliveTarget(): Pair<String, String>? {
+        val records = store.getAll()
+        val storedOrigin = NotificationPrefs(applicationContext).getHostOrigin()
+        val record = storedOrigin?.let { origin -> records.firstOrNull { it.origin == origin } }
+            ?: records.firstOrNull()
+            ?: return null
+        val name = record.name.trim().takeIf { it.isNotEmpty() }
+            ?: Uri.parse(record.origin).host
+            ?: record.origin
+        return record.origin to name
+    }
+
+    private fun openBatteryOptimizationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            return
+        } catch (_: Exception) {
+            // Some ROMs do not expose this screen; fall back to the app details page.
+        }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.fromParts("package", packageName, null)),
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, getString(R.string.hostlist_battery_settings_unavailable), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Refreshes optional route hints without delaying the live latency probes. */
+    private fun refreshDiscoveries() {
+        val origins = hosts.map { it.origin }.distinct()
+        if (origins.isEmpty()) return
+        val appContext = applicationContext
+        Thread({
+            try {
+                val store = HostStore(appContext)
+                val before = store.getAll()
+                for (origin in origins) {
+                    try {
+                        DiscoveryClient(store).discover(origin)
+                    } catch (_: Exception) {
+                        // Discovery is best-effort; keep the saved routes on failure.
+                    }
+                }
+                val after = store.getAll()
+                if (after != before) {
+                    mainHandler.post {
+                        if (isDestroyed) return@post
+                        reloadHosts()
+                        startProbes()
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore background discovery failures.
+            }
+        }, "dsh-host-discovery").start()
     }
 
     /** Manual checks always show a result dialog; automatic checks are silent unless an update exists. */
@@ -1378,7 +1591,7 @@ private fun SourceBadge(host: HostRecord) {
 }
 
 @Composable
-private fun ManualConnectScreen(
+internal fun ManualConnectScreen(
     onBack: () -> Unit,
     onOpenPairing: (String) -> Unit,
     onOpenOrigin: (String) -> Unit,
@@ -1516,7 +1729,7 @@ private fun ManualConnectScreen(
 }
 
 @Composable
-private fun UpdateDialog(
+internal fun UpdateDialog(
     state: UpdateUiState,
     onDismiss: () -> Unit,
     onRetryCheck: () -> Unit,
@@ -1689,7 +1902,7 @@ private fun looksLikePairingAttempt(raw: String): Boolean {
 }
 
 @Composable
-private fun DeleteDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun DeleteDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,

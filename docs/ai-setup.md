@@ -57,7 +57,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 | 使用场景 | 推荐路线 | 参考文档 |
 | --- | --- | --- |
 | 仅同 Wi‑Fi 局域网 | 直接安装插件，点击「开启连接」后扫码 | 无需额外文档（见下文安装命令） |
-| 免域名免服务器一键公网 | Tailscale Funnel（推荐）或 `cloudflared` 临时隧道 | [Tailscale 教程](public-access-tailscale.md) |
+| 免域名免服务器一键开启外网 | Tailscale Funnel（推荐）或 `cloudflared` 临时隧道 | [Tailscale 教程](public-access-tailscale.md) |
 | 已有 Cloudflare 域名 | Cloudflare Tunnel（`cloudflared` 固定域名） | [Cloudflare Tunnel 教程](public-access-cloudflare.md) |
 | 已有云服务器（VPS） | Caddy 自动 HTTPS 反代，或部署 `remote-server` 自建服务器 | [Caddy VPS 教程](public-access-caddy.md) / [自建服务器指南](self-host.md) |
 | 国内网络且无 VPS | SakuraFrp 内网穿透 | [SakuraFrp 教程](public-access-sakura.md) |
@@ -65,7 +65,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 **关键约束（务必遵守）：**
 - 插件安装命令：`dsh plugin --profile <profile> add @winlin926/dsh-carry@latest`（`<profile>` 常见为 `default` 或 `web`）。
 - 安装或升级插件后，**必须重启或重载 DSH** 才会加载面板。
-- 公网网关默认固定端口为 **`43128`**，不要随意修改，否则隧道命令、一键公网与文档默认配置会不匹配。
+- 公网网关默认固定端口为 **`43128`**，不要随意修改，否则隧道命令、一键开启外网与文档默认配置会不匹配。
 
 ## 第四步：安全护栏（必须遵守）
 
@@ -73,7 +73,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 - **敏感与交互操作必须停下来交给用户**：遇到以下操作时，给出清晰指引并**停下来等用户亲自操作或提供信息**：
   - 登录 Tailscale / Cloudflare / SakuraFrp 账号或扫码授权；
   - 在 Tailscale 控制台修改 ACL（添加 `attr: ["funnel"]`）；
-  - 填写自有域名、VPS IP、SSH 凭据或中继密钥/Token。
+  - 填写自有域名、VPS IP、SSH 凭据或自建服务器密钥/Token。
 - **严禁编造或泄露凭据**：绝不捏造域名、Token 或指纹，绝不将密钥、Cookie 或本地配置提交到 Git。
 
 ## 第五步：装完验收清单

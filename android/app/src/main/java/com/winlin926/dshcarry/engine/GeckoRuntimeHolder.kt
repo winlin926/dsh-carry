@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Log
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.util.MainProcessGuard
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -102,7 +103,10 @@ internal object GeckoRuntimeHolder {
 
     /** Must be called on the main thread. */
     fun getOrCreate(context: Context): GeckoRuntime {
-        val ctx = context.applicationContext
+        val ctx = context.applicationContext ?: context
+        // Second line of defence: never create a GeckoRuntime in GeckoView's child processes,
+        // regardless of which caller reaches this entry point in the future.
+        MainProcessGuard.requireMainProcess(ctx)
         initContext(ctx)
         runtime?.let { return it }
         synchronized(lock) {

@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.HostRoute
+import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.model.sanitizeRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,8 +25,20 @@ class HostStore(context: Context) {
         load().sortedWith(compareByDescending<HostRecord> { it.lastUsedAt }.thenBy { it.name.lowercase() })
     }
 
-    /** UI preference only; stored beside (never inside) the hosts JSON. Defaults to off. */
-    fun isAutoConnectLastHost(): Boolean = prefs.getBoolean(KEY_AUTO_CONNECT_LAST_HOST, false)
+    /**
+     * UI preference only; stored beside (never inside) the hosts JSON.
+     * An explicit user choice (either on or off) is always honored. Until the user toggles it,
+     * auto-connect defaults to on when exactly one computer is saved, off otherwise.
+     */
+    fun isAutoConnectLastHost(): Boolean {
+        val explicit = if (prefs.contains(KEY_AUTO_CONNECT_LAST_HOST)) {
+            prefs.getBoolean(KEY_AUTO_CONNECT_LAST_HOST, false)
+        } else {
+            null
+        }
+        val hostCount = synchronized(lock) { load().size }
+        return resolveAutoConnect(explicit, hostCount)
+    }
 
     fun setAutoConnectLastHost(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CONNECT_LAST_HOST, enabled).apply()
@@ -73,6 +88,7 @@ class HostStore(context: Context) {
         name: String?,
         kind: String?,
         fingerprint: String?,
+        routes: List<HostRoute>? = null,
         now: Long = System.currentTimeMillis(),
     ): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
@@ -81,19 +97,20 @@ class HostStore(context: Context) {
         val cleanFingerprint = fingerprint
             ?.trim()
             ?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none { c -> c.isISOControl() } }
-        if (cleanName == null && cleanKind == null && cleanFingerprint == null) return null
+        val cleanRoutes = sanitizeRoutes(routes).takeIf { it.isNotEmpty() }
+        if (cleanName == null && cleanKind == null && cleanFingerprint == null && cleanRoutes == null) return null
         return synchronized(lock) {
             val records = load().toMutableList()
             val index = records.indexOfFirst { it.origin == origin }
             val existing = records.getOrNull(index)
             val host = Uri.parse(origin).host ?: origin
-            val existingDefaultName = existing?.let { it.name == (Uri.parse(it.origin).host ?: it.origin) } ?: true
             val record = if (existing != null) {
                 existing.copy(
-                    // Keep a user-chosen rename; only replace the initial host/IP placeholder.
-                    name = if (existingDefaultName) cleanName ?: existing.name else existing.name,
+                    // Follow the computer's advertised alias until this phone explicitly renames it.
+                    name = if (existing.customName) existing.name else cleanName ?: existing.name,
                     kind = cleanKind ?: existing.kind,
                     fingerprint = cleanFingerprint ?: existing.fingerprint,
+                    routes = cleanRoutes ?: existing.routes,
                 )
             } else {
                 HostRecord(
@@ -103,6 +120,7 @@ class HostStore(context: Context) {
                     kind = cleanKind ?: if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY,
                     fingerprint = cleanFingerprint,
                     lastUsedAt = now,
+                    routes = cleanRoutes ?: emptyList(),
                 )
             }
             if (index >= 0) records[index] = record else records.add(record)
@@ -117,7 +135,7 @@ class HostStore(context: Context) {
             val records = load().toMutableList()
             val index = records.indexOfFirst { it.id == id }
             if (index < 0) return@synchronized false
-            records[index] = records[index].copy(name = name)
+            records[index] = records[index].copy(name = name, customName = true)
             save(records)
             true
         }
@@ -150,11 +168,38 @@ class HostStore(context: Context) {
                 val obj = array.optJSONObject(i) ?: continue
                 val id = obj.optString("id", "").takeIf { it.isNotBlank() } ?: continue
                 val origin = HostUrlPolicy.normalizeHostOrigin(obj.optString("origin", "")) ?: continue
-                val name = cleanName(obj.optString("name", "")) ?: Uri.parse(origin).host ?: origin
+                val fallbackName = Uri.parse(origin).host ?: origin
+                val name = cleanName(obj.optString("name", "")) ?: fallbackName
+                // Records written before customName existed: only known auto-generated names are safe to refresh.
+                val customName = if (obj.has("customName")) {
+                    obj.optBoolean("customName", false)
+                } else {
+                    name != fallbackName && name != LEGACY_DISCOVERY_NAME
+                }
                 val kind = normalizeKind(obj.optString("kind", "")) ?: HostRecord.KIND_GATEWAY
                 val fingerprint = if (obj.isNull("fingerprint")) null else obj.optString("fingerprint", "").takeIf { it.isNotBlank() }
                 val lastUsedAt = obj.optLong("lastUsedAt", 0L)
-                out.add(HostRecord(id, name, origin, kind, fingerprint, lastUsedAt))
+                val routes = ArrayList<HostRoute>()
+                obj.optJSONArray("routes")?.let { array ->
+                    for (i in 0 until array.length()) {
+                        val route = array.optJSONObject(i) ?: continue
+                        val type = HostRouteType.fromWire(route.optString("type", "")) ?: continue
+                        val routeOrigin = HostUrlPolicy.normalizeHostOrigin(route.optString("origin", "")) ?: continue
+                        routes.add(HostRoute(type, routeOrigin))
+                    }
+                }
+                out.add(
+                    HostRecord(
+                        id = id,
+                        name = name,
+                        origin = origin,
+                        kind = kind,
+                        fingerprint = fingerprint,
+                        lastUsedAt = lastUsedAt,
+                        routes = sanitizeRoutes(routes),
+                        customName = customName,
+                    ),
+                )
             }
             out.distinctBy { it.origin }
         } catch (_: Exception) {
@@ -170,8 +215,14 @@ class HostStore(context: Context) {
             obj.put("name", record.name)
             obj.put("origin", record.origin)
             obj.put("kind", record.kind)
+            obj.put("customName", record.customName)
             if (record.fingerprint != null) obj.put("fingerprint", record.fingerprint)
             obj.put("lastUsedAt", record.lastUsedAt)
+            val routes = JSONArray()
+            for (route in sanitizeRoutes(record.routes)) {
+                routes.put(JSONObject().put("type", route.type.wire).put("origin", route.origin))
+            }
+            obj.put("routes", routes)
             array.put(obj)
         }
         prefs.edit().putString(KEY_HOSTS, array.toString()).apply()
@@ -190,5 +241,10 @@ class HostStore(context: Context) {
         private const val PREFS_NAME = "dsh_carry_hosts"
         private const val KEY_HOSTS = "hosts_v1"
         private const val KEY_AUTO_CONNECT_LAST_HOST = "auto_connect_last_host"
+        private const val LEGACY_DISCOVERY_NAME = "DeepSeek Harness"
+
+        /** [explicit] is null until the user manually toggles the switch. */
+        internal fun resolveAutoConnect(explicit: Boolean?, hostCount: Int): Boolean =
+            explicit ?: (hostCount == 1)
     }
 }

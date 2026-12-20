@@ -2,14 +2,20 @@ package com.winlin926.dshcarry.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +27,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,8 +54,8 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.util.Locale
 
 /**
- * Isolated preview activity. Neither flavor attaches any JS/WebExtension native bridge.
- * Only same-origin /rc/workspace-preview/... navigations are allowed.
+ * Isolated preview activity. It never attaches a JS/WebExtension native bridge.
+ * Top-level http/https links and third-party iframes may load here; file/content remain blocked.
  */
 class PreviewActivity : ComponentActivity(), PreviewEngineHost {
     override var expectedOrigin: String = ""
@@ -63,10 +69,15 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
     private var currentUrl by mutableStateOf<String?>(null)
     private var previewError by mutableStateOf<String?>(null)
     private var previewTitle by mutableStateOf<String?>(null)
+    private var previewProgress by mutableStateOf(0)
+    private var previewProgressVisible by mutableStateOf(false)
+    private var progressGeneration = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        syncSystemBarIcons()
         parseLaunchIntent(intent)
         if (BuildConfig.DEBUG) {
             BrowserEngineFactory.enableDebugInspection()
@@ -105,6 +116,17 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
     private fun PreviewScreen() {
         val pageBackground = dshPageBackground()
         val title = previewTitle?.takeIf { it.isNotBlank() } ?: stringResource(R.string.preview_title_default)
+        val progressTarget = previewProgress.coerceIn(0, 100) / 100f
+        val animatedProgress by animateFloatAsState(
+            targetValue = progressTarget,
+            animationSpec = tween(durationMillis = 350, easing = FastOutSlowInEasing),
+            label = "preview-progress",
+        )
+        val animatedProgressAlpha by animateFloatAsState(
+            targetValue = if (previewProgressVisible) 1f else 0f,
+            animationSpec = tween(durationMillis = 250),
+            label = "preview-progress-alpha",
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -144,10 +166,22 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
                     )
                 }
             }
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                if (animatedProgress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                            .height(2.5.dp)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = animatedProgressAlpha)),
+                    )
+                }
+            }
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                 if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
                     AndroidView(
@@ -174,6 +208,9 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
                             message = message,
                             onRetry = { retryPreview() },
                             onBack = { finish() },
+                            title = stringResource(R.string.preview_error_title),
+                            backLabel = stringResource(R.string.preview_action_back_to_session),
+                            iconRes = R.drawable.ic_error_file,
                         )
                     }
                 } else {
@@ -181,6 +218,9 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
                         message = invalidLaunchMessage ?: stringResource(R.string.preview_error_unable_to_open),
                         onRetry = null,
                         onBack = { finish() },
+                        title = stringResource(R.string.preview_error_title),
+                        backLabel = stringResource(R.string.preview_action_back_to_session),
+                        iconRes = R.drawable.ic_error_file,
                     )
                 }
             }
@@ -191,26 +231,61 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
         currentUrl = url
     }
 
+    override fun onLoadStarted() {
+        mainHandler.post {
+            progressGeneration++
+            previewError = null
+            previewProgress = 0
+            previewProgressVisible = true
+        }
+    }
+
+    override fun onProgressChanged(progress: Int) {
+        mainHandler.post {
+            if (!previewProgressVisible) return@post
+            previewProgress = progress.coerceIn(0, 100)
+        }
+    }
+
+    override fun onLoadFinished(success: Boolean) {
+        mainHandler.post {
+            if (!success) {
+                previewProgressVisible = false
+                return@post
+            }
+            previewProgress = 100
+            val generation = ++progressGeneration
+            mainHandler.postDelayed({
+                if (generation == progressGeneration) previewProgressVisible = false
+            }, 420)
+        }
+    }
+
     override fun onTitleChanged(title: String?) {
         previewTitle = title
     }
 
     override fun onSslError() {
-        previewError = getString(R.string.preview_error_ssl)
+        mainHandler.post {
+            previewProgressVisible = false
+            previewError = getString(R.string.preview_error_ssl)
+        }
     }
 
     override fun onLoadError(errorCode: Int) {
-        previewError = getString(R.string.preview_error_load_failed, errorCode)
+        mainHandler.post {
+            previewProgressVisible = false
+            previewError = getString(R.string.preview_error_load_failed, errorCode)
+        }
     }
 
     private fun canOpenInBrowser(): Boolean {
-        val url = currentUrl ?: return false
-        return HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)
+        return HostUrlPolicy.isHttpUrl(currentUrl)
     }
 
     private fun openInBrowser() {
         val url = currentUrl ?: return
-        if (!HostUrlPolicy.isWorkspacePreviewUrl(url, expectedOrigin)) return
+        if (!HostUrlPolicy.isHttpUrl(url)) return
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
         if (scheme != "http" && scheme != "https") return
@@ -225,6 +300,8 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
 
     private fun retryPreview() {
         previewError = null
+        previewProgress = 0
+        previewProgressVisible = true
         engine?.reloadOrLoadInitial()
     }
 
@@ -235,10 +312,17 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
 
     override fun onResume() {
         super.onResume()
+        syncSystemBarIcons()
         engine?.onResume()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncSystemBarIcons()
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         engine?.destroy()
         engine = null
         super.onDestroy()

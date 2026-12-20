@@ -9,7 +9,8 @@ import java.util.Locale
 
 /**
  * Pure JVM URL policy shared by the WebView bridge, activities, and discovery.
- * Public hosts require HTTPS. Cleartext HTTP is accepted only for private/loopback hosts.
+ * Both HTTP and HTTPS origins are accepted for any host. Cleartext HTTP is unencrypted and
+ * public HTTP pages lose some secure-context browser APIs, but they remain usable.
  */
 object HostUrlPolicy {
     data class PairingUrl(val origin: String, val url: String)
@@ -37,14 +38,20 @@ object HostUrlPolicy {
     /** Returns canonical scheme://host[:port] (no default port), or null when rejected. */
     fun normalizeHostOrigin(raw: String): String? {
         val parts = parseOriginParts(raw) ?: return null
-        if (parts.scheme == "http" && !isPrivateOrLoopbackHost(parts.host)) return null
         return formatOrigin(parts)
+    }
+
+    /** True only for a syntactically valid http:// or https:// URL; other schemes stay blocked in previews. */
+    fun isHttpUrl(raw: String?): Boolean {
+        if (raw == null) return false
+        val scheme = parseUri(raw)?.scheme?.lowercase(Locale.ROOT)
+        return scheme == "http" || scheme == "https"
     }
 
     /**
      * Accepts /pair#pair=<non-empty> or /pair#v=1&ticket=<non-empty>&key=<non-empty>.
-     * Scheme follows the same origin policy as normalizeHostOrigin: public hosts require HTTPS;
-     * private/loopback hosts may use HTTP or HTTPS (e.g. emulator http://10.0.2.2:<port>/pair#pair=...).
+     * Scheme follows normalizeHostOrigin: both HTTP and HTTPS are accepted for any host
+     * (e.g. emulator http://10.0.2.2:<port>/pair#pair=... or a public http://host/pair link).
      */
     fun parsePairingUrl(raw: String): PairingUrl? {
         val input = raw.trim()

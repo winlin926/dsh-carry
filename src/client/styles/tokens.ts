@@ -109,6 +109,7 @@ export const tokens = `
   margin: 0 auto;
 }
 
+.dsrc,
 .dsrc * {
   box-sizing: border-box;
 }

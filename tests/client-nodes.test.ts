@@ -61,41 +61,41 @@ const makeNode = (overrides: Partial<PublicNode> = {}): PublicNode => ({
 
 describe('parsePublicNodeAddress', () => {
   it('rejects an empty draft before any manage call', () => {
-    expect(parsePublicNodeAddress('')).toEqual({ ok: false, error: '公网节点地址不能为空。' })
-    expect(parsePublicNodeAddress('   ')).toEqual({ ok: false, error: '公网节点地址不能为空。' })
+    expect(parsePublicNodeAddress('')).toEqual({ ok: false, error: '自建服务器地址不能为空。' })
+    expect(parsePublicNodeAddress('   ')).toEqual({ ok: false, error: '自建服务器地址不能为空。' })
   })
 
   it('requires a complete URL with a scheme', () => {
     expect(parsePublicNodeAddress('node.example.com')).toEqual({
       ok: false,
-      error: '公网节点地址格式无效，请填写完整的 https:// 地址。',
+      error: '自建服务器地址格式无效，请填写完整的 https:// 地址。',
     })
     expect(parsePublicNodeAddress('https://')).toEqual({
       ok: false,
-      error: '公网节点地址格式无效，请填写完整的 https:// 地址。',
+      error: '自建服务器地址格式无效，请填写完整的 https:// 地址。',
     })
   })
 
   it('rejects insecure, credentialed and path-bearing addresses with the Host wording', () => {
     expect(parsePublicNodeAddress('http://node.example.com')).toEqual({
       ok: false,
-      error: '公网节点必须使用 https:// 地址。',
+      error: '自建服务器必须使用 https:// 地址。',
     })
     expect(parsePublicNodeAddress('https://user:secret@node.example.com')).toEqual({
       ok: false,
-      error: '公网节点地址不能包含账号或密码。',
+      error: '自建服务器地址不能包含账号或密码。',
     })
     expect(parsePublicNodeAddress('https://node.example.com/panel')).toEqual({
       ok: false,
-      error: '公网节点地址只能是域名，不能带路径、查询参数或锚点。',
+      error: '自建服务器地址只能是域名，不能带路径、查询参数或锚点。',
     })
     expect(parsePublicNodeAddress('https://node.example.com/?a=1')).toEqual({
       ok: false,
-      error: '公网节点地址只能是域名，不能带路径、查询参数或锚点。',
+      error: '自建服务器地址只能是域名，不能带路径、查询参数或锚点。',
     })
     expect(parsePublicNodeAddress('https://node.example.com/#top')).toEqual({
       ok: false,
-      error: '公网节点地址只能是域名，不能带路径、查询参数或锚点。',
+      error: '自建服务器地址只能是域名，不能带路径、查询参数或锚点。',
     })
   })
 
@@ -284,7 +284,7 @@ describe('public node identity copy', () => {
     expect(SOURCE).toContain('原节点指纹')
     expect(SOURCE).toContain('新节点指纹')
     expect(SOURCE).toContain('重新确认')
-    expect(SOURCE).toContain('当前公网节点')
+    expect(SOURCE).toContain('当前自建服务器')
   })
 
   it('shows the v2 node fingerprint and protocol label rather than the legacy host identity', () => {
@@ -503,9 +503,9 @@ describe('command', () => {
   }
 
   it('turns an HTTP 200 node failure into the thrown Chinese reason', async () => {
-    respond({ ok: false, message: '该公网节点已存在。' })
+    respond({ ok: false, message: '该自建服务器已存在。' })
     await expect(command({ action: 'addPublicNode', url: 'https://node.example.com' })).rejects.toThrow(
-      '该公网节点已存在。',
+      '该自建服务器已存在。',
     )
   })
 
@@ -605,10 +605,10 @@ describe('client locale localization', () => {
   const en = { resolveText: ({ en }: { zh: string; en: string }) => en }
 
   it('localizes public node validation, metadata, health, and service states when an English locale is given', () => {
-    expect(parsePublicNodeAddress('', en)).toEqual({ ok: false, error: 'Public node URL is required.' })
+    expect(parsePublicNodeAddress('', en)).toEqual({ ok: false, error: 'Self-hosted server URL is required.' })
     expect(parsePublicNodeAddress('http://node.example.com', en)).toEqual({
       ok: false,
-      error: 'Public nodes must use https://.',
+      error: 'Self-hosted servers must use https://.',
     })
     expect(nodeKindLabel('gateway', en)).toBe('Tunnel gateway')
     expect(nodeKindLabel('service', en)).toBe('Self-hosted server')
@@ -643,7 +643,7 @@ describe('client locale localization', () => {
     try {
       vi.stubGlobal('navigator', { language: 'en-US' })
       expect(clientText(undefined, '中文', 'English')).toBe('中文')
-      expect(parsePublicNodeAddress('')).toEqual({ ok: false, error: '公网节点地址不能为空。' })
+      expect(parsePublicNodeAddress('')).toEqual({ ok: false, error: '自建服务器地址不能为空。' })
 
       vi.stubGlobal('document', { documentElement: { lang: 'en-US' } })
       expect(clientText(undefined, '中文', 'English')).toBe('English')

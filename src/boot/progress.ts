@@ -1,4 +1,5 @@
 import { createBootScreen } from '../boot-screen.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
 
 type Graph = {
@@ -6,6 +7,7 @@ type Graph = {
   entries: Array<{ id: string; url: string }>
   batches: Array<{ url: string; entries: string[] }>
 }
+type NativeBootStage = 'connecting' | 'updating' | 'opening' | 'ready' | 'failed'
 
 export function installBootProgress(options: {
   globals: Record<string, any>
@@ -16,6 +18,16 @@ export function installBootProgress(options: {
 }): void {
   const { globals, transport, originalFetch, language, say } = options
   const started = performance.now()
+  // Decide synchronously, before any DOM is created: the native shell owns its own startup screen.
+  const isNativeShell = getNativeBridge() !== null || /\bDshCarry\//.test(navigator.userAgent ?? '')
+  const nativeDeviceName = (): string => {
+    try {
+      const value = getNativeBridge()?.getDeviceName?.()
+      return typeof value === 'string' ? value.trim() : ''
+    } catch {
+      return ''
+    }
+  }
   let phase: 'checking' | 'loading' | 'initializing' | 'ready' | 'failed' = 'checking'
   let result: 'unknown' | 'pending' | 'ready' | 'failed' = 'unknown'
   let observedBoot = false
@@ -52,8 +64,10 @@ export function installBootProgress(options: {
   const sendReport = (): void => {
     if (reported >= 3) return
     reported += 1
+    const deviceName = nativeDeviceName()
     const report = {
       ...resourceAddress(location.href),
+      ...(deviceName ? { deviceName } : {}),
       viewport: `${innerWidth}x${innerHeight}@${devicePixelRatio}`,
       ua: navigator.userAgent.slice(0, 300),
       phase,
@@ -103,27 +117,41 @@ export function installBootProgress(options: {
   const singleAt = new Map<string, number>()
   const registered = new Set<number>()
   const early: unknown[] = []
-  const inFlight: string[] = []
   const timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {}
-  let screen: ReturnType<typeof createBootScreen> | null = createBootScreen(language)
-
-  const VERDICT: Record<string, string> = {
-    same: say('插件清单未变化', 'Plugin list unchanged'),
-    changed: say('插件清单有变化', 'Plugin list changed'),
-    first: say('首次核对完成', 'Plugin list checked for the first time'),
-    unavailable: say('已读取本次插件清单', 'Current plugin list loaded'),
-    unknown: say('无法核对插件变化', 'Could not check plugin changes'),
-  }
+  let screen: ReturnType<typeof createBootScreen> | null = isNativeShell ? null : createBootScreen(language)
 
   let graph: Graph | null = null
   let check: 'pending' | 'same' | 'changed' | 'first' | 'unavailable' | 'unknown' = 'pending'
   let counting: 'unknown' | 'watching' | 'absent' = 'unknown'
   let wrapped = false
   let completed = false
-  let recent: number[] = []
-  let newest = -1
-  let shownCheck = ''
-  let holdingVerdict = false
+
+  let nativePayload: string | null = null
+  let nativeSent: string | null = null
+  const flushNative = (): void => {
+    if (!nativePayload || nativeSent === nativePayload) return
+    const bridge = getNativeBridge()
+    if (!bridge || typeof bridge.reportBootState !== 'function') return
+    try {
+      const accepted = (bridge.reportBootState as (payload: string) => unknown)(nativePayload)
+      if (accepted === false) return
+      nativeSent = nativePayload
+    } catch {
+      /* the native bridge may still be mounting; keep the latest state buffered */
+    }
+  }
+  const emitNative = (stage: NativeBootStage, progress: number | null, label: string): void => {
+    if (!isNativeShell) return
+    nativePayload = JSON.stringify({ stage, progress, label })
+    flushNative()
+  }
+  const flushBufferedNative = (): void => {
+    flushNative()
+    // A bridge that mounted just after boot became ready still gets its real phone name reported.
+    if (result === 'ready' && reported < 3) scheduleReport(100)
+  }
+  window.addEventListener('dsh-rc-native-ready', flushBufferedNative)
+  window.addEventListener('focus', flushBufferedNative)
 
   const node = (tag: string, cls: string, parent?: HTMLElement): HTMLElement => {
     const made = document.createElement(tag) as HTMLElement
@@ -176,28 +204,7 @@ export function installBootProgress(options: {
     const at = rowAt.get(bare(value.id))
     if (at === undefined || registered.has(at)) return
     registered.add(at)
-    recent.push(at)
     scheduleProgress()
-  }
-
-  const moduleName = (id: string): string =>
-    ({
-      '@deepseek-ai/dsh-client-connection': say('连接服务', 'Connection service'),
-      '@deepseek-ai/dsh-client-ui-settings': say('界面设置', 'Settings'),
-      '@deepseek-ai/dsh-client-ui-sidebar': say('会话侧栏', 'Conversation sidebar'),
-      '@deepseek-ai/dsh-client-ui-theme': say('界面主题', 'Theme'),
-    })[id] ??
-    id
-      .replace(/^@[^/]+\//, '')
-      .replace(/^dsh-client-/, '')
-      .replace(/-/g, ' ')
-
-  const inFlightName = (): string => {
-    if (!graph) return ''
-    for (const url of inFlight)
-      for (const at of batchAt.get(url) ?? (singleAt.has(url) ? [singleAt.get(url)!] : []))
-        if (!registered.has(at)) return say('正在准备：', 'Preparing: ') + moduleName(graph.entries[at]!.id)
-    return newest < 0 ? '' : say('刚完成：', 'Loaded: ') + moduleName(graph.entries[newest]!.id)
   }
 
   const adopt = (snapshot: Graph | null): void => {
@@ -233,79 +240,48 @@ export function installBootProgress(options: {
   }
 
   const paint = (): void => {
-    if (!screen) return
     clearTimeout(timers.progress)
     timers.progress = undefined
-    if (recent.length) {
-      newest = Math.min(...recent)
-      recent = []
-    }
     const total = graph?.entries.length ?? 0
     const counted = counting === 'watching' && total > 0
     const done = registered.size
-    const settled = check !== 'pending'
-    const holding = settled && (shownCheck !== check || holdingVerdict)
-    const moduleCount = total
-      ? say(`共 ${total} 个模块`, `${total} modules`)
-      : say('无需加载模块', 'No modules to load')
-    const verdict = VERDICT[check] ?? VERDICT.unknown!
-    let stage = ''
-    let count = ''
-    let detail = ''
-    if (completed) {
-      stage = say('✓ 启动完成', '✓ Startup complete')
-      detail = say('工作区已就绪', 'Workspace ready')
-    } else if (phase === 'loading' || phase === 'initializing') {
-      stage =
-        phase === 'loading' ? say('正在加载模块', 'Loading modules') : say('正在初始化插件', 'Initializing plugins')
-      if (counted) count = say(`${done} / ${total} 个模块`, `${done} / ${total} modules`)
-      else if (graph) count = moduleCount
-      if (!settled) detail = say('正在检查插件变化…', 'Checking for plugin changes…')
-      else if (holding) detail = verdict
-      else if (phase === 'loading') detail = inFlightName()
-      else detail = say('正在接管工作区…', 'Opening the workspace…')
-    } else if (!settled) {
-      stage = say('正在检查插件变化…', 'Checking for plugin changes…')
-      detail = say('正在读取插件清单…', 'Reading the plugin list…')
-      if (graph) count = moduleCount
-    } else {
-      stage = verdict
-      if (graph) count = moduleCount
+    const ready = completed || result === 'ready'
+    const ratio = counted ? Math.max(0, Math.min(1, done / total)) : null
+    let stage: NativeBootStage = 'connecting'
+    let label = say('正在连接电脑…', 'Connecting to computer…')
+    let progress: number | null = null
+    if (ready) {
+      stage = 'ready'
+      label = say('已就绪', 'Ready')
+      progress = 1
+    } else if (phase === 'failed' || result === 'failed') {
+      stage = 'failed'
+      label = say('启动失败', 'Startup failed')
+    } else if (check === 'same' || phase === 'initializing' || (graph && total === 0) || (counted && done >= total)) {
+      stage = 'opening'
+      label = say('正在打开对话…', 'Opening chat…')
+      progress = ratio ?? 1
+    } else if (
+      phase === 'loading' ||
+      (graph && (check === 'first' || check === 'changed' || check === 'unavailable'))
+    ) {
+      stage = 'updating'
+      label = say('正在更新界面组件…', 'Updating workspace…')
+      progress = ratio ?? 0
     }
-    const announcement = !completed && holding && verdict !== stage ? verdict + say('。', '. ') + stage : stage
-    screen.paint({
-      stage,
-      count,
-      detail,
-      complete: completed,
-      announcement,
-      progress:
-        completed || (graph && !total)
-          ? null
-          : counted && (phase === 'loading' || phase === 'initializing')
-            ? done / total
-            : 'pending',
+    emitNative(stage, progress, label)
+    screen?.paint({
+      stage: label,
+      count: '',
+      detail: '',
+      complete: ready,
+      announcement: label,
+      progress: ready ? null : typeof progress === 'number' ? progress : 'pending',
     })
-    if (settled && shownCheck !== check) {
-      shownCheck = check
-      holdingVerdict = true
-      clearTimeout(timers.verdict)
-      const shown = check
-      const displayed = () => {
-        if (!screen || check !== shown) return
-        timers.verdict = setTimeout(() => {
-          holdingVerdict = false
-          if (result === 'ready') showComplete()
-          else paint()
-        }, 320)
-      }
-      // A busy parser may not paint between setting the text and mounting the workspace.
-      window.requestAnimationFrame(() => window.requestAnimationFrame(displayed))
-    }
   }
 
   const scheduleProgress = (): void => {
-    if (!screen || timers.progress !== undefined) return
+    if (timers.progress !== undefined) return
     timers.progress = setTimeout(paint, 80)
   }
 
@@ -342,12 +318,9 @@ export function installBootProgress(options: {
   const showComplete = (): void => {
     if (completed || !screen) return
     completed = true
-    const { fadeMs } = screen
     paint()
-    timers.hold = setTimeout(() => {
-      screen?.fade()
-      timers.fade = setTimeout(removeScreen, fadeMs)
-    }, 120)
+    screen.fade()
+    timers.fade = setTimeout(removeScreen, screen.fadeMs)
   }
 
   const finishReady = (): void => {
@@ -357,16 +330,21 @@ export function installBootProgress(options: {
     observer.disconnect()
     scheduleReport(100)
     remember()
-    if (previousRevision || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    if (isNativeShell) {
+      completed = true
+      clearTimeout(timers.progress)
+      timers.progress = undefined
+      clearTimeout(timers.check)
+      timers.check = undefined
+      paint()
+      return
+    }
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       removeScreen()
       return
     }
     screen?.hideControls()
-    if (check === 'pending') {
-      check = 'unknown'
-      paint()
-    }
-    if (!holdingVerdict) showComplete()
+    showComplete()
   }
 
   const finishFailed = (boot: HTMLElement): void => {
@@ -376,6 +354,12 @@ export function installBootProgress(options: {
     recordError('official-startup-failure')
     observer.disconnect()
     scheduleReport(100)
+    clearTimeout(timers.progress)
+    timers.progress = undefined
+    clearTimeout(timers.check)
+    timers.check = undefined
+    paint()
+    if (isNativeShell) return
     removeScreen()
     let status = boot.querySelector<HTMLElement>('[data-dsh-rc-boot-status]')
     if (!status) {
@@ -450,7 +434,6 @@ export function installBootProgress(options: {
   globals.__DSH_TRANSPORT__.loadBundle = (url: string): Promise<void> => {
     const began = performance.now()
     loading++
-    inFlight.push(addr(url))
     updateBoot()
     const request = new Promise<void>((resolve, reject) => {
       if (previousLoad) {
@@ -479,8 +462,6 @@ export function installBootProgress(options: {
       document.head.append(script)
     })
     const record = (outcome: 'loaded' | 'error'): void => {
-      const arrived = inFlight.indexOf(addr(url))
-      if (arrived >= 0) inFlight.splice(arrived, 1)
       if (outcome === 'loaded') completedResources++
       resources.push({
         ...resourceAddress(url),

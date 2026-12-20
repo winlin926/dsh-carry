@@ -77,14 +77,14 @@ export function normalizePublicUrl(raw: string): string | null {
   try {
     parsed = new URL(trimmed)
   } catch {
-    throw new Error('公网域名格式无效。')
+    throw new Error('自定义域名格式无效。')
   }
-  if (parsed.protocol !== 'https:') throw new Error('公网域名必须使用 https。')
-  if (parsed.username || parsed.password) throw new Error('公网域名不能包含用户信息。')
-  if (parsed.search || parsed.hash) throw new Error('公网域名不能包含查询参数或锚点。')
-  if (parsed.pathname !== '/') throw new Error('公网域名不能包含路径。')
+  if (parsed.protocol !== 'https:') throw new Error('自定义域名必须使用 https。')
+  if (parsed.username || parsed.password) throw new Error('自定义域名不能包含用户信息。')
+  if (parsed.search || parsed.hash) throw new Error('自定义域名不能包含查询参数或锚点。')
+  if (parsed.pathname !== '/') throw new Error('自定义域名不能包含路径。')
   const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, '')
-  if (!hostname.includes('.')) throw new Error('公网域名必须包含域名后缀。')
-  if (isPrivateHostname(hostname)) throw new Error('公网域名不能是本机、内网或链路本地地址。')
+  if (!hostname.includes('.')) throw new Error('自定义域名必须包含域名后缀。')
+  if (isPrivateHostname(hostname)) throw new Error('自定义域名不能是本机、内网或链路本地地址。')
   return parsed.origin
 }

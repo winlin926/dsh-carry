@@ -410,7 +410,7 @@ test('an offline Host produces the exact "no local response" 503', async () => {
     const response = await api(node.baseUrl, 'GET', '/api/hello', { cookie: paired.cookie })
     assert.equal(response.status, 503)
     assert.equal(response.json.error.code, 'HOST_OFFLINE')
-    assert.equal(response.json.error.message, '公网节点已连接，但本机没有响应。请确认 DSH 正在运行。')
+    assert.equal(response.json.error.message, '自建服务器已连接，但本机没有响应。请确认 DSH 正在运行。')
   } finally {
     await node.stop()
   }

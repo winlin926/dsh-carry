@@ -201,7 +201,7 @@ describe('certificate manager', () => {
         return { certificate: ISSUED, key: 'PRIVATE KEY' }
       },
     })
-    await expect(manager.ensure()).rejects.toThrow('公网域名已变更')
+    await expect(manager.ensure()).rejects.toThrow('自定义域名已变更')
     expect(existsSync(join(paths.deployDir, 'a.example.com.crt'))).toBe(false)
     expect(existsSync(join(paths.deployDir, 'b.example.com.crt'))).toBe(false)
   })

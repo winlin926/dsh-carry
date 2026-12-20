@@ -73,6 +73,32 @@ export function GlobeIcon(): React.ReactElement {
   )
 }
 
+export function WifiIcon(): React.ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+      <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+      <line x1={12} y1={20} x2={12.01} y2={20} />
+    </svg>
+  )
+}
+
+export function PowerIcon(): React.ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth={2} aria-hidden="true">
+      <path d="M12 3v9M6.5 5.9a8.5 8.5 0 1 0 11 0" />
+    </svg>
+  )
+}
+
 export function ShieldIcon({ className }: { className?: string }): React.ReactElement {
   return (
     <svg

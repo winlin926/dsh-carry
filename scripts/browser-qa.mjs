@@ -758,13 +758,13 @@ try {
   await desktop.waitForSelector(`${relayDrawer} .dsrc-error`, { state: 'visible', timeout: 5000 })
   assert.equal(
     await desktop.locator('[data-net-row="relay"] .dsrc-error').first().textContent(),
-    '公网节点必须使用 https:// 地址。',
+    '自建服务器必须使用 https:// 地址。',
   )
   await desktop.locator(relayInput).fill('https://127.0.0.1:1')
   await desktop.locator(addServer).click()
   await desktop.waitForFunction(
     () =>
-      /无法连接公网节点|探测超时/.test(
+      /无法连接自建服务器|探测超时/.test(
         document.querySelector('.dsrc-inline-notice[data-tone="danger"]')?.textContent ?? '',
       ),
     undefined,

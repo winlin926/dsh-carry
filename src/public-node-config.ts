@@ -114,7 +114,7 @@ export interface RemovedPublicNode {
   hostId: string | null
 }
 
-const INVALID_RECORD = '公网节点记录无效：请检查地址、类型、协议、能力或身份字段。'
+const INVALID_RECORD = '自建服务器记录无效：请检查地址、类型、协议、能力或身份字段。'
 
 /** A stored identity must still prove itself; a file that pairs a key with a foreign digest is damage. */
 function storedIdentity(value: unknown): PublicNodeIdentity | null | undefined {
@@ -293,7 +293,7 @@ export class PublicNodeConfig {
     this.state = this.load()
   }
   private corrupt(): Error {
-    return new Error(`公网节点配置文件已损坏：${this.file}。请备份后修复或删除；不会静默丢弃已保存的节点。`)
+    return new Error(`自建服务器配置文件已损坏：${this.file}。请备份后修复或删除；不会静默丢弃已保存的配置。`)
   }
   private load(): PublicNodesFile {
     let text: string
@@ -301,7 +301,7 @@ export class PublicNodeConfig {
       text = readFileSync(this.file, 'utf8')
     } catch (failure) {
       if ((failure as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw new Error(`公网节点配置文件无法读取：${this.file}。`)
+        throw new Error(`自建服务器配置文件无法读取：${this.file}。`)
       const migrated = this.migrate()
       if (!migrated) return { version: PUBLIC_NODES_VERSION, current: null, nodes: [] }
       const state: PublicNodesFile = { version: PUBLIC_NODES_VERSION, current: null, nodes: [migrated] }
@@ -412,7 +412,7 @@ export class PublicNodeConfig {
   }
   update(id: string, patch: PublicNodePatch): PublicNodeRecord {
     const index = this.state.nodes.findIndex((node) => node.id === id)
-    if (index < 0) throw new Error('公网节点不存在。')
+    if (index < 0) throw new Error('自建服务器不存在。')
     const merged = recordOf({ ...this.state.nodes[index], ...patch })
     if (!merged) throw new Error(INVALID_RECORD)
     const nodes = this.state.nodes.map((node, at) => (at === index ? merged : node))
@@ -426,7 +426,7 @@ export class PublicNodeConfig {
    */
   adoptIdentity(id: string, node: PublicNodeIdentity): PublicNodeRecord {
     const index = this.state.nodes.findIndex((record) => record.id === id)
-    if (index < 0) throw new Error('公网节点不存在。')
+    if (index < 0) throw new Error('自建服务器不存在。')
     const previous = this.state.nodes[index]!
     if (previous.node !== null) return previous
     if (!parsePublicNodeIdentity(node)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
@@ -440,7 +440,7 @@ export class PublicNodeConfig {
   /** Records a different identity the node now presents while keeping the old one for comparison. */
   markIdentityChange(id: string, to: PublicNodeIdentity | PublicNodeIdentityFields): PublicNodeRecord {
     const index = this.state.nodes.findIndex((record) => record.id === id)
-    if (index < 0) throw new Error('公网节点不存在。')
+    if (index < 0) throw new Error('自建服务器不存在。')
     const record = this.state.nodes[index]!
     if (record.protocol === 1) {
       if (record.hostId === null || record.fingerprint === null)
@@ -496,7 +496,7 @@ export class PublicNodeConfig {
   /** The user accepted the new identity: it replaces the old one and the change marker is cleared. */
   confirmIdentity(id: string): PublicNodeRecord {
     const index = this.state.nodes.findIndex((record) => record.id === id)
-    if (index < 0) throw new Error('公网节点不存在。')
+    if (index < 0) throw new Error('自建服务器不存在。')
     const record = this.state.nodes[index]!
     if (record.identityChange === null) throw new Error('该节点没有待确认的身份变化。')
     const target = record.identityChange.to
@@ -554,7 +554,7 @@ export class PublicNodeConfig {
     return { origin: node.url, hostId: node.hostId }
   }
   setCurrent(id: string | null): void {
-    if (id !== null && !this.state.nodes.some((node) => node.id === id)) throw new Error('公网节点不存在。')
+    if (id !== null && !this.state.nodes.some((node) => node.id === id)) throw new Error('自建服务器不存在。')
     this.commit({ ...this.state, current: id })
   }
 }

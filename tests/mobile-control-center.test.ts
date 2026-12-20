@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib'
 import * as React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -13,6 +14,7 @@ import {
   waitForPushRegistration,
 } from '../src/client/components/MobileControlCenter.js'
 import { AndroidAppDialog, requestAndroidManage } from '../src/client/components/AndroidAppDialog.js'
+import { DSH_CARRY_LOGO_DATA_URL } from '../src/client/components/dsh-carry-logo.js'
 import { PanelHeader } from '../src/client/components/PanelHeader.js'
 import type { ClientLocale, RemoteSnapshot, Status } from '../src/client/model.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
@@ -40,6 +42,9 @@ interface AnyProps {
   children?: React.ReactNode
   type?: string
   href?: string
+  target?: string
+  rel?: string
+  'aria-label'?: string
   value?: string
   maxLength?: number
   checked?: boolean
@@ -222,7 +227,7 @@ afterEach(() => {
 describe('RemoteControlPanel mobile routing & strict self-only boundary', () => {
   it('renders MobileControlCenter when local is false and omits desktop tabs, stop, revokeAll, and other devices', () => {
     stubBrowserEnv({})
-    const state = makeMobileStatus()
+    const state = makeMobileStatus({ version: '1.2.2' })
     const act = vi.fn(async () => true)
     const copy = vi.fn(async () => {})
     panelMock.value = {
@@ -264,6 +269,30 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
     // Single-row mobile header deduplicates route subtitle and shows live status pill.
     expect(fullText).not.toContain('当前线路 ·')
     expect(nodes.some((el) => String(el.props.className ?? '').includes('dsrc-m-status-pill is-live'))).toBe(true)
+    const header = nodes.find((el) => el.type === 'header' && el.props.className === 'dsrc-m-head')!
+    expect(header).toBeDefined()
+    const headerChildren = React.Children.toArray(header.props.children).filter(
+      (child): child is React.ReactElement<AnyProps> => React.isValidElement<AnyProps>(child),
+    )
+    expect(headerChildren.map((el) => el.props.className)).toEqual([
+      'dsrc-m-title-group',
+      expect.stringContaining('dsrc-m-status-pill is-live'),
+    ])
+    const titleNodes = walk(headerChildren[0]!)
+    const title = titleNodes.find((el) => el.type === 'h2')!
+    expect(textOf(title)).toBe('远程控制')
+    const versionPill = titleNodes.find((el) => el.props.className === 'dsrc-ver-pill')!
+    expect(versionPill.type).toBe('span')
+    expect(textOf(versionPill)).toBe('v1.2.2')
+    const github = titleNodes.find((el) => el.type === 'a')!
+    expect(github.props.className).toBe('dsrc-gh-icon-btn dsrc-m-gh-btn')
+    expect(github.props.href).toBe('https://github.com/winlin926/dsh-carry')
+    expect(github.props.target).toBe('_blank')
+    expect(github.props.rel).toBe('noopener noreferrer')
+    expect(github.props.title).toBe('GitHub')
+    expect(github.props['aria-label']).toBe('GitHub')
+    expect(walk(github).some((el) => el.type === 'svg')).toBe(true)
+    expect(titleNodes.some((el) => String(el.props.className ?? '').includes('dsrc-m-status-pill'))).toBe(false)
     expect(fullText).toContain('家里台式机')
     expect(fullText).toContain('iPhone · Safari')
     expect(fullText).toContain('本设备')
@@ -293,6 +322,153 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
       walk(reconnectingTree).some((el) => String(el.props.className ?? '').includes('dsrc-m-status-pill is-busy')),
     ).toBe(true)
     expect(textOf(reconnectingTree)).toContain('正在重连…')
+
+    // English locale keeps the title group compact and omits the version pill when the host sends none.
+    reactHookState.reset()
+    panelMock.value = {
+      ...panelMock.value,
+      text: (_zh: string, en: string) => en,
+      state: makeMobileStatus({ hostAlias: 'Workstation', devices: [], currentDeviceId: undefined }),
+      remote: { phase: 'connected', route: 'direct' } as RemoteSnapshot,
+      connectionState: 'ready',
+      connectionLabel: 'Connected',
+    }
+    reactHookState.beginRender()
+    const enTree = RemoteControlPanel({ manager: () => null, locale: enLocale })
+    const enNodes = walk(enTree)
+    const enTitleGroup = enNodes.find((el) => el.props.className === 'dsrc-m-title-group')!
+    expect(textOf(enTitleGroup)).toBe('Remote Control')
+    expect(walk(enTitleGroup).some((el) => el.props.className === 'dsrc-ver-pill')).toBe(false)
+    expect(
+      walk(enTitleGroup).some((el) => el.type === 'a' && el.props.href === 'https://github.com/winlin926/dsh-carry'),
+    ).toBe(true)
+    expect(textOf(enNodes.find((el) => String(el.props.className ?? '').includes('dsrc-m-status-pill'))!)).toBe(
+      'Connected',
+    )
+  })
+})
+
+function decodeRgbaPng(dataUrl: string): { width: number; height: number; rgba: Uint8Array } {
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
+  expect(match).not.toBeNull()
+  const png = Buffer.from(match![1]!, 'base64')
+  expect([...png.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  let offset = 8
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  let interlace = 0
+  const idat: Buffer[] = []
+  while (offset + 12 <= png.length) {
+    const length = png.readUInt32BE(offset)
+    const type = png.toString('ascii', offset + 4, offset + 8)
+    const chunk = png.subarray(offset + 8, offset + 8 + length)
+    if (type === 'IHDR') {
+      width = chunk.readUInt32BE(0)
+      height = chunk.readUInt32BE(4)
+      bitDepth = chunk[8]!
+      colorType = chunk[9]!
+      interlace = chunk[12]!
+    } else if (type === 'IDAT') {
+      idat.push(chunk)
+    } else if (type === 'IEND') {
+      break
+    }
+    offset += 12 + length
+  }
+  expect({ width, height, bitDepth, colorType, interlace }).toEqual({
+    width: 96,
+    height: 96,
+    bitDepth: 8,
+    colorType: 6,
+    interlace: 0,
+  })
+  const raw = inflateSync(Buffer.concat(idat))
+  const bpp = 4
+  const stride = width * bpp
+  expect(raw.length).toBe(height * (stride + 1))
+  const rgba = new Uint8Array(height * stride)
+  let pos = 0
+  for (let y = 0; y < height; y++) {
+    const filter = raw[pos++]!
+    const row = y * stride
+    for (let x = 0; x < stride; x++) {
+      const byte = raw[pos++]!
+      const left = x >= bpp ? rgba[row + x - bpp]! : 0
+      const up = y > 0 ? rgba[row - stride + x]! : 0
+      const upLeft = x >= bpp && y > 0 ? rgba[row - stride + x - bpp]! : 0
+      let predictor = 0
+      if (filter === 1) predictor = left
+      else if (filter === 2) predictor = up
+      else if (filter === 3) predictor = (left + up) >> 1
+      else if (filter === 4) {
+        const p = left + up - upLeft
+        const pa = Math.abs(p - left)
+        const pb = Math.abs(p - up)
+        const pc = Math.abs(p - upLeft)
+        predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft
+      } else {
+        expect(filter).toBe(0)
+      }
+      rgba[row + x] = (byte + predictor) & 0xff
+    }
+  }
+  return { width, height, rgba }
+}
+
+describe('DSH Carry mobile App logo', () => {
+  it('ships a 96x96 transparent RGBA mark with an 82x82 centered subject (85.4%)', () => {
+    const { width, height, rgba } = decodeRgbaPng(DSH_CARRY_LOGO_DATA_URL)
+    let minX = width
+    let minY = height
+    let maxX = -1
+    let maxY = -1
+    let opaque = 0
+    let translucent = 0
+    let transparent = 0
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const alpha = rgba[(y * width + x) * 4 + 3]!
+        if (alpha === 0) {
+          transparent++
+          continue
+        }
+        if (alpha === 255) opaque++
+        else translucent++
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    const bboxWidth = maxX - minX + 1
+    const bboxHeight = maxY - minY + 1
+    // The subject fills 82 of 96 pixels per axis and is centered with 7px transparent margins.
+    expect({ minX, minY, maxX, maxY }).toEqual({ minX: 7, minY: 7, maxX: 88, maxY: 88 })
+    expect(bboxWidth).toBe(82)
+    expect(bboxHeight).toBe(82)
+    expect(bboxWidth / width).toBeCloseTo(82 / 96, 10)
+    expect(bboxHeight / height).toBeCloseTo(82 / 96, 10)
+    expect(Number(((bboxWidth / width) * 100).toFixed(1))).toBe(85.4)
+    expect(width - 1 - maxX).toBe(minX)
+    expect(height - 1 - maxY).toBe(minY)
+    // Transparent canvas, anti-aliased LANCZOS edges, and an opaque core all survive.
+    expect(transparent).toBeGreaterThan(0)
+    expect(translucent).toBeGreaterThan(0)
+    expect(opaque).toBeGreaterThan(0)
+    for (const [x, y] of [
+      [0, 0],
+      [width - 1, 0],
+      [0, height - 1],
+      [width - 1, height - 1],
+      [0, 48],
+      [width - 1, 48],
+      [48, 0],
+      [48, height - 1],
+    ]) {
+      expect(rgba[(y! * width + x!) * 4 + 3]).toBe(0)
+    }
   })
 })
 
@@ -1635,7 +1811,7 @@ describe('Android App desktop dialog', () => {
     await vi.waitFor(() => expect(calls).toHaveLength(3))
   })
 
-  it('shows a minimal unpublished state and closes with Escape', async () => {
+  it('keeps the QR layout with a GitHub Releases fallback before publication and closes with Escape', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({
         ok: true,
@@ -1648,22 +1824,30 @@ describe('Android App desktop dialog', () => {
     await openFromTrigger(fetchMock)
     await vi.waitFor(() => {
       reactHookState.beginRender()
-      expect(textOf(AndroidAppDialog({ locale: zhLocale }))).toContain('暂未发布安装包')
+      expect(textOf(AndroidAppDialog({ locale: zhLocale, version: '1.3.0' }))).toContain('GitHub 直连')
     })
     reactHookState.beginRender()
-    const tree = AndroidAppDialog({ locale: zhLocale })
+    const tree = AndroidAppDialog({ locale: zhLocale, version: '1.3.0' })
     const nodes = walk(tree)
     const output = textOf(tree)
-    expect(output).toContain('暂未发布安装包')
-    expect(output).toContain('正式版发布后，这里会自动显示下载二维码。')
-    expect(output).toContain('前往 GitHub Releases')
+    expect(output).not.toContain('暂未发布安装包')
+    expect(output).toContain('GitHub 直连')
+    expect(output).toContain('局域网高速')
+    expect(output).toContain('扫码前往 GitHub Releases 获取安装包')
+    expect(output).toContain('v1.3.0')
+    expect(output).toContain('直接下载 APK')
+    expect(output).toContain('GitHub Releases')
     expect(output).not.toContain('请先开启远程连接。')
-    expect(output).not.toContain('v1.2.3')
-    const releasesLink = nodes.find(
+    const tabs = nodes.filter((el) => el.props.role === 'tab')
+    expect(tabs).toHaveLength(2)
+    expect(tabs[0]!.props['aria-selected']).toBe(true)
+    expect(tabs[1]!.props.disabled).toBe(true)
+    expect(tabs[1]!.props.title).toBe('安装包发布后可用')
+    expect(nodes.some((el) => String(el.props.className ?? '').startsWith('dsrc-android-qr-stage'))).toBe(true)
+    const releasesLinks = nodes.filter(
       (el) => el.type === 'a' && el.props.href === 'https://github.com/winlin926/dsh-carry/releases',
-    )!
-    expect(releasesLink).toBeDefined()
-    expect(releasesLink.props.className).toContain('dsrc-android-pill-btn')
+    )
+    expect(releasesLinks.length).toBeGreaterThanOrEqual(2)
     const dialog = nodes.find((el) => el.type === 'dialog')!
     const preventDefault = vi.fn()
     const stopPropagation = vi.fn()

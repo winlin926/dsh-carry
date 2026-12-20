@@ -2,6 +2,9 @@ package com.winlin926.dshcarry.net
 
 import android.util.Log
 import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.model.HostRoute
+import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.model.MAX_HOST_ROUTES
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -35,8 +38,9 @@ class DiscoveryClient(private val store: HostStore) {
             val flatFingerprint = json.optString("fingerprint", "").takeIf { it.isNotBlank() }
             val fingerprint = (nodeFingerprint ?: flatFingerprint)
                 ?.takeIf { it.length <= 128 && it.none { c -> c.isISOControl() } }
-            if (name == null && kind == null && fingerprint == null) return false
-            store.applyDiscovery(origin, name, kind, fingerprint) != null
+            val routes = parseRoutes(json)
+            if (name == null && kind == null && fingerprint == null && routes == null) return false
+            store.applyDiscovery(origin, name, kind, fingerprint, routes) != null
         } catch (e: Exception) {
             // Silent degradation for the UI; only the exception type is logged (never the URL).
             Log.w(TAG, "Discovery unavailable (${e.javaClass.simpleName})")
@@ -60,6 +64,20 @@ class DiscoveryClient(private val store: HostStore) {
             }
             return out.toString(StandardCharsets.UTF_8.name())
         }
+    }
+
+    private fun parseRoutes(json: JSONObject): List<HostRoute>? {
+        val array = json.optJSONArray("routes") ?: return null
+        val routes = ArrayList<HostRoute>()
+        val seen = HashSet<String>()
+        for (i in 0 until array.length()) {
+            if (routes.size >= MAX_HOST_ROUTES) break
+            val item = array.optJSONObject(i) ?: continue
+            val type = HostRouteType.fromWire(item.optString("type", "")) ?: continue
+            val routeOrigin = HostUrlPolicy.normalizeHostOrigin(item.optString("origin", "")) ?: continue
+            if (seen.add(routeOrigin)) routes.add(HostRoute(type, routeOrigin))
+        }
+        return routes.takeIf { it.isNotEmpty() }
     }
 
     companion object {

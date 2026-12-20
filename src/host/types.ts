@@ -44,7 +44,7 @@ export type LaunchPlan = Readonly<
 >
 
 /** A node that presents a new identity stays blocked until the user confirms it in the panel. */
-export const IDENTITY_CHANGE_ERROR = '公网节点的身份已变化，请先在面板确认。'
+export const IDENTITY_CHANGE_ERROR = '自建服务器的身份已变化，请先在面板确认。'
 /** The same reason persisted on the record so it survives a panel reload. */
 export const IDENTITY_CHANGE_CHECK = '节点身份已变化，需要重新确认。'
 /** A confirmed protocol-2 node may not silently fall back to the flat protocol-1 shape. */

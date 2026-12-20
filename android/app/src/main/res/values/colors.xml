@@ -3,7 +3,7 @@
     <color name="ic_launcher_background">#FFFFFF</color>
     <color name="window_background">#F5F6F7</color>
     <color name="scanner_surface">#151517</color>
-    <color name="scanner_mask">#A6141210</color>
+    <color name="scanner_mask">#8A080A0E</color>
     <color name="scanner_accent">#D97757</color>
     <color name="scanner_accent_soft">#66D97757</color>
     <color name="scanner_text">#F9FAFB</color>

@@ -1,13 +1,20 @@
 package com.winlin926.dshcarry.ui
 
+import android.app.Activity
+import android.content.res.Configuration
+import android.content.res.Resources
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.core.view.WindowCompat
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFFD97757),
@@ -84,7 +91,26 @@ private val DarkColors = darkColorScheme(
 
 @Composable
 fun DshCarryTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
+    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors) {
+        // Paint the themed canvas from the very first Compose frame to match the cold-start window.
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            content = content,
+        )
+    }
+}
+
+/** True when the current resource configuration uses the dark theme. */
+internal fun isNightMode(resources: Resources): Boolean =
+    (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+/** Keeps status/navigation bar icon contrast in sync with the canvas, including live uiMode changes. */
+internal fun Activity.syncSystemBarIcons(darkTheme: Boolean = isNightMode(resources)) {
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = !darkTheme
+        isAppearanceLightNavigationBars = !darkTheme
+    }
 }
 
 /**
@@ -97,6 +123,13 @@ fun dshSwitchColors(): SwitchColors = SwitchDefaults.colors(
     checkedTrackColor = MaterialTheme.colorScheme.secondary,
     checkedBorderColor = MaterialTheme.colorScheme.secondary,
 )
+
+/** Self-hosted route badge colors from the host-list design tokens. */
+@Composable
+fun dshSelfHostContainer(): Color = if (isSystemInDarkTheme()) Color(0xFF1B324A) else Color(0xFFE6F1FB)
+
+@Composable
+fun dshOnSelfHostContainer(): Color = if (isSystemInDarkTheme()) Color(0xFF93C5FD) else Color(0xFF1D5C96)
 
 /** DSH page canvas behind the edge-to-edge WebView: white in light, matching the pairing page in dark. */
 @Composable

@@ -70,8 +70,7 @@ function secretsMatch(actual: string, expected: Buffer): boolean {
 const VIRTUAL_ADAPTER =
   /vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|tailscale|zerotier|tap|tun|vpn|clash|meta|wintun|utun|bluetooth/i
 
-/** This computer's IPv4 addresses, the ones a phone on the same network can most likely reach first. */
-export function lanAddresses(interfaces = networkInterfaces()): string[] {
+function rankedLanRows(interfaces = networkInterfaces()) {
   const rows = Object.entries(interfaces).flatMap(([name, list]) =>
     (list ?? []).filter((row) => row.family === 'IPv4' && !row.internal).map((row) => ({ name, address: row.address })),
   )
@@ -82,12 +81,26 @@ export function lanAddresses(interfaces = networkInterfaces()): string[] {
     if (VIRTUAL_ADAPTER.test(row.name)) return 2
     return (a === 192 && b === 168) || a === 10 || (a === 172 && b >= 16 && b <= 31) ? 0 : 1
   }
-  const ranked = rows
+  return rows
     .map((row, index) => ({ row, index, rank: rank(row) }))
     .sort((x, y) => x.rank - y.rank || x.index - y.index)
+}
+
+/** This computer's IPv4 addresses, the ones a phone on the same network can most likely reach first. */
+export function lanAddresses(interfaces = networkInterfaces()): string[] {
+  const ranked = rankedLanRows(interfaces)
   // Addresses no phone can reach are left out, unless there is nothing else.
   const usable = ranked.filter((item) => item.rank < 3)
   return (usable.length ? usable : ranked).map((item) => item.row.address)
+}
+
+/** Discovery hints advertise real LAN adapters first and never flood the phone with virtual-only alternates. */
+export function lanRouteHints(interfaces = networkInterfaces()): string[] {
+  const ranked = rankedLanRows(interfaces)
+  const physical = ranked.filter((item) => item.rank === 0)
+  if (physical.length) return physical.map((item) => item.row.address)
+  const usable = ranked.filter((item) => item.rank < 3)
+  return (usable.length ? usable : ranked).slice(0, 1).map((item) => item.row.address)
 }
 
 /** Exchange the Host's launch token entirely inside the process. */

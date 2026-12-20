@@ -121,9 +121,14 @@ export function createDirectControl(options: {
   // Read-only diagnostics: a phone that cannot reach its own line is otherwise undebuggable.
   if (link) {
     globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
-    setTimeout(() => {
-      void link.start()
-    }, 0)
+    // Start the LAN handshake immediately so it overlaps module loading instead of waiting for page load.
+    if (typeof link.start === 'function') {
+      try {
+        void Promise.resolve(link.start()).catch(() => {})
+      } catch {
+        /* start() reports its own failures */
+      }
+    }
     const checkNetwork = (wakeIce = false) => {
       link.invalidateUpstream()
       if (wakeIce) link.resetIceBackoff?.()
@@ -134,6 +139,7 @@ export function createDirectControl(options: {
     })
     window.addEventListener('offline', link.invalidateUpstream)
     window.addEventListener('online', () => checkNetwork(true))
+    window.addEventListener('dsh-rc-network-changed', () => checkNetwork(true))
     window.addEventListener('dsh-rc-reprobe', (event) => {
       const detail = (event as CustomEvent<{ line?: 'lan' | 'public' }>).detail
       reprobe(detail?.line)

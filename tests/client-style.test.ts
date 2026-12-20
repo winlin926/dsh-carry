@@ -34,4 +34,36 @@ describe('client base styles', () => {
     expect(CSS).toMatch(/\.dsrc-m-sec-link \{[^}]*min-height: 44px;/s)
     expect(CSS).toMatch(/\.dsrc-mobile-quiet-link \{[^}]*min-height: 44px;/s)
   })
+
+  it('keeps the desktop panel white and gives both tabs the same collapsed height', () => {
+    expect(CSS).toContain('--rc-paper: var(--dsw-alias-bg-layer-2,#ffffff);')
+    expect(CSS).toContain('--rc-frame-bg: var(--dsw-alias-bg-base,#ffffff);')
+    expect(CSS).not.toContain('--rc-frame-bg: #f4f3ee;')
+    expect(CSS).toMatch(
+      /@container \(min-width:611px\) \{[\s\S]*?\.dsrc-desktop \.dsrc-unified-home \{[\s\S]*?height: 416px;[\s\S]*?\.dsrc-desktop \.dsrc-net-panel \{[\s\S]*?min-height: 416px;/,
+    )
+  })
+
+  it('renders the keep-awake switch as a compact green pill with a round thumb', () => {
+    expect(CSS).toMatch(
+      /\.dsrc-host-awake \.dsrc-switch \{[^}]*width: 32px;[^}]*height: 18px;[^}]*border-radius: 999px;/s,
+    )
+    expect(CSS).toMatch(
+      /\.dsrc-host-awake \.dsrc-switch::after \{[^}]*width: 14px;[^}]*height: 14px;[^}]*border-radius: 999px;/s,
+    )
+    expect(CSS).toMatch(/input:checked\+\.dsrc-switch::after \{[^}]*transform: translateX\(14px\);/s)
+  })
+
+  it('keeps the mobile root width inside embedded settings containers', () => {
+    expect(CSS).toMatch(/\.dsrc,\n\.dsrc \* \{\n {2}box-sizing: border-box;\n\}/)
+    expect(CSS).toMatch(/\.dsrc-mobile-root:not\([^)]*\) \{[^}]*padding: 14px;/s)
+  })
+
+  it('keeps the mobile title group compact and gives the GitHub link a 36px touch target with a 16px icon', () => {
+    expect(CSS).toMatch(/\.dsrc-m-title-group \{[^}]*display: flex;[^}]*align-items: center;[^}]*min-width: 0;/s)
+    expect(CSS).toMatch(/\.dsrc-m-head h2 \{[^}]*min-width: 0;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/s)
+    expect(CSS).toMatch(/\.dsrc-m-gh-btn \{[^}]*min-width: 36px;[^}]*min-height: 36px;/s)
+    expect(CSS).toMatch(/\.dsrc-m-gh-btn svg \{[^}]*width: 16px;[^}]*height: 16px;/s)
+    expect(CSS).toMatch(/\.dsrc-m-status-pill \{[^}]*flex: none;/s)
+  })
 })

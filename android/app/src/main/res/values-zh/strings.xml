@@ -17,9 +17,27 @@
     <!-- 主机列表 -->
     <string name="hostlist_logo_content_description">DSH Carry 标志</string>
     <string name="hostlist_tagline">把电脑上的 DeepSeek Harness 带到手机</string>
-    <string name="hostlist_guide_step_1">在电脑上打开 DSH Carry，进入「连接与设备」</string>
-    <string name="hostlist_guide_step_2">点击「扫码配对」，用手机扫描二维码</string>
-    <string name="hostlist_guide_step_3">配对完成后，手机会自动进入你的会话</string>
+    <string name="hostlist_title">我的电脑</string>
+    <string name="hostlist_scan_action">扫一扫</string>
+    <string name="hostlist_open_menu">打开菜单</string>
+    <string name="hostlist_guide_step_1">电脑打开 &lt;b&gt;DSH Carry 插件&lt;/b&gt; → &lt;b&gt;连接与设备&lt;/b&gt;</string>
+    <string name="hostlist_guide_step_2">点击 &lt;b&gt;扫码配对&lt;/b&gt;，用手机扫描二维码</string>
+    <string name="hostlist_guide_step_3">配对完成，自动进入当前会话</string>
+    <string name="hostlist_auto_connect_title">自动连接</string>
+    <string name="hostlist_auto_connect_sub">打开时自动进入上次的电脑</string>
+    <string name="hostlist_background_keepalive_title">后台保活与提醒</string>
+    <string name="hostlist_background_keepalive_sub">保持后台连接，审批与任务完成时及时提醒</string>
+    <string name="hostlist_background_keepalive_no_host">请先连接一台电脑</string>
+    <string name="hostlist_battery_optimization_title">后台防清理（电池优化）</string>
+    <string name="hostlist_battery_optimization_allowed">已允许后台运行</string>
+    <string name="hostlist_battery_optimization_restricted">建议关闭省电限制</string>
+    <string name="hostlist_battery_settings_unavailable">无法打开电池优化设置</string>
+    <string name="hostlist_drawer_status">%1$d 在线 / 共 %2$d 台</string>
+    <string name="hostlist_drawer_unpaired">未配对电脑</string>
+    <string name="hostlist_pairing_guide">配对指南</string>
+    <string name="hostlist_github_repo">GitHub 仓库</string>
+    <string name="hostlist_github_repo_meta">dsh-carry</string>
+    <string name="hostlist_footer_engine">%1$s · MIT</string>
     <string name="hostlist_manual_entry_button">手动输入地址</string>
     <plurals name="hostlist_host_count">
         <item quantity="other">%1$d 台主机</item>
@@ -41,9 +59,9 @@
     <plurals name="hostlist_relative_days_ago">
         <item quantity="other">%1$d 天前</item>
     </plurals>
-    <string name="hostlist_badge_relay">中继</string>
+    <string name="hostlist_badge_relay">自建服务器</string>
     <string name="hostlist_badge_lan">局域网</string>
-    <string name="hostlist_badge_public">公网</string>
+    <string name="hostlist_badge_public">外网</string>
     <string name="hostlist_card_menu_description">%1$s 的更多选项</string>
     <string name="hostlist_auto_connect_last_host">启动自动直连上次主机</string>
     <string name="hostlist_check_updates">检查更新</string>
@@ -52,10 +70,14 @@
     <string name="settings_version_label">v%1$s</string>
     <string name="settings_version_with_engine_label">v%1$s · %2$s</string>
     <string name="host_detail_title">主机详情</string>
+    <string name="host_detail_rename">重命名</string>
+    <string name="host_detail_rename_title">重命名电脑</string>
+    <string name="host_detail_rename_placeholder">输入电脑名称</string>
+    <string name="host_route_fastest_suffix"> · 最快</string>
     <string name="host_detail_section_name">名称</string>
     <string name="host_detail_section_info">连接信息</string>
     <string name="host_detail_label_address">地址</string>
-    <string name="host_detail_label_kind">方式</string>
+    <string name="host_detail_label_kind">入口类型</string>
     <string name="host_detail_label_fingerprint">指纹</string>
     <string name="host_detail_saved_toast">已保存名称</string>
     <string name="host_detail_copied_toast">已复制地址</string>
@@ -72,6 +94,15 @@
     <string name="hostlist_delete_action">删除主机</string>
 
     <!-- 扫码 -->
+    <string name="qr_scanning_hint">扫描配对码</string>
+    <string name="qr_manual_input">手动输入</string>
+    <string name="qr_permission_title">需要相机权限</string>
+    <string name="qr_permission_message">请在系统设置中允许 DSH Carry 使用相机以扫描配对二维码，或直接手动输入地址。</string>
+    <string name="qr_permission_primary">去系统设置开启</string>
+    <string name="qr_invalid_title">无法识别配对码</string>
+    <string name="qr_invalid_message">请扫描电脑端 DSH Carry 插件「连接与设备」中显示的配对二维码。</string>
+    <string name="qr_continue_scan">继续扫码</string>
+    <string name="qr_scanner_unavailable_title">无法打开相机</string>
     <string name="qr_permission_required">需要相机权限才能扫码，请在系统设置中开启</string>
     <string name="qr_scan_prompt">扫描电脑上的配对二维码</string>
     <string name="qr_scanner_hint">将二维码放入取景框内，自动识别</string>
@@ -83,11 +114,13 @@
     <!-- 预览 -->
     <string name="preview_error_invalid_origin">预览地址无效</string>
     <string name="preview_error_invalid_url">预览地址无效或不属于当前主机</string>
-    <string name="preview_open_in_browser">在浏览器打开 / 分享链接</string>
+    <string name="preview_open_in_browser">在浏览器中打开</string>
     <string name="preview_title_default">预览</string>
+    <string name="preview_error_title">无法加载预览</string>
+    <string name="preview_action_back_to_session">返回会话</string>
     <string name="preview_error_unable_to_open">无法打开预览</string>
     <string name="preview_error_ssl">连接不安全，已阻止访问</string>
-    <string name="preview_error_load_failed">预览加载失败，请返回重试（错误码 %1$d）。</string>
+    <string name="preview_error_load_failed">预览文件加载失败（错误码 %1$d），可能是电脑端服务已重启或文件已移除。</string>
 
     <!-- 会话 WebView（已预先抽取，暂未改 SessionWebViewActivity.kt） -->
     <string name="session_error_unable_to_open">无法打开页面</string>
@@ -106,6 +139,14 @@
     <string name="session_toast_no_browser">未找到浏览器</string>
     <string name="session_toast_browser_blocked">已拒绝打开浏览器</string>
     <string name="session_error_title">连接遇到问题</string>
+    <string name="session_loading_sub">正在连接会话…</string>
+    <string name="session_loading_back">返回切换其他电脑</string>
+    <string name="session_error_offline_title">无法连接到电脑</string>
+    <string name="session_error_offline_message">主机未响应，请确认电脑端 DSH Carry 插件正在运行且网络畅通。</string>
+    <string name="session_error_ssl_title">安全证书校验未通过</string>
+    <string name="session_error_ssl_message">目标地址的 HTTPS 证书不受信任或已过期，为保障会话安全已中止连接。</string>
+    <string name="session_error_pairing_title">配对链接已失效</string>
+    <string name="session_error_pairing_message">该配对凭证已过期或格式无效，请在电脑端重新生成二维码后再试。</string>
     <string name="session_action_reload">重新加载</string>
     <string name="session_action_back_to_hosts">返回主机列表</string>
 

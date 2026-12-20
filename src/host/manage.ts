@@ -276,7 +276,7 @@ const ACTIONS = {
       if (!local && context?.lanDirect !== true) {
         throw new LocalizedManageError(
           'LAN_ONLY',
-          '局域网高速下载仅支持已配对设备通过局域网直连调用；公网、中继或经代理转发的请求不可用，请改用 GitHub 直连下载。',
+          '局域网高速下载仅支持已配对设备通过局域网直连调用；公网、自建服务器或经代理转发的请求不可用，请改用 GitHub 直连下载。',
           'LAN relay download is only available to paired devices connecting directly over the LAN. Public, relay, or proxied requests must use the GitHub download instead.',
           403,
         )
@@ -294,7 +294,7 @@ const ACTIONS = {
   checkPublicUrl: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '公网检测只能在本机面板执行。',
+      zh: '外网检测只能在本机面板执行。',
       en: 'Public URL checks can only be run on the computer.',
     },
     run: async (controller, input, local) => {
@@ -307,7 +307,7 @@ const ACTIONS = {
   quickPublicStart: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '一键开启公网只能在本机面板执行。',
+      zh: '一键开启外网只能在本机面板执行。',
       en: 'One-click public access can only be started on the computer.',
     },
     run: async (controller, input, local) => {
@@ -315,7 +315,7 @@ const ACTIONS = {
       if (rawProvider !== undefined && rawProvider !== 'tailscale' && rawProvider !== 'cloudflared') {
         throw new LocalizedManageError(
           'INVALID_INPUT',
-          '不支持的公网通道类型。',
+          '不支持的外网通道类型。',
           'Unsupported public tunnel provider.',
           400,
         )
@@ -327,7 +327,7 @@ const ACTIONS = {
   quickPublicStop: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '一键开启公网只能在本机面板执行。',
+      zh: '一键开启外网只能在本机面板执行。',
       en: 'One-click public access can only be stopped on the computer.',
     },
     run: async (controller, input, local) => {
@@ -404,7 +404,7 @@ const ACTIONS = {
   addPublicNode: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '公网节点只能在本机面板添加。',
+      zh: '自建服务器只能在本机面板添加。',
       en: 'Public nodes can only be added on the computer.',
     },
     run: (controller, input) => handleAddPublicNode(controller.publicNodeDeps(), input),
@@ -412,7 +412,7 @@ const ACTIONS = {
   checkPublicNode: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '公网节点只能在本机面板检测。',
+      zh: '自建服务器只能在本机面板检测。',
       en: 'Public nodes can only be checked on the computer.',
     },
     run: (controller, input) => handleCheckPublicNode(controller.publicNodeDeps(), input),
@@ -420,7 +420,7 @@ const ACTIONS = {
   confirmPublicNodeIdentity: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '公网节点身份必须在本机面板确认。',
+      zh: '自建服务器身份必须在本机面板确认。',
       en: 'Public node identity changes must be confirmed on the computer.',
     },
     run: (controller, input) => handleConfirmPublicNodeIdentity(controller.publicNodeDeps(), input),
@@ -428,7 +428,7 @@ const ACTIONS = {
   setCurrentPublicNode: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '公网节点只能在本机面板切换。',
+      zh: '自建服务器只能在本机面板切换。',
       en: 'Public nodes can only be switched on the computer.',
     },
     run: async (controller, input, local) => {
@@ -443,7 +443,7 @@ const ACTIONS = {
   removePublicNode: {
     localOnly: true,
     localOnlyMessage: {
-      zh: '公网节点只能在本机面板删除。',
+      zh: '自建服务器只能在本机面板删除。',
       en: 'Public nodes can only be removed on the computer.',
     },
     run: async (controller, input, local) => {

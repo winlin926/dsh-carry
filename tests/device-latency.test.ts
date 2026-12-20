@@ -110,25 +110,24 @@ describe('latencyTone', () => {
   })
 })
 
-describe('DeviceRow online status & latency subtitle', () => {
+describe('DeviceRow reference status & activity subtitle', () => {
   it('shows relative activity time and no online badge for offline devices', () => {
     const tree = DeviceRow({ device: baseDevice({ online: false }), disabled: false, act: vi.fn(), locale: zhLocale })
-    expect(elements(tree).some((el) => el.props.className === 'dsrc-dev-glyph-dot')).toBe(false)
-    expect(textOf(tree)).not.toContain('-- ms')
     expect(textOf(tree)).not.toContain('在线')
+    expect(textOf(tree)).toContain('离线')
+    expect(textOf(tree)).toContain('上次活跃')
   })
 
-  it('shows localized route + ms online pill and green glyph dot for online devices', () => {
+  it('shows localized route + activity meta and a plain online state for online devices', () => {
     const withRoute = DeviceRow({
       device: baseDevice({ online: true, route: 'lan', latencyMs: 12 }),
       disabled: false,
       act: vi.fn(),
       locale: zhLocale,
     })
-    expect(elements(withRoute).some((el) => el.props.className === 'dsrc-dev-glyph-dot')).toBe(true)
-    const pill1 = elements(withRoute).find((el) => el.props.className === 'dsrc-device-pill')!
-    expect(pill1.props['data-tone']).toBe('good')
-    expect(textOf(pill1)).toBe('局域网 · 12 ms')
+    expect(textOf(withRoute)).toContain('局域网 · ')
+    expect(textOf(withRoute)).toContain('在线')
+    expect(elements(withRoute).some((el) => el.props.className === 'dsrc-device-state')).toBe(true)
 
     const fairEn = DeviceRow({
       device: baseDevice({ online: true, route: 'public', latencyMs: 185 }),
@@ -136,9 +135,8 @@ describe('DeviceRow online status & latency subtitle', () => {
       act: vi.fn(),
       locale: enLocale,
     })
-    const pill2 = elements(fairEn).find((el) => el.props.className === 'dsrc-device-pill')!
-    expect(pill2.props['data-tone']).toBe('fair')
-    expect(textOf(pill2)).toBe('Public · 185 ms')
+    expect(textOf(fairEn)).toContain('Public · ')
+    expect(textOf(fairEn)).toContain('Online')
 
     const noLatency = DeviceRow({
       device: baseDevice({ online: true }),
@@ -146,9 +144,8 @@ describe('DeviceRow online status & latency subtitle', () => {
       act: vi.fn(),
       locale: enLocale,
     })
-    const pill3 = elements(noLatency).find((el) => el.props.className === 'dsrc-device-pill')!
-    expect(pill3.props['data-tone']).toBe('good')
-    expect(textOf(pill3)).toBe('Online')
+    expect(textOf(noLatency)).toContain('Online')
+    expect(textOf(noLatency)).not.toContain('离线')
   })
 })
 

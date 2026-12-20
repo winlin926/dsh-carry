@@ -841,6 +841,87 @@ test('pairing.js auto-detects readable device name from userAgent and syncs dsh-
   assert.equal(document.documentElement.lang, 'en')
 })
 
+test('pairing.js defaultDeviceName prefers the native bridge and DshCarry UA without a Firefox suffix', async () => {
+  const html = await fetchPairingPage()
+  const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
+  assert.ok(script)
+  const run = (options: { userAgent?: string; native?: unknown }) => {
+    const storage = new Map<string, string>()
+    const elements = new Map<string, any>()
+    const get = (id: string) => {
+      if (!elements.has(id)) {
+        elements.set(id, {
+          textContent: '',
+          value: '',
+          disabled: false,
+          hidden: false,
+          addEventListener: () => {},
+        })
+      }
+      return elements.get(id)
+    }
+    const document = Object.assign(new EventTarget(), {
+      documentElement: { lang: '' },
+      hidden: false,
+      getElementById: get,
+      querySelectorAll: () => [],
+    })
+    const sandbox: any = {
+      document,
+      window: Object.assign(new EventTarget(), options.native === undefined ? {} : { dshCarryNative: options.native }),
+      location: { hash: '', pathname: '/pair', search: '', replace: () => {} },
+      URLSearchParams,
+      AbortController,
+      crypto,
+      atob,
+      btoa,
+      navigator: { language: 'zh-CN', userAgent: options.userAgent ?? '' },
+      history: { replaceState: () => {} },
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      fetch: async () =>
+        Response.json({
+          name: 'Test relay',
+          kind: 'service',
+          pairingKey: generateKeyPairSync('x25519')
+            .publicKey.export({ format: 'der', type: 'spki' })
+            .toString('base64url'),
+        }),
+    }
+    runInNewContext(`${script}\n;globalThis.__pairingTest = { defaultDeviceName }`, sandbox)
+    return { name: sandbox.__pairingTest.defaultDeviceName(), input: get('device-name').value }
+  }
+  const firefoxAppUa = 'Mozilla/5.0 (Android 14; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0 DshCarry/1.2.3'
+  const bridge = run({ userAgent: firefoxAppUa, native: { getDeviceName: () => 'vivo X100 Pro' } })
+  assert.equal(bridge.name, 'vivo X100 Pro')
+  assert.equal(bridge.input, 'vivo X100 Pro')
+  assert.equal(run({ userAgent: firefoxAppUa }).name, 'Android App')
+  assert.equal(run({ userAgent: firefoxAppUa, native: { getDeviceName: () => 'K' } }).name, 'Android App')
+  assert.equal(run({ userAgent: firefoxAppUa, native: { getDeviceName: () => '' } }).name, 'Android App')
+  assert.equal(
+    run({
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; 23127PN0CC Build/UKQ1.230804.001) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36 DshCarry/1.0',
+    }).name,
+    '23127PN0CC',
+  )
+  assert.equal(
+    run({ userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0' }).name,
+    'Android · Firefox',
+  )
+  assert.equal(
+    run({
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    }).name,
+    'iPhone · Safari',
+  )
+})
+
 test('claim requires a valid possession proof and never consumes the ticket on failure', async () => {
   const node = await startNode()
   const host = await registerHost(node, hostRegistration())

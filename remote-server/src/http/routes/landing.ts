@@ -9,8 +9,8 @@ const FALLBACK_HTML = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DSH Remote</title></head>
 <body style="font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1.5rem;line-height:1.7">
-<h1>DSH Remote 节点</h1>
-<p>此节点只提供中继 API。请使用 DSH 客户端扫描 Host 显示的配对二维码完成配对。</p>
+<h1>DSH Remote</h1>
+<p>此服务器只提供配对与转发 API。请使用 DSH 客户端扫描电脑上显示的配对二维码完成配对。</p>
 </body></html>`
 
 const STYLE_SLOT = '<!-- pairing.css -->'

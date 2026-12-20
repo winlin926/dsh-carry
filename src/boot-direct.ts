@@ -715,13 +715,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
       })
       const method = request.method.toUpperCase()
       const stream = request.body
-      if (method !== 'GET' && method !== 'HEAD' && typeof stream?.getReader !== 'function') {
-        const hidesBodies =
-          input instanceof Request && !new Request(base, { method: 'POST', body: 'x' }).body?.getReader
-        if (stream || init?.body != null || hidesBodies) throw new Error('当前浏览器不支持直连流式上传。')
-      }
+      const reader = typeof stream?.getReader === 'function' ? stream.getReader() : undefined
+      // ponytail: engines without request streams (GeckoView) buffer the whole body in RAM; route huge uploads upstream if that becomes hot.
+      const bufferedBody = method !== 'GET' && method !== 'HEAD' && !reader
       request.signal.throwIfAborted()
-      const reader = stream?.getReader()
       const dc = channel
       const requestId = newId()
       return new Promise<Response>((resolve, reject) => {
@@ -738,14 +735,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
         }
         call.timer = options.setTimeout(timeout, 120_000)
         const upload = new AbortController()
-        if (reader)
-          call.stopUpload = () => {
-            if (upload.signal.aborted) return
-            upload.abort()
-            void reader.cancel().catch(() => {})
-          }
+        call.stopUpload = () => {
+          if (upload.signal.aborted) return
+          upload.abort()
+          if (reader) void reader.cancel().catch(() => {})
+        }
         void (async () => {
           try {
+            const buffered = bufferedBody ? new Uint8Array(await request.arrayBuffer()) : undefined
+            upload.signal.throwIfAborted()
             send('open', requestId, controlPayload({ method, path: url.pathname + url.search, headers }))
             if (reader) {
               while (!upload.signal.aborted) {
@@ -760,6 +758,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
                   send('body', requestId, part)
                   call.progressed = Date.now()
                 }
+              }
+            } else if (buffered) {
+              for (let offset = 0; offset < buffered.byteLength; offset += DIRECT_MAX_FRAME) {
+                const part = buffered.subarray(offset, offset + DIRECT_MAX_FRAME)
+                while (dc.bufferedAmount + 3 + requestId.length + part.byteLength > UPLOAD_HIGH_WATER)
+                  await waitForDrain(dc, upload.signal)
+                upload.signal.throwIfAborted()
+                send('body', requestId, part)
+                call.progressed = Date.now()
               }
             }
             if (!upload.signal.aborted) {

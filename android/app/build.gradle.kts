@@ -13,8 +13,8 @@ val envKeyPassword: String? = System.getenv("ANDROID_KEY_PASSWORD")
 val hasEnvSigning = listOf(envKeystorePath, envKeystorePassword, envKeyAlias, envKeyPassword).all { !it.isNullOrBlank() }
 
 // Optional version override (used by publish.yml for signed releases).
-val defaultVersionName = "0.1.0"
-val defaultVersionCode = 1
+val defaultVersionName = "1.3.0"
+val defaultVersionCode = 10300
 val appVersionName: String = System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultVersionName
 val appVersionCode: Int = System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
     val parsed = raw.toIntOrNull()

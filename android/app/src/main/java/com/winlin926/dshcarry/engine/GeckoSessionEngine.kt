@@ -1,16 +1,24 @@
 package com.winlin926.dshcarry.engine
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.util.DeviceNameResolver
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -42,12 +50,57 @@ internal class GeckoSessionEngine(
     private var destroyed = false
     private var attachedExtension: WebExtension? = null
     private var activeBridgePort: WebExtension.Port? = null
+    private val userAgent = GeckoUserAgent.build(Build.VERSION.RELEASE, BuildConfig.VERSION_NAME)
+    private val deviceName: String by lazy {
+        runCatching { DeviceNameResolver.resolve(activity) }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: Build.MODEL.orEmpty()
+    }
 
     private var popupView: GeckoView? = null
     private var popupSession: GeckoSession? = null
 
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
+
+    private val connectivityManager: ConnectivityManager? by lazy {
+        runCatching { activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }.getOrNull()
+    }
+    private val networkDebouncer = NetworkChangeDebouncer(NETWORK_DEBOUNCE_MS)
+    private var networkCallbackRegistered = false
+    private var networkChangePending = false
+    private val emitNetworkChangedRunnable = Runnable { emitDebouncedNetworkChange() }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            handleNetworkSignal()
+        }
+
+        override fun onLost(network: Network) {
+            // The default network may still be reported for a moment; treat losing it as offline
+            // unless Android has already switched to another default network.
+            val cm = connectivityManager
+            val active = runCatching { cm?.activeNetwork }.getOrNull()
+            val mask = if (cm == null) {
+                NetworkChangePolicy.NONE
+            } else if (active == null || active == network) {
+                if (active == null) currentNetworkTransportMask(cm) else NetworkChangePolicy.NONE
+            } else {
+                currentNetworkTransportMask(cm)
+            }
+            handleNetworkSignal(mask)
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            handleNetworkSignal()
+        }
+    }
+    private val suspendSessionRunnable = Runnable {
+        if (destroyed) return@Runnable
+        session.setActive(false)
+        popupSession?.setActive(false)
+    }
 
     override val view: View
         get() = geckoView
@@ -80,6 +133,11 @@ internal class GeckoSessionEngine(
                     host.setBackgroundNotifyEnabled(payload.optBoolean("enabled", false))
                     pushBridgeState(port)
                 }
+                "reportBootState" -> {
+                    val raw = if (payload.isNull("payload")) null else payload.optString("payload")
+                    val state = BootStatePayload.parse(raw) ?: return
+                    host.onBootState(state)
+                }
             }
         }
 
@@ -109,8 +167,13 @@ internal class GeckoSessionEngine(
                 .put("bridgeVersion", 1)
                 .put("platform", "android")
                 .put("appVersion", host.appVersion)
+                .put("deviceName", deviceName)
                 .put("bgNotifyState", host.getBackgroundNotifyStateJson())
             runCatching { port.postMessage(initMsg) }
+            if (networkChangePending) {
+                networkChangePending = false
+                pushNetworkChanged(port)
+            }
         }
     }
 
@@ -122,18 +185,21 @@ internal class GeckoSessionEngine(
         geckoView.setBackgroundColor(backgroundColor)
         geckoView.coverUntilFirstPaint(backgroundColor)
 
-        val settings = GeckoSessionSettings.Builder()
-            .usePrivateMode(false)
-            .allowJavascript(true)
-            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
-            .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
-            .build()
-        session = GeckoSession(settings)
+        session = GeckoSession(newSessionSettings())
         configureDelegates(session)
         session.open(runtime)
         geckoView.setSession(session)
         GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
+        startNetworkMonitor()
     }
+
+    private fun newSessionSettings(): GeckoSessionSettings = GeckoSessionSettings.Builder()
+        .usePrivateMode(false)
+        .allowJavascript(true)
+        .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+        .userAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+        .userAgentOverride(userAgent)
+        .build()
 
     private fun configureDelegates(target: GeckoSession) {
         target.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -202,6 +268,7 @@ internal class GeckoSessionEngine(
                 val parsed = Uri.parse(uri)
                 val scheme = parsed.scheme?.lowercase(Locale.ROOT)
                 if (scheme == "http" || scheme == "https") {
+                    // Cross-origin new-window links (including GitHub) leave through the system browser.
                     if (HostUrlPolicy.sameOrigin(uri, host.expectedOrigin) &&
                         HostUrlPolicy.isWorkspacePreviewUrl(uri, host.expectedOrigin)
                     ) {
@@ -229,6 +296,10 @@ internal class GeckoSessionEngine(
         }
 
         target.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                host.onPageTitle(title)
+            }
+
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val contentDisposition = response.headers.entries
                     .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
@@ -249,7 +320,14 @@ internal class GeckoSessionEngine(
         }
 
         target.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (url == "about:blank") return
+                host.onPageStarted(url)
+            }
+
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (currentUrl == "about:blank") return
+                host.onPageFinished(success)
                 if (!success) return
                 val url = currentUrl ?: return
                 host.onLanding(url)
@@ -316,12 +394,7 @@ internal class GeckoSessionEngine(
 
     private fun createPopupSession(): GeckoSession {
         dismissPopup()
-        val settings = GeckoSessionSettings.Builder()
-            .usePrivateMode(false)
-            .allowJavascript(true)
-            .viewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
-            .build()
-        val popup = GeckoSession(settings)
+        val popup = GeckoSession(newSessionSettings())
         // Deliberately NO bridge message delegate on popup sessions.
         popup.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
@@ -483,18 +556,93 @@ internal class GeckoSessionEngine(
         runCatching { port.postMessage(msg) }
     }
 
+    private fun startNetworkMonitor() {
+        if (destroyed || networkCallbackRegistered) return
+        val cm = connectivityManager ?: return
+        networkDebouncer.baseline(currentNetworkTransportMask(cm))
+        try {
+            cm.registerDefaultNetworkCallback(networkCallback, mainHandler)
+            networkCallbackRegistered = true
+        } catch (error: Throwable) {
+            Log.w(TAG, "Network monitor unavailable", error)
+        }
+    }
+
+    private fun stopNetworkMonitor() {
+        mainHandler.removeCallbacks(emitNetworkChangedRunnable)
+        networkDebouncer.cancel()
+        if (!networkCallbackRegistered) return
+        networkCallbackRegistered = false
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            .onFailure { Log.w(TAG, "Failed to unregister network callback", it) }
+    }
+
+    private fun currentNetworkTransportMask(): Int {
+        val cm = connectivityManager ?: return NetworkChangePolicy.NONE
+        return currentNetworkTransportMask(cm)
+    }
+
+    private fun currentNetworkTransportMask(cm: ConnectivityManager): Int {
+        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+            ?: return NetworkChangePolicy.NONE
+        return NetworkChangePolicy.mask(
+            hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+        )
+    }
+
+    private fun handleNetworkSignal(mask: Int = currentNetworkTransportMask()) {
+        if (destroyed) return
+        if (networkDebouncer.onSignal(mask, SystemClock.elapsedRealtime())) {
+            mainHandler.removeCallbacks(emitNetworkChangedRunnable)
+            mainHandler.postDelayed(emitNetworkChangedRunnable, NETWORK_DEBOUNCE_MS)
+        }
+    }
+
+    private fun emitDebouncedNetworkChange() {
+        if (destroyed) return
+        val now = SystemClock.elapsedRealtime()
+        if (!networkDebouncer.shouldEmit(now)) {
+            if (networkDebouncer.isDirty()) {
+                mainHandler.removeCallbacks(emitNetworkChangedRunnable)
+                mainHandler.postDelayed(emitNetworkChangedRunnable, NETWORK_DEBOUNCE_MS)
+            }
+            return
+        }
+        networkDebouncer.consume()
+        val port = activeBridgePort
+        if (port == null) {
+            networkChangePending = true
+            return
+        }
+        pushNetworkChanged(port)
+    }
+
+    private fun pushNetworkChanged(port: WebExtension.Port) {
+        val msg = JSONObject().put("type", "networkChanged")
+        runCatching { port.postMessage(msg) }
+    }
+
     override fun onResume() {
+        mainHandler.removeCallbacks(suspendSessionRunnable)
+        if (destroyed) return
         session.setActive(true)
         popupSession?.setActive(true)
     }
 
     override fun onPause() {
-        session.setActive(false)
-        popupSession?.setActive(false)
+        if (destroyed) return
+        // Short app switches keep the session live; only suspend after 3 minutes in background.
+        mainHandler.removeCallbacks(suspendSessionRunnable)
+        mainHandler.postDelayed(suspendSessionRunnable, SUSPEND_DELAY_MS)
     }
 
     override fun destroy() {
         destroyed = true
+        mainHandler.removeCallbacks(suspendSessionRunnable)
+        stopNetworkMonitor()
         pendingFileResult?.complete(pendingFilePrompt?.dismiss())
         pendingFilePrompt = null
         pendingFileResult = null
@@ -518,5 +666,113 @@ internal class GeckoSessionEngine(
     companion object {
         private const val BRIDGE_NAME = "dshCarryNative"
         private const val TAG = "DshCarryGecko"
+        internal const val NETWORK_DEBOUNCE_MS = 500L
+        internal const val SUSPEND_DELAY_MS = 180_000L
+    }
+}
+
+/** Standard GeckoView mobile UA with the DshCarry app version appended for host-side detection. */
+internal object GeckoUserAgent {
+    private const val GECKO_VERSION = "150.0"
+
+    fun build(androidVersion: String, appVersion: String): String {
+        val release = androidVersion.trim().ifEmpty { "15" }
+        val version = appVersion.trim().ifEmpty { "0.0.0" }
+        return "Mozilla/5.0 (Android $release; Mobile; rv:$GECKO_VERSION) Gecko/$GECKO_VERSION Firefox/$GECKO_VERSION DshCarry/$version"
+    }
+}
+
+/** Parses and sanitizes the JSON string carried by `{type:'reportBootState', payload}`. */
+internal object BootStatePayload {
+    private const val MAX_LABEL_LENGTH = 80
+
+    fun parse(raw: String?): SessionBootState? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        return runCatching { parseJson(text) }.getOrNull()
+    }
+
+    private fun parseJson(text: String): SessionBootState? {
+        val json = JSONObject(text)
+        val stageRaw = if (json.isNull("stage")) null else json.optString("stage")
+        val stage = BootStage.fromWire(stageRaw) ?: return null
+        val progress = if (!json.has("progress") || json.isNull("progress")) {
+            null
+        } else {
+            json.optDouble("progress", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+        }
+        val label = if (!json.has("label") || json.isNull("label")) null else json.optString("label")
+        return normalize(stage, progress, label)
+    }
+
+    fun normalize(stage: BootStage, progress: Float?, label: String?): SessionBootState {
+        val clamped = progress?.takeIf { !it.isNaN() }?.coerceIn(0f, 1f)
+        val cleanLabel = label
+            ?.map { if (it == '\n' || it == '\r' || it == '\t') ' ' else it }
+            ?.filterNot { it.isISOControl() }
+            ?.joinToString("")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(MAX_LABEL_LENGTH)
+        return SessionBootState(stage = stage, progress = clamped, label = cleanLabel)
+    }
+}
+
+/** Bitmask of the transports backing the active default network. */
+internal object NetworkChangePolicy {
+    const val NONE = 0
+    const val WIFI = 1
+    const val CELLULAR = 2
+    const val ETHERNET = 4
+    const val VPN = 8
+    const val OTHER = 16
+
+    fun mask(hasWifi: Boolean, hasCellular: Boolean, hasEthernet: Boolean, hasVpn: Boolean): Int {
+        var value = NONE
+        if (hasWifi) value = value or WIFI
+        if (hasCellular) value = value or CELLULAR
+        if (hasEthernet) value = value or ETHERNET
+        if (hasVpn) value = value or VPN
+        return if (value == NONE) OTHER else value
+    }
+}
+
+/**
+ * Coalesces transport transitions into one notification once the network has been stable for [debounceMs].
+ * The caller owns the timer and passes elapsed-realtime milliseconds.
+ */
+internal class NetworkChangeDebouncer(private val debounceMs: Long) {
+    private var lastMask: Int? = null
+    private var lastSignalAtMs: Long = 0L
+    private var dirty = false
+
+    fun baseline(mask: Int) {
+        lastMask = mask
+        lastSignalAtMs = 0L
+        dirty = false
+    }
+
+    /** Returns true when the transport changed and the debounce window should be (re)scheduled. */
+    fun onSignal(mask: Int, nowMs: Long): Boolean {
+        val previous = lastMask
+        lastMask = mask
+        if (previous == null || previous == mask) return false
+        lastSignalAtMs = nowMs
+        dirty = true
+        return true
+    }
+
+    fun isDirty(): Boolean = dirty
+
+    fun shouldEmit(nowMs: Long): Boolean = dirty && nowMs - lastSignalAtMs >= debounceMs
+
+    fun consume(): Boolean {
+        val wasDirty = dirty
+        dirty = false
+        return wasDirty
+    }
+
+    fun cancel() {
+        dirty = false
     }
 }

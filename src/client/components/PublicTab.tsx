@@ -7,7 +7,7 @@ import {
   type PublicNode,
   type Status,
 } from '../model.js'
-import { InlineNotice, LinkIcon, useText } from './Primitives.js'
+import { CopyIcon, InlineNotice, useText } from './Primitives.js'
 import {
   CustomDomainDrawer,
   ProxyDrawer,
@@ -155,7 +155,7 @@ export function PublicTab({
     }
 
     return (
-      <div key={id} data-net-row={id} className={id === 'proxy' ? 'pub-row-wrap is-footer-util' : 'pub-row-wrap'}>
+      <div key={id} data-net-row={id} className="pub-row-wrap">
         <div className={open ? 'dsrc-net-row-bar is-open' : 'dsrc-net-row-bar'}>
           <button
             type="button"
@@ -173,7 +173,6 @@ export function PublicTab({
               <span className="dsrc-net-row-desc">{desc}</span>
             </span>
             <span className={`dsrc-net-row-right ${rightTone}`}>
-              {isCurrent && !probing ? <span className="dsrc-net-dot" aria-hidden="true" /> : null}
               <span>{rightText}</span>
               <span className="dsrc-net-chev" aria-hidden="true">
                 ›
@@ -221,26 +220,26 @@ export function PublicTab({
                 <button
                   type="button"
                   className="dsrc-inline-url-btn"
-                  title={text('点击复制外网地址，已配对设备可直接打开', 'Copy public URL for paired devices')}
+                  title={text('点击复制外网地址，已配对设备可直接打开', 'Copy the remote address for paired devices')}
                   onClick={() => {
                     void copy(chosen.url, 'pub-top-url')
                   }}
                 >
                   <span>{chosen.url}</span>
-                  <LinkIcon />
+                  <CopyIcon />
                 </button>
               ) : (
                 <span>
                   {text(
                     '当前仅限局域网连接，开启后出门用流量也能连',
-                    'LAN only right now. Turn it on to connect on the go.',
+                    'LAN only right now. Turn it on to connect over mobile data.',
                   )}
                 </span>
               )}
             </div>
           </div>
         </div>
-        <div className="dsrc-actions dsrc-host-actions">
+        <div className="dsrc-actions">
           {qpInProgress ? (
             <TunnelProgressBar
               phase={qpPhase}
@@ -266,7 +265,6 @@ export function PublicTab({
               >
                 {probing ? text('测速中…', 'Testing…') : text('检测延迟', 'Test latency')}
               </button>
-              <span className="dsrc-host-divider" aria-hidden="true" />
               {chosen ? (
                 <button
                   type="button"
@@ -400,8 +398,8 @@ export function PublicTab({
         {renderRow(
           'relay',
           text('自建服务器', 'Self-hosted server'),
-          text('通过个人服务器中转，支持多机切换', 'Relay through your own server with multi-host switching'),
-          text('用自己的服务器中转连接，支持手机端切换多台电脑', 'Own relay server with multi-host switching'),
+          text('通过个人服务器中转，支持多机切换', 'Forward through your own server with multi-host switching'),
+          text('用自己的服务器中转连接，支持手机端切换多台电脑', 'Your own server with multi-host switching'),
           relReady
             ? relMs !== undefined
               ? text(`已开启 · ${relMs} ms`, `Active · ${relMs} ms`)

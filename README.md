@@ -106,11 +106,11 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 ## 🌐 离开同一 Wi‑Fi 后怎么连？
 
-在「外网访问」中配置线路后，点击 **检测延迟**。只有通过身份核验的网关和中继参与排名。Cloudflare 临时通道未开启时，显示的边缘估算仅供参考。
+在「外网访问」中配置线路后，点击 **检测延迟**。只有通过身份核验的网关和自建服务器参与排名。Cloudflare 临时通道未开启时，显示的边缘估算仅供参考。
 
 | 方式 | 适合人群 | 说明与教程 |
 | --- | --- | --- |
-| **一键开启外网（推荐）** | 不想买域名和服务器的新手 | 已装 Tailscale 自动开通免费固定 HTTPS 地址（重启不变）；未装时自动降级为 `cloudflared` 免账号临时通道。[Tailscale 3 分钟指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启公网) |
+| **一键开启外网（推荐）** | 不想买域名和服务器的新手 | 已装 Tailscale 自动开通免费固定 HTTPS 地址（重启不变）；未装时自动降级为 `cloudflared` 免账号临时通道。[Tailscale 3 分钟指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启外网) |
 | **自定义域名（支持多条）** | 已有 FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | 转发至本机 `127.0.0.1:43128`（点击端口可按配置自定义，避免桌面版与 `dsh web` 冲突）；支持保存多条域名、并发测速与自动 ACME 证书续期。[Cloudflare](docs/public-access-cloudflare.md) · [Caddy](docs/public-access-caddy.md) · [SakuraFrp](docs/public-access-sakura.md) |
 | **自建服务器（`remote-server`）** | 有云服务器，或需要手机切换多台电脑 | Docker 一键部署自己的中转服务器，提供 `/hosts` 多机切换中心。[自建服务器部署指南](docs/self-host.md) |
 
@@ -125,7 +125,7 @@ cp .env.example .env   # 填写 SITE_ADDRESS、PUBLIC_ORIGIN (https://...) 与 A
 docker compose up -d --build
 ```
 
-> 自 1.1.0 起中继隧道协议升级为 v2，且配对认领要求设备持有证明；请将电脑插件与 `remote-server` 同步升级到 `1.1.0` 或更高版本。升级与备份说明见[自建服务器部署指南](docs/self-host.md#6-升级)。
+> 自 1.1.0 起自建服务器隧道协议升级为 v2，且配对认领要求设备持有证明；请将电脑插件与 `remote-server` 同步升级到 `1.1.0` 或更高版本。升级与备份说明见[自建服务器部署指南](docs/self-host.md#6-升级)。
 
 </details>
 
@@ -145,7 +145,7 @@ docker compose up -d --build
 > **🔒 安全与信任边界：只批准你信任的设备**
 >
 > - 已配对手机拥有接近本机操作 DSH 的权限；电脑端可随时重命名或一键撤销任意设备。
-> - 公网中继或内网穿透服务会终止 TLS 并转发请求，节点运营者可能看到传输内容；本项目不托管任何公共节点，请只使用自己部署或明确信任的通道。
+> - 公网转发或内网穿透服务会终止 TLS 并转发请求，节点运营者可能看到传输内容；本项目不托管任何公共节点，请只使用自己部署或明确信任的通道。
 
 进一步阅读：[AI 快速上手指南](docs/ai-setup.md) · [自建服务器部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
 

@@ -216,7 +216,7 @@ test('default WEB_DIR resolves from the module location even when the process st
     const page = await api(node.baseUrl, 'GET', '/pair')
     assert.equal(page.status, 200)
     assert.match(page.text, /--accent:/u)
-    assert.doesNotMatch(page.text, /此节点只提供中继 API/u)
+    assert.doesNotMatch(page.text, /此服务器只提供配对与转发 API/u)
   } finally {
     process.chdir(previous)
     await node?.stop()

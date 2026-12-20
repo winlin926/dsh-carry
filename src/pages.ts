@@ -126,7 +126,7 @@ export function deniedPage(reason?: string, language: PageLanguage = 'zh'): stri
       : '这台设备尚未配对，授权已过期，或已被撤销。'
   const note = en
     ? 'Paired devices can keep using their fixed public address after a restart.'
-    : '固定公网域名不会随重启改变。已配对的设备可以继续使用原地址。'
+    : '自定义域名不会随重启改变。已配对的设备可以继续使用原地址。'
   return (
     head(en ? 'Device not authorized' : '设备尚未授权', language) +
     `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><p>${next}</p><small>${note}</small></main></body></html>`

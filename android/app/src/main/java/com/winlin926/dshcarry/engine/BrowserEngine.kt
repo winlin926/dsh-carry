@@ -3,6 +3,7 @@ package com.winlin926.dshcarry.engine
 import android.content.Intent
 import android.net.Uri
 import android.view.View
+import java.util.Locale
 
 /** Callbacks from a [SessionBrowserEngine] back to the hosting activity. */
 interface SessionEngineHost {
@@ -12,7 +13,10 @@ interface SessionEngineHost {
 
     fun onPageError(message: String)
     fun onSslError()
+    fun onPageStarted(url: String)
+    fun onPageFinished(success: Boolean)
     fun onLanding(url: String)
+    fun onPageTitle(title: String?)
     fun openExternalUrl(uri: Uri)
     fun openExternalScheme(uri: Uri)
     fun openPreview(url: String): Boolean
@@ -24,7 +28,34 @@ interface SessionEngineHost {
     fun getBackgroundNotifyStateJson(): String
     fun setBackgroundNotifyEnabled(enabled: Boolean): Boolean
     fun returnToHostList(clearTask: Boolean)
+
+    /** Startup progress reported by the web boot script over the native bridge. */
+    fun onBootState(state: SessionBootState)
 }
+
+/** Boot stages shared with the web boot script (`reportBootState` payload). */
+enum class BootStage(val wireName: String) {
+    CONNECTING("connecting"),
+    UPDATING("updating"),
+    OPENING("opening"),
+    READY("ready"),
+    FAILED("failed"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): BootStage? {
+            val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+            return entries.firstOrNull { it.wireName == normalized }
+        }
+    }
+}
+
+/** Validated boot state: [progress] is clamped to 0..1 when present, [label] is human copy. */
+data class SessionBootState(
+    val stage: BootStage,
+    val progress: Float? = null,
+    val label: String? = null,
+)
 
 /** Main session rendering engine abstraction backed by GeckoView. */
 interface SessionBrowserEngine {
@@ -54,6 +85,9 @@ interface PreviewEngineHost {
     fun onTitleChanged(title: String?)
     fun onSslError()
     fun onLoadError(errorCode: Int)
+    fun onLoadStarted()
+    fun onProgressChanged(progress: Int)
+    fun onLoadFinished(success: Boolean)
 }
 
 /** Isolated preview rendering engine. Implementations must never attach a native JS bridge. */

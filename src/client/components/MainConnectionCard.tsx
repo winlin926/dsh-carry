@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { address, nodeHost, shortHostLabel, type ClientLocale, type PublicNode, type Status } from '../model.js'
 import type { PublicMethodRowId } from './PublicTab.js'
-import { CheckIcon, ChevronDownIcon, InlineNotice, LinkIcon, RefreshIcon, useText } from './Primitives.js'
+import { ChevronDownIcon, GlobeIcon, InlineNotice, RefreshIcon, WifiIcon, useText } from './Primitives.js'
 
 interface MainConnectionCardProps {
   state: Status
@@ -175,6 +175,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       title={text('管理外网访问', 'Manage remote access')}
       onClick={() => openPublic()}
     >
+      <GlobeIcon />
       <span>{text('外网入口', 'Public')}</span>
     </button>
   ) : hasAltLinks && firstLink ? (
@@ -193,12 +194,14 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
         setShowNics((open) => !open)
       }}
     >
-      <span>{text('局域网', 'LAN')}</span>
+      <WifiIcon />
+      <span>{text('同一 Wi-Fi', 'Same Wi-Fi')}</span>
       <ChevronDownIcon />
     </button>
   ) : (
     <span className="dsrc-qr-mode-pill">
-      <span>{text('局域网', 'LAN')}</span>
+      <WifiIcon />
+      <span>{text('同一 Wi-Fi', 'Same Wi-Fi')}</span>
     </span>
   )
 
@@ -270,7 +273,19 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                     : text('二维码已过期', 'QR code expired')}
                 </span>
               </div>
-            ) : null}
+            ) : (
+              <button
+                type="button"
+                className="dsrc-qr-hover-refresh dsrc-refresh-qr"
+                title={text('刷新二维码', 'Refresh QR code')}
+                aria-label={refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR code')}
+                aria-busy={refreshing}
+                disabled={disabled}
+                onClick={refreshCode}
+              >
+                <RefreshIcon />
+              </button>
+            )}
           </div>
           <div className="dsrc-qr-actions">
             <button
@@ -283,25 +298,10 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 if (firstURL) void copy(firstURL, 'main-url')
               }}
             >
-              {copiedMainLink ? <CheckIcon /> : <LinkIcon />}
               <span>
                 {copiedMainLink ? text('已复制配对链接', 'Link copied') : text('复制配对链接', 'Copy pairing link')}
               </span>
             </button>
-            {!expired ? (
-              <button
-                type="button"
-                className="dsrc-qr-copy-btn dsrc-qr-tool-refresh dsrc-refresh-qr"
-                title={text('刷新二维码', 'Refresh QR code')}
-                aria-label={refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR code')}
-                aria-busy={refreshing}
-                disabled={disabled}
-                onClick={refreshCode}
-              >
-                <RefreshIcon />
-                <span>{refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR')}</span>
-              </button>
-            ) : null}
           </div>
         </>
       ) : (
@@ -331,7 +331,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       {identityChangePending && currentNode ? (
         <InlineNotice tone="danger" action={{ label: text('查看节点', 'Review'), onClick: () => openPublic('relay') }}>
           {text(
-            `当前公网节点「${currentNode.name?.trim() || nodeHost(currentNode.url)}」的身份已变化，请在“外网访问 → 自建服务器”中重新确认。`,
+            `当前自建服务器「${currentNode.name?.trim() || nodeHost(currentNode.url)}」的身份已变化，请在“外网访问 → 自建服务器”中重新确认。`,
             `Identity changed for "${currentNode.name?.trim() || nodeHost(currentNode.url)}". Reconfirm under Remote Access → Self-hosted server.`,
           )}
         </InlineNotice>

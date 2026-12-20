@@ -12,6 +12,10 @@ export interface DshCarryNativeBridge {
   getBackgroundNotifyState?(): string
   /** Optional v1 extension: enable/disable the lightweight background alert service. */
   setBackgroundNotifyEnabled?(enabled: boolean): boolean
+  /** Optional v1 extension: cleaned, human-friendly device name from the native shell. */
+  getDeviceName?(): string
+  /** Optional v1 extension: pushes the current boot stage JSON to the native startup screen. */
+  reportBootState?(jsonPayload: string): void
 }
 
 const NATIVE_PLATFORMS: readonly NativePlatform[] = ['android', 'ios', 'harmony']

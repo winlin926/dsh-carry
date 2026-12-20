@@ -308,7 +308,7 @@ export async function command(
 export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
   if (route === 'lan') return clientText(locale, '局域网', 'Local network')
   if (route === 'direct') return clientText(locale, 'WebRTC 直连', 'Direct (WebRTC)')
-  if (route === 'public') return clientText(locale, '公网转发', 'Public relay')
+  if (route === 'public') return clientText(locale, '公网转发', 'Public forwarding')
 }
 export function shortRouteName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
   if (route === 'lan') return clientText(locale, '局域网', 'LAN')
@@ -340,28 +340,29 @@ export type PublicNodeAddress = { ok: true; url: string } | { ok: false; error: 
 /** Mirrors the Host's rule so a malformed draft never reaches the manage API. */
 export function parsePublicNodeAddress(value: string, locale?: Pick<ClientLocale, 'resolveText'>): PublicNodeAddress {
   const text = value.trim()
-  if (!text) return { ok: false, error: clientText(locale, '公网节点地址不能为空。', 'Public node URL is required.') }
+  if (!text)
+    return { ok: false, error: clientText(locale, '自建服务器地址不能为空。', 'Self-hosted server URL is required.') }
   let url: URL
   try {
     url = new URL(text)
   } catch {
     return {
       ok: false,
-      error: clientText(locale, '公网节点地址格式无效，请填写完整的 https:// 地址。', 'Enter a valid https:// URL.'),
+      error: clientText(locale, '自建服务器地址格式无效，请填写完整的 https:// 地址。', 'Enter a valid https:// URL.'),
     }
   }
   if (url.protocol !== 'https:')
     return {
       ok: false,
-      error: clientText(locale, '公网节点必须使用 https:// 地址。', 'Public nodes must use https://.'),
+      error: clientText(locale, '自建服务器必须使用 https:// 地址。', 'Self-hosted servers must use https://.'),
     }
   if (url.username || url.password)
     return {
       ok: false,
       error: clientText(
         locale,
-        '公网节点地址不能包含账号或密码。',
-        'Public node URL cannot include a username or password.',
+        '自建服务器地址不能包含账号或密码。',
+        'Self-hosted server URL cannot include a username or password.',
       ),
     }
   if (url.pathname !== '/' || url.search || url.hash)
@@ -369,8 +370,8 @@ export function parsePublicNodeAddress(value: string, locale?: Pick<ClientLocale
       ok: false,
       error: clientText(
         locale,
-        '公网节点地址只能是域名，不能带路径、查询参数或锚点。',
-        'Public node URL must be an origin only (no path, query, or hash).',
+        '自建服务器地址只能是域名，不能带路径、查询参数或锚点。',
+        'Self-hosted server URL must be an origin only (no path, query, or hash).',
       ),
     }
   return { ok: true, url: url.origin }
@@ -537,7 +538,7 @@ export function resolveActivePublicChannel(
     return {
       id: 'relay',
       name: clientText(locale, '自建服务器', 'Self-hosted'),
-      short: clientText(locale, '自建服务器', 'Relay'),
+      short: clientText(locale, '自建服务器', 'Self-hosted'),
       url,
       ms: probeMs,
     }

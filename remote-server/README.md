@@ -1,6 +1,6 @@
 # remote-server（DSH 自建服务器）
 
-自建服务器（公网中继）：把电脑上的 DeepSeek Harness（Host）与手机浏览器（Client）配对，并在两端之间转发隧道帧与官方界面流量。服务端只做节点身份、关系、路由、限流与流量转发，**不持有 Host/手机的私钥**。
+自建服务器：把电脑上的 DeepSeek Harness（Host）与手机浏览器（Client）配对，并在两端之间转发隧道帧与官方界面流量。服务端只做节点身份、关系、路由、限流与流量转发，**不持有 Host/手机的私钥**。
 
 **信任边界**：HTTPS/WSS 只保护「手机到节点」「主机到节点」两段传输。节点终止 TLS 并代理 HTTP/SSE/WebSocket，**节点运营者可能看到转发的请求与内容**；本服务不提供端到端加密。节点解析隧道帧头并转发负载，不持久化业务正文，但不要把它当作对运营者的内容保护。
 
@@ -14,7 +14,7 @@
 `GET /.well-known/dsh-remote`（`application/json; charset=utf-8`、`cache-control: no-store`、不返回 3xx）：
 
 ```json
-{"protocol":2,"kind":"service","name":"我的公网节点","version":"<当前版本>","capabilities":["pairing","official-ui"],"node":{"id":"<base64url 43 字符>","fingerprint":"<32 位小写 hex>","publicKey":"<base64url SPKI DER，Ed25519 44 字节 → 59 字符>"}}
+{"protocol":2,"kind":"service","name":"我的自建服务器","version":"<当前版本>","capabilities":["pairing","official-ui"],"node":{"id":"<base64url 43 字符>","fingerprint":"<32 位小写 hex>","publicKey":"<base64url SPKI DER，Ed25519 44 字节 → 59 字符>"}}
 ```
 
 - `kind` 固定 `"service"`；`protocol` 为数字 `2`，客户端必须拒绝其他值。
@@ -96,7 +96,7 @@ Host ───HTTPS/WSS──▶                                              �
 - Host 用注册返回的凭证以 `Authorization: Bearer` 连接 `wss://<node>/v1/tunnel`；10s 内发 `hello`（`hostId`、`version`、`capabilities`，能力取值 `http`/`ws`/`assets`）。同 `hostId` 的新连接以 4001 关闭旧连接。
 - 帧：`http.request/body/body.end/cancel`、`http.response/chunk/end/error`、`ws.open/ack/frame/close`、`ping/pong`、`pair.request/approve/reject/complete`；帧头 ≤16 KiB、负载 ≤48 KiB，更大的 body 与 WebSocket 超长消息均由发送端切片、接收端自动重组。
 - 配对帧：`pair.request`（Server→Host），`pair.approve`/`pair.reject`（Host→Server），`pair.complete`（Server→Host，配对完成通知精确投递一次）；Host 的决定失败只记日志，不回错误帧。
-- 限制：20s ping 心跳 / 60s 失联断开、`bufferedAmount` 1 MiB 高水位背压、每 Host 64 个并发中继、每设备 16 个并发中继。
+- 限制：20s ping 心跳 / 60s 失联断开、`bufferedAmount` 1 MiB 高水位背压、每 Host 64 个并发转发、每设备 16 个并发转发。
 - 设备流量：已配对设备发往节点的 HTTP/WebSocket 请求由 `tunnel/proxy.ts` 经同一隧道转发给 Host；节点只在隧道断开时拒绝。
 
 ### 安全与设计边界
@@ -107,7 +107,7 @@ Host ───HTTPS/WSS──▶                                              �
 - 注册默认开放，但注册本身不授予任何访问权：只有「手机确认 + 电脑批准 + 指纹一致」才产生设备授权；注册与配对均有限流。
 - `X-Forwarded-*` 仅在 `TRUST_PROXY=1` 时信任；默认按直连地址限流。
 - 全局限流 + 端点级限流（注册、claim、confirm 单独收紧），超限 `429` 并带 `Retry-After`。
-- **单实例与中继定位**：`remote-server` 仅承担公网反向隧道与官方界面流量中继，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机浏览器与本机之间协商）；进程内维护在线成员表且 SQLite 为单写者，部署时保持单副本即可（已支持多台 Host 与多台手机接入）。
+- **单实例与转发定位**：`remote-server` 仅承担公网反向隧道与官方界面流量转发，不参与局域网 P2P（局域网 WebRTC 直连由插件端直接在手机浏览器与本机之间协商）；进程内维护在线成员表且 SQLite 为单写者，部署时保持单副本即可（已支持多台 Host 与多台手机接入）。
 
 ## 自测
 
@@ -125,7 +125,7 @@ node dist/remote-server/src/main.js   # 可用 PORT/DATA_DIR 临时指定
 
 ## 故障排查
 
-- 本机凭据丢失、节点仍保留该 Host 注册（重新注册返回 `409 HOST_ALREADY_REGISTERED`）：**建议先停止中继，再在 `remote-server/` 目录运行 `npm run admin:reset -- <hostId>`（即 `node dist/remote-server/src/tools/reset-host.js <hostId>`），随后重启中继**，以立即断开该 Host 的在线隧道与全部设备会话。该命令会用同一 `DATA_DIR` 直接打开 SQLite 删除该 Host 及级联数据并打印删除行数；若中继仍在运行，它会在该 Host 下一次发送帧或下次心跳校验时发现记录已删除并自动断开。Host 正常运行时可改用 `DELETE /v1/hosts/:hostId`（Host Bearer）自助注销。
+- 本机凭据丢失、节点仍保留该 Host 注册（重新注册返回 `409 HOST_ALREADY_REGISTERED`）：**建议先停止自建服务器，再在 `remote-server/` 目录运行 `npm run admin:reset -- <hostId>`（即 `node dist/remote-server/src/tools/reset-host.js <hostId>`），随后重启自建服务器**，以立即断开该 Host 的在线隧道与全部设备会话。该命令会用同一 `DATA_DIR` 直接打开 SQLite 删除该 Host 及级联数据并打印删除行数；若自建服务器仍在运行，它会在该 Host 下一次发送帧或下次心跳校验时发现记录已删除并自动断开。Host 正常运行时可改用 `DELETE /v1/hosts/:hostId`（Host Bearer）自助注销。
 - 启动报「节点身份文件已损坏」：检查 `DATA_DIR/node-identity.json` 是否被截断或手改；修复文件或从备份恢复，不要直接删除（会更换节点指纹）。
 
 ## 目录

@@ -32,14 +32,14 @@ async function detectWithProxy(deps: PublicNodeDeps, url: string): Promise<Publi
 export async function handleAddPublicNode(deps: PublicNodeDeps, input: Record<string, unknown>): Promise<unknown> {
   const store = deps.nodeStore()
   const url = typeof input.url === 'string' ? input.url.trim() : ''
-  if (!url) throw new Error('请填写公网节点地址。')
+  if (!url) throw new Error('请填写自建服务器地址。')
   const detected = await detectWithProxy(deps, url)
   if (!detected.ok) return { ok: false, message: detected.message }
   // A protocol-2 service node may advertise a placeholder identity until this Host registers
   // there, so this only records what the node published; ServiceNode asserts the real hostId
   // during registration. The record is written only after a successful probe.
   if (store.list().some((record) => record.url === detected.node.url))
-    return { ok: false, message: '该公网节点已存在。' }
+    return { ok: false, message: '该自建服务器已存在。' }
   const record = store.add({
     url: detected.node.url,
     kind: detected.node.kind,
@@ -60,7 +60,7 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
   const store = deps.nodeStore()
   const id = String(input.id ?? '')
   const record = store.list().find((item) => item.id === id)
-  if (!record) throw new Error('公网节点不存在。')
+  if (!record) throw new Error('自建服务器不存在。')
   const detected = await detectWithProxy(deps, record.url)
   const checkedAt = Date.now()
   if (!detected.ok) {
@@ -263,7 +263,7 @@ export async function handleSetCurrentPublicNode(
   const store = deps.nodeStore()
   const id = String(input.id ?? '')
   const record = store.list().find((item) => item.id === id)
-  if (!record) throw new Error('公网节点不存在。')
+  if (!record) throw new Error('自建服务器不存在。')
   // An unconfirmed identity change means the node the user chose may not be the node at that
   // address any more; it cannot become the current node.
   if (record.identityChange !== null) throw new Error(IDENTITY_CHANGE_ERROR)
@@ -287,7 +287,7 @@ export async function handleRemovePublicNode(
   if (deps.isPublicActiveAndBusy().busy) throw new Error('请等待当前连接操作完成。')
   const record = store.list().find((item) => item.id === id)
   const removed = store.remove(id)
-  if (!removed) throw new Error('公网节点不存在。')
+  if (!removed) throw new Error('自建服务器不存在。')
   if (record?.kind === 'gateway') await deps.onRemoveGatewayNode(removed.origin)
   if (record?.kind === 'service') await deps.onRemoveServiceNode(removed.origin)
   else await deps.onForgetNonServiceNode(removed.origin)

@@ -19,12 +19,12 @@
 - **节点身份（node identity）**：这个 origin 背后那台服务器的身份，用 Ed25519 公钥表示，跨重启稳定。发现文档的 `node.id`、`node.fingerprint`、`node.publicKey` 同属节点身份。
 - **主机身份（host identity）**：一台运行 DSH 的电脑的身份，同样由 Ed25519 公钥表示（见第 8 节）。
 - **kind = `gateway`**：该域名经隧道（如 frp）指向用户本机的 DSH 网关。网关与用户设备在同一台电脑上，节点身份复用主机身份。
-- **kind = `service`**：自建的 `remote-server`（面板中的「自建服务器」），由服务方机器提供网关/中继能力。一个服务节点可以被多台主机共用，节点身份与任何主机身份无关。
+- **kind = `service`**：自建的 `remote-server`（面板中的「自建服务器」），由服务方机器提供网关与转发能力。一个服务节点可以被多台主机共用，节点身份与任何主机身份无关。
 - 两种节点返回**相同形状**的 v2 文档，调用方不需要为两种类型写两套解析。
 - 保留 v1 兼容：新插件继续接受 v1 网关；v1 服务节点按「单主机旧模式」处理。
 - 公网配对不使用短码、不使用密码、不使用账号。
 
-设计边界：公网节点与发现协议不提供端到端加密、节点内建 TURN 中继、公共托管服务或多实例集群（局域网 WebRTC 直连由插件端自行协商，不经过服务节点）。
+设计边界：公网节点与发现协议不提供端到端加密、节点内建 TURN 转发、公共托管服务或多实例集群（局域网 WebRTC 直连由插件端自行协商，不经过服务节点）。
 
 **信任边界（必须写进界面与文档）**：HTTPS/WSS 只保护手机到节点、主机到节点这两段传输。**终止 HTTPS 的节点或隧道运营者可能看到转发的请求与内容**；本插件不提供端到端加密。发行方不托管任何节点。
 
@@ -297,9 +297,9 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 - 公网手机配对页展示节点名称、节点类型、**目标主机指纹**（8 组 4 位大写十六进制）和「确认是本机」按钮。隧道网关页面提供计算指纹所需的主机公钥，自建服务器页面使用二维码中 `key` 指定的主机公钥。
 - 电脑端「设备」中的待确认请求展示：请求设备名、指纹（8 组 4 位大写）与「拒绝」/「允许」按钮。
 - 公网配对要求手机确认、电脑允许及指纹一致。局域网配对由电脑允许。请求被拒绝、票据过期或被重放时，均不得签发设备授权。
-- 局域网、一键公网和固定域名网关使用 `<origin>/pair#pair=<网关票据>`，手机连接的是插件网关。
-- 自建服务器使用 `https://<origin>/pair#v=1&ticket=<43 位票据>&key=<主机 SPKI DER 的 base64url>`，手机连接的是中继节点。`v` 表示页面票据格式版本，与节点协议版本独立。
-- 自建服务器从 1.1.0 起要求配对认领提供设备持有证明：`GET /v1/config` 额外发布 `pairingKey`（X25519 SPKI DER 的 base64url 公钥）；`POST /v1/pairings/claim` 的请求体必须包含 `proof`（规范 base64url，长度上限 512）。签名内容为 UTF-8 字节 `DSH-RELAY-PAIR-PROOF\0v=1\0<ticket>\0<deviceId>\0<identityKey>`：X25519 设备身份使用 ECDH 共享密钥计算 HMAC-SHA256，Ed25519 设备身份直接签名。中继在消费票据前校验，失败返回 401 `PAIRING_PROOF_INVALID`；非法身份公钥仍返回 400 `INVALID_IDENTITY_KEY`。
+- 局域网、一键开启外网和固定域名网关使用 `<origin>/pair#pair=<网关票据>`，手机连接的是插件网关。
+- 自建服务器使用 `https://<origin>/pair#v=1&ticket=<43 位票据>&key=<主机 SPKI DER 的 base64url>`，手机连接的是自建服务器。`v` 表示页面票据格式版本，与节点协议版本独立。
+- 自建服务器从 1.1.0 起要求配对认领提供设备持有证明：`GET /v1/config` 额外发布 `pairingKey`（X25519 SPKI DER 的 base64url 公钥）；`POST /v1/pairings/claim` 的请求体必须包含 `proof`（规范 base64url，长度上限 512）。签名内容为 UTF-8 字节 `DSH-RELAY-PAIR-PROOF\0v=1\0<ticket>\0<deviceId>\0<identityKey>`：X25519 设备身份使用 ECDH 共享密钥计算 HMAC-SHA256，Ed25519 设备身份直接签名。自建服务器在消费票据前校验，失败返回 401 `PAIRING_PROOF_INVALID`；非法身份公钥仍返回 400 `INVALID_IDENTITY_KEY`。
 - 通过 v2 网关配对与通过 v2 服务节点配对使用同一套双端确认；旧版节点仍按 v1 配对流程处理。
 - 两种配对页都在提交一次性票据前清除地址栏片段。提交前遇到网络错误，可留在原页面重试。等待批准时，网络恢复后可在原页面查询已有申请。若页面无法确认首次提交结果，先在电脑端检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。
 
@@ -341,7 +341,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 3. 返回 v2 `kind: "service"` 文档：`protocol: 2`、`node` 三项齐全、**不带**扁平 `hostId`/`fingerprint`；`200`、`application/json; charset=utf-8`、`cache-control: no-store`、`content-length`；不允许 3xx。
 4. `/healthz` 返回 `200 {ok:true,version}`；`/v1/config` 返回公开配置（`protocol`、`kind`、`name`、`version`、`capabilities`）及 `pairingKey` 公钥，不含任何私钥。
 5. `POST /v1/hosts` 无令牌、默认开放；保留限流与 SPKI DER 校验；注册只产生该主机自己的凭据。
-6. `DELETE /v1/hosts/:hostId`（Host Bearer）注销自己并级联清理；`npm run admin:reset -- <hostId>` 保留为运维兜底（建议先停止中继再执行并重启；运行中执行时 Hub 在下次帧或心跳校验会断开已删除的 Host）。
+6. `DELETE /v1/hosts/:hostId`（Host Bearer）注销自己并级联清理；`npm run admin:reset -- <hostId>` 保留为运维兜底（建议先停止自建服务器再执行并重启；运行中执行时 Hub 在下次帧或心跳校验会断开已删除的 Host）。
 7. `web/index.html` 配对页不显示 8 位比较码；`pair.request` 帧仍可携带 `verificationCode` 作 v1 传输兼容，页面与新判定逻辑不读取。
 8. 响应体只含公开字段；不返回设备列表、端口、内部路径、配对状态、构建信息。
 9. 该端点**不校验** Cookie、Authorization、Referer；不得写入 Cookie。
@@ -355,7 +355,7 @@ API（`PublicNodeConfig`）：`current`（getter）、`list()`、`add(input)`、
 - 浏览器按 origin 隔离响应；固定域名网关透传宿主资源 URL 与缓存头，`/rc/boot.js` 使用内容 ETag 重新验证。
 - 服务节点不缓存或托管宿主静态资源；`/assets/*` 等页面资源只按普通请求经已授权的 Host 隧道转发给配对 Host。节点自身的配对页、切换页与 boot 脚本均使用 `no-store`。
 - 普通手机 HTTP/SSE/WebSocket 请求通过已授权的 Host 反向隧道转发。新版节点把会话绑定到配对的 Host。迁移前的会话有唯一有效关系时继续使用。
-- 支持直连的 Host 在隧道 `hello` 声明 `direct` 能力。中继转发时附加会话认证得出的设备身份，Host 经同一网关处理该设备的信令和业务请求。节点在撤销时通知已连接 Host，并在 Host 重新连接时同步暂停期间的撤销。旧节点沿用公网隧道。
+- 支持直连的 Host 在隧道 `hello` 声明 `direct` 能力。自建服务器转发时附加会话认证得出的设备身份，Host 经同一网关处理该设备的信令和业务请求。节点在撤销时通知已连接 Host，并在 Host 重新连接时同步暂停期间的撤销。旧节点沿用公网隧道。
 - 不引入 Service Worker，不预下载另一份前端，不改宿主模块加载器的重试、去重与回退职责。
 
 ## 12. 面板与文案

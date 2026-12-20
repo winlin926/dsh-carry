@@ -436,7 +436,7 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
       () =>
         finish(
           quickError(
-            'cloudflared 在 60 秒内没有返回公网地址，请检查电脑的网络或代理。',
+            'cloudflared 在 60 秒内没有返回外网地址，请检查电脑的网络或代理。',
             'cloudflared did not return a public address within 60 seconds. Check the computer network or proxy.',
           ),
         ),
@@ -627,10 +627,10 @@ export async function openQuickPublic(options: QuickPublicOptions): Promise<Quic
     }
   } else addReason('未检测到 cloudflared。', localized('未检测到 cloudflared。', 'cloudflared was not detected.'))
   throw new QuickPublicError(
-    `一键开启公网失败：${reasons.join(' ')}`,
+    `一键开启外网失败：${reasons.join(' ')}`,
     tools.tailscale || tools.cloudflared ? undefined : installHints(options.platform),
     localized(
-      `一键开启公网失败：${reasons.join(' ')}`,
+      `一键开启外网失败：${reasons.join(' ')}`,
       `Could not enable public access: ${localizedReasons.map((item) => item.en).join(' ')}`,
     ),
   )

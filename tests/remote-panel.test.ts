@@ -727,21 +727,24 @@ it('offers remote access and shows the active route, device controls and pairing
   )
 
   const row = DeviceRow({ device: onlineDevice, disabled: false, act: async () => true })
-  expect(findElements(row, (el) => String(el.props.className ?? '').includes('dsrc-dev-glyph'))).toHaveLength(2)
-  const pillEl = findElements(row, (el) => el.props.className === 'dsrc-device-pill')[0]!
-  expect(pillEl.props['data-tone']).toBe('good')
-  expect(textOf(pillEl)).toBe('局域网直连 · 12 ms')
-  expect(String(pillEl.props.title ?? '')).toContain('配对于')
+  expect(findElements(row, (el) => el.props.className === 'dsrc-device-name').map(textOf)).toEqual(['iPhone 16'])
+  const metaEl = findElements(row, (el) => el.props.className === 'dsrc-device-meta')[0]!
+  expect(textOf(metaEl)).toContain('局域网直连 · ')
+  expect(String(metaEl.props.title ?? '')).toContain('配对于')
+  const stateEl = findElements(row, (el) => el.props.className === 'dsrc-device-state')[0]!
+  expect(textOf(stateEl)).toBe('在线')
+  expect(String(stateEl.props.title ?? '')).toContain('配对于')
 
   const offlineRow = DeviceRow({
     device: { ...onlineDevice, online: false },
     disabled: false,
     act: async () => true,
   })
-  const offlineTimeEl = findElements(offlineRow, (el) =>
-    String(el.props.className ?? '').includes('dsrc-device-time'),
-  )[0]!
-  expect(String(offlineTimeEl.props.title ?? '')).toContain('配对于')
+  const offlineMeta = findElements(offlineRow, (el) => el.props.className === 'dsrc-device-meta')[0]!
+  expect(textOf(offlineMeta)).toContain('上次活跃')
+  expect(String(offlineMeta.props.title ?? '')).toContain('配对于')
+  const offlineState = findElements(offlineRow, (el) => String(el.props.className).includes('dsrc-device-state'))[0]!
+  expect(textOf(offlineState)).toBe('离线')
 })
 
 it('shows zero-state pairing onboarding illustration only when enabled and empty, with interactive step pinning', () => {

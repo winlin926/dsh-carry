@@ -186,13 +186,13 @@ export function PairingPrompt({
           <p className="dsrc-note">
             {request
               ? request.via === 'public'
-                ? `${text('公网入口', 'Public entry')} · ${text('主机指纹', 'Host fingerprint')} ${waiting.node.fingerprintGroups} · ${request.nodeConfirmed ? text('手机已确认本机', 'Confirmed on the phone') : text('手机尚未确认本机', 'Waiting for phone confirmation')}`
+                ? `${text('外网入口', 'Public entry')} · ${text('主机指纹', 'Host fingerprint')} ${waiting.node.fingerprintGroups} · ${request.nodeConfirmed ? text('手机已确认本机', 'Confirmed on the phone') : text('手机尚未确认本机', 'Waiting for phone confirmation')}`
                 : text('局域网配对请求', 'Local network pairing request')
               : `${text('自建服务器', 'Self-hosted server')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0, locale)}`}
           </p>
           <p className="dsrc-note">
             {text(
-              '请核对设备名。公网配对还要核对主机指纹。允许后，这台设备拥有与本机相同的权限，可以管理设置、凭据和插件。不是你发起的请求请拒绝。',
+              '请核对设备名。外网配对还要核对主机指纹。允许后，这台设备拥有与本机相同的权限，可以管理设置、凭据和插件。不是你发起的请求请拒绝。',
               'Check the device name. For a public connection, also compare the host fingerprint. Approval grants the same permissions as on this computer, including access to settings, credentials, and plugins. Decline requests you did not initiate.',
             )}
           </p>

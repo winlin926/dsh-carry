@@ -1,0 +1,124 @@
+package com.winlin926.dshcarry.engine
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeckoSessionEnginePolicyTest {
+    @Test
+    fun userAgentAppendsDshCarryVersionToStandardMobileUa() {
+        assertEquals(
+            "Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0 DshCarry/0.1.0",
+            GeckoUserAgent.build("15", "0.1.0"),
+        )
+        assertEquals(
+            "Mozilla/5.0 (Android 14; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0 DshCarry/2.3.4",
+            GeckoUserAgent.build(" 14 ", " 2.3.4 "),
+        )
+        assertTrue(GeckoUserAgent.build("", "").endsWith(" DshCarry/0.0.0"))
+    }
+
+    @Test
+    fun bootStageParsesWireNamesCaseInsensitively() {
+        assertEquals(BootStage.CONNECTING, BootStage.fromWire("connecting"))
+        assertEquals(BootStage.UPDATING, BootStage.fromWire(" updating "))
+        assertEquals(BootStage.OPENING, BootStage.fromWire("OPENING"))
+        assertEquals(BootStage.READY, BootStage.fromWire("ready"))
+        assertEquals(BootStage.FAILED, BootStage.fromWire("failed"))
+        assertNull(BootStage.fromWire("done"))
+        assertNull(BootStage.fromWire(null))
+        assertNull(BootStage.fromWire(""))
+    }
+
+    @Test
+    fun bootStateNormalizationClampsProgressAndSanitizesLabel() {
+        val low = BootStatePayload.normalize(BootStage.UPDATING, -0.4f, "  正在更新界面组件…  ")
+        assertEquals(BootStage.UPDATING, low.stage)
+        assertEquals(0f, low.progress!!, 0f)
+        assertEquals("正在更新界面组件…", low.label)
+
+        val high = BootStatePayload.normalize(BootStage.OPENING, 1.8f, "line1\nline2\u0007")
+        assertEquals(1f, high.progress!!, 0f)
+        assertEquals("line1 line2", high.label)
+
+        val unknown = BootStatePayload.normalize(BootStage.CONNECTING, Float.NaN, "   ")
+        assertNull(unknown.progress)
+        assertNull(unknown.label)
+        assertNull(BootStatePayload.normalize(BootStage.READY, null, null).progress)
+    }
+
+    @Test
+    fun bootStateLabelIsBounded() {
+        val state = BootStatePayload.normalize(BootStage.UPDATING, 0.5f, "x".repeat(300))
+        assertEquals(80, state.label!!.length)
+        assertEquals(0.5f, state.progress!!, 0f)
+    }
+
+    @Test
+    fun bootPayloadParserRejectsBlankAndMalformedTextWithoutThrowing() {
+        assertNull(BootStatePayload.parse(null))
+        assertNull(BootStatePayload.parse("   "))
+        assertNull(BootStatePayload.parse("{not-json"))
+    }
+
+    @Test
+    fun networkTransportMaskDetectsWifiCellularAndVpnChanges() {
+        assertEquals(NetworkChangePolicy.WIFI, NetworkChangePolicy.mask(true, false, false, false))
+        assertEquals(NetworkChangePolicy.CELLULAR, NetworkChangePolicy.mask(false, true, false, false))
+        assertEquals(
+            NetworkChangePolicy.WIFI or NetworkChangePolicy.VPN,
+            NetworkChangePolicy.mask(true, false, false, true),
+        )
+        assertEquals(NetworkChangePolicy.ETHERNET, NetworkChangePolicy.mask(false, false, true, false))
+        assertEquals(NetworkChangePolicy.OTHER, NetworkChangePolicy.mask(false, false, false, false))
+        assertEquals(NetworkChangePolicy.NONE, 0)
+    }
+
+    @Test
+    fun debouncerIgnoresBaselineAndSameTransport() {
+        val debouncer = NetworkChangeDebouncer(500L)
+        debouncer.baseline(NetworkChangePolicy.WIFI)
+        assertFalse(debouncer.onSignal(NetworkChangePolicy.WIFI, 1_000L))
+        assertFalse(debouncer.isDirty())
+        assertFalse(debouncer.shouldEmit(2_000L))
+    }
+
+    @Test
+    fun debouncerCoalescesTransportSwitchIntoOneEventAfter500ms() {
+        val debouncer = NetworkChangeDebouncer(500L)
+        debouncer.baseline(NetworkChangePolicy.WIFI)
+        // Wi-Fi -> none -> cellular during handover: each change restarts the 500ms window.
+        assertTrue(debouncer.onSignal(NetworkChangePolicy.NONE, 1_000L))
+        assertTrue(debouncer.isDirty())
+        assertFalse(debouncer.shouldEmit(1_499L))
+        assertTrue(debouncer.onSignal(NetworkChangePolicy.CELLULAR, 1_200L))
+        assertFalse(debouncer.shouldEmit(1_500L))
+        assertFalse(debouncer.shouldEmit(1_699L))
+        assertTrue(debouncer.shouldEmit(1_700L))
+        assertTrue(debouncer.consume())
+        assertFalse(debouncer.shouldEmit(2_000L))
+        assertFalse(debouncer.consume())
+    }
+
+    @Test
+    fun debouncerReemitsWhenTransportFlapsBackAndSupportsCancel() {
+        val debouncer = NetworkChangeDebouncer(500L)
+        debouncer.baseline(NetworkChangePolicy.WIFI)
+        assertTrue(debouncer.onSignal(NetworkChangePolicy.CELLULAR, 10L))
+        assertTrue(debouncer.onSignal(NetworkChangePolicy.WIFI, 20L))
+        assertTrue(debouncer.shouldEmit(520L))
+        assertTrue(debouncer.consume())
+        assertTrue(debouncer.onSignal(NetworkChangePolicy.NONE, 1_000L))
+        debouncer.cancel()
+        assertFalse(debouncer.isDirty())
+        assertFalse(debouncer.shouldEmit(5_000L))
+    }
+
+    @Test
+    fun engineTimingConstantsMatchSpecification() {
+        assertEquals(500L, GeckoSessionEngine.NETWORK_DEBOUNCE_MS)
+        assertEquals(180_000L, GeckoSessionEngine.SUSPEND_DELAY_MS)
+    }
+}

@@ -8,7 +8,7 @@ import { PUBLIC_PORT, PublicAccess, type PublicUrlCheck } from '../src/public-ac
 import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { networkInterfaces, tmpdir } from 'node:os'
+import { hostname, networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import QRCode from 'qrcode'
 
@@ -333,7 +333,7 @@ it('confirms the public node on both ends before issuing a device cookie', async
     expect(discovery.body).toMatchObject({
       protocol: 2,
       kind: 'gateway',
-      name: 'DeepSeek Harness',
+      name: hostname(),
       node: {
         id: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
         fingerprint: state.node.fingerprint,
@@ -710,6 +710,20 @@ it('supports custom hostAlias persisted locally and exposes currentDeviceId to r
     })
   }))
 
+it('advertises the current hostAlias as the discovery and status name', () =>
+  withHost(async (command) => {
+    const started = await command('start')
+    const discoveryUrl = `http://127.0.0.1:${started.gatewayPort}/.well-known/dsh-remote`
+    expect((await (await fetch(discoveryUrl)).json()).name).toBe(hostname())
+
+    await command('preferences', { hostAlias: '  winlin 的电脑  ' })
+    expect((await (await fetch(discoveryUrl)).json()).name).toBe('winlin 的电脑')
+    expect(await command('status')).toMatchObject({
+      hostAlias: 'winlin 的电脑',
+      node: { name: 'winlin 的电脑' },
+    })
+  }))
+
 it('validates all preferences before saving a new public domain', async () =>
   withHost(async (command) => {
     await command('preferences', { publicUrl: 'https://first.example.com' })
@@ -860,6 +874,33 @@ it('switches the LAN QR and copy link together, preserves the selection on polli
       interfaces.mockReturnValue(adapters)
       await command('stop')
       expect((await command('start')).links[0].base).toBe(first.base)
+    } finally {
+      interfaces.mockReset()
+    }
+  }))
+
+it('advertises physical LAN addresses without virtual adapter noise as discovery route hints', () =>
+  withHost(async (command) => {
+    const wifi = '192.168.3.11'
+    const iface = (address: string) => ({
+      address,
+      family: 'IPv4' as const,
+      internal: false,
+      netmask: '255.255.255.0',
+      mac: '00:00:00:00:00:01',
+      cidr: `${address}/24`,
+    })
+    const interfaces = vi.mocked(networkInterfaces)
+    interfaces.mockReturnValue({
+      WiFi: [iface(wifi)],
+      'VMware Network Adapter VMnet8': [iface('192.168.137.1')],
+      'vEthernet (WSL (Hyper-V firewall))': [iface('172.22.80.1')],
+    })
+    try {
+      const started = await command('start')
+      const response = await fetch(`http://127.0.0.1:${started.gatewayPort}/.well-known/dsh-remote`)
+      expect(response.status).toBe(200)
+      expect((await response.json()).routes).toEqual([{ type: 'lan', origin: `http://${wifi}:${started.gatewayPort}` }])
     } finally {
       interfaces.mockReset()
     }

@@ -148,10 +148,7 @@ describe('phone direct client', () => {
     expect(created.ready).toBe(false)
     peer.channel.readyState = 'open'
     peer.channel.onopen?.()
-    await settle()
-    const hello = peer.sent.find((frame) => readType(frame.payload) === 'hello')
-    expect(hello).toBeDefined()
-    // A pong for the probe is what makes the line usable; a channel that merely exists is not.
+    // Answer the first probe right away: a fast direct line is preferred over the upstream entry.
     peer.channel.onmessage?.({
       data: encode(
         'pong',
@@ -159,6 +156,9 @@ describe('phone direct client', () => {
         new Uint8Array(),
       ).buffer as ArrayBuffer,
     })
+    await settle()
+    const hello = peer.sent.find((frame) => readType(frame.payload) === 'hello')
+    expect(hello).toBeDefined()
     expect(created.ready).toBe(true)
     expect(created.line).toBe('direct')
     const pending = created.fetch('/api/hello?x=1', { method: 'POST', body: 'body-bytes' })
@@ -404,25 +404,45 @@ describe('phone direct client', () => {
     },
   )
 
-  it('rejects a hidden request body before opening the exchange and accepts a genuine empty POST', async () => {
+  it('buffers whole request bodies when request streams are hidden and accepts a genuine empty POST', async () => {
     const { link, frames, receive } = await connectedPhone()
     try {
       const hidesBodies = vi.spyOn(Request.prototype, 'body', 'get').mockReturnValue(null)
       try {
-        await expect(link.fetch('/upload', { method: 'POST', body: 'text' })).rejects.toThrow('不支持直连流式上传')
-        await expect(
-          link.fetch(new Request('https://phone.test/upload', { method: 'POST', body: 'text' })),
-        ).rejects.toThrow('不支持直连流式上传')
-        expect(frames('open')).toHaveLength(0)
+        const first = link.fetch('/upload', { method: 'POST', body: 'text' })
+        await settle()
+        const firstId = readId(frames('open')[0]!)
+        const firstBody = frames('body')
+          .filter((frame) => readId(frame) === firstId)
+          .map((frame) => frame.subarray(3 + firstId.length))
+        expect(Buffer.concat(firstBody).toString()).toBe('text')
+        expect(frames('end')).toHaveLength(1)
+        receive('result', firstId, control({ status: 204 }))
+        receive('done', firstId)
+        expect((await first).status).toBe(204)
+
+        const second = link.fetch(new Request('https://phone.test/upload', { method: 'POST', body: 'cloned' }))
+        await settle()
+        const secondId = readId(frames('open')[1]!)
+        const secondBody = frames('body')
+          .filter((frame) => readId(frame) === secondId)
+          .map((frame) => frame.subarray(3 + secondId.length))
+        expect(Buffer.concat(secondBody).toString()).toBe('cloned')
+        expect(frames('end')).toHaveLength(2)
+        receive('result', secondId, control({ status: 204 }))
+        receive('done', secondId)
+        expect((await second).status).toBe(204)
       } finally {
         hidesBodies.mockRestore()
       }
       const response = link.fetch(new Request('https://phone.test/empty', { method: 'POST' }))
-      const id = readId(frames('open')[0]!)
+      await settle()
+      const id = readId(frames('open')[2]!)
       receive('result', id, control({ status: 204 }))
       receive('done', id)
       expect((await response).status).toBe(204)
-      expect(frames('body')).toHaveLength(0)
+      expect(frames('end')).toHaveLength(3)
+      expect(frames('body').filter((frame) => readId(frame) === id)).toHaveLength(0)
     } finally {
       link.stop()
     }
@@ -533,7 +553,6 @@ describe('foreground resume & transport edge cases', () => {
 
       channel.readyState = 'open'
       channel.onopen?.()
-      await settle()
       const ping = sent.find((frame) => readType(frame.payload) === 'ping')!
       channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer })
       await settle()
@@ -674,7 +693,7 @@ describe('manual line preference switching', () => {
     delete (globalThis as Record<string, unknown>).RTCPeerConnection
   })
 
-  it('switches immediately from direct to upstream on manual public preference when upstream is healthy, and preserves 30s debounce for later auto-recovery', async () => {
+  it('switches immediately from direct to upstream on manual public preference when upstream is healthy, and preserves 10s debounce for later auto-recovery', async () => {
     vi.useFakeTimers()
     const peer = fakePeer()
     let serverPref: 'lan' | 'public' = 'lan'
@@ -711,7 +730,7 @@ describe('manual line preference switching', () => {
       await link.probe()
       expect(link.line).toBe('upstream')
 
-      // Subsequent automatic network failover (not a manual switch) still requires 30s debounce to return.
+      // Subsequent automatic network failover (not a manual switch) still requires the 10s debounce to return.
       upstreamAvailable = false
       await link.probe()
       await link.probe()
@@ -720,10 +739,8 @@ describe('manual line preference switching', () => {
       upstreamAvailable = true
       await link.probe()
       expect(link.line).toBe('direct')
-      for (let i = 0; i < 5; i++) {
-        await vi.advanceTimersByTimeAsync(5_000)
-        answer()
-      }
+      await vi.advanceTimersByTimeAsync(5_000)
+      answer()
       expect(link.line).toBe('direct')
       await vi.advanceTimersByTimeAsync(5_000)
       answer()
@@ -881,7 +898,7 @@ describe('ChannelSocket FIFO ordering & capacity pre-check', () => {
 })
 
 describe('LineSelector hysteresis state machine', () => {
-  it('falls back after 3 real upstream failures, treats slow successes as healthy, and recovers after 30s', () => {
+  it('falls back after 3 real upstream failures, treats slow successes as healthy, and recovers after 10s', () => {
     const selector = new LineSelector('public')
     // Direct becomes ready, upstream is healthy -> stays on preferred public ('upstream').
     selector.recordDirectPong(1_000, 1_010)
@@ -897,10 +914,10 @@ describe('LineSelector hysteresis state machine', () => {
     selector.recordUpstreamFailure()
     expect(selector.select(4_000)).toEqual({ line: 'direct', changed: true })
 
-    // Upstream recovers at t=10_000: waits 30s debounce before returning.
+    // Upstream recovers at t=10_000: waits the 10s debounce before returning.
     selector.recordUpstreamSuccess(10_000, 10_030)
-    expect(selector.select(39_999)).toEqual({ line: 'direct', changed: false })
-    expect(selector.select(40_000)).toEqual({ line: 'upstream', changed: true })
+    expect(selector.select(19_999)).toEqual({ line: 'direct', changed: false })
+    expect(selector.select(20_000)).toEqual({ line: 'upstream', changed: true })
 
     // A slow public link is still a healthy public link: 8s samples never force a switch away from it.
     selector.recordUpstreamSuccess(41_000, 42_600)

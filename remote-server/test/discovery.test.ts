@@ -38,7 +38,7 @@ test('well-known descriptor is a strict v2 service document with a persisted nod
 
     assert.equal(result.json.protocol, 2)
     assert.equal(result.json.kind, 'service')
-    assert.equal(result.json.name, '我的公网节点')
+    assert.equal(result.json.name, '我的自建服务器')
     assert.equal(result.json.version, PACKAGE_VERSION)
     assert.ok(result.json.capabilities.includes('pairing'))
     assert.equal(result.json.hostId, undefined, 'a service node must not publish a flat Host identity')
@@ -251,7 +251,7 @@ test('node schema rejects a wrong protocol, flat Host fields or a malformed node
   const valid = {
     protocol: 2,
     kind: 'service',
-    name: '我的公网节点',
+    name: '我的自建服务器',
     version: '0.6.0',
     capabilities: ['pairing', 'cache'],
     node: { id: 'A'.repeat(43), fingerprint: '0'.repeat(32), publicKey: randomIdentityKey() },

@@ -7,7 +7,7 @@ import {
   type Status,
 } from '../model.js'
 import { NameEditor, useInlineEdit } from './InlineEdit.js'
-import { DeviceIcon, InfoIcon, useText } from './Primitives.js'
+import { DeviceIcon, useText } from './Primitives.js'
 
 interface HostControlsProps {
   state: Status
@@ -39,29 +39,6 @@ export function HostControls({
   const text = useText(locale)
   const name = state.hostAlias?.trim() || state.node.name
   const editor = useInlineEdit()
-  const [awakeTipOpen, setAwakeTipOpen] = React.useState(false)
-  const awakeTipRef = React.useRef<HTMLSpanElement>(null)
-
-  React.useEffect(() => {
-    if (!awakeTipOpen) return
-    const onOutsideClick = (event: MouseEvent) => {
-      if (awakeTipRef.current && event.target instanceof Node && awakeTipRef.current.contains(event.target)) return
-      setAwakeTipOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      setAwakeTipOpen(false)
-      awakeTipRef.current?.querySelector('button')?.focus()
-    }
-    document.addEventListener('click', onOutsideClick, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    return () => {
-      document.removeEventListener('click', onOutsideClick, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-    }
-  }, [awakeTipOpen])
 
   const { enabled } = state
   const keepAwake = Boolean(state.keepAwake)
@@ -96,11 +73,11 @@ export function HostControls({
             ? text('需要配置域名', 'Domain required')
             : text('连接已关闭', 'Connection off')
 
-  const baseTipText = text(
+  const awakeTip = text(
     '默认关闭。开启后在连接运行期间防止电脑自动休眠断连，仍可正常熄屏与锁屏；合盖或关闭连接后自动恢复系统默认休眠策略。',
     'Off by default. Prevents idle sleep while connected; screen still dims and locks normally. Closing the lid or turning off Remote Control restores default sleep.',
   )
-  const tipText = awakeError ? `${baseTipText}\n${awakeError}` : baseTipText
+  const awakeTitle = awakeError ? `${awakeTip}\n${awakeError}` : awakeTip
 
   return (
     <section
@@ -162,28 +139,10 @@ export function HostControls({
           className={awakeTone ? `dsrc-host-awake ${awakeTone}` : 'dsrc-host-awake'}
           data-section="keep-awake"
           data-active={keepAwake && enabled ? 'true' : 'false'}
+          title={awakeTitle}
         >
           <span className="dsrc-host-awake-label">
             <span>{keepAwake && !enabled ? text('防休眠 · 待命', 'Awake · Armed') : text('防休眠', 'Keep awake')}</span>
-          </span>
-          <span className="dsrc-awake-tip-wrap" ref={awakeTipRef}>
-            <button
-              type="button"
-              className="dsrc-awake-tip-btn"
-              aria-label={text('防休眠说明', 'About keep awake')}
-              aria-expanded={awakeTipOpen}
-              onClick={(event) => {
-                event.stopPropagation()
-                setAwakeTipOpen((open) => !open)
-              }}
-            >
-              <InfoIcon />
-            </button>
-            {awakeTipOpen ? (
-              <span className="dsrc-awake-popover" role="tooltip">
-                {tipText}
-              </span>
-            ) : null}
           </span>
           <label className="dsrc-switch-label" aria-label={text('防休眠开关', 'Toggle keep awake')}>
             <input
@@ -194,7 +153,6 @@ export function HostControls({
               checked={keepAwake}
               disabled={disabled || awakeUnsupported}
               onChange={(event) => {
-                setAwakeTipOpen(false)
                 void act('keepAwake', { enabled: event.target.checked })
               }}
             />

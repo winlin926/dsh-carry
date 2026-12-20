@@ -8,6 +8,10 @@ data class HostRecord(
     val kind: String,
     val fingerprint: String? = null,
     val lastUsedAt: Long = 0L,
+    /** Advertised candidate origins for this same host; empty falls back to [origin]. */
+    val routes: List<HostRoute> = emptyList(),
+    /** True once renamed on this phone; advertised names then leave [name] untouched. */
+    val customName: Boolean = false,
 ) {
     companion object {
         const val KIND_GATEWAY = "gateway"

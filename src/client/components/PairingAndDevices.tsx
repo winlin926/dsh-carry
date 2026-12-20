@@ -1,7 +1,6 @@
 import * as React from 'react'
 import {
   activeAtLabel,
-  latencyTone,
   quickPublicFailure,
   resolveActivePublicChannel,
   shortRouteName,
@@ -80,14 +79,14 @@ export function QuickPublicBar({
   }
 
   return (
-    <div className="dsrc-right-public-bar" data-section="summary">
-      <div className="dsrc-public-lead">
+    <div className="dsrc-right-public-bar dsrc-quick-bar" data-section="summary">
+      <div className="dsrc-public-lead dsrc-quick-lead">
         <span className={chosen ? 'dsrc-sf-badge is-live' : 'dsrc-sf-badge'} aria-hidden="true">
           <GlobeIcon />
         </span>
         <div className="dsrc-right-public-info">
-          <span className="dsrc-right-public-title">{text('外网访问', 'Remote access')}</span>
-          <span className="dsrc-right-public-sub">{sub}</span>
+          <span className="dsrc-right-public-title dsrc-quick-title">{text('外网访问', 'Remote access')}</span>
+          <span className="dsrc-right-public-sub dsrc-quick-sub">{sub}</span>
         </div>
       </div>
       {busy ? (
@@ -373,7 +372,7 @@ export function AuthorizedDevicesSection({
       {state.repairRequired ? (
         <InlineNotice tone="warn">
           {text(
-            `有 ${state.repairRequired} 台设备是通过旧公网入口授权的，升级后已标记为需要重新配对；旧授权不再放行。`,
+            `有 ${state.repairRequired} 台设备是通过旧外网入口授权的，升级后已标记为需要重新配对；旧授权不再放行。`,
             `${state.repairRequired} device(s) paired through the legacy public entry require re-pairing and are no longer admitted.`,
           )}
         </InlineNotice>
@@ -413,37 +412,32 @@ export function DeviceRow({
 }): React.ReactElement {
   const text = useText(locale)
   const route = shortRouteName(device.route, locale)
-  const hasLatency =
-    device.online && typeof device.latencyMs === 'number' && Number.isFinite(device.latencyMs) && device.latencyMs > 0
   const editor = useInlineEdit()
   const [confirmRevoke, setConfirmRevoke] = React.useState(false)
 
-  const ms = hasLatency ? Math.round(device.latencyMs!) : null
-  const onlineLabel = route
-    ? ms !== null
-      ? `${route} · ${ms} ms`
-      : route
-    : ms !== null
-      ? `${ms} ms`
-      : text('在线', 'Online')
-  const pillTone = latencyTone(ms ?? undefined)
   const pairedTitle = text(`配对于 ${when(device.createdAt, locale)}`, `Paired ${when(device.createdAt, locale)}`)
+  const activity = activeAtLabel(device.lastSeenAt, Date.now(), locale)
+  const lastActive = activity.replace(/使用$/, '').replace(/^Used /, '')
+  const meta = device.online
+    ? [route, activity].filter(Boolean).join(' · ')
+    : `${text('上次活跃', 'Last active')} · ${lastActive}`
 
   return (
     <div className={device.online ? 'dsrc-device-row' : 'dsrc-device-row is-offline'}>
       <div className="dsrc-device-left">
-        <span className={device.online ? 'dsrc-dev-glyph is-online' : 'dsrc-dev-glyph'} aria-hidden="true">
-          <PhoneGlyphIcon />
-          {device.online ? <span className="dsrc-dev-glyph-dot" /> : null}
-        </span>
         <div className="dsrc-device-info">
           {!editor.editing ? (
             <>
-              <strong>{device.name}</strong>
-              {device.requiresRepair ? (
-                <span className="dsrc-tag dsrc-pending">{text('需重新配对', 'Re-pair required')}</span>
-              ) : null}
-              {device.ephemeral ? <span className="dsrc-tag">{text('临时', 'Temporary')}</span> : null}
+              <div className="dsrc-device-name-row">
+                <strong className="dsrc-device-name">{device.name}</strong>
+                {device.requiresRepair ? (
+                  <span className="dsrc-tag dsrc-pending">{text('需重新配对', 'Re-pair required')}</span>
+                ) : null}
+                {device.ephemeral ? <span className="dsrc-tag">{text('临时', 'Temporary')}</span> : null}
+              </div>
+              <span className="dsrc-device-meta" title={pairedTitle}>
+                {meta}
+              </span>
             </>
           ) : (
             <NameEditor
@@ -458,15 +452,10 @@ export function DeviceRow({
         </div>
       </div>
       <div className="dsrc-device-right" hidden={editor.editing}>
-        {device.online ? (
-          <span className="dsrc-device-pill" data-tone={pillTone} title={pairedTitle}>
-            {onlineLabel}
-          </span>
-        ) : (
-          <span className="dsrc-device-meta-right dsrc-device-time" title={pairedTitle}>
-            {activeAtLabel(device.lastSeenAt, Date.now(), locale)}
-          </span>
-        )}
+        <span className={device.online ? 'dsrc-device-state' : 'dsrc-device-state is-offline'} title={pairedTitle}>
+          {device.online ? <span className="dsrc-dot" aria-hidden="true" /> : null}
+          {device.online ? text('在线', 'Online') : text('离线', 'Offline')}
+        </span>
         <div className="dsrc-icon-ops">
           <button
             type="button"

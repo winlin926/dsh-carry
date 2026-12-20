@@ -40,7 +40,7 @@ async function measureNode(
       !relay.identityChange &&
       (!relay.node || found.node.protocol === 2) &&
       matchesPublicNode(found.node, 'service', nodeIdentityOf(relay))
-    return realResult(started, valid ? undefined : '中继节点身份与已保存的记录不一致。')
+    return realResult(started, valid ? undefined : '自建服务器身份与已保存的记录不一致。')
   }
   return realResult(started, matchesPublicNode(found.node, 'gateway', identity) ? undefined : PUBLIC_IDENTITY_MESSAGE)
 }

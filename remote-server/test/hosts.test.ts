@@ -979,7 +979,7 @@ test('hosts.js apiJson aborts a stalled request after 10s and loadHosts reschedu
   await loading
   await flushMicrotasks()
   assert.equal(stalledSignal?.aborted, true)
-  assert.match(get('hostList').innerHTML, /无法连接到中继节点|Unable to reach the relay/u)
+  assert.match(get('hostList').innerHTML, /无法连接到自建服务器|Unable to reach the self-hosted server/u)
   assert.equal(
     [...timers.values()].some((timer) => timer.ms === 5_000),
     true,

@@ -11,9 +11,9 @@ import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
 import type { AndroidApkDownloadFile } from '../host/android-apk.js'
 import { body, isLoopback, json } from '../http.js'
-import { PairingError } from '../pairing.js'
+import { DEVICE_MODEL_HEADER, PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
-import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeIdentityFields } from '../public-node.js'
+import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
 import { pwaManifestJson, pwaWorkerScript, readPwaLogo } from '../pwa.js'
 import { LocalizedManageError, type ManageRequestContext } from '../shared/manage-contract.js'
@@ -41,6 +41,10 @@ export class GatewayRoutes {
 
   private digest(value: string): string {
     return createHash('sha256').update(value).digest('base64url')
+  }
+  private discoveryDocument(): PublicNodeDiscovery | undefined {
+    const discovery = this.options.discovery
+    return typeof discovery === 'function' ? discovery() : discovery
   }
 
   /** Only a direct peer address is a real client identity; loopback is the shared local proxy. */
@@ -109,7 +113,7 @@ export class GatewayRoutes {
       json(res, 405, { error: '发现接口只支持 GET 或 HEAD。' })
       return
     }
-    const document = this.options.discovery
+    const document = this.discoveryDocument()
     if (!document) {
       json(res, 404, { error: 'not found' })
       return
@@ -127,7 +131,7 @@ export class GatewayRoutes {
   }
   /** This computer's own identity as the discovery document names it: protocol-2 `node`, protocol-1 flat fields. */
   private hostIdentity(): PublicNodeIdentityFields | undefined {
-    const discovery = this.options.discovery
+    const discovery = this.discoveryDocument()
     if (!discovery) return undefined
     if (discovery.protocol === PUBLIC_NODE_PROTOCOL_V2) {
       const node = discovery.node
@@ -139,7 +143,7 @@ export class GatewayRoutes {
   }
   /** The public pairing page shows the node before anything is sent; LAN pages stay as they were. */
   private pairingNode(): PairingNode | undefined {
-    const discovery = this.options.discovery
+    const discovery = this.discoveryDocument()
     const identity = this.hostIdentity()
     if (!discovery || !identity || this.hasLanTls()) return undefined
     return {
@@ -206,6 +210,13 @@ export class GatewayRoutes {
             return
           }
         }
+        const reported = req.headers[DEVICE_MODEL_HEADER]
+        const model =
+          typeof input.model === 'string' && input.model.trim()
+            ? input.model
+            : Array.isArray(reported)
+              ? reported[0]
+              : reported
         json(
           res,
           200,
@@ -213,7 +224,7 @@ export class GatewayRoutes {
             String(input.token ?? ''),
             req.headers['user-agent'] ?? '',
             req.headers.host,
-            typeof input.model === 'string' ? input.model : undefined,
+            model,
             publicRequest ? 'public' : 'lan',
             publicRequest,
             publicRequest && this.options.ephemeral?.() === true,
@@ -252,6 +263,15 @@ export class GatewayRoutes {
       json(res, 429, { error: '请求过于频繁，请稍后再试。' })
       return
     }
+    if (reporter) {
+      // The native bridge reports the real phone name on startup. Only auto-generated names heal;
+      // names the user chose themselves are never overwritten here.
+      this.options.pairing.syncAppDeviceName(
+        reporter.id,
+        req.headers['user-agent'] ?? '',
+        typeof input.deviceName === 'string' ? input.deviceName : undefined,
+      )
+    }
     try {
       await this.options.onBootReport?.(input, reporter ? { id: reporter.id, name: reporter.name } : undefined)
     } catch {
@@ -269,7 +289,7 @@ export class GatewayRoutes {
         url.searchParams.get('rc') === 'lan'
           ? language === 'en'
             ? 'This device has no LAN authorization for this computer.'
-            : '这台设备没有这台电脑的局域网授权，不能从公网连接自动切换。'
+            : '这台设备没有这台电脑的局域网授权，不能从外网连接自动切换。'
           : undefined
       res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
       res.end(deniedPage(reason, language))

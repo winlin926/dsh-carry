@@ -177,9 +177,17 @@ export function pairingScript(
         if (document.hidden) return
         let model = ''
         try {
-          model = (await navigator.userAgentData?.getHighEntropyValues(['model']))?.model || ''
+          const nativeName = window.dshCarryNative?.getDeviceName?.()
+          if (typeof nativeName === 'string' && nativeName.trim()) model = nativeName.trim()
         } catch {
-          /* Optional device model. */
+          /* Optional native device name. */
+        }
+        if (!model) {
+          try {
+            model = (await navigator.userAgentData?.getHighEntropyValues(['model']))?.model || ''
+          } catch {
+            /* Optional device model. */
+          }
         }
         if (document.hidden) return
         show('sending')

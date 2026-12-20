@@ -11,14 +11,73 @@ export const PREVIEW_WORKER_PATH = '/rc/preview-worker.js'
  */
 export function unifiedWorkerScript(): string {
   return String.raw`
+const ASSET_CACHE = 'dsh-rc-assets-v1';
+const ASSET_CACHE_PREFIX = 'dsh-rc-assets';
+const ASSET_CACHE_LIMIT = 400;
+const ASSET_REV = /^[\w-]{1,64}$/;
+const ASSET_HASHED_NAME = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|woff2?|svg|png|webp)$/i;
+function cacheStore() {
+  if (self.caches) return self.caches;
+  return typeof caches === 'undefined' ? null : caches;
+}
+function assetRev(url) {
+  const rev = url.searchParams.get('rev');
+  return rev && ASSET_REV.test(rev) ? rev : null;
+}
+function isCacheableAsset(url) {
+  let pathname = url.pathname;
+  for (let i = 0; i < 3; i++) {
+    let next;
+    try { next = decodeURIComponent(pathname); } catch { return false; }
+    if (next === pathname) break;
+    pathname = next;
+  }
+  if (/[\\\x00-\x1f]/.test(pathname) || pathname.startsWith('//')) return false;
+  if (pathname.split('/').some(part => part === '.' || part === '..')) return false;
+  const lower = pathname.toLowerCase();
+  if (lower === '/' || lower === '/index.html' || lower.endsWith('/index.html')) return false;
+  if (/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/.test(lower)) return false;
+  if (assetRev(url) !== null) return true;
+  return ASSET_HASHED_NAME.test(pathname);
+}
+function isNoStore(response) {
+  const headers = response.headers;
+  const value = headers && typeof headers.get === 'function' ? headers.get('cache-control') || '' : '';
+  return /(?:^|,)\s*no-store\s*(?:,|$)/i.test(value);
+}
+async function maintainAssetCache(cache, url) {
+  const rev = assetRev(url);
+  if (rev !== null) {
+    const keys = await cache.keys();
+    for (const key of keys) {
+      let cached;
+      try { cached = new URL(key.url); } catch { continue; }
+      if (cached.origin !== url.origin || cached.pathname !== url.pathname) continue;
+      if (cached.searchParams.get('rev') !== rev) await cache.delete(key);
+    }
+  }
+  const keys = await cache.keys();
+  for (let i = 0; i < keys.length - ASSET_CACHE_LIMIT; i++) await cache.delete(keys[i]);
+}
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
-self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+  try {
+    const store = cacheStore();
+    if (store) {
+      const names = await store.keys();
+      await Promise.all(names
+        .filter(name => name.startsWith(ASSET_CACHE_PREFIX) && name !== ASSET_CACHE)
+        .map(name => store.delete(name)));
+    }
+  } catch {}
+  await self.clients.claim();
+})()));
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== 'GET' || url.origin !== self.location.origin ||
-    !/^\/rc\/workspace-preview\/[A-Za-z0-9_-]{43}\//.test(url.pathname)) return;
-  event.respondWith((async () => {
+  if (request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (/^\/rc\/workspace-preview\/[A-Za-z0-9_-]{43}\//.test(url.pathname)) {
+    event.respondWith((async () => {
     const owner = event.clientId && await self.clients.get(event.clientId);
     const pages = await self.clients.matchAll({type: 'window'});
     for (const page of new Set([owner, ...pages.filter(page => page.visibilityState === 'visible'), ...pages])) {
@@ -36,6 +95,33 @@ self.addEventListener('fetch', event => {
       if (moved) return new Response(moved.body, {status: moved.status, headers: moved.headers});
     }
     return fetch(request);
+  })());
+    return;
+  }
+  if (!isCacheableAsset(url)) return;
+  event.respondWith((async () => {
+    const store = cacheStore();
+    let cache = null;
+    if (store) {
+      try { cache = await store.open(ASSET_CACHE); } catch {}
+    }
+    if (cache) {
+      try {
+        const hit = await cache.match(request, {ignoreVary: true});
+        if (hit) return hit;
+      } catch {}
+    }
+    const response = await fetch(request);
+    if (cache && response.status === 200 && !isNoStore(response)) {
+      try {
+        const copy = response.clone();
+        const stored = cache.put(request, copy)
+          .then(() => maintainAssetCache(cache, url))
+          .catch(() => {});
+        if (typeof event.waitUntil === 'function') event.waitUntil(stored);
+      } catch {}
+    }
+    return response;
   })());
 });
 self.addEventListener('push', event => {

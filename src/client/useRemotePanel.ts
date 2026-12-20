@@ -376,7 +376,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           showToast(
             state?.quickPublic?.provider === 'cloudflared'
               ? text(
-                  '临时公网地址已失效，下次开启后需用新二维码重新配对。',
+                  '临时外网地址已失效，下次开启后需用新二维码重新配对。',
                   'Temporary public address expired. Scan the new QR code next time.',
                 )
               : text('远程连接已关闭，设备授权保留。', 'Remote Control is disabled. Paired devices retained.'),
@@ -412,7 +412,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       } else if (action === 'removePublicNode') {
         showToast(
           text(
-            '公网节点已删除，通过它的设备授权已撤销。',
+            '自建服务器已删除，通过它的设备授权已撤销。',
             'Public node removed and its authorized devices were revoked.',
           ),
         )

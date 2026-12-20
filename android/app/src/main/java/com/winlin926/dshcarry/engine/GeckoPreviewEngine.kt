@@ -27,6 +27,7 @@ internal class GeckoPreviewEngine(
     private val session: GeckoSession
     private var canNavigateBack = false
     private var currentUrl: String? = null
+    private var pendingWindowLoad: String? = null
 
     override val view: View
         get() = geckoView
@@ -59,7 +60,7 @@ internal class GeckoPreviewEngine(
                 hasUserGesture: Boolean,
             ) {
                 currentUrl = url
-                if (url != null && HostUrlPolicy.isWorkspacePreviewUrl(url, host.expectedOrigin)) {
+                if (url != null && HostUrlPolicy.isHttpUrl(url)) {
                     host.onUrlChanged(url)
                 }
             }
@@ -67,7 +68,16 @@ internal class GeckoPreviewEngine(
             override fun onLoadRequest(
                 session: GeckoSession,
                 request: GeckoSession.NavigationDelegate.LoadRequest,
-            ): GeckoResult<AllowOrDeny>? = allowPreviewNavigation(request.uri)
+            ): GeckoResult<AllowOrDeny>? {
+                if (!HostUrlPolicy.isHttpUrl(request.uri)) return GeckoResult.fromValue(AllowOrDeny.DENY)
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                    // GeckoView only routes target=_blank/window.open into this session when the new-window load is
+                    // started here; onNewSession below stays as the fallback for requests that bypass this target.
+                    pendingWindowLoad = request.uri
+                    session.loadUri(request.uri)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
 
             override fun onSubframeLoadRequest(
                 session: GeckoSession,
@@ -75,19 +85,22 @@ internal class GeckoPreviewEngine(
             ): GeckoResult<AllowOrDeny>? {
                 val uri = Uri.parse(request.uri)
                 val scheme = uri.scheme?.lowercase(Locale.ROOT)
-                if (scheme == "http" || scheme == "https") {
-                    return GeckoResult.fromValue(
-                        if (HostUrlPolicy.sameOrigin(request.uri, host.expectedOrigin)) {
-                            AllowOrDeny.ALLOW
-                        } else {
-                            AllowOrDeny.DENY
-                        },
-                    )
-                }
                 if (scheme == "file" || scheme == "content") {
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                // target=_blank / window.open(): keep the target inside this isolated preview session so back still works.
+                if (pendingWindowLoad == uri) {
+                    pendingWindowLoad = null
+                } else if (HostUrlPolicy.isHttpUrl(uri)) {
+                    geckoView.post {
+                        if (currentUrl != uri) session.loadUri(uri)
+                    }
+                }
+                return null
             }
 
             override fun onLoadError(
@@ -108,21 +121,23 @@ internal class GeckoPreviewEngine(
                 host.onTitleChanged(title?.trim()?.takeIf { it.isNotEmpty() })
             }
         }
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (url == "about:blank") return
+                host.onLoadStarted()
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                host.onProgressChanged(progress)
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (currentUrl == "about:blank") return
+                host.onLoadFinished(success)
+            }
+        }
         session.open(runtime)
         geckoView.setSession(session)
-    }
-
-    private fun allowPreviewNavigation(url: String): GeckoResult<AllowOrDeny> {
-        val uri = Uri.parse(url)
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        if (scheme != "http" && scheme != "https") {
-            return GeckoResult.fromValue(AllowOrDeny.DENY)
-        }
-        val initialWithoutFragment = host.initialUrl.substringBefore('#')
-        val allowed = HostUrlPolicy.sameOrigin(url, host.expectedOrigin) && (
-            url == initialWithoutFragment || HostUrlPolicy.isWorkspacePreviewPath(url, host.expectedOrigin)
-            )
-        return GeckoResult.fromValue(if (allowed) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
     }
 
     override fun setBackgroundColor(color: Int) {

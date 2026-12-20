@@ -36,6 +36,8 @@ function formatExpiryTime(expiresAt: number, locale?: ClientLocale): string {
 
 interface AndroidAppDialogProps {
   locale?: ClientLocale
+  /** Current plugin version, used as the footer fallback before a signed APK is published. */
+  version?: string
 }
 
 type InfoState =
@@ -56,7 +58,7 @@ type LanState =
 
 type DownloadChannel = 'github' | 'lan'
 
-export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.ReactElement {
+export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): React.ReactElement {
   const text = useText(locale)
   const [open, setOpen] = React.useState(false)
   const [info, setInfo] = React.useState<InfoState>({ phase: 'idle' })
@@ -157,11 +159,16 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
 
   const manifest = info.phase === 'available' ? info.manifest : undefined
   const lanDownload = lan.phase === 'ready' ? lan.download : undefined
+  const releasesUrl =
+    info.phase === 'available' || info.phase === 'not-published' || info.phase === 'error'
+      ? info.releasesUrl
+      : ANDROID_APP_RELEASES_URL
+  const fallbackRelease = info.phase === 'not-published'
   const lanExpired = lanDownload !== undefined && now >= lanDownload.expiresAt
   const qrTarget =
     channel === 'lan'
       ? (lanDownload?.url ?? lastLanDownloadRef.current?.url ?? manifest?.apkUrl ?? '')
-      : (manifest?.apkUrl ?? '')
+      : (manifest?.apkUrl ?? (fallbackRelease ? releasesUrl : ''))
 
   React.useEffect(() => {
     if (!open || !qrTarget) {
@@ -224,21 +231,20 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
       })
   }
 
-  const releasesUrl =
-    info.phase === 'available' || info.phase === 'not-published' || info.phase === 'error'
-      ? info.releasesUrl
-      : ANDROID_APP_RELEASES_URL
   const lanReason =
     (info.phase === 'available' || info.phase === 'not-published' || info.phase === 'error') && info.lan.reason
       ? localizedMessage(info.lan.reason, undefined, locale)
       : undefined
   const lanAvailable = info.phase === 'available' && info.lan.available
-  const lanDisabledTitle = lanReason ?? text('开启远程连接后可用', 'Available when Remote Control is on')
+  const lanDisabledTitle = fallbackRelease
+    ? text('安装包发布后可用', 'Available once the app is released')
+    : (lanReason ?? text('开启远程连接后可用', 'Available when Remote Control is on'))
   const lanPreparing = channel === 'lan' && lan.phase === 'loading'
   const lanFailed = channel === 'lan' && lan.phase === 'error'
   const lanExpiredOnLan = channel === 'lan' && lanExpired
   const dimmed = lanPreparing || lanFailed || lanExpiredOnLan
   const activeLanDownload = channel === 'lan' && lan.phase === 'ready' && !lanExpired ? lanDownload : undefined
+  const footerVersion = manifest?.versionName ?? version
 
   const selectChannel = (next: DownloadChannel) => {
     if (next === 'github') {
@@ -332,34 +338,6 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
               </>
             ) : null}
 
-            {info.phase === 'not-published' ? (
-              <div className="dsrc-android-state-box" role="status">
-                <div className="dsrc-android-state-icon" aria-hidden="true">
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={1.7}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
-                  </svg>
-                </div>
-                <div className="dsrc-android-state-title">{text('暂未发布安装包', 'Not published yet')}</div>
-                <div className="dsrc-android-state-desc">
-                  {text(
-                    '正式版发布后，这里会自动显示下载二维码。',
-                    'A download QR code will appear here once released.',
-                  )}
-                </div>
-                <a href={releasesUrl} target="_blank" rel="noopener noreferrer" className="dsrc-android-pill-btn">
-                  {text('前往 GitHub Releases', 'Open GitHub Releases')}
-                </a>
-              </div>
-            ) : null}
-
             {info.phase === 'error' ? (
               <>
                 <div className="dsrc-android-state-box" role="alert">
@@ -395,7 +373,7 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
               </>
             ) : null}
 
-            {info.phase === 'available' && manifest ? (
+            {info.phase === 'available' || fallbackRelease ? (
               <>
                 <div
                   className="dsrc-android-seg"
@@ -485,7 +463,11 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
                   aria-live="polite"
                 >
                   {channel === 'github' ? (
-                    <span>{text('直接从 GitHub 下载安装包', 'Download directly from GitHub')}</span>
+                    <span>
+                      {fallbackRelease
+                        ? text('扫码前往 GitHub Releases 获取安装包', 'Scan to get the APK from GitHub Releases')
+                        : text('直接从 GitHub 下载安装包', 'Download directly from GitHub')}
+                    </span>
                   ) : lanPreparing ? null : lanFailed && lan.phase === 'error' ? (
                     <span>{lan.message}</span>
                   ) : lanExpiredOnLan ? (
@@ -516,11 +498,15 @@ export function AndroidAppDialog({ locale }: AndroidAppDialogProps): React.React
                 </div>
 
                 <div className="dsrc-android-footer">
-                  <span>v{manifest.versionName}</span>
-                  <span className="dsrc-android-footer-sep" aria-hidden="true">
-                    ·
-                  </span>
-                  <a href={manifest.apkUrl} target="_blank" rel="noopener noreferrer">
+                  {footerVersion ? (
+                    <>
+                      <span>v{footerVersion}</span>
+                      <span className="dsrc-android-footer-sep" aria-hidden="true">
+                        ·
+                      </span>
+                    </>
+                  ) : null}
+                  <a href={manifest?.apkUrl ?? releasesUrl} target="_blank" rel="noopener noreferrer">
                     {text('直接下载 APK', 'Direct APK')}
                   </a>
                   <span className="dsrc-android-footer-sep" aria-hidden="true">

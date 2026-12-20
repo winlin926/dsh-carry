@@ -41,13 +41,13 @@ class HostUrlPolicyTest {
     }
 
     @Test
-    fun publicHttpIsRejected() {
-        assertNull(HostUrlPolicy.normalizeHostOrigin("http://example.com"))
-        assertNull(HostUrlPolicy.normalizeHostOrigin("http://example.com:8080/path"))
-        assertNull(HostUrlPolicy.normalizeHostOrigin("http://8.8.8.8"))
-        assertNull(HostUrlPolicy.normalizeHostOrigin("http://100.128.0.1"))
-        assertNull(HostUrlPolicy.normalizeHostOrigin("http://172.32.0.1"))
-        assertNull(HostUrlPolicy.normalizeHostOrigin("http://[2001:db8::1]"))
+    fun publicHttpIsAllowedAndNormalized() {
+        assertEquals("http://example.com", HostUrlPolicy.normalizeHostOrigin("http://example.com"))
+        assertEquals("http://example.com:8080", HostUrlPolicy.normalizeHostOrigin("http://example.com:8080/path"))
+        assertEquals("http://8.8.8.8", HostUrlPolicy.normalizeHostOrigin("http://8.8.8.8"))
+        assertEquals("http://100.128.0.1", HostUrlPolicy.normalizeHostOrigin("http://100.128.0.1"))
+        assertEquals("http://172.32.0.1", HostUrlPolicy.normalizeHostOrigin("http://172.32.0.1"))
+        assertEquals("http://[2001:db8::1]", HostUrlPolicy.normalizeHostOrigin("http://[2001:db8::1]"))
     }
 
     @Test
@@ -132,11 +132,14 @@ class HostUrlPolicyTest {
     }
 
     @Test
-    fun publicHttpPairingUrlsAreRejected() {
-        assertNull(HostUrlPolicy.parsePairingUrl("http://example.com/pair#pair=abc"))
-        assertNull(HostUrlPolicy.parsePairingUrl("http://8.8.8.8/pair#pair=abc"))
-        assertNull(HostUrlPolicy.parsePairingUrl("http://100.128.0.1/pair#pair=abc"))
-        assertNull(HostUrlPolicy.parsePairingUrl("http://relay.example.com/pair#v=1&ticket=t&key=k"))
+    fun publicHttpPairingUrlsAreAllowed() {
+        assertEquals("http://example.com", HostUrlPolicy.parsePairingUrl("http://example.com/pair#pair=abc")?.origin)
+        assertEquals("http://8.8.8.8", HostUrlPolicy.parsePairingUrl("http://8.8.8.8/pair#pair=abc")?.origin)
+        assertEquals("http://100.128.0.1", HostUrlPolicy.parsePairingUrl("http://100.128.0.1/pair#pair=abc")?.origin)
+        assertEquals(
+            "http://relay.example.com/pair#v=1&ticket=t&key=k",
+            HostUrlPolicy.parsePairingUrl("http://relay.example.com/pair#v=1&ticket=t&key=k")?.url,
+        )
     }
 
     @Test
@@ -235,5 +238,16 @@ class HostUrlPolicyTest {
         assertFalse(HostUrlPolicy.isWorkspacePreviewUrl("file:///rc/workspace-preview/x", origin))
         assertFalse(HostUrlPolicy.isWorkspacePreviewUrl("javascript:alert(1)//rc/workspace-preview/x", origin))
         assertTrue(HostUrlPolicy.isWorkspacePreviewUrl("http://10.0.2.2:3000/rc/workspace-preview/x", "http://10.0.2.2:3000"))
+    }
+
+    @Test
+    fun previewNavigationAcceptsOnlyHttpAndHttps() {
+        assertTrue(HostUrlPolicy.isHttpUrl("https://github.com/winlin926/dsh-carry"))
+        assertTrue(HostUrlPolicy.isHttpUrl("http://example.com/report?x=1#top"))
+        assertFalse(HostUrlPolicy.isHttpUrl("file:///etc/passwd"))
+        assertFalse(HostUrlPolicy.isHttpUrl("javascript:alert(1)"))
+        assertFalse(HostUrlPolicy.isHttpUrl("content://media/external/images/1"))
+        assertFalse(HostUrlPolicy.isHttpUrl("about:blank"))
+        assertFalse(HostUrlPolicy.isHttpUrl(null))
     }
 }

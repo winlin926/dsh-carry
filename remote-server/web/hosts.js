@@ -49,8 +49,8 @@ const copy = {
   revokedGeneric: ['已解除配对', 'Pairing removed'],
   loadFailed: ['无法读取已配对主机列表。', 'Could not load paired computers.'],
   networkLoadFailed: [
-    '无法连接到中继节点，请检查网络后重试。',
-    'Unable to reach the relay. Check your network and retry.',
+    '无法连接到自建服务器，请检查网络后重试。',
+    'Unable to reach the self-hosted server. Check your network and retry.',
   ],
 }
 

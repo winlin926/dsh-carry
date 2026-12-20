@@ -117,25 +117,29 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
     ({ type, props }) =>
       type === 'button' && props['aria-label'] === (language === 'zh' ? '刷新二维码' : 'Refresh QR code'),
   )!
-  expect(refreshBtn.props.className).toContain('dsrc-qr-tool-refresh')
+  expect(refreshBtn.props.className).toContain('dsrc-qr-hover-refresh')
   expect(refreshBtn.props.disabled).toBe(false)
   refreshBtn.props.onClick?.()
   expect(refreshCode).toHaveBeenCalledOnce()
-  // The QR box itself contains no controls while the code is active, so hover/focus cannot cover it.
+  // Active QR box holds the hover refresh trigger while keeping only the ghost copy button below.
   const qrBox = render().find(({ props }) =>
     String(props.className ?? '')
       .split(' ')
       .includes('dsrc-qr-code'),
   )!
-  expect(elements(qrBox).some(({ type }) => type === 'button')).toBe(false)
+  expect(
+    elements(qrBox).some(
+      ({ type, props }) => type === 'button' && String(props.className ?? '').includes('dsrc-qr-hover-refresh'),
+    ),
+  ).toBe(true)
   const actions = render().find(({ props }) => props.className === 'dsrc-qr-actions')!
-  expect(elements(actions).filter(({ type }) => type === 'button')).toHaveLength(2)
+  expect(elements(actions).filter(({ type }) => type === 'button')).toHaveLength(1)
   expect(initialText).not.toContain(language === 'zh' ? '关闭连接' : 'Turn off')
 
   // Compact NIC trigger opens floating popover without shifting card height.
   const toggle = render().find(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))!
   expect(toggle.props['aria-expanded']).toBe(false)
-  expect(textContent(toggle)).toContain(language === 'zh' ? '局域网' : 'LAN')
+  expect(textContent(toggle)).toContain(language === 'zh' ? '同一 Wi-Fi' : 'Same Wi-Fi')
   expect(toggle.props.title).toContain('192.168.1.2')
   toggle.props.onClick?.({ stopPropagation: noop })
   const expanded = render()
@@ -159,7 +163,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
 
   state.links = [selected]
   expect(render().some(({ props }) => String(props.className ?? '').includes('dsrc-nic-trigger'))).toBe(false)
-  expect(textContent(renderTree())).toContain(language === 'zh' ? '局域网' : 'LAN')
+  expect(textContent(renderTree())).toContain(language === 'zh' ? '同一 Wi-Fi' : 'Same Wi-Fi')
 
   // Expired state keeps blurred QR frame with an explicit regenerate overlay and disabled copy button.
   state.enabled = true
@@ -180,9 +184,9 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
   expect(textContent(unavailable)).not.toContain('Wi-Fi')
 })
 
-it('keeps QR tools outside the QR box with no hover overlay or invisible hot area', () => {
-  expect(CSS).not.toContain('.dsrc-qr-hover-refresh')
-  expect(CSS).not.toMatch(/\.dsrc-qr-code:hover/)
+it('keeps the frosted hover refresh trigger inside the QR box and ghost copy CTA below', () => {
+  expect(CSS).toContain('.dsrc-qr-hover-refresh')
+  expect(CSS).toContain('.dsrc-qr-code:hover .dsrc-qr-hover-refresh')
   expect(CSS).toMatch(/\.dsrc-qr-actions \{[^}]*display: flex;[^}]*flex-wrap: wrap;/s)
   expect(CSS).toMatch(/\.dsrc-qr-code \{[^}]*overflow: hidden;/s)
   expect(CSS).toContain('.dsrc-qr-actions .dsrc-qr-copy-btn,')

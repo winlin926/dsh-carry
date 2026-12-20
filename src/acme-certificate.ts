@@ -100,7 +100,7 @@ export function createCertificateManager(options: CertificateManagerOptions): Ce
 
   async function ensureOnce(force: boolean): Promise<CertificateStatus> {
     const domain = options.domain()
-    if (!domain) throw new Error('还没有配置固定公网域名。')
+    if (!domain) throw new Error('还没有配置自定义域名。')
     const current = await status()
     if (!force && !current.selfSigned && current.expiresAt && current.expiresAt - now() > RENEW_BEFORE_MS)
       return current
@@ -117,7 +117,7 @@ export function createCertificateManager(options: CertificateManagerOptions): Ce
             directoryUrl: options.directoryUrl,
             proxyAddress: options.proxyAddress,
           })
-      if (options.domain() !== domain) throw new Error('公网域名已变更，本次证书不会部署；请按新域名重新申请。')
+      if (options.domain() !== domain) throw new Error('自定义域名已变更，本次证书不会部署；请按新域名重新申请。')
       await options.beforeIssue?.(domain)
       await deployCertificate(paths(domain), issued)
       renewedDomain = domain

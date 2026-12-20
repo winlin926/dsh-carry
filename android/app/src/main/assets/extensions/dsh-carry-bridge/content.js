@@ -9,21 +9,26 @@
     platform: 'android',
     appVersion: '',
     bgNotifyState: DEFAULT_NOTIFY_STATE,
+    deviceName: '',
   };
   let installed = false;
   let port = null;
 
-  function notifyFocus() {
+  function dispatchPageEvent(type) {
     try {
       const target = window.wrappedJSObject || window;
-      target.dispatchEvent(new target.Event('focus'));
+      target.dispatchEvent(new target.Event(type));
     } catch (_err) {
       try {
-        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event(type));
       } catch (_ignored) {
-        // Best-effort refresh notification only.
+        // Best-effort page notification only.
       }
     }
+  }
+
+  function notifyFocus() {
+    dispatchPageEvent('focus');
   }
 
   function isAuthorizedOrigin() {
@@ -108,6 +113,21 @@
       bridge,
       { defineAs: 'setBackgroundNotifyEnabled' },
     );
+    exportFunction(
+      function getDeviceName() {
+        return isAuthorizedOrigin() ? state.deviceName : '';
+      },
+      bridge,
+      { defineAs: 'getDeviceName' },
+    );
+    exportFunction(
+      function reportBootState(jsonPayload) {
+        if (!isAuthorizedOrigin() || typeof jsonPayload !== 'string') return false;
+        return postAction({ type: 'reportBootState', payload: jsonPayload });
+      },
+      bridge,
+      { defineAs: 'reportBootState' },
+    );
 
     try {
       Object.defineProperty(pageWin, 'dshCarryNative', {
@@ -121,6 +141,7 @@
     }
     installed = true;
     notifyFocus();
+    dispatchPageEvent('dsh-rc-native-ready');
   }
 
   // Only sessions that explicitly register the native delegate (SessionWebViewActivity's main
@@ -142,6 +163,7 @@
         platform: typeof message.platform === 'string' ? message.platform : 'android',
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
         bgNotifyState: typeof message.bgNotifyState === 'string' ? message.bgNotifyState : DEFAULT_NOTIFY_STATE,
+        deviceName: typeof message.deviceName === 'string' ? message.deviceName : '',
       };
       installBridge();
     } else if (message.type === 'state') {
@@ -150,6 +172,10 @@
       }
       if (installed && isAuthorizedOrigin()) {
         notifyFocus();
+      }
+    } else if (message.type === 'networkChanged') {
+      if (isAuthorizedOrigin()) {
+        dispatchPageEvent('dsh-rc-network-changed');
       }
     }
   });

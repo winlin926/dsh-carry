@@ -4,7 +4,7 @@ import { MainConnectionCard, ConnectionLoading } from './components/MainConnecti
 import { MobileControlCenter } from './components/MobileControlCenter.js'
 import { AuthorizedDevicesSection, QuickPublicBar } from './components/PairingAndDevices.js'
 import { PanelHeader, type GlobalStatusBadge } from './components/PanelHeader.js'
-import { CheckIcon, InlineNotice } from './components/Primitives.js'
+import { CheckIcon, GitHubIcon, InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
 import type { ClientLocale } from './model.js'
 import { useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
@@ -109,7 +109,20 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
     return (
       <div className="dsrc dsrc-mobile-root dsrc-m-mc" data-dsh-plugin="dsh-remote-connect">
         <header className="dsrc-m-head">
-          <h2>{text('远程控制', 'Remote Control')}</h2>
+          <div className="dsrc-m-title-group">
+            <h2>{text('远程控制', 'Remote Control')}</h2>
+            {state?.version ? <span className="dsrc-ver-pill">{`v${state.version}`}</span> : null}
+            <a
+              className="dsrc-gh-icon-btn dsrc-m-gh-btn"
+              href="https://github.com/winlin926/dsh-carry"
+              target="_blank"
+              rel="noopener noreferrer"
+              title="GitHub"
+              aria-label="GitHub"
+            >
+              <GitHubIcon />
+            </a>
+          </div>
           <span
             className={isMobileOnline ? 'dsrc-m-status-pill is-live' : 'dsrc-m-status-pill is-busy'}
             data-state={connectionState}
@@ -234,7 +247,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
                   act={act}
                   locale={locale}
                 />
-                <div className="dsrc-right-devices">
+                <div className="dsrc-right-devices dsrc-devices-section">
                   <AuthorizedDevicesSection
                     state={state}
                     disabled={disabled}

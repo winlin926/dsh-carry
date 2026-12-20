@@ -28,6 +28,13 @@ export const PUBLIC_NODE_PROTOCOL_V1 = 1
 /** Protocol 2: a self-certifying node identity. Clients that do not know it refuse the node. */
 export const PUBLIC_NODE_PROTOCOL_V2 = 2
 export type PublicNodeProtocol = 1 | 2
+/** How a reachable entry is reached: direct LAN, a public domain/tunnel, or a self-hosted server. */
+export type DiscoveryRouteType = 'lan' | 'public' | 'selfhost'
+/** Optional reachability hint for one origin; clients still probe it themselves before trusting it. */
+export interface DiscoveryRouteHint {
+  type: DiscoveryRouteType
+  origin: string
+}
 /** Discovery doubles as a reachability check; a node slower than this is unusable for the check. */
 export const PUBLIC_NODE_TIMEOUT = 5000
 /** `name` as a person reads it, counted in Unicode code points. */
@@ -95,6 +102,8 @@ export interface PublicNodeDiscovery {
   hostId: string | null
   /** Protocol 1 only; see `hostId`. */
   fingerprint: string | null
+  /** Optional candidate origins for this same host; older clients ignore this extension. */
+  routes?: DiscoveryRouteHint[]
 }
 
 /** A discovery document whose address was validated; `url` is the normalized origin. */
@@ -215,17 +224,17 @@ function parseAddress(input: string | URL): AddressResult {
   if (input instanceof URL) url = new URL(input.href)
   else {
     const text = String(input ?? '').trim()
-    if (!text) return failure('bad-url', '公网节点地址不能为空。')
+    if (!text) return failure('bad-url', '自建服务器地址不能为空。')
     try {
       url = new URL(text)
     } catch {
-      return failure('bad-url', '公网节点地址格式无效，请填写完整的 https:// 地址。')
+      return failure('bad-url', '自建服务器地址格式无效，请填写完整的 https:// 地址。')
     }
   }
-  if (url.protocol !== 'https:') return failure('not-https', '公网节点必须使用 https:// 地址。')
-  if (url.username || url.password) return failure('bad-url', '公网节点地址不能包含账号或密码。')
+  if (url.protocol !== 'https:') return failure('not-https', '自建服务器必须使用 https:// 地址。')
+  if (url.username || url.password) return failure('bad-url', '自建服务器地址不能包含账号或密码。')
   if (url.pathname !== '/' || url.search || url.hash)
-    return failure('bad-url', '公网节点地址只能是域名，不能带路径、查询参数或锚点。')
+    return failure('bad-url', '自建服务器地址只能是域名，不能带路径、查询参数或锚点。')
   return { ok: true, origin: url.origin }
 }
 
@@ -250,8 +259,8 @@ function transportFailure(error: unknown): PublicNodeFailure {
     current = (current as { cause?: unknown }).cause
   }
   return CERTIFICATE_FAILURE.test(parts.join(' '))
-    ? failure('bad-tls', '公网节点的 TLS 证书无效或不受信任。')
-    : failure('unreachable', '无法连接公网节点：网络不可达，或域名没有指向正在运行的节点。')
+    ? failure('bad-tls', '自建服务器的 TLS 证书无效或不受信任。')
+    : failure('unreachable', '无法连接自建服务器：网络不可达，或域名没有指向正在运行的服务器。')
 }
 
 function validateDiscovery(origin: string, input: unknown): PublicNodeDetection {
@@ -319,7 +328,7 @@ export async function detectPublicNode(
     timedOut = true
     controller.abort()
   }, timeoutMs)
-  const timeoutFailure = () => failure('unreachable', '探测超时：公网节点没有及时响应。')
+  const timeoutFailure = () => failure('unreachable', '探测超时：自建服务器没有及时响应。')
   try {
     let response: Response
     try {
@@ -339,7 +348,7 @@ export async function detectPublicNode(
     // Undici reports the 3xx itself, browsers may hand back an opaque redirect; both mean "refused".
     if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
       await response.body?.cancel().catch(() => undefined)
-      return failure('redirect', '公网节点不允许重定向：发现请求不跟随任何 3xx。')
+      return failure('redirect', '自建服务器不允许重定向：发现请求不跟随任何 3xx。')
     }
     if (response.status !== 200) {
       await response.body?.cancel().catch(() => undefined)

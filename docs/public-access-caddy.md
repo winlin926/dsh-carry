@@ -8,7 +8,7 @@
 
 | 方案 | 原理 | 电脑端是否需要另开隧道客户端 | 适用场景 |
 | --- | --- | --- | --- |
-| **方案 A（推荐）：`Caddy + remote-server`** | Docker Compose 一键跑起中继，电脑上的 `dsh-carry` 直接主动连出到 VPS | **不需要** | 一台节点可复用多台电脑，开箱即用 |
+| **方案 A（推荐）：`Caddy + remote-server`** | Docker Compose 一键跑起自建服务器，电脑上的 `dsh-carry` 直接主动连出到 VPS | **不需要** | 一台节点可复用多台电脑，开箱即用 |
 | **方案 B：纯 Caddy 反向代理网关** | 在 VPS 上用 `Caddyfile` 反代，经 `SSH -R` / WireGuard / 自建 `frp` 连回本机 `43128` | 需要自备一条通道 | 已有现成 WireGuard / SSH 隧道或内网穿透 |
 
 > **不需要在 DSH 里点击「续期证书」：** 两种方案的 HTTPS 证书都由 VPS 上的 Caddy 托管，插件端不需要申请或部署证书文件。
@@ -17,7 +17,7 @@
 
 ## 方案 A：使用仓库内置 `remote-server + Caddy`（推荐）
 
-仓库已包含 `remote-server/compose.yaml` 与 `remote-server/Caddyfile`，执行 `docker compose up -d --build` 即可同时启动 HTTPS 反代与反向隧道中继，本机无需再维护 `ssh`、`frpc` 或 WireGuard，也支持多台电脑共用同一节点。
+仓库已包含 `remote-server/compose.yaml` 与 `remote-server/Caddyfile`，执行 `docker compose up -d --build` 即可同时启动 HTTPS 反代与反向隧道服务，本机无需再维护 `ssh`、`frpc` 或 WireGuard，也支持多台电脑共用同一节点。
 
 完整步骤请参阅：[**自建服务器部署指南（`self-host.md`）**](self-host.md)。
 
@@ -76,4 +76,4 @@ sudo systemctl reload caddy
 ## 安全说明
 
 - 已配对手机拥有接近本机操作 DSH 的权限，请只批准你自己的设备，并在不使用时在电脑端「设备」中撤销。
-- Caddy 在 VPS 上终止 TLS 后以明文 HTTP/WebSocket 与上游通信（若使用 `SSH -R` / WireGuard，这段内网通道本身也是加密的）；本插件不在中继之上提供端到端加密。
+- Caddy 在 VPS 上终止 TLS 后以明文 HTTP/WebSocket 与上游通信（若使用 `SSH -R` / WireGuard，这段内网通道本身也是加密的）；本插件不在自建服务器之上提供端到端加密。

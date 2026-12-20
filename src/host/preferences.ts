@@ -13,7 +13,7 @@ export function parseCustomPublicPort(value: unknown): number | undefined {
   if (value === null || value === '' || value === 0) return undefined
   const num = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : value
   if (!isValidCustomPublicPort(num)) {
-    throw new Error(`公网转发端口需为 ${MIN_PUBLIC_PORT}–${MAX_PUBLIC_PORT} 之间的整数。`)
+    throw new Error(`外网转发端口需为 ${MIN_PUBLIC_PORT}–${MAX_PUBLIC_PORT} 之间的整数。`)
   }
   return num
 }

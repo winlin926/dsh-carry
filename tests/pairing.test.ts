@@ -206,6 +206,7 @@ function openPairing(
   hash = '#pair=scan-token',
   phoneTime = Date.now(),
   session = new Map<string, string>(),
+  extra: Record<string, unknown> = {},
 ) {
   const element = () => ({
     textContent: '',
@@ -280,6 +281,7 @@ function openPairing(
     clearTimeout: (id: number) => {
       timers.delete(id)
     },
+    ...extra,
   }) as Promise<void>
   function setHidden(hidden: boolean) {
     document.hidden = hidden
@@ -317,6 +319,42 @@ it('keeps the QR ticket across a reload after preflight fails, then removes it o
     }),
   ])
   expect(retry.location.hash).toBe('')
+})
+
+it('prefers the native bridge device name for model and falls back to high-entropy values', async () => {
+  const submitted: unknown[] = []
+  const reply = async (path: string, input: { body: string }) => {
+    if (path.endsWith('/manage')) return unpaired()
+    submitted.push(JSON.parse(input.body))
+    return Response.json({ code: 'qr_invalid' }, { status: 400 })
+  }
+  const native = openPairing(pairingPage(), reply, '#pair=scan-token', Date.now(), new Map(), {
+    window: { dshCarryNative: { getDeviceName: () => 'vivo X100 Pro' } },
+    navigator: { userAgentData: { getHighEntropyValues: async () => ({ model: 'Pixel 9' }) } },
+  })
+  await native.ready
+  expect(submitted).toEqual([expect.objectContaining({ model: 'vivo X100 Pro' })])
+
+  const fallback = openPairing(pairingPage(), reply, '#pair=scan-token', Date.now(), new Map(), {
+    navigator: { userAgentData: { getHighEntropyValues: async () => ({ model: 'Pixel 9' }) } },
+  })
+  await fallback.ready
+  expect(submitted[1]).toMatchObject({ model: 'Pixel 9' })
+
+  for (const getDeviceName of [
+    () => '',
+    () => {
+      throw new Error('bridge unavailable')
+    },
+  ]) {
+    submitted.length = 0
+    const empty = openPairing(pairingPage(), reply, '#pair=scan-token', Date.now(), new Map(), {
+      window: { dshCarryNative: { getDeviceName } },
+      navigator: { userAgentData: { getHighEntropyValues: async () => ({ model: 'Pixel 9' }) } },
+    })
+    await empty.ready
+    expect(submitted).toEqual([expect.objectContaining({ model: 'Pixel 9' })])
+  }
 })
 
 it('restores a pending claim after a reload without a hash token and completes pairing', async () => {

@@ -13,7 +13,7 @@ import { GatewayRoutes } from './gateway/routes.js'
 import type { AndroidApkDownloadHandler } from './host/android-apk.js'
 import { json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
-import type { PairingService } from './pairing.js'
+import { DEVICE_MODEL_HEADER, type PairingService } from './pairing.js'
 import { PREVIEW_WORKER_PATH } from './preview-worker.js'
 import { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
 import type { PublicAccess } from './public-access.js'
@@ -60,8 +60,8 @@ export interface GatewayOptions {
     report: Record<string, unknown>,
     device: { id: string; name: string } | undefined,
   ) => void | Promise<void>
-  /** Public identity document at {@link PUBLIC_NODE_PATH}; served before pairing, absent means "not advertised". */
-  discovery?: PublicNodeDiscovery
+  /** Public identity document at {@link PUBLIC_NODE_PATH}; a getter keeps route hints current. Absent means "not advertised". */
+  discovery?: PublicNodeDiscovery | (() => PublicNodeDiscovery)
   /**
    * The direct line. Its offer is answered here, and the bridge's mark is resolved back to the
    * device it was bound to, so a direct request is admitted by the same rules as a remote one.
@@ -418,6 +418,16 @@ export class Gateway {
       json(res, 403, { error: '拒绝跨站请求。' })
       return
     }
+    const pathname = decodeURIComponent(url.pathname)
+    // A paired DshCarry app visiting the app page or the panel may heal an old `· Firefox` name.
+    if (pathname === '/' || pathname === '/index.html' || pathname === MANAGE_PATH) {
+      const reported = req.headers[DEVICE_MODEL_HEADER]
+      this.options.pairing.syncAppDeviceName(
+        device.id,
+        req.headers['user-agent'] ?? '',
+        Array.isArray(reported) ? reported[0] : reported,
+      )
+    }
     if (url.pathname === DIRECT_SIGNAL_PATH) {
       return this.localRoutes.directSignal(req, res, device.id, source === 'direct', () =>
         this.rate('direct-signal', device.id, 120),
@@ -435,7 +445,7 @@ export class Gateway {
       res.destroy()
     })
     res.once('close', untrack)
-    if (decodeURIComponent(url.pathname) === MANAGE_PATH) {
+    if (pathname === MANAGE_PATH) {
       if (!this.rate('manage', device.id, 300)) {
         json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
