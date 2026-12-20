@@ -511,7 +511,7 @@ internal class GeckoSessionEngine(
             startUpstreamLoad()
         } else {
             Thread({
-                val lan = host.awaitLanEntry(350L)
+                val lan = host.awaitLanEntry(600L)
                 mainHandler.post {
                     if (destroyed) return@post
                     if (lan != null) {

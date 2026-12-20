@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Hard-deadline LAN liveness probe for the launch fast path. Uses the same discovery endpoint as
- * HostProbeClient, but owns its socket so the 200ms budget cancels an unreachable LAN route
+ * HostProbeClient, but owns its socket so the budget cancels an unreachable LAN route
  * instead of delaying the public fallback.
  */
 internal object LanFastProbe {

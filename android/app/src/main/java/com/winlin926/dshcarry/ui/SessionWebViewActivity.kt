@@ -244,12 +244,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     // frame so the system splash hands off to the Compose hero without a blank frame.
                     var attachEngine by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
-                        withFrameNanos { }
-                        LaunchTiming.mark("compose_first_frame")
-                        // Next frame after the splash is presented: warm Gecko without waiting for an
-                        // indeterminate Application idle slot, and without delaying the first frame.
-                        withFrameNanos { }
-                        LaunchTiming.mark("gecko_init_trigger")
+                        // Start the LAN probe while the first splash frame is being composed. Its IO
+                        // work overlaps the first frame and Gecko init, so Wi-Fi wake-up latency does
+                        // not delay the public fallback.
                         val lanTarget = rememberedLanOriginForFastEntry()
                         lanProbeTarget = lanTarget
                         if (lanTarget != null) {
@@ -275,6 +272,12 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                         } else {
                             lanProbeLatch.countDown()
                         }
+                        withFrameNanos { }
+                        LaunchTiming.mark("compose_first_frame")
+                        // Next frame after the splash is presented: warm Gecko without waiting for an
+                        // indeterminate Application idle slot, and without delaying the first frame.
+                        withFrameNanos { }
+                        LaunchTiming.mark("gecko_init_trigger")
                         attachEngine = true
                     }
                     Box(

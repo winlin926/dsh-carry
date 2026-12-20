@@ -86,7 +86,10 @@ internal object SessionLaunchPolicy {
     const val FIRST_RUN_REVEAL_MS = 1_450L
     const val STALL_TIMEOUT_MS = 6_000L
     const val SLOW_HINT_MS = 3_500L
-    const val LAN_PROBE_TIMEOUT_MS = 200L
+    // First-packet Wi-Fi power-save latency on real phones can approach ~400ms. The probe starts
+    // during splash composition, so a 600ms budget overlaps first-frame + Gecko init and normally
+    // settles before load_initial without delaying the public fallback.
+    const val LAN_PROBE_TIMEOUT_MS = 600L
     const val READY_HOLD_MS = 180L
     const val FLIGHT_MS = 560L
     const val LEGACY_HOST_TIMEOUT_MS = 12_000L
