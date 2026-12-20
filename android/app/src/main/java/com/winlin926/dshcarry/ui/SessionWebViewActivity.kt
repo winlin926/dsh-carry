@@ -114,7 +114,6 @@ import com.winlin926.dshcarry.notify.NotificationPrefs
 import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
-import kotlinx.coroutines.delay
 
 /** Main session container backed by bundled GeckoView 150. */
 private enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC }
@@ -234,7 +233,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     LaunchedEffect(Unit) {
                         withFrameNanos { }
                         LaunchTiming.mark("compose_first_frame")
-                        delay(40)
+                        // Next frame after the splash is presented: warm Gecko without waiting for an
+                        // indeterminate Application idle slot, and without delaying the first frame.
+                        withFrameNanos { }
+                        LaunchTiming.mark("gecko_init_trigger")
                         attachEngine = true
                     }
                     Box(
@@ -696,6 +698,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     /** Called by the bridge (main thread) or local back/error UI. */
     override fun returnToHostList(clearTask: Boolean) {
+        // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
+        // list in this task, while sessions opened from the list return to the existing instance.
+        val hostListBelow = !isTaskRoot
+        LaunchTiming.mark("return_to_hosts", mapOf("hostListBelow" to hostListBelow, "clearTask" to clearTask))
         val intent = Intent(this, HostListActivity::class.java)
             .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
         if (clearTask) {
@@ -764,6 +770,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             invalidLaunch = invalidLaunch,
             lastHintAtMs = lastExitHintAtMs,
             nowMs = now,
+            hasHostListInBackStack = !isTaskRoot,
         )
         when (action) {
             SessionBackAction.DISMISS_POPUP -> {
@@ -1359,10 +1366,12 @@ internal object SessionBackPolicy {
         invalidLaunch: Boolean,
         lastHintAtMs: Long?,
         nowMs: Long,
+        hasHostListInBackStack: Boolean = true,
     ): SessionBackAction {
         if (hasPopup) return SessionBackAction.DISMISS_POPUP
         if (canGoBack) return SessionBackAction.WEB_BACK
         if (invalidLaunch || hasErrorOverlay || isPairingPage) return SessionBackAction.RETURN_TO_HOSTS
+        if (!hasHostListInBackStack) return SessionBackAction.RETURN_TO_HOSTS
         if (lastHintAtMs != null && nowMs >= lastHintAtMs && nowMs - lastHintAtMs <= EXIT_HINT_WINDOW_MS) {
             return SessionBackAction.MOVE_TO_BACKGROUND
         }

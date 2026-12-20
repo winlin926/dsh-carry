@@ -119,7 +119,7 @@ internal object GeckoRuntimeHolder {
                 .build()
             val created = GeckoRuntime.create(ctx, settings)
             runtime = created
-            LaunchTiming.mark("runtime_ready")
+            LaunchTiming.mark("runtime_create_ready")
             // Kick off built-in extension install eagerly so the first page load sees it promptly.
             ensureBridgeExtension(ctx) {}
             return created

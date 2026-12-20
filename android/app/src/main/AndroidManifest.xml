@@ -23,14 +23,19 @@
         android:theme="@style/Theme.DshCarry">
 
         <activity
-            android:name=".ui.HostListActivity"
+            android:name=".ui.LaunchRouterActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:noHistory="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ui.HostListActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".ui.QrScanActivity"

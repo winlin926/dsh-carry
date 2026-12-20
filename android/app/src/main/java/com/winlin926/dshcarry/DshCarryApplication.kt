@@ -1,15 +1,13 @@
 package com.winlin926.dshcarry
 
 import android.app.Application
-import android.os.Looper
-import android.util.Log
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.util.MainProcessGuard
 
 /**
- * Warms the process-wide GeckoRuntime on the first main-thread idle slot so the first session
- * opens faster without delaying the host list's first frame.
+ * Initializes process-wide context only. GeckoRuntime warm-up is driven by the session launch
+ * screen after its first frame so a cold start never blocks on an unpredictable idle slot.
  */
 class DshCarryApplication : Application() {
     override fun onCreate() {
@@ -19,16 +17,5 @@ class DshCarryApplication : Application() {
         if (!MainProcessGuard.isCurrentProcessMain(this)) return
         LaunchTiming.start(this)
         GeckoRuntimeHolder.initContext(this)
-        Looper.myQueue().addIdleHandler {
-            if (MainProcessGuard.isCurrentProcessMain(this)) {
-                runCatching { GeckoRuntimeHolder.getOrCreate(this) }
-                    .onFailure { Log.w(TAG, "Gecko runtime warm-up skipped", it) }
-            }
-            false
-        }
-    }
-
-    private companion object {
-        const val TAG = "DshCarryApp"
     }
 }

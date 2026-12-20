@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.RouteHealth
@@ -210,6 +211,7 @@ class HostListActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LaunchTiming.mark("host_list_create")
         enableEdgeToEdge()
         // Re-tapping the desktop icon while a session is already above us must reveal that task
         // instead of stacking a fresh HostList + SessionWebView pair on top.

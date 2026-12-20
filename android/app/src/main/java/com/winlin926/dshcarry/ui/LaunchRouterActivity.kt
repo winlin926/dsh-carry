@@ -1,0 +1,80 @@
+package com.winlin926.dshcarry.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.LaunchTiming
+import com.winlin926.dshcarry.net.HostUrlPolicy
+
+/** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
+internal object LaunchRouterPolicy {
+    /** Returns the origin to open immediately, or null when the host list should be shown. */
+    fun autoConnectOrigin(autoConnect: Boolean, lastOrigin: String?): String? {
+        val origin = lastOrigin?.trim().orEmpty()
+        return if (autoConnect && origin.isNotEmpty()) origin else null
+    }
+}
+
+/**
+ * Zero-UI launcher entry. Auto-connect routes straight to the session so cold launch never creates
+ * HostListActivity or its Compose tree. Everything else falls through to the host list.
+ */
+class LaunchRouterActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        LaunchTiming.mark("launch_router_start")
+        if (savedInstanceState != null) {
+            finish()
+            suppressTransition()
+            return
+        }
+        // Re-tapping the icon while a session is already in this task should reveal that task.
+        if (!isTaskRoot && intent?.action == Intent.ACTION_MAIN && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true) {
+            finish()
+            suppressTransition()
+            return
+        }
+        val store = HostStore(applicationContext)
+        val recent = store.getAll().firstOrNull()
+        val origin = LaunchRouterPolicy.autoConnectOrigin(store.isAutoConnectLastHost(), recent?.origin)
+            ?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+        try {
+            if (origin != null) {
+                LaunchTiming.mark("launch_router_route", mapOf("target" to "session", "origin" to origin))
+                startActivity(
+                    Intent(this, SessionWebViewActivity::class.java)
+                        .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin),
+                )
+            } else {
+                LaunchTiming.mark("launch_router_route", mapOf("target" to "host_list"))
+                startActivity(
+                    Intent(this, HostListActivity::class.java)
+                        .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true),
+                )
+            }
+        } catch (_: Exception) {
+            // If routing fails, open the host list as the safe fallback.
+            runCatching {
+                startActivity(
+                    Intent(this, HostListActivity::class.java)
+                        .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true),
+                )
+            }
+        }
+        finish()
+        suppressTransition()
+    }
+
+    private fun suppressTransition() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+}

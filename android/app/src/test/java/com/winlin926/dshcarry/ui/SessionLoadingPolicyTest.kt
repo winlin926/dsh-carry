@@ -194,4 +194,26 @@ class SessionLoadingPolicyTest {
             SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 9_000L),
         )
     }
+
+    @Test
+    fun routerLaunchedSessionWithoutHostListBelowReturnsToHostsOnBack() {
+        assertEquals(
+            SessionBackAction.RETURN_TO_HOSTS,
+            SessionBackPolicy.decide(
+                hasPopup = false,
+                canGoBack = false,
+                hasErrorOverlay = false,
+                isPairingPage = false,
+                invalidLaunch = false,
+                lastHintAtMs = 10_000L,
+                nowMs = 10_500L,
+                hasHostListInBackStack = false,
+            ),
+        )
+        // Existing double-back-to-background stays intact when HostList is beneath the session.
+        assertEquals(
+            SessionBackAction.MOVE_TO_BACKGROUND,
+            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 10_500L),
+        )
+    }
 }
