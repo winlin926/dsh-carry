@@ -39,6 +39,7 @@ interface SessionEngineHost {
 /** Boot stages shared with the web boot script (`reportBootState` payload). */
 enum class BootStage(val wireName: String) {
     CONNECTING("connecting"),
+    DOWNLOADING("downloading"),
     UPDATING("updating"),
     OPENING("opening"),
     READY("ready"),

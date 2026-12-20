@@ -270,6 +270,7 @@ function bootPage(
   const document = {
     documentElement: createElement('html'),
     head: createElement('head'),
+    readyState: 'loading',
     hidden: false,
     addEventListener: window.addEventListener,
     getElementById: (id: string) => elements.find((node) => node.id === id && node.parentElement) ?? null,
@@ -1495,17 +1496,20 @@ it('drives the native startup screen without creating any web boot DOM', async (
   expect(screenOf(f)).toBeUndefined()
   expect(f.document.head.children.some((node) => node.id === 'dsh-rc-boot-style')).toBe(false)
   expect(f.elements.some((node) => node.id === 'dsh-rc-boot-screen' || node.id === 'dsh-rc-boot-live')).toBe(false)
-  expect(reports[0]).toEqual({ stage: 'connecting', progress: null, label: '正在连接电脑…' })
+  expect(reports[0]).toEqual({ stage: 'downloading', progress: null, label: '正在下载界面…' })
   f.mountBoot()
   facade.create({ boot: graph })
   const loading = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??one/client.js&rev=r1')
   f.advance(80)
-  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0, label: '正在更新界面组件…', done: 0, total: 2 })
+  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0, label: '正在初始化插件…', done: 0, total: 2 })
   facade.load({ id: 'one/client' })
   f.advance(80)
-  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0.5, label: '正在更新界面组件…', done: 1, total: 2 })
+  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0.5, label: '正在初始化插件…', done: 1, total: 2 })
   createElementScript(f).fire('load')
   await loading
+  facade.load({ id: 'two/client' })
+  f.advance(80)
+  expect(reports.at(-1)).toEqual({ stage: 'opening', progress: 1, label: '正在接管工作区…' })
   f.root.replaceChildren(f.createElement('main'))
   f.mutate()
   expect(reports.at(-1)).toEqual({ stage: 'ready', progress: 1, label: '已就绪' })
@@ -1559,7 +1563,7 @@ it('buffers native boot state until the bridge is ready and flushes it on ready/
   expect(reportBootState).not.toHaveBeenCalled()
   f.window.dshCarryNative = nativeBridge({ reportBootState })
   f.fire('dsh-rc-native-ready', new Event('dsh-rc-native-ready'))
-  expect(reports).toEqual([{ stage: 'connecting', progress: null, label: '正在连接电脑…' }])
+  expect(reports).toEqual([{ stage: 'downloading', progress: null, label: '正在下载界面…' }])
 
   const focused: Array<Record<string, unknown>> = []
   const g = bootPage(undefined, {}, { navigator: { userAgent: 'Mozilla/5.0 DshCarry/1.3' } })
@@ -1569,10 +1573,10 @@ it('buffers native boot state until the bridge is ready and flushes it on ready/
     },
   })
   g.fire('focus', new Event('focus'))
-  expect(focused).toEqual([{ stage: 'connecting', progress: null, label: '正在连接电脑…' }])
+  expect(focused).toEqual([{ stage: 'downloading', progress: null, label: '正在下载界面…' }])
 })
 
-it('reports determinate opening progress for a cached revisit and localized failed state', () => {
+it('reports plugin initialization for a cached revisit and localized failed state', () => {
   const reports: Array<Record<string, unknown>> = []
   const reportBootState = vi.fn((payload: string) => {
     reports.push(JSON.parse(payload))
@@ -1587,7 +1591,7 @@ it('reports determinate opening progress for a cached revisit and localized fail
       native: nativeBridge({ reportBootState }),
     },
   )
-  expect(reports.at(-1)).toEqual({ stage: 'opening', progress: 1, label: '正在打开对话…' })
+  expect(reports.at(-1)).toEqual({ stage: 'updating', progress: 0, label: '正在初始化插件…' })
   expect(screenOf(cached)).toBeUndefined()
 
   const failed: Array<Record<string, unknown>> = []
@@ -1603,7 +1607,7 @@ it('reports determinate opening progress for a cached revisit and localized fail
       }),
     },
   )
-  expect(failed.at(-1)).toEqual({ stage: 'connecting', progress: null, label: 'Connecting to computer…' })
+  expect(failed.at(-1)).toEqual({ stage: 'downloading', progress: null, label: 'Downloading interface…' })
   const { spinner, card } = f.mountBoot()
   spinner.remove()
   card.textContent = 'Failed to load plugins'

@@ -8,7 +8,7 @@ type Graph = {
   entries: Array<{ id: string; url: string }>
   batches: Array<{ url: string; entries: string[] }>
 }
-type NativeBootStage = 'connecting' | 'updating' | 'opening' | 'ready' | 'failed'
+type NativeBootStage = 'connecting' | 'downloading' | 'updating' | 'opening' | 'ready' | 'failed'
 
 export function installBootProgress(options: {
   globals: Record<string, any>
@@ -303,16 +303,25 @@ export function installBootProgress(options: {
     } else if (phase === 'failed' || result === 'failed') {
       stage = 'failed'
       label = say('启动失败', 'Startup failed')
-    } else if (check === 'same' || phase === 'initializing' || (graph && total === 0) || (counted && done >= total)) {
+    } else if (!graph) {
+      // Until the Host publishes its plugin graph the page is still downloading/booting its shell.
+      const shellSettled =
+        document.readyState !== 'loading' || check === 'unknown' || check === 'unavailable' || phase === 'loading'
+      if (shellSettled) {
+        stage = 'updating'
+        label = say('正在初始化插件…', 'Initializing plugins…')
+        progress = 0
+      } else {
+        stage = 'downloading'
+        label = say('正在下载界面…', 'Downloading interface…')
+      }
+    } else if (total === 0 || phase === 'initializing' || (counted && done >= total)) {
       stage = 'opening'
-      label = say('正在打开对话…', 'Opening chat…')
+      label = say('正在接管工作区…', 'Taking over workspace…')
       progress = ratio ?? 1
-    } else if (
-      phase === 'loading' ||
-      (graph && (check === 'first' || check === 'changed' || check === 'unavailable'))
-    ) {
+    } else {
       stage = 'updating'
-      label = say('正在更新界面组件…', 'Updating workspace…')
+      label = say('正在初始化插件…', 'Initializing plugins…')
       progress = ratio ?? 0
     }
     emitNative(
@@ -674,6 +683,12 @@ export function installBootProgress(options: {
     /* connection diagnostics are optional */
   }
   reportConnection()
+
+  const refreshNativeStage = (): void => updateBoot()
+  if (isNativeShell) {
+    document.addEventListener('DOMContentLoaded', refreshNativeStage, { once: true })
+    window.addEventListener('load', refreshNativeStage, { once: true })
+  }
 
   updateBoot()
   scheduleReport(8000)

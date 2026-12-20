@@ -85,6 +85,7 @@ internal object SessionLaunchPolicy {
     const val PROGRESS_REVEAL_MS = 360L
     const val FIRST_RUN_REVEAL_MS = 1_450L
     const val STALL_TIMEOUT_MS = 6_000L
+    const val SLOW_HINT_MS = 3_500L
     const val READY_HOLD_MS = 180L
     const val FLIGHT_MS = 560L
     const val LEGACY_HOST_TIMEOUT_MS = 12_000L
@@ -93,9 +94,10 @@ internal object SessionLaunchPolicy {
     /** Strictly monotonic progress mapped from real boot events into the prototype's 3-tier curve. */
     fun progressTarget(state: SessionBootState?, current: Float): Float {
         val raw = when (state?.stage) {
-            null, BootStage.CONNECTING -> 0.15f
-            BootStage.UPDATING -> 0.15f + (state.progress ?: 0f).coerceIn(0f, 1f) * 0.73f
-            BootStage.OPENING -> 0.88f + (state.progress ?: 0f).coerceIn(0f, 1f) * 0.12f
+            null, BootStage.CONNECTING -> 0.10f
+            BootStage.DOWNLOADING -> 0.28f
+            BootStage.UPDATING -> 0.28f + (state.progress ?: 0f).coerceIn(0f, 1f) * 0.58f
+            BootStage.OPENING -> 0.86f + (state.progress ?: 0f).coerceIn(0f, 1f) * 0.14f
             BootStage.READY -> 1f
             BootStage.FAILED -> current
         }
@@ -111,12 +113,13 @@ internal object SessionLaunchPolicy {
             return if (chinese) "连接耗时较长$counts" else "Taking longer than expected$counts"
         }
         return when (state?.stage) {
-            null, BootStage.CONNECTING -> if (chinese) "正在检查插件变化…" else "Checking for plugin changes…"
+            null, BootStage.CONNECTING -> if (chinese) "正在连接电脑…" else "Connecting to computer…"
+            BootStage.DOWNLOADING -> if (chinese) "正在下载界面…" else "Downloading interface…"
             BootStage.UPDATING -> {
                 val counts = countsText(state)
                 if (chinese) "正在初始化插件$counts" else "Initializing plugins$counts"
             }
-            BootStage.OPENING -> if (chinese) "正在接管工作区…" else "Opening the workspace…"
+            BootStage.OPENING -> if (chinese) "正在接管工作区…" else "Taking over workspace…"
             BootStage.READY -> if (chinese) "工作区已就绪" else "Workspace ready"
             BootStage.FAILED -> if (chinese) "启动失败，请重试" else "Startup failed. Try again."
         }
@@ -197,6 +200,7 @@ internal fun SessionLaunchExperience(
     chinese: Boolean,
     bootState: SessionBootState?,
     stalled: Boolean,
+    slow: Boolean,
     hosts: List<HostRecord>,
     currentOrigin: String,
     onRetry: () -> Unit,
@@ -583,6 +587,19 @@ internal fun SessionLaunchExperience(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = TextStyle(fontFeatureSettings = "tnum"),
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = slow && !stalledVisual && !flying,
+                        enter = fadeIn(tween(320)) + slideInVertically(tween(320)) { it / 2 },
+                        exit = fadeOut(tween(180)),
+                    ) {
+                        Text(
+                            if (chinese) "线路较慢，仍在继续…" else "Slow connection, still trying…",
+                            fontSize = 10.5.sp,
+                            color = palette.textMuted,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
                         )
                     }
                     AnimatedVisibility(

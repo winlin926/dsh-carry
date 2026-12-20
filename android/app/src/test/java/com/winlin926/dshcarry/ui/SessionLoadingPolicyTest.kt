@@ -88,18 +88,22 @@ class SessionLoadingPolicyTest {
         assertEquals(620L, SessionLaunchPolicy.FAST_PATH_MS)
         assertEquals(360L, SessionLaunchPolicy.PROGRESS_REVEAL_MS)
         assertEquals(6_000L, SessionLaunchPolicy.STALL_TIMEOUT_MS)
-        assertEquals(0.15f, SessionLaunchPolicy.progressTarget(null, 0f), 0.0001f)
-        val updating = SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.UPDATING, 0.5f), 0.15f)
-        assertEquals(0.515f, updating, 0.0001f)
+        assertEquals(3_500L, SessionLaunchPolicy.SLOW_HINT_MS)
+        assertEquals(0.10f, SessionLaunchPolicy.progressTarget(null, 0f), 0.0001f)
+        val downloading = SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.DOWNLOADING), 0.10f)
+        assertEquals(0.28f, downloading, 0.0001f)
+        val updating = SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.UPDATING, 0.5f), downloading)
+        assertEquals(0.57f, updating, 0.0001f)
         // Late/reordered events can never pull the bar backwards.
         assertEquals(updating, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.CONNECTING), updating), 0.0001f)
         assertEquals(1f, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.READY), updating), 0.0001f)
-        assertEquals(0.94f, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.OPENING, 0.5f), 0.88f), 0.0001f)
+        assertEquals(0.93f, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.OPENING, 0.5f), 0.86f), 0.0001f)
     }
 
     @Test
     fun launchCaptionUsesSingleLineCountsAndRecoveryCopy() {
-        assertEquals("正在检查插件变化…", SessionLaunchPolicy.caption(null, chinese = true, stalled = false))
+        assertEquals("正在连接电脑…", SessionLaunchPolicy.caption(null, chinese = true, stalled = false))
+        assertEquals("正在下载界面…", SessionLaunchPolicy.caption(SessionBootState(BootStage.DOWNLOADING), true, false))
         val updating = SessionBootState(BootStage.UPDATING, 0.5f, done = 58, total = 116)
         assertEquals("正在初始化插件 · 58 / 116", SessionLaunchPolicy.caption(updating, chinese = true, stalled = false))
         assertEquals("Initializing plugins · 58 / 116", SessionLaunchPolicy.caption(updating, chinese = false, stalled = false))
@@ -113,6 +117,7 @@ class SessionLoadingPolicyTest {
     fun routeDotToneTracksBootStage() {
         assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(null))
         assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(BootStage.CONNECTING))
+        assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(BootStage.DOWNLOADING))
         for (stage in listOf(BootStage.UPDATING, BootStage.OPENING, BootStage.READY)) {
             assertEquals(stage.name, SessionStatusTone.SUCCESS, SessionLoadingPolicy.statusTone(stage))
         }
@@ -123,6 +128,7 @@ class SessionLoadingPolicyTest {
     fun humanStatusCopyFollowsStageAndLocalizedWebLabel() {
         assertEquals("正在连接电脑…", SessionLoadingCopy.statusText(null, chinese = true))
         assertEquals("Connecting to computer…", SessionLoadingCopy.statusText(null, chinese = false))
+        assertEquals("正在下载界面…", SessionLoadingCopy.statusText(SessionBootState(BootStage.DOWNLOADING), true))
         assertEquals("正在更新界面组件…", SessionLoadingCopy.statusText(SessionBootState(BootStage.UPDATING), true))
         assertEquals("正在打开对话…", SessionLoadingCopy.statusText(SessionBootState(BootStage.OPENING), true))
         assertEquals("Updating workspace…", SessionLoadingCopy.statusText(SessionBootState(BootStage.UPDATING), false))

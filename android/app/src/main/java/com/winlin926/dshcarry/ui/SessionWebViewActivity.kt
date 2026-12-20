@@ -141,6 +141,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var loadingShown by mutableStateOf(false)
     private var loadingFadeOut by mutableStateOf(false)
     private var launchStalled by mutableStateOf(false)
+    private var launchSlow by mutableStateOf(false)
     private var launchAttempt by mutableStateOf(0)
     private var launchFirstRun by mutableStateOf(false)
     private var launchModeResolved = false
@@ -164,6 +165,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                 fadeOutLoading()
             } else {
                 launchStalled = true
+                launchSlow = false
                 LaunchTiming.mark("launch_stalled", mapOf("reason" to "active_timeout"))
             }
         }
@@ -174,7 +176,18 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             val stage = bootState?.stage
             if (stage != BootStage.READY && stage != BootStage.FAILED) {
                 launchStalled = true
+                launchSlow = false
                 LaunchTiming.mark("launch_stalled", mapOf("reason" to "no_progress"))
+            }
+        }
+    }
+
+    private val slowHintRunnable = Runnable {
+        if (!isDestroyed && loadingShown && loadingHomeTarget && !launchStalled) {
+            val stage = bootState?.stage
+            if (stage != BootStage.READY && stage != BootStage.FAILED) {
+                launchSlow = true
+                LaunchTiming.mark("launch_slow_hint")
             }
         }
     }
@@ -288,6 +301,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                                     chinese = chinese,
                                     bootState = bootState,
                                     stalled = launchStalled,
+                                    slow = launchSlow,
                                     hosts = store.getAll(),
                                     currentOrigin = expectedOrigin,
                                     onRetry = { retryLoad() },
@@ -469,7 +483,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
             if (continuingLaunch && home) {
                 launchStalled = false
+                launchSlow = false
                 scheduleLoadingTimeout()
+                scheduleStallTimeout()
+                scheduleSlowHint()
             } else {
                 beginLoading(home)
             }
@@ -527,18 +544,24 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             when (state.stage) {
                 BootStage.READY -> {
                     launchStalled = false
+                    launchSlow = false
                     cancelLoadingTimeout()
                     cancelStallTimeout()
+                    cancelSlowHint()
                 }
                 BootStage.FAILED -> {
                     launchStalled = true
+                    launchSlow = false
                     cancelLoadingTimeout()
                     cancelStallTimeout()
+                    cancelSlowHint()
                 }
                 else -> {
                     launchStalled = false
+                    launchSlow = false
                     scheduleLoadingTimeout(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
                     scheduleStallTimeout()
+                    scheduleSlowHint()
                 }
             }
         }
@@ -769,15 +792,21 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private fun beginLoading(homeTarget: Boolean, restartExperience: Boolean = true) {
         cancelLoadingTimeout()
         cancelStallTimeout()
+        cancelSlowHint()
         loadingHomeTarget = homeTarget
         loadingFadeOut = false
         loadingShown = true
         launchStalled = false
+        launchSlow = false
         if (restartExperience) {
             launchAttempt += 1
             if (homeTarget) resolveLaunchMode()
         }
-        if (homeTarget) scheduleLoadingTimeout()
+        if (homeTarget) {
+            scheduleLoadingTimeout()
+            scheduleStallTimeout()
+            scheduleSlowHint()
+        }
     }
 
     private fun resolveLaunchMode() {
@@ -806,9 +835,19 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         mainHandler.removeCallbacks(stallTimeoutRunnable)
     }
 
+    private fun scheduleSlowHint() {
+        mainHandler.removeCallbacks(slowHintRunnable)
+        mainHandler.postDelayed(slowHintRunnable, SessionLaunchPolicy.SLOW_HINT_MS)
+    }
+
+    private fun cancelSlowHint() {
+        mainHandler.removeCallbacks(slowHintRunnable)
+    }
+
     private fun fadeOutLoading() {
         cancelLoadingTimeout()
         cancelStallTimeout()
+        cancelSlowHint()
         if (!loadingShown) return
         loadingFadeOut = true
         loadingShown = false
@@ -818,6 +857,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         val wasHomeOverlay = loadingShown && loadingHomeTarget
         cancelLoadingTimeout()
         cancelStallTimeout()
+        cancelSlowHint()
         loadingFadeOut = false
         loadingShown = false
         if (wasHomeOverlay) LaunchTiming.mark("launch_overlay_hidden")
@@ -1341,7 +1381,7 @@ internal object SessionLoadingPolicy {
 
     /** Null means the flowing indeterminate capsule; otherwise the determinate target 0..1. */
     fun determinateProgress(state: SessionBootState?): Float? = when (state?.stage) {
-        null, BootStage.CONNECTING -> null
+        null, BootStage.CONNECTING, BootStage.DOWNLOADING -> null
         BootStage.UPDATING -> (state.progress ?: DEFAULT_UPDATING_PROGRESS).coerceIn(0f, 1f)
         BootStage.OPENING -> (state.progress ?: DEFAULT_OPENING_PROGRESS).coerceIn(0f, 1f)
         BootStage.READY -> 1f
@@ -1350,7 +1390,7 @@ internal object SessionLoadingPolicy {
 
     /** Route capsule status dot: connecting=brand blue, active/completed=green, failed=error. */
     fun statusTone(stage: BootStage?): SessionStatusTone = when (stage) {
-        null, BootStage.CONNECTING -> SessionStatusTone.BRAND
+        null, BootStage.CONNECTING, BootStage.DOWNLOADING -> SessionStatusTone.BRAND
         BootStage.UPDATING, BootStage.OPENING, BootStage.READY -> SessionStatusTone.SUCCESS
         BootStage.FAILED -> SessionStatusTone.ERROR
     }
@@ -1362,6 +1402,7 @@ internal object SessionLoadingCopy {
 
     fun defaultStatus(stage: BootStage?, chinese: Boolean): String = when (stage) {
         null, BootStage.CONNECTING -> if (chinese) "正在连接电脑…" else "Connecting to computer…"
+        BootStage.DOWNLOADING -> if (chinese) "正在下载界面…" else "Downloading interface…"
         BootStage.UPDATING -> if (chinese) "正在更新界面组件…" else "Updating workspace…"
         BootStage.OPENING -> if (chinese) "正在打开对话…" else "Opening chat…"
         BootStage.READY -> if (chinese) "已就绪" else "Ready"
