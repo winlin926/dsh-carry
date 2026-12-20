@@ -47,6 +47,11 @@ internal class GeckoSessionEngine(
     private var canNavigateBack = false
     private var currentUrl: String? = null
     private var initialLoadTriggered = false
+    private var bridgeReady = false
+    private var pageStartedBeforeBridgeReady = false
+    private var upstreamLoadStarted = false
+    private var lanLoadStarted = false
+    private var pendingLanOrigin: String? = null
     private var destroyed = false
     private var attachedExtension: WebExtension? = null
     private var activeBridgePort: WebExtension.Port? = null
@@ -330,6 +335,7 @@ internal class GeckoSessionEngine(
         target.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url == "about:blank") return
+                if (!bridgeReady) pageStartedBeforeBridgeReady = true
                 LaunchTiming.mark("page_started", mapOf("url" to url.substringBefore('?').take(160)))
                 host.onPageStarted(url)
             }
@@ -480,8 +486,10 @@ internal class GeckoSessionEngine(
         if (initialLoadTriggered) return
         initialLoadTriggered = true
         LaunchTiming.mark("load_initial")
-        // Wait for the built-in WebExtension to attach its session delegate before the initial load
-        // so content.js runs at document_start on the very first navigation.
+        // Install the bridge extension and decide the route in parallel. The public line starts
+        // loading immediately; if the page begins before the extension is ready it is reloaded once
+        // with the bridge attached. A verified LAN entry waits for the extension so content.js is
+        // present from document_start on the fast local load.
         GeckoRuntimeHolder.ensureBridgeExtension(activity) { extension ->
             if (destroyed) return@ensureBridgeExtension
             if (extension != null) {
@@ -490,9 +498,64 @@ internal class GeckoSessionEngine(
             } else {
                 Log.w(TAG, "Proceeding without native bridge extension")
             }
-            LaunchTiming.mark("load_uri")
-            session.loadUri(host.initialUrl)
+            bridgeReady = extension != null
+            if (bridgeReady && pageStartedBeforeBridgeReady) {
+                pageStartedBeforeBridgeReady = false
+                LaunchTiming.mark("reload_for_bridge")
+                session.reload()
+            }
+            val lan = pendingLanOrigin
+            if (bridgeReady && lan != null) startLanLoad(lan)
         }
+        if (host.lanEntryTarget == null) {
+            startUpstreamLoad()
+        } else {
+            Thread({
+                val lan = host.awaitLanEntry(350L)
+                mainHandler.post {
+                    if (destroyed) return@post
+                    if (lan != null) {
+                        pendingLanOrigin = lan
+                        if (bridgeReady) startLanLoad(lan)
+                    } else {
+                        startUpstreamLoad()
+                    }
+                }
+            }, "dsh-lan-decision").apply { isDaemon = true }.start()
+        }
+    }
+
+    private fun startUpstreamLoad() {
+        if (destroyed || upstreamLoadStarted || lanLoadStarted) return
+        upstreamLoadStarted = true
+        LaunchTiming.mark("load_uri", mapOf("target" to "upstream"))
+        session.loadUri(host.initialUrl)
+    }
+
+    private fun startLanLoad(lanOrigin: String) {
+        if (destroyed || lanLoadStarted || upstreamLoadStarted) return
+        lanLoadStarted = true
+        LaunchTiming.mark("lan_cookie_mirror_start", mapOf("from" to host.expectedOrigin, "to" to lanOrigin))
+        Thread({
+            val started = SystemClock.elapsedRealtime()
+            val copied = GeckoRuntimeHolder.mirrorCookie(host.expectedOrigin, lanOrigin, 450L)
+            val elapsed = SystemClock.elapsedRealtime() - started
+            mainHandler.post {
+                if (destroyed) return@post
+                if (copied) {
+                    host.useLanEntry(lanOrigin)
+                    LaunchTiming.mark(
+                        "load_uri",
+                        mapOf("target" to "lan", "origin" to lanOrigin, "cookieMirrorMs" to elapsed),
+                    )
+                    session.loadUri(host.initialUrl)
+                } else {
+                    LaunchTiming.mark("lan_entry_aborted", mapOf("reason" to "cookie_mirror_failed", "elapsedMs" to elapsed))
+                    lanLoadStarted = false
+                    startUpstreamLoad()
+                }
+            }
+        }, "dsh-lan-cookie").apply { isDaemon = true }.start()
     }
 
     override fun reloadOrLoadInitial() {

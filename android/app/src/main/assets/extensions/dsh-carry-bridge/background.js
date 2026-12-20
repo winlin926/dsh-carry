@@ -62,6 +62,37 @@
     });
   }
 
+  async function mirrorDeviceCookie(fromOrigin, toOrigin, id) {
+    let ok = false;
+    let count = 0;
+    try {
+      const list = await browser.cookies.getAll({ url: fromOrigin + '/' });
+      for (const item of list) {
+        if (!item || item.name !== 'dsh_rc' || typeof item.value !== 'string') continue;
+        const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/';
+        const details = {
+          url: toOrigin + path,
+          name: item.name,
+          value: item.value,
+          path,
+          secure: false,
+          httpOnly: Boolean(item.httpOnly),
+        };
+        if (item.sameSite) details.sameSite = item.sameSite;
+        try {
+          await browser.cookies.set(details);
+          count += 1;
+          ok = true;
+        } catch (_err) {
+          // Try the next applicable path; failure leaves the public fallback intact.
+        }
+      }
+    } catch (_err) {
+      ok = false;
+    }
+    safePost({ type: 'cookieMirrorResult', id: id || null, ok, count });
+  }
+
   function connect() {
     if (port) return;
     try {
@@ -77,6 +108,13 @@
       if (message.type === 'getCookies') {
         trackedOrigins.add(origin);
         void pushCookies(origin, typeof message.id === 'string' ? message.id : null);
+      } else if (message.type === 'mirrorCookie') {
+        const toOrigin = typeof message.toOrigin === 'string' ? message.toOrigin : '';
+        if (!toOrigin) {
+          safePost({ type: 'cookieMirrorResult', id: message.id || null, ok: false, count: 0 });
+          return;
+        }
+        void mirrorDeviceCookie(origin, toOrigin, typeof message.id === 'string' ? message.id : null);
       } else if (message.type === 'trackOrigin') {
         trackedOrigins.add(origin);
         void pushCookies(origin, null);

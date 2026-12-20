@@ -52,12 +52,25 @@ internal object GeckoRuntimeHolder {
     private val cookieCache = ConcurrentHashMap<String, String>()
     private val pendingCookieWaiters = ConcurrentHashMap<String, CountDownLatch>()
     private val pendingCookieResults = ConcurrentHashMap<String, String>()
+    private val cookieCommandLock = Any()
+    private val pendingCookieCommands = ArrayDeque<JSONObject>()
+    private val pendingMirrorWaiters = ConcurrentHashMap<String, CountDownLatch>()
+    private val pendingMirrorResults = ConcurrentHashMap<String, Boolean>()
     private val trackedOrigins = ConcurrentHashMap.newKeySet<String>()
 
     private val cookiePortDelegate = object : WebExtension.PortDelegate {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
             val json = message as? JSONObject ?: return
-            if (json.optString("type") != "cookies") return
+            val type = json.optString("type")
+            if (type == "cookieMirrorResult") {
+                val id = json.optString("id", "")
+                if (id.isNotEmpty()) {
+                    pendingMirrorResults[id] = json.optBoolean("ok", false)
+                    pendingMirrorWaiters.remove(id)?.countDown()
+                }
+                return
+            }
+            if (type != "cookies") return
             val rawOrigin = json.optString("origin", "")
             val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
             val cookie = json.optString("cookie", "")
@@ -86,8 +99,14 @@ internal object GeckoRuntimeHolder {
                 port.disconnect()
                 return
             }
-            cookiePort = port
             port.setDelegate(cookiePortDelegate)
+            val queued = synchronized(cookieCommandLock) {
+                cookiePort = port
+                pendingCookieCommands.toList().also { pendingCookieCommands.clear() }
+            }
+            for (message in queued) {
+                runCatching { port.postMessage(message) }
+            }
             // Re-subscribe any origins tracked before a port reconnect.
             for (origin in trackedOrigins) {
                 sendCookieCommand("trackOrigin", origin, requestId = null)
@@ -276,17 +295,57 @@ internal object GeckoRuntimeHolder {
         }
     }
 
-    private fun sendCookieCommand(type: String, origin: String, requestId: String?): Boolean {
-        val port = cookiePort ?: return false
-        return try {
-            val msg = JSONObject()
-                .put("type", type)
-                .put("origin", origin)
-            if (requestId != null) msg.put("id", requestId)
-            port.postMessage(msg)
-            true
-        } catch (_: RuntimeException) {
-            false
+    /** Copies the paired gateway credential to a verified LAN origin for fast cold-start entry. */
+    fun mirrorCookie(fromRaw: String, toRaw: String, timeoutMs: Long = 450L): Boolean {
+        val from = HostUrlPolicy.normalizeHostOrigin(fromRaw) ?: return false
+        val to = HostUrlPolicy.normalizeHostOrigin(toRaw) ?: return false
+        if (from == to) return true
+        val id = UUID.randomUUID().toString()
+        val latch = CountDownLatch(1)
+        pendingMirrorWaiters[id] = latch
+        val message = JSONObject()
+            .put("type", "mirrorCookie")
+            .put("origin", from)
+            .put("toOrigin", to)
+            .put("id", id)
+        if (!postCookieMessage(message)) {
+            pendingMirrorWaiters.remove(id)
+            return false
         }
+        return try {
+            latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            pendingMirrorResults[id] == true
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } finally {
+            pendingMirrorWaiters.remove(id)
+            pendingMirrorResults.remove(id)
+        }
+    }
+
+    private fun postCookieMessage(message: JSONObject): Boolean {
+        synchronized(cookieCommandLock) {
+            val port = cookiePort
+            if (port != null) {
+                try {
+                    port.postMessage(message)
+                    return true
+                } catch (_: RuntimeException) {
+                    // Fall through to the queue; the port may be reconnecting.
+                }
+            }
+            if (pendingCookieCommands.size >= 32) return false
+            pendingCookieCommands.addLast(message)
+            return true
+        }
+    }
+
+    private fun sendCookieCommand(type: String, origin: String, requestId: String?): Boolean {
+        val msg = JSONObject()
+            .put("type", type)
+            .put("origin", origin)
+        if (requestId != null) msg.put("id", requestId)
+        return postCookieMessage(msg)
     }
 }

@@ -102,18 +102,25 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.BootStage
 import com.winlin926.dshcarry.engine.EngineSchemes
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.SessionBootState
 import com.winlin926.dshcarry.engine.SessionBrowserEngine
 import com.winlin926.dshcarry.engine.SessionEngineHost
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
 import org.json.JSONObject
 import java.net.URI
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Main session container backed by bundled GeckoView 150. */
 private enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC }
@@ -124,6 +131,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private lateinit var store: HostStore
     override var expectedOrigin: String = ""
         private set
+    private var hostOrigin: String = ""
     private var initialUrlValue: String? = null
     override val initialUrl: String
         get() = initialUrlValue.orEmpty()
@@ -154,6 +162,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
+    @Volatile private var lanProbeTarget: String? = null
+    @Volatile private var lanProbeResult: String? = null
+    private val lanProbeLatch = CountDownLatch(1)
 
     private val loadingTimeoutRunnable = Runnable {
         if (!isDestroyed && loadingShown && loadingHomeTarget) {
@@ -204,7 +215,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         syncSystemBarAppearance()
         store = HostStore(applicationContext)
         parseLaunchIntent(intent)
-        LaunchTiming.beginSession(expectedOrigin)
+        LaunchTiming.beginSession(hostOrigin.ifEmpty { expectedOrigin })
         currentPageUrl = initialUrlValue
         if (BuildConfig.DEBUG) {
             BrowserEngineFactory.enableDebugInspection()
@@ -237,6 +248,31 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                         // indeterminate Application idle slot, and without delaying the first frame.
                         withFrameNanos { }
                         LaunchTiming.mark("gecko_init_trigger")
+                        val lanTarget = rememberedLanOriginForFastEntry()
+                        lanProbeTarget = lanTarget
+                        if (lanTarget != null) {
+                            LaunchTiming.mark("lan_probe_start", mapOf("origin" to lanTarget))
+                            launch(Dispatchers.IO) {
+                                val started = SystemClock.uptimeMillis()
+                                val result = LanFastProbe.probe(lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
+                                val elapsed = SystemClock.uptimeMillis() - started
+                                if (result.online) {
+                                    lanProbeResult = lanTarget
+                                    LaunchTiming.mark(
+                                        "lan_probe_ok",
+                                        mapOf("origin" to lanTarget, "latencyMs" to result.latencyMs, "elapsedMs" to elapsed),
+                                    )
+                                } else {
+                                    LaunchTiming.mark(
+                                        "lan_probe_failed",
+                                        mapOf("origin" to lanTarget, "elapsedMs" to elapsed, "outcome" to result.outcome.name),
+                                    )
+                                }
+                                lanProbeLatch.countDown()
+                            }
+                        } else {
+                            lanProbeLatch.countDown()
+                        }
                         attachEngine = true
                     }
                     Box(
@@ -305,7 +341,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                                     stalled = launchStalled,
                                     slow = launchSlow,
                                     hosts = store.getAll(),
-                                    currentOrigin = expectedOrigin,
+                                    currentOrigin = hostOrigin.ifEmpty { expectedOrigin },
                                     onRetry = { retryLoad() },
                                     onSelectHost = { host -> switchToHost(host) },
                                     onOpenHostList = { returnToHostList(clearTask = false) },
@@ -323,6 +359,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private fun parseLaunchIntent(intent: Intent?) {
         expectedOrigin = ""
+        hostOrigin = ""
         initialUrlValue = null
         invalidLaunchMessage = null
         invalidLaunchKind = SessionErrorKind.GENERIC
@@ -337,6 +374,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     invalidLaunchKind = SessionErrorKind.PAIRING
                 } else {
                     expectedOrigin = link.origin
+                    hostOrigin = link.origin
                     initialUrlValue = link.url
                 }
             }
@@ -346,6 +384,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     invalidLaunchMessage = getString(R.string.session_error_invalid_origin)
                 } else {
                     expectedOrigin = origin
+                    hostOrigin = origin
                     initialUrlValue = "$origin/"
                     registerHost(origin)
                 }
@@ -358,6 +397,40 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         val host = Uri.parse(origin).host ?: origin
         val kind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
         store.upsertOrigin(origin, defaultName = host, defaultKind = kind)
+    }
+
+    private fun rememberedLanOriginForFastEntry(): String? {
+        if (!loadingHomeTarget || expectedOrigin.isEmpty()) return null
+        val record = store.findByOrigin(hostOrigin)
+            ?: store.getAll().firstOrNull { item -> item.effectiveRoutes().any { it.origin == expectedOrigin } }
+        return LanEntryPolicy.select(
+            record = record,
+            currentOrigin = expectedOrigin,
+            networkType = LaunchTiming.detectNetworkType(applicationContext),
+            pairingLaunch = intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true,
+        )
+    }
+
+    override val lanEntryTarget: String? get() = lanProbeTarget
+
+    override fun awaitLanEntry(timeoutMs: Long): String? {
+        if (lanProbeTarget == null) return null
+        return try {
+            lanProbeLatch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            lanProbeResult
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
+        }
+    }
+
+    override fun useLanEntry(origin: String) {
+        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
+        if (normalized == expectedOrigin) return
+        expectedOrigin = normalized
+        initialUrlValue = "$normalized/"
+        LaunchTiming.mark("lan_entry_selected", mapOf("origin" to normalized, "hostOrigin" to hostOrigin))
+        GeckoRuntimeHolder.trackOriginCookies(normalized)
     }
 
     /** Called by the native bridge on the main thread after its origin check. */
@@ -380,7 +453,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             refreshBackgroundNotifyUi()
             return true
         }
-        val origin = HostUrlPolicy.normalizeHostOrigin(expectedOrigin) ?: return false
+        val origin = HostUrlPolicy.normalizeHostOrigin(hostOrigin.ifEmpty { expectedOrigin }) ?: return false
         val name = store.findByOrigin(origin)?.name?.trim()?.takeIf { it.isNotEmpty() }
             ?: Uri.parse(origin).host
             ?: origin
@@ -418,7 +491,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         pendingBackgroundNotifyEnable = false
         val prefs = NotificationPrefs(applicationContext)
         if (granted && shouldEnable) {
-            val origin = pendingTargetOrigin ?: expectedOrigin
+            val origin = pendingTargetOrigin ?: hostOrigin.ifEmpty { expectedOrigin }
             val name = pendingTargetName ?: Uri.parse(origin).host ?: origin
             pendingTargetOrigin = null
             pendingTargetName = null
@@ -740,7 +813,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     private fun switchToHost(host: HostRecord) {
-        if (host.origin == expectedOrigin) {
+        if (host.origin == hostOrigin || host.origin == expectedOrigin) {
             retryLoad()
             return
         }
@@ -894,7 +967,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         if (url == null || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) return
         val path = Uri.parse(url).path ?: return
         if (path != "/" && path != "/hosts") return
-        val origin = expectedOrigin
+        val origin = hostOrigin.ifEmpty { expectedOrigin }
         // Only persist a pairing card after the session actually lands on the paired host.
         registerHost(origin)
         BrowserEngineFactory.cookieStore(applicationContext).flush()
