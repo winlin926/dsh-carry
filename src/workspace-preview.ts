@@ -194,7 +194,7 @@ async function openVerifiedFile(resolvedPath: string): Promise<VerifiedOpenFile>
  * `.git/config`, `.git-credentials`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`).
  */
 export function isProtectedPath(realFilePath: string, storageHome?: string): boolean {
-  const normalized = resolve(realFilePath)
+  const normalized = isWindowsStylePath(realFilePath) ? win32.normalize(realFilePath) : resolve(realFilePath)
   const home = homedir()
   const roots: string[] = PROTECTED_HOME_DIRS.map((parts) => resolve(home, ...parts))
   if (process.env.DSH_HOME) roots.push(resolve(process.env.DSH_HOME))
@@ -224,14 +224,14 @@ export function isProtectedPath(realFilePath: string, storageHome?: string): boo
     if (insideProtectedRoot(root, normalized)) return true
   }
 
-  const base = basename(normalized).toLowerCase()
-  if (PROTECTED_BASENAMES.has(base) || base.startsWith('.env.')) return true
-  if (base.endsWith('.pem') || base.endsWith('.key')) return true
-
   const segments = normalized
     .split(/[\\/]+/)
     .filter(Boolean)
     .map((part) => part.toLowerCase())
+  const base = segments.at(-1) ?? ''
+  if (PROTECTED_BASENAMES.has(base) || base.startsWith('.env.')) return true
+  if (base.endsWith('.pem') || base.endsWith('.key')) return true
+
   if (segments.length >= 2 && segments.at(-2) === '.git' && segments.at(-1) === 'config') return true
 
   return false
