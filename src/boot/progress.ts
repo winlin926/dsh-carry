@@ -1,5 +1,6 @@
 import { createBootScreen } from '../boot-screen.js'
 import { getNativeBridge } from '../shared/native-bridge.js'
+import type { LaunchTimingMark } from './launch-timing.js'
 import type { SayFn } from './types.js'
 
 type Graph = {
@@ -15,8 +16,9 @@ export function installBootProgress(options: {
   originalFetch: typeof fetch
   language: 'zh' | 'en'
   say: SayFn
+  timing?: LaunchTimingMark
 }): void {
-  const { globals, transport, originalFetch, language, say } = options
+  const { globals, transport, originalFetch, language, say, timing } = options
   const started = performance.now()
   // The native shell owns its own launch screen; only ordinary browsers mount the Web boot DOM.
   const isNativeShell = getNativeBridge() !== null || /\bDshCarry\//.test(navigator.userAgent ?? '')
@@ -175,6 +177,7 @@ export function installBootProgress(options: {
   let newest = -1
   let shownCheck = ''
   let holdingVerdict = false
+  let reactFirstFrameReported = false
 
   const node = (tag: string, cls: string, parent?: HTMLElement): HTMLElement => {
     const made = document.createElement(tag) as HTMLElement
@@ -273,6 +276,7 @@ export function installBootProgress(options: {
           : previousRevision === snapshot.rev
             ? 'same'
             : 'changed'
+    timing?.('graph_ready', { rev: snapshot.rev.slice(0, 64), total: snapshot.entries.length, check })
     for (const registration of early.splice(0)) observe(registration)
     paint()
   }
@@ -446,6 +450,14 @@ export function installBootProgress(options: {
     if (result === 'ready') return
     phase = 'ready'
     result = 'ready'
+    const connection = (
+      globals.__DSH_RC_CONNECTION__ as { getSnapshot?: () => Record<string, unknown> } | undefined
+    )?.getSnapshot?.()
+    timing?.('ready', {
+      check,
+      ...(typeof connection?.route === 'string' ? { route: connection.route } : {}),
+      ...(typeof connection?.durationMs === 'number' ? { connectionMs: connection.durationMs } : {}),
+    })
     observer.disconnect()
     scheduleReport(100)
     remember()
@@ -476,6 +488,7 @@ export function installBootProgress(options: {
     if (result === 'failed') return
     phase = 'failed'
     result = 'failed'
+    timing?.('failed', { reason: 'official-startup-failure' })
     recordError('official-startup-failure')
     observer.disconnect()
     scheduleReport(100)
@@ -513,8 +526,13 @@ export function installBootProgress(options: {
     const boot = root?.querySelector<HTMLElement>(':scope > [data-dsh-boot]')
     if (!boot) {
       // The renderer replaces its boot DOM after the first React layout effect.
-      if (observedBoot && root?.childElementCount) finishReady()
-      else scheduleProgress()
+      if (observedBoot && root?.childElementCount) {
+        if (!reactFirstFrameReported) {
+          reactFirstFrameReported = true
+          timing?.('react_first_frame')
+        }
+        finishReady()
+      } else scheduleProgress()
       return
     }
     observedBoot = true
@@ -634,6 +652,28 @@ export function installBootProgress(options: {
   window.addEventListener('unhandledrejection', () => {
     recordError('unhandled-rejection')
   })
+
+  let wsConnectedReported = false
+  const reportConnection = (): void => {
+    if (wsConnectedReported) return
+    const connection = globals.__DSH_RC_CONNECTION__ as
+      | { getSnapshot?: () => { phase?: string; route?: string; durationMs?: number } }
+      | undefined
+    const snapshot = connection?.getSnapshot?.()
+    if (snapshot?.phase !== 'connected') return
+    wsConnectedReported = true
+    timing?.('ws_connected', {
+      ...(typeof snapshot.route === 'string' ? { route: snapshot.route } : {}),
+      ...(typeof snapshot.durationMs === 'number' ? { connectionMs: snapshot.durationMs } : {}),
+    })
+  }
+  try {
+    const connection = globals.__DSH_RC_CONNECTION__ as { subscribe?: (listener: () => void) => () => void } | undefined
+    connection?.subscribe?.(reportConnection)
+  } catch {
+    /* connection diagnostics are optional */
+  }
+  reportConnection()
 
   updateBoot()
   scheduleReport(8000)

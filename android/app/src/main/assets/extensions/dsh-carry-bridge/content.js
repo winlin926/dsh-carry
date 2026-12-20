@@ -10,6 +10,7 @@
     appVersion: '',
     bgNotifyState: DEFAULT_NOTIFY_STATE,
     deviceName: '',
+    networkType: 'unknown',
   };
   let installed = false;
   let port = null;
@@ -128,6 +129,21 @@
       bridge,
       { defineAs: 'reportBootState' },
     );
+    exportFunction(
+      function reportLaunchTiming(jsonPayload) {
+        if (!isAuthorizedOrigin() || typeof jsonPayload !== 'string') return false;
+        return postAction({ type: 'reportLaunchTiming', payload: jsonPayload });
+      },
+      bridge,
+      { defineAs: 'reportLaunchTiming' },
+    );
+    exportFunction(
+      function getNetworkType() {
+        return isAuthorizedOrigin() ? state.networkType : '';
+      },
+      bridge,
+      { defineAs: 'getNetworkType' },
+    );
 
     try {
       Object.defineProperty(pageWin, 'dshCarryNative', {
@@ -164,6 +180,7 @@
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
         bgNotifyState: typeof message.bgNotifyState === 'string' ? message.bgNotifyState : DEFAULT_NOTIFY_STATE,
         deviceName: typeof message.deviceName === 'string' ? message.deviceName : '',
+        networkType: typeof message.networkType === 'string' && message.networkType ? message.networkType : 'unknown',
       };
       installBridge();
     } else if (message.type === 'state') {
@@ -175,6 +192,9 @@
       }
     } else if (message.type === 'networkChanged') {
       if (isAuthorizedOrigin()) {
+        if (typeof message.networkType === 'string' && message.networkType) {
+          state.networkType = message.networkType;
+        }
         dispatchPageEvent('dsh-rc-network-changed');
       }
     }

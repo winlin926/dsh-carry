@@ -31,6 +31,9 @@ interface SessionEngineHost {
 
     /** Startup progress reported by the web boot script over the native bridge. */
     fun onBootState(state: SessionBootState)
+
+    /** Cold-start milestone reported by the web boot script over the native bridge. */
+    fun onLaunchTiming(json: String)
 }
 
 /** Boot stages shared with the web boot script (`reportBootState` payload). */

@@ -1,6 +1,9 @@
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
+import type { LaunchTimingMark } from './launch-timing.js'
+import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import type { BootContext } from './types.js'
 
@@ -10,18 +13,47 @@ export function createDirectControl(options: {
   originalFetch: typeof fetch
   runtime: ReturnType<typeof createRemoteRuntime>
   onMuxLost: () => void
+  timing?: LaunchTimingMark
 }): {
   link: ReturnType<typeof remoteDirect> | undefined
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   reprobe: (line?: 'lan' | 'public') => void
 } {
-  const { globals, context, originalFetch, runtime, onMuxLost } = options
+  const { globals, context, originalFetch, runtime, onMuxLost, timing } = options
   const direct = context?.direct
   let currentRoute: 'direct' | 'upstream' = 'upstream'
   const upstream = new Set<WebSocket>()
   let hadMux = false
+  let firstWriteTimed = false
+  let lastDirectTiming = ''
+
+  const networkHint = (): NetworkHint => {
+    let nativeType = ''
+    try {
+      nativeType = getNativeBridge()?.getNetworkType?.() ?? ''
+    } catch {
+      nativeType = ''
+    }
+    const nav =
+      typeof navigator === 'undefined'
+        ? undefined
+        : (navigator as Navigator & {
+            connection?: { type?: string; effectiveType?: string }
+          })
+    const connection = nav?.connection
+    const type =
+      nativeType ||
+      (nav?.onLine === false
+        ? 'none'
+        : typeof connection?.type === 'string' && connection.type
+          ? connection.type
+          : 'unknown')
+    const effectiveType = typeof connection?.effectiveType === 'string' ? connection.effectiveType : undefined
+    return { type, entry: context?.entry, ...(effectiveType ? { effectiveType } : {}) }
+  }
 
   const directOverride = globals.__DSH_TEST_DIRECT__ as ReturnType<typeof remoteDirect> | undefined
+  const routeMemory = createLocalRouteMemory()
   const link = direct
     ? (directOverride ??
       remoteDirect({
@@ -35,11 +67,31 @@ export function createDirectControl(options: {
         baseUrl: () => location.href,
         visible: () => !document.hidden,
         preference: () => direct.preference,
+        network: networkHint,
+        routeMemory,
         onState: (state) => {
           runtime.reportLatency({
             directLatencyMs: state.directLatencyMs,
             upstreamLatencyMs: state.upstreamLatencyMs,
           })
+          if (timing) {
+            const key = `${state.ready}|${state.line}|${state.reason ?? ''}`
+            if (key !== lastDirectTiming) {
+              lastDirectTiming = key
+              const hint = networkHint()
+              const fingerprint = networkFingerprint(hint)
+              timing('direct_state', {
+                ready: state.ready,
+                line: state.line,
+                network: hint.type ?? 'unknown',
+                fingerprint,
+                ...(routeMemory.read(fingerprint)?.line ? { remembered: routeMemory.read(fingerprint)!.line } : {}),
+                ...(state.reason ? { reason: state.reason } : {}),
+                ...(state.directLatencyMs !== undefined ? { directLatencyMs: state.directLatencyMs } : {}),
+                ...(state.upstreamLatencyMs !== undefined ? { upstreamLatencyMs: state.upstreamLatencyMs } : {}),
+              })
+            }
+          }
           if (state.line === currentRoute) return
           currentRoute = state.line
           setTimeout(moveSockets, 0)
@@ -80,6 +132,15 @@ export function createDirectControl(options: {
     const safeRead = method === 'GET' || method === 'HEAD'
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     const useDirect = link.ready && (link.line === 'direct' || (!safeRead && (await link.preferDirectForWrite())))
+    if (timing && !safeRead && !firstWriteTimed) {
+      firstWriteTimed = true
+      timing('first_write_route', {
+        direct: useDirect,
+        line: link.line,
+        ready: link.ready,
+        network: networkHint().type,
+      })
+    }
     if (useDirect) {
       try {
         return await link.fetch(input, init)
@@ -122,12 +183,29 @@ export function createDirectControl(options: {
   if (link) {
     globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
     // Start the LAN handshake immediately so it overlaps module loading instead of waiting for page load.
-    if (typeof link.start === 'function') {
+    // In the native shell wait briefly for the injected bridge's transport label: starting blind on
+    // cellular would create a doomed WebRTC attempt before we know Wi-Fi is unavailable.
+    const startDirect = (): void => {
+      if (typeof link.start !== 'function') return
       try {
         void Promise.resolve(link.start()).catch(() => {})
       } catch {
         /* start() reports its own failures */
       }
+    }
+    const nativeShell = typeof navigator !== 'undefined' && /\bDshCarry\//.test(navigator.userAgent ?? '')
+    const nativeNetworkReady = Boolean(getNativeBridge()?.getNetworkType?.())
+    if (!nativeShell || nativeNetworkReady) {
+      startDirect()
+    } else {
+      let started = false
+      const startOnce = (): void => {
+        if (started) return
+        started = true
+        startDirect()
+      }
+      window.addEventListener('dsh-rc-native-ready', startOnce, { once: true })
+      setTimeout(startOnce, 350)
     }
     const checkNetwork = (wakeIce = false) => {
       link.invalidateUpstream()

@@ -138,6 +138,10 @@ internal class GeckoSessionEngine(
                     val state = BootStatePayload.parse(raw) ?: return
                     host.onBootState(state)
                 }
+                "reportLaunchTiming" -> {
+                    val raw = if (payload.isNull("payload")) null else payload.optString("payload")
+                    if (!raw.isNullOrBlank()) host.onLaunchTiming(raw)
+                }
             }
         }
 
@@ -169,6 +173,7 @@ internal class GeckoSessionEngine(
                 .put("appVersion", host.appVersion)
                 .put("deviceName", deviceName)
                 .put("bgNotifyState", host.getBackgroundNotifyStateJson())
+                .put("networkType", NetworkChangePolicy.typeName(currentNetworkTransportMask()))
             runCatching { port.postMessage(initMsg) }
             if (networkChangePending) {
                 networkChangePending = false
@@ -185,9 +190,12 @@ internal class GeckoSessionEngine(
         geckoView.setBackgroundColor(backgroundColor)
         geckoView.coverUntilFirstPaint(backgroundColor)
 
+        LaunchTiming.mark("session_create_start")
         session = GeckoSession(newSessionSettings())
         configureDelegates(session)
+        LaunchTiming.mark("session_open_start")
         session.open(runtime)
+        LaunchTiming.mark("session_open")
         geckoView.setSession(session)
         GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
         startNetworkMonitor()
@@ -322,11 +330,13 @@ internal class GeckoSessionEngine(
         target.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url == "about:blank") return
+                LaunchTiming.mark("page_started", mapOf("url" to url.substringBefore('?').take(160)))
                 host.onPageStarted(url)
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 if (currentUrl == "about:blank") return
+                LaunchTiming.mark("page_finished", mapOf("success" to success))
                 host.onPageFinished(success)
                 if (!success) return
                 val url = currentUrl ?: return
@@ -469,6 +479,7 @@ internal class GeckoSessionEngine(
     override fun loadInitial() {
         if (initialLoadTriggered) return
         initialLoadTriggered = true
+        LaunchTiming.mark("load_initial")
         // Wait for the built-in WebExtension to attach its session delegate before the initial load
         // so content.js runs at document_start on the very first navigation.
         GeckoRuntimeHolder.ensureBridgeExtension(activity) { extension ->
@@ -479,6 +490,7 @@ internal class GeckoSessionEngine(
             } else {
                 Log.w(TAG, "Proceeding without native bridge extension")
             }
+            LaunchTiming.mark("load_uri")
             session.loadUri(host.initialUrl)
         }
     }
@@ -621,7 +633,9 @@ internal class GeckoSessionEngine(
     }
 
     private fun pushNetworkChanged(port: WebExtension.Port) {
-        val msg = JSONObject().put("type", "networkChanged")
+        val msg = JSONObject()
+            .put("type", "networkChanged")
+            .put("networkType", NetworkChangePolicy.typeName(currentNetworkTransportMask()))
         runCatching { port.postMessage(msg) }
     }
 
@@ -736,6 +750,16 @@ internal object NetworkChangePolicy {
     const val ETHERNET = 4
     const val VPN = 8
     const val OTHER = 16
+
+    /** Coarse transport label shared with the web boot script for network-aware route probing. */
+    fun typeName(mask: Int): String = when {
+        mask and WIFI != 0 -> "wifi"
+        mask and ETHERNET != 0 -> "ethernet"
+        mask and CELLULAR != 0 -> "cellular"
+        mask and VPN != 0 -> "vpn"
+        mask == NONE -> "none"
+        else -> "unknown"
+    }
 
     fun mask(hasWifi: Boolean, hasCellular: Boolean, hasEthernet: Boolean, hasVpn: Boolean): Int {
         var value = NONE

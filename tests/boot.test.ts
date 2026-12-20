@@ -1512,6 +1512,42 @@ it('drives the native startup screen without creating any web boot DOM', async (
   expect(screenOf(f)).toBeUndefined()
 })
 
+it('reports native cold-start timing milestones for graph, React, and ready', async () => {
+  const timings: Array<Record<string, unknown>> = []
+  const { facade } = hostFacade()
+  const graph = bootGraph('r1', ['one'])
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      boot: graph,
+      loader: facade,
+      store: storage(new Map()),
+      native: nativeBridge({
+        getNetworkType: () => 'wifi',
+        reportBootState: () => {},
+        reportLaunchTiming: (payload: string) => {
+          timings.push(JSON.parse(payload))
+          return true
+        },
+      }),
+    },
+  )
+  expect(timings.some((item) => item.event === 'boot_start')).toBe(true)
+  f.mountBoot()
+  facade.create({ boot: graph })
+  const loading = f.window.__DSH_TRANSPORT__.loadBundle('/plugins/??one/client.js&rev=r1')
+  createElementScript(f).fire('load')
+  await loading
+  f.root.replaceChildren(f.createElement('main'))
+  f.mutate()
+  const names = timings.map((item) => item.event)
+  expect(names).toContain('graph_ready')
+  expect(names).toContain('react_first_frame')
+  expect(names).toContain('ready')
+  expect(timings.every((item) => typeof item.pageMs === 'number')).toBe(true)
+})
+
 it('buffers native boot state until the bridge is ready and flushes it on ready/focus', () => {
   const reports: Array<Record<string, unknown>> = []
   const reportBootState = vi.fn((payload: string) => {

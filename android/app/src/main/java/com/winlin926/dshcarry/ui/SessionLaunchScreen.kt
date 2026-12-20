@@ -202,6 +202,7 @@ internal fun SessionLaunchExperience(
     onRetry: () -> Unit,
     onSelectHost: (HostRecord) -> Unit,
     onOpenHostList: () -> Unit,
+    onTransitionStart: () -> Unit = {},
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -319,6 +320,7 @@ internal fun SessionLaunchExperience(
         }
         if (flying) return@LaunchedEffect
         flying = true
+        onTransitionStart()
         coroutineScope {
             launch { backdropAlpha.animateTo(0f, tween(450, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
             launch { flightUiAlpha.animateTo(0f, tween(240, easing = LinearEasing)) }

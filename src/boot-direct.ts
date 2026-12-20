@@ -1,6 +1,15 @@
 import { ChannelSocket, DIRECT_MAX_BUFFERED_AMOUNT, assertSocketSendCapacity } from './boot/channel-socket.js'
 import { LineSelector, type DirectRouteLine, type RoutePreference } from './boot/line-selector.js'
 import {
+  directAttemptAllowed,
+  networkFingerprint,
+  normalizeNetworkType,
+  type NetworkHint,
+  type RouteMemoryAccess,
+  type RouteMemoryEntry,
+  type RouteLine,
+} from './boot/route-cache.js'
+import {
   DIRECT_MAX_FRAME,
   DIRECT_MAX_SOCKET_MESSAGE,
   DIRECT_PROTOCOL,
@@ -19,6 +28,8 @@ export interface RemoteDirectOptions {
   baseUrl: () => string
   visible?: () => boolean
   preference: () => RoutePreference
+  network?: () => NetworkHint
+  routeMemory?: RouteMemoryAccess
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   onState?: (state: {
     ready: boolean
@@ -68,6 +79,41 @@ export function remoteDirect(options: RemoteDirectOptions) {
   let icePaused = false
   let offerAnswered = false
 
+  const currentHint = (): NetworkHint => options.network?.() ?? { type: 'unknown' }
+  const currentFingerprint = (): string => networkFingerprint(currentHint())
+  const recallLine = (): 'direct' | 'upstream' | undefined => {
+    try {
+      return options.routeMemory?.read(currentFingerprint())?.line
+    } catch {
+      return undefined
+    }
+  }
+  const rememberLine = (line: RouteLine): void => {
+    try {
+      options.routeMemory?.write(currentFingerprint(), line)
+    } catch {
+      /* route memory is an optimisation only */
+    }
+  }
+  const policyDecision = (): { allowed: boolean; reason?: string } => {
+    const hint = currentHint()
+    let remembered: RouteMemoryEntry | undefined
+    try {
+      remembered = options.routeMemory?.read(networkFingerprint(hint))
+    } catch {
+      remembered = undefined
+    }
+    const allowed = directAttemptAllowed(hint, remembered, selector.upstreamFailures)
+    if (allowed) return { allowed: true }
+    const reason =
+      remembered?.line === 'upstream'
+        ? 'remembered-upstream'
+        : normalizeNetworkType(hint.type) === 'cellular'
+          ? 'cellular'
+          : 'offline'
+    return { allowed: false, reason }
+  }
+
   interface Call {
     resolve: (response: Response) => void
     reject: (error: unknown) => void
@@ -98,6 +144,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   function selectLine(reason?: string): void {
     const { changed } = selector.select(Date.now())
+    if (changed) {
+      if (selector.line === 'direct') rememberLine('direct')
+      else if (!closed) rememberLine('upstream')
+    }
     if (changed || reason) report(reason)
   }
 
@@ -143,6 +193,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
         const preferred = response.headers.get('x-dsh-line-preference')
         const { preferenceChanged } = selector.recordUpstreamSuccess(started, Date.now(), preferred)
+        if (selector.line === 'upstream') rememberLine('upstream')
         if (preferenceChanged && icePaused) {
           resetIceBackoff()
           wakeAfterProbe = true
@@ -160,6 +211,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
         const previousLine = selector.line
         selectLine()
         if (selector.line === previousLine) report()
+        if (!closed && selector.upstreamFailures > 0 && !peer) {
+          resetIceBackoff()
+          void start(true)
+        }
         if (wakeAfterProbe && !peer && !closed) void start()
       })
     return publicProbe
@@ -249,6 +304,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const previousLine = selector.line
     selectLine()
     selector.markDirectConnected()
+    if (selector.line === 'direct') rememberLine('direct')
     if (initial || selector.line === previousLine) report()
   }
 
@@ -487,6 +543,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (connectTimer !== undefined) options.clearTimeout(connectTimer)
     ticker = probing = connectTimer = undefined
     selectLine(reason)
+    if (!closed) rememberLine('upstream')
     for (const id of calls.keys()) settle(id, new Error(reason))
     const previousSockets = [...sockets.values()]
     sockets.clear()
@@ -506,6 +563,13 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   function schedule(upstreamWasHealthy = false): void {
     if (closed || retry !== undefined) return
+    const policy = policyDecision()
+    if (!policy.allowed) {
+      icePaused = true
+      options.log?.('跳过自动直连重试：' + policy.reason)
+      report('skipped-' + policy.reason)
+      return
+    }
     // On cellular or remote Wi-Fi, upstream is healthy while local WebRTC ICE repeatedly times out.
     // Pause background 30s retries to save battery until network changes or the user requests reprobe.
     if (consecutiveIceFailures >= MAX_CELLULAR_ICE_FAILURES && upstreamWasHealthy) {
@@ -530,7 +594,18 @@ export function remoteDirect(options: RemoteDirectOptions) {
     reset('直连已关闭。')
   }
 
-  async function start(): Promise<void> {
+  async function start(force = false): Promise<void> {
+    if (!force) {
+      const policy = policyDecision()
+      if (!policy.allowed) {
+        if (!icePaused) {
+          icePaused = true
+          options.log?.('跳过自动直连探测：' + policy.reason)
+          report('skipped-' + policy.reason)
+        }
+        return
+      }
+    }
     try {
       await connect()
     } catch (error) {
@@ -663,7 +738,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return selector.line
     },
     state() {
-      return { ready: selector.ready, line: selector.line, failures, session: sessionId, icePaused }
+      return {
+        ready: selector.ready,
+        line: selector.line,
+        failures,
+        session: sessionId,
+        icePaused,
+        fingerprint: currentFingerprint(),
+        remembered: recallLine() ?? null,
+      }
     },
     probe: probeUpstream,
     invalidateUpstream,
@@ -679,15 +762,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
         return
       }
       void probeUpstream()
-      if (!peer) void start()
+      if (!peer) void start(true)
     },
     async preferDirectForWrite() {
-      while (selector.ready && !selector.isUpstreamFresh(Date.now())) {
-        const generation = probeGeneration
-        await probeUpstream()
-        if (generation === probeGeneration) break
-      }
-      return selector.ready && (selector.line === 'direct' || selector.upstreamFailures > 0)
+      if (!selector.ready) return false
+      if (selector.line === 'direct' || selector.upstreamFailures > 0) return true
+      // Never hold a write behind an RTT probe. Refresh in the background and let this write use
+      // the already-working upstream line; the next write can use direct if upstream just failed.
+      if (!selector.isUpstreamFresh(Date.now())) void probeUpstream()
+      return false
     },
     checkLines() {
       if (peer && channel?.readyState === 'open') {

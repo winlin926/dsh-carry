@@ -111,6 +111,7 @@ internal object GeckoRuntimeHolder {
         runtime?.let { return it }
         synchronized(lock) {
             runtime?.let { return it }
+            LaunchTiming.mark("runtime_create_start")
             val settings = GeckoRuntimeSettings.Builder()
                 .remoteDebuggingEnabled(BuildConfig.DEBUG)
                 .consoleOutput(BuildConfig.DEBUG)
@@ -118,6 +119,7 @@ internal object GeckoRuntimeHolder {
                 .build()
             val created = GeckoRuntime.create(ctx, settings)
             runtime = created
+            LaunchTiming.mark("runtime_ready")
             // Kick off built-in extension install eagerly so the first page load sees it promptly.
             ensureBridgeExtension(ctx) {}
             return created
@@ -163,6 +165,7 @@ internal object GeckoRuntimeHolder {
                                 extensionInstalling = false
                                 ArrayList(extensionWaiters).also { extensionWaiters.clear() }
                             }
+                            LaunchTiming.mark("bridge_extension_ready", mapOf("ok" to (ext != null)))
                             callbacks.forEach { it(ext) }
                         }
                     },

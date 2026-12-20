@@ -85,6 +85,12 @@ class GeckoSessionEnginePolicyTest {
         assertEquals(NetworkChangePolicy.ETHERNET, NetworkChangePolicy.mask(false, false, true, false))
         assertEquals(NetworkChangePolicy.OTHER, NetworkChangePolicy.mask(false, false, false, false))
         assertEquals(NetworkChangePolicy.NONE, 0)
+        assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI))
+        assertEquals("ethernet", NetworkChangePolicy.typeName(NetworkChangePolicy.ETHERNET))
+        assertEquals("cellular", NetworkChangePolicy.typeName(NetworkChangePolicy.CELLULAR))
+        assertEquals("vpn", NetworkChangePolicy.typeName(NetworkChangePolicy.VPN))
+        assertEquals("none", NetworkChangePolicy.typeName(NetworkChangePolicy.NONE))
+        assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI or NetworkChangePolicy.CELLULAR))
     }
 
     @Test

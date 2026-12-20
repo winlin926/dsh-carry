@@ -1,0 +1,122 @@
+export type RouteLine = 'direct' | 'upstream'
+
+export interface NetworkHint {
+  type?: string
+  entry?: 'lan' | 'public'
+  effectiveType?: string
+}
+
+export interface RouteMemoryEntry {
+  line: RouteLine
+  at: number
+}
+
+export interface RouteMemoryAccess {
+  read(fingerprint: string): RouteMemoryEntry | undefined
+  write(fingerprint: string, line: RouteLine, now?: number): void
+}
+
+const STORAGE_KEY = 'dsh-rc-route-memory-v1'
+const MAX_ENTRIES = 8
+/** Remember the last successful line long enough to cover a normal day's cold starts. */
+export const ROUTE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000
+
+export function normalizeNetworkType(raw?: string): string {
+  const value = (raw ?? '').trim().toLowerCase()
+  if (!value) return 'unknown'
+  if (value === 'wifi' || value === 'wi-fi' || value === 'wlan') return 'wifi'
+  if (value === 'ethernet' || value === 'lan' || value === 'wired') return 'ethernet'
+  if (value === 'cellular' || value === 'cell' || value === 'mobile') return 'cellular'
+  if (value === 'none' || value === 'offline') return 'none'
+  if (value === 'vpn') return 'vpn'
+  if (value === 'other') return 'other'
+  return 'unknown'
+}
+
+/** Stable per-network key so a successful line on Wi-Fi does not suppress probing on cellular. */
+export function networkFingerprint(hint: NetworkHint): string {
+  const type = normalizeNetworkType(hint.type)
+  const entry = hint.entry === 'lan' || hint.entry === 'public' ? hint.entry : 'unknown'
+  const effective =
+    type === 'unknown' && typeof hint.effectiveType === 'string'
+      ? hint.effectiveType.trim().toLowerCase().slice(0, 12)
+      : ''
+  return effective ? type + ':' + entry + ':' + effective : type + ':' + entry
+}
+
+export function freshRouteMemory(entry: RouteMemoryEntry | undefined, now = Date.now()): RouteMemoryEntry | undefined {
+  if (!entry || (entry.line !== 'direct' && entry.line !== 'upstream')) return undefined
+  if (!Number.isFinite(entry.at)) return undefined
+  const age = now - entry.at
+  if (age < -60_000 || age > ROUTE_MEMORY_TTL_MS) return undefined
+  return entry
+}
+
+/**
+ * Decide whether an automatic direct/LAN attempt is worthwhile.
+ * - Same Wi-Fi/LAN without a negative memory: attempt direct first.
+ * - Cellular: skip doomed LAN ICE attempts unless this network recently proved direct works.
+ * - Any remembered upstream success suppresses automatic retries until it expires or the user reprobes.
+ * - Upstream failures always allow a direct fallback attempt.
+ */
+export function directAttemptAllowed(
+  hint: NetworkHint,
+  remembered: RouteMemoryEntry | undefined,
+  upstreamFailures: number,
+  now = Date.now(),
+): boolean {
+  if (upstreamFailures > 0) return true
+  const type = normalizeNetworkType(hint.type)
+  if (type === 'none') return false
+  const fresh = freshRouteMemory(remembered, now)
+  if (fresh?.line === 'upstream') return false
+  if (fresh?.line === 'direct') return true
+  if (type === 'cellular') return false
+  return true
+}
+
+interface StoredRouteMemory {
+  version: number
+  entries: Record<string, RouteMemoryEntry>
+}
+
+export function createLocalRouteMemory(storage?: Pick<Storage, 'getItem' | 'setItem'> | null): RouteMemoryAccess {
+  let store: Pick<Storage, 'getItem' | 'setItem'> | null = storage ?? null
+  if (storage === undefined) {
+    try {
+      store = typeof localStorage === 'undefined' ? null : localStorage
+    } catch {
+      store = null
+    }
+  }
+  const load = (): StoredRouteMemory => {
+    try {
+      const parsed = JSON.parse(store?.getItem(STORAGE_KEY) ?? 'null') as Partial<StoredRouteMemory> | null
+      if (parsed && parsed.version === 1 && parsed.entries && typeof parsed.entries === 'object') {
+        return { version: 1, entries: parsed.entries }
+      }
+    } catch {
+      /* corrupt or unavailable storage falls back to no memory */
+    }
+    return { version: 1, entries: {} }
+  }
+  return {
+    read(fingerprint) {
+      return freshRouteMemory(load().entries[fingerprint])
+    },
+    write(fingerprint, line, now = Date.now()) {
+      if (!store) return
+      const state = load()
+      state.entries[fingerprint] = { line, at: now }
+      const ordered = Object.entries(state.entries)
+        .filter(([, entry]) => Boolean(freshRouteMemory(entry, now)))
+        .sort((left, right) => right[1].at - left[1].at)
+        .slice(0, MAX_ENTRIES)
+      try {
+        store.setItem(STORAGE_KEY, JSON.stringify({ version: 1, entries: Object.fromEntries(ordered) }))
+      } catch {
+        /* storage quota/privacy errors must never break networking */
+      }
+    },
+  }
+}

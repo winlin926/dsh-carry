@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelSocket, LineSelector, remoteDirect } from '../src/boot-direct.js'
 import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
 import { createDirectControl } from '../src/boot/direct-transport.js'
+import { createLocalRouteMemory } from '../src/boot/route-cache.js'
 import { DIRECT_PROTOCOL } from '../src/direct/protocol.js'
 
 /** One fake DataChannel: what the page sends, and a way to hand frames back. */
@@ -246,61 +247,69 @@ describe('phone direct client', () => {
     }
   })
 
-  it('reuses recent fast probes even during a background check, then joins one fresh probe', async () => {
+  it('never holds writes behind a stale probe and joins one background refresh', async () => {
     vi.useFakeTimers()
     const { get, link } = await connectedPhone()
-    const background = Promise.withResolvers<Response>()
     try {
+      const baseline = get.mock.calls.length
       const started = Date.now()
-      get.mockImplementationOnce(() => background.promise)
-      const heartbeat = link.probe()
-      for (let i = 0; i < 3; i++) expect(await link.preferDirectForWrite()).toBe(false)
-      expect(get).toHaveBeenCalledTimes(2) // initial + background, independent of the three writes
-      background.resolve(healthy())
-      await heartbeat
-      vi.setSystemTime(started + 4999)
-      expect(await link.preferDirectForWrite()).toBe(false)
-      expect(get).toHaveBeenCalledTimes(2)
-      vi.setSystemTime(started + 5000)
+      vi.setSystemTime(started + 5_001)
       const fresh = Promise.withResolvers<Response>()
       get.mockImplementationOnce(() => fresh.promise)
-      const writes = [link.preferDirectForWrite(), link.preferDirectForWrite()]
-      expect(get).toHaveBeenCalledTimes(3)
+      // The first write starts the background probe, but every write returns immediately upstream.
+      const writes = [link.preferDirectForWrite(), link.preferDirectForWrite(), link.preferDirectForWrite()]
+      expect(await Promise.all(writes)).toEqual([false, false, false])
+      expect(get).toHaveBeenCalledTimes(baseline + 1)
       fresh.resolve(healthy())
-      expect(await Promise.all(writes)).toEqual([false, false])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await link.preferDirectForWrite()).toBe(false)
+      expect(get).toHaveBeenCalledTimes(baseline + 1)
     } finally {
       link.stop()
       vi.useRealTimers()
     }
   })
 
-  it('ignores a late old-network result, reuses a slow success, and never reuses failed or revoked probes', async () => {
+  it('ignores late old-network results and routes the next write directly after a failed background probe', async () => {
     vi.useFakeTimers()
     const { get, link } = await connectedPhone()
     try {
       link.invalidateUpstream()
+      const baseline = get.mock.calls.length
       const old = Promise.withResolvers<Response>(),
         current = Promise.withResolvers<Response>()
       get.mockImplementationOnce(() => old.promise).mockImplementationOnce(() => current.promise)
-      const oldWrite = link.preferDirectForWrite()
+      const oldProbe = link.probe()
       link.invalidateUpstream()
-      const currentWrite = link.preferDirectForWrite()
+      const currentProbe = link.probe()
       old.resolve(healthy())
       await vi.advanceTimersByTimeAsync(0)
-      const joined = link.preferDirectForWrite()
-      expect(get).toHaveBeenCalledTimes(3)
-      current.resolve(new Response(null, { status: 503 }))
-      expect(await Promise.all([oldWrite, currentWrite, joined])).toEqual([true, true, true])
-      get.mockImplementationOnce(async () => {
-        vi.setSystemTime(Date.now() + 1500)
-        return healthy()
-      })
+      const joined = link.probe()
+      expect(get).toHaveBeenCalledTimes(baseline + 2)
+      current.resolve(healthy())
+      await Promise.all([oldProbe, currentProbe, joined])
+      expect(await link.preferDirectForWrite()).toBe(false)
+
+      link.invalidateUpstream()
+      const failing = Promise.withResolvers<Response>()
+      get.mockImplementationOnce(() => failing.promise)
+      // This write uses upstream immediately; its background probe discovers upstream failure.
+      expect(await link.preferDirectForWrite()).toBe(false)
+      expect(get).toHaveBeenCalledTimes(baseline + 3)
+      failing.resolve(new Response(null, { status: 503 }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await link.preferDirectForWrite()).toBe(true)
+      expect(get).toHaveBeenCalledTimes(baseline + 3)
+
+      get.mockResolvedValueOnce(healthy())
+      await link.probe()
       expect(await link.preferDirectForWrite()).toBe(false)
       link.invalidateUpstream()
       get.mockResolvedValueOnce(Response.json({ code: 'unpaired' }, { status: 403 }))
       expect(await link.preferDirectForWrite()).toBe(false)
+      await vi.advanceTimersByTimeAsync(0)
       expect(link.ready).toBe(false)
-      expect(get).toHaveBeenCalledTimes(5)
+      expect(get).toHaveBeenCalledTimes(baseline + 5)
     } finally {
       link.stop()
       vi.useRealTimers()
@@ -986,6 +995,148 @@ describe('cellular ICE retry pause & wake', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(link.state().icePaused).toBe(false)
       expect(peers).toHaveLength(4)
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('network-aware direct probing policy', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).RTCPeerConnection
+  })
+
+  const storage = () => {
+    const values = new Map<string, string>()
+    return {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+    }
+  }
+
+  it('skips direct ICE and signaling on cellular when direct was not previously proven', async () => {
+    vi.useFakeTimers()
+    const { peers } = fakePeer()
+    const memory = createLocalRouteMemory(storage())
+    let signalingPosts = 0
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      network: () => ({ type: 'cellular', entry: 'public' }),
+      routeMemory: memory,
+      fetch: async (_input, init) => {
+        if (init?.method === 'POST') {
+          signalingPosts += 1
+          return Response.json({ sessionId: 's-cell', sdp: 'v=0' })
+        }
+        return healthy()
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await link.start()
+      expect(peers).toHaveLength(0)
+      expect(signalingPosts).toBe(0)
+      expect(link.state().icePaused).toBe(true)
+      expect(link.state().fingerprint).toBe('cellular:public')
+      await link.probe()
+      expect(memory.read('cellular:public')?.line).toBe('upstream')
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('allows remembered direct on cellular, skips remembered upstream on Wi-Fi, and manual reprobe bypasses memory', async () => {
+    vi.useFakeTimers()
+    const memory = createLocalRouteMemory(storage())
+    memory.write('cellular:public', 'direct')
+    const { peers } = fakePeer()
+    const fetch = async (_input: RequestInfo | URL, init?: RequestInit) =>
+      init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : healthy()
+    const cell = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      network: () => ({ type: 'cellular', entry: 'public' }),
+      routeMemory: memory,
+      fetch,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await cell.start()
+      expect(peers).toHaveLength(1)
+      cell.stop()
+
+      memory.write('wifi:public', 'upstream')
+      const wifi = remoteDirect({
+        signalPath: '/rc/direct/signal',
+        baseUrl: () => 'https://example.test/',
+        preference: () => 'lan',
+        network: () => ({ type: 'wifi', entry: 'public' }),
+        routeMemory: memory,
+        fetch,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+      })
+      try {
+        await wifi.start()
+        expect(peers).toHaveLength(1)
+        expect(wifi.state().icePaused).toBe(true)
+        wifi.reprobe('lan')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(peers).toHaveLength(2)
+      } finally {
+        wifi.stop()
+      }
+    } finally {
+      cell.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back to direct on cellular when upstream fails, then remembers a proven direct line', async () => {
+    vi.useFakeTimers()
+    const memory = createLocalRouteMemory(storage())
+    const { channel, sent, peers } = fakePeer()
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      network: () => ({ type: 'cellular', entry: 'public' }),
+      routeMemory: memory,
+      fetch: async (_input, init) =>
+        init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : new Response(null, { status: 503 }),
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await link.start()
+      expect(peers).toHaveLength(0)
+      await link.probe()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(peers).toHaveLength(1)
+      channel.readyState = 'open'
+      channel.onopen?.()
+      const ping = sent.map(({ payload }) => payload).find((bytes) => readType(bytes) === 'ping')!
+      channel.onmessage?.({
+        data: encode('pong', readId(ping), new Uint8Array()).buffer as ArrayBuffer,
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(link.line).toBe('direct')
+      expect(memory.read('cellular:public')?.line).toBe('direct')
     } finally {
       link.stop()
       vi.useRealTimers()

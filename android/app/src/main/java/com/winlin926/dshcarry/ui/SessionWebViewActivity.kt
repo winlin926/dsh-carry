@@ -102,6 +102,7 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.BootStage
 import com.winlin926.dshcarry.engine.EngineSchemes
+import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.SessionBootState
 import com.winlin926.dshcarry.engine.SessionBrowserEngine
 import com.winlin926.dshcarry.engine.SessionEngineHost
@@ -152,19 +153,29 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var pendingBackgroundNotifyEnable = false
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
+    private var lastTimedBootStage: BootStage? = null
 
     private val loadingTimeoutRunnable = Runnable {
         if (!isDestroyed && loadingShown && loadingHomeTarget) {
             // Old hosts never report boot state: keep the short fallback to the official page.
             // New hosts already sent progress, so treat the long timeout as a recoverable stall.
-            if (bootState == null) fadeOutLoading() else launchStalled = true
+            if (bootState == null) {
+                LaunchTiming.mark("legacy_timeout_fallback")
+                fadeOutLoading()
+            } else {
+                launchStalled = true
+                LaunchTiming.mark("launch_stalled", mapOf("reason" to "active_timeout"))
+            }
         }
     }
 
     private val stallTimeoutRunnable = Runnable {
         if (!isDestroyed && loadingShown && loadingHomeTarget) {
             val stage = bootState?.stage
-            if (stage != BootStage.READY && stage != BootStage.FAILED) launchStalled = true
+            if (stage != BootStage.READY && stage != BootStage.FAILED) {
+                launchStalled = true
+                LaunchTiming.mark("launch_stalled", mapOf("reason" to "no_progress"))
+            }
         }
     }
 
@@ -181,6 +192,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         syncSystemBarAppearance()
         store = HostStore(applicationContext)
         parseLaunchIntent(intent)
+        LaunchTiming.beginSession(expectedOrigin)
         currentPageUrl = initialUrlValue
         if (BuildConfig.DEBUG) {
             BrowserEngineFactory.enableDebugInspection()
@@ -208,6 +220,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     var attachEngine by remember { mutableStateOf(false) }
                     LaunchedEffect(Unit) {
                         withFrameNanos { }
+                        LaunchTiming.mark("compose_first_frame")
                         delay(40)
                         attachEngine = true
                     }
@@ -280,6 +293,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                                     onRetry = { retryLoad() },
                                     onSelectHost = { host -> switchToHost(host) },
                                     onOpenHostList = { returnToHostList(clearTask = false) },
+                                    onTransitionStart = { LaunchTiming.mark("launch_transition_start") },
                                     onFinished = { hideLoadingImmediately() },
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -497,6 +511,18 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         mainHandler.post {
             if (!loadingShown || !loadingHomeTarget || pageError != null) return@post
             if (bootState?.stage == BootStage.FAILED && state.stage != BootStage.READY) return@post
+            if (lastTimedBootStage != state.stage) {
+                lastTimedBootStage = state.stage
+                LaunchTiming.mark(
+                    "boot_state_${state.stage.wireName}",
+                    mapOf(
+                        "progress" to state.progress,
+                        "done" to state.done,
+                        "total" to state.total,
+                        "label" to state.label,
+                    ),
+                )
+            }
             bootState = state
             when (state.stage) {
                 BootStage.READY -> {
@@ -516,6 +542,23 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                 }
             }
         }
+    }
+
+    override fun onLaunchTiming(json: String) {
+        val payload = runCatching { JSONObject(json) }.getOrNull() ?: return
+        val event = payload.optString("event")
+        if (!event.matches(Regex("[a-z0-9_]{1,40}"))) return
+        val fields = mutableMapOf<String, Any?>()
+        val keys = payload.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key == "event" || key.length > 40) continue
+            val value = payload.opt(key)
+            if (value == null || value == JSONObject.NULL) continue
+            if (value is String) fields[key] = value.take(200)
+            else if (value is Number || value is Boolean) fields[key] = value
+        }
+        LaunchTiming.mark("web_$event", fields)
     }
 
     override fun openExternalUrl(uri: Uri) {
@@ -660,6 +703,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         pageLoaded = false
         bootState = null
         launchStalled = false
+        lastTimedBootStage = null
+        LaunchTiming.mark("launch_retry")
         val target = currentPageUrl ?: initialUrlValue
         beginLoading(SessionPagePolicy.isWorkspaceHome(target, expectedOrigin))
         engine?.reloadOrLoadInitial()
@@ -770,10 +815,12 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     private fun hideLoadingImmediately() {
+        val wasHomeOverlay = loadingShown && loadingHomeTarget
         cancelLoadingTimeout()
         cancelStallTimeout()
         loadingFadeOut = false
         loadingShown = false
+        if (wasHomeOverlay) LaunchTiming.mark("launch_overlay_hidden")
     }
 
     private fun chineseLocale(): Boolean =

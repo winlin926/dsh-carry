@@ -16,6 +16,10 @@ export interface DshCarryNativeBridge {
   getDeviceName?(): string
   /** Optional v1 extension: pushes the current boot stage JSON to the native startup screen. */
   reportBootState?(jsonPayload: string): void
+  /** Optional v1 extension: reports a cold-start milestone to the native timing recorder. */
+  reportLaunchTiming?(jsonPayload: string): boolean
+  /** Optional v1 extension: current Android transport label (wifi/cellular/ethernet/vpn/none). */
+  getNetworkType?(): string
 }
 
 const NATIVE_PLATFORMS: readonly NativePlatform[] = ['android', 'ios', 'harmony']

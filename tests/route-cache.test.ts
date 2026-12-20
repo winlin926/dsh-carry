@@ -1,0 +1,88 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  ROUTE_MEMORY_TTL_MS,
+  createLocalRouteMemory,
+  directAttemptAllowed,
+  networkFingerprint,
+  normalizeNetworkType,
+} from '../src/boot/route-cache.js'
+
+function memoryStorage() {
+  const values = new Map<string, string>()
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+    dump: () => Object.fromEntries(values),
+  }
+}
+
+describe('network-aware route policy', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('normalizes transport labels and fingerprints native and browser networks separately', () => {
+    expect(normalizeNetworkType('Wi-Fi')).toBe('wifi')
+    expect(normalizeNetworkType('cell')).toBe('cellular')
+    expect(normalizeNetworkType('offline')).toBe('none')
+    expect(normalizeNetworkType('5g')).toBe('unknown')
+    expect(networkFingerprint({ type: 'wifi', entry: 'public' })).toBe('wifi:public')
+    expect(networkFingerprint({ type: 'cellular', entry: 'public', effectiveType: '4g' })).toBe('cellular:public')
+    expect(networkFingerprint({ type: 'unknown', entry: 'public', effectiveType: '4g' })).toBe('unknown:public:4g')
+    expect(networkFingerprint({ type: 'wifi', entry: 'lan' })).toBe('wifi:lan')
+  })
+
+  it('skips doomed cellular LAN probing unless direct was recently proven on that network', () => {
+    const now = 1_800_000_000_000
+    expect(directAttemptAllowed({ type: 'cellular', entry: 'public' }, undefined, 0, now)).toBe(false)
+    expect(
+      directAttemptAllowed({ type: 'cellular', entry: 'public' }, { line: 'direct', at: now - 1_000 }, 0, now),
+    ).toBe(true)
+    expect(
+      directAttemptAllowed({ type: 'cellular', entry: 'public' }, { line: 'upstream', at: now - 1_000 }, 0, now),
+    ).toBe(false)
+    // An unhealthy upstream always allows a direct fallback attempt.
+    expect(directAttemptAllowed({ type: 'cellular', entry: 'public' }, undefined, 1, now)).toBe(true)
+    expect(directAttemptAllowed({ type: 'none', entry: 'public' }, undefined, 0, now)).toBe(false)
+  })
+
+  it('prioritizes LAN/direct on Wi-Fi but respects remembered upstream and expiry', () => {
+    const now = 1_800_000_000_000
+    expect(directAttemptAllowed({ type: 'wifi', entry: 'public' }, undefined, 0, now)).toBe(true)
+    expect(directAttemptAllowed({ type: 'ethernet', entry: 'lan' }, undefined, 0, now)).toBe(true)
+    expect(directAttemptAllowed({ type: 'wifi', entry: 'public' }, { line: 'upstream', at: now - 5_000 }, 0, now)).toBe(
+      false,
+    )
+    expect(
+      directAttemptAllowed(
+        { type: 'wifi', entry: 'public' },
+        { line: 'upstream', at: now - ROUTE_MEMORY_TTL_MS - 1 },
+        0,
+        now,
+      ),
+    ).toBe(true)
+    expect(directAttemptAllowed({ type: 'wifi', entry: 'public' }, { line: 'direct', at: now - 5_000 }, 0, now)).toBe(
+      true,
+    )
+  })
+
+  it('persists per-fingerprint successes, caps entries, ignores corrupt storage, and expires old memories', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_800_000_000_000)
+    const storage = memoryStorage()
+    const memory = createLocalRouteMemory(storage)
+    memory.write('cellular:public', 'upstream')
+    memory.write('wifi:public', 'direct')
+    expect(memory.read('cellular:public')?.line).toBe('upstream')
+    expect(memory.read('wifi:public')?.line).toBe('direct')
+    expect(memory.read('wifi:lan')).toBeUndefined()
+    for (let i = 0; i < 12; i++) memory.write('net-' + i + ':public', 'direct')
+    expect(Object.keys(JSON.parse(storage.getItem('dsh-rc-route-memory-v1')!).entries)).toHaveLength(8)
+    vi.advanceTimersByTime(ROUTE_MEMORY_TTL_MS + 1)
+    expect(memory.read('wifi:public')).toBeUndefined()
+
+    storage.setItem('dsh-rc-route-memory-v1', '{broken')
+    expect(memory.read('wifi:public')).toBeUndefined()
+    expect(() => memory.write('wifi:public', 'direct')).not.toThrow()
+  })
+})

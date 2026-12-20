@@ -5,6 +5,7 @@ import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installFileLinkInterceptor } from './file-links.js'
+import { createLaunchTiming } from './launch-timing.js'
 import { installBootProgress } from './progress.js'
 import { installRecovery } from './recovery.js'
 import type { BootContext, SayFn } from './types.js'
@@ -86,6 +87,9 @@ export function runRemoteBoot(context: BootContext | null): void {
   const globals = window as unknown as Record<string, any>
   globals.__DSH_REMOTE_CONTROL__ = true
   const runtime = createRemoteRuntime(context?.entry, context?.version)
+  const timing = createLaunchTiming()
+  globals.__DSH_LAUNCH_TIMING__ = timing
+  timing('boot_start', { entry: context?.entry ?? 'unknown' })
 
   const language: 'zh' | 'en' = (() => {
     try {
@@ -142,6 +146,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     originalFetch,
     runtime,
     onMuxLost: () => probeAuth(),
+    timing,
   })
 
   globals.__DSH_RC_CONNECTION__ = Object.assign(runtime.api, { reprobe })
@@ -430,5 +435,5 @@ export function runRemoteBoot(context: BootContext | null): void {
   }
 
   installFileLinkInterceptor({ link, language, say })
-  installBootProgress({ globals, transport, originalFetch, language, say })
+  installBootProgress({ globals, transport, originalFetch, language, say, timing })
 }
