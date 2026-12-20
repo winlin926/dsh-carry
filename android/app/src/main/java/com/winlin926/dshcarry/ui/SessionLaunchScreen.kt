@@ -233,46 +233,35 @@ internal fun SessionLaunchExperience(
     val flightUiAlpha = remember { Animatable(1f) }
     val flightProgress = remember { Animatable(0f) }
 
-    val sync = rememberInfiniteTransition(label = "launch-sync")
-    val breath by sync.animateFloat(
+    // One continuous 3.0s clock drives every breathing element. CSS delays apply once,
+    // never between cycles: no breath-hold at the extremes and the outer arc stays 140ms behind.
+    val motionEasing = remember { CubicBezierEasing(0.42f, 0f, 0.58f, 1f) }
+    val motion = rememberInfiniteTransition(label = "launch-motion")
+    val motionClock by motion.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 1_500,
-                delayMillis = if (firstRun) 2_350 else 750,
-                easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f),
-            ),
-            repeatMode = RepeatMode.Reverse,
+            animation = tween(durationMillis = 3_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
         ),
-        label = "launch-breath",
+        label = "launch-motion-clock",
     )
-    val pulse1 by sync.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 1_500,
-                delayMillis = if (firstRun) 2_350 else 750,
-                easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f),
-            ),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "launch-pulse-1",
-    )
-    val pulse2 by sync.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = 1_500,
-                delayMillis = if (firstRun) 2_490 else 890,
-                easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f),
-            ),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "launch-pulse-2",
-    )
+    val breathDelayMs = if (firstRun) 2_350L else 750L
+    val arc2DelayMs = if (firstRun) 2_490L else 890L
+    var breathStarted by remember { mutableStateOf(false) }
+    var arc2PulseStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(firstRun) {
+        launch {
+            delay(breathDelayMs)
+            breathStarted = true
+        }
+        launch {
+            delay(arc2DelayMs)
+            arc2PulseStarted = true
+        }
+    }
+    val breath = if (breathStarted) breathingValue(motionClock, breathDelayMs, motionEasing) else 0f
+    val pulse2 = if (arc2PulseStarted) breathingValue(motionClock, arc2DelayMs, motionEasing) else 0f
 
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
@@ -379,10 +368,10 @@ internal fun SessionLaunchExperience(
                         .size(280.dp)
                         .graphicsLayer {
                             val bloom = glowBloom.value
-                            val scale = (0.75f + 0.20f * bloom) * (0.93f + 0.21f * breath)
+                            val scale = if (breathStarted) 0.93f + 0.21f * breath else 0.75f + 0.20f * bloom
                             scaleX = scale
                             scaleY = scale
-                            alpha = bloom * (0.72f + 0.28f * breath) * flightUiAlpha.value
+                            alpha = (if (breathStarted) 0.72f + 0.28f * breath else 0.78f * bloom) * flightUiAlpha.value
                         }
                         .background(Brush.radialGradient(listOf(palette.glow, Color.Transparent)), CircleShape),
                 )
@@ -391,10 +380,10 @@ internal fun SessionLaunchExperience(
                         .size(126.dp)
                         .graphicsLayer {
                             val reveal = ringReveal.value
-                            val scale = (0.92f + 0.14f * reveal) * (1f + 0.36f * breath)
+                            val scale = if (breathStarted) 1.06f + 0.38f * breath else 0.92f + 0.14f * reveal
                             scaleX = scale
                             scaleY = scale
-                            alpha = reveal * (0.16f + 0.26f * breath) * flightUiAlpha.value
+                            alpha = (if (breathStarted) 0.16f + 0.26f * breath else 0.16f * reveal) * flightUiAlpha.value
                         }
                         .border(1.5.dp, palette.ripple, CircleShape),
                 )
@@ -454,7 +443,7 @@ internal fun SessionLaunchExperience(
                                         wakeRotation = 3f * (1f - u)
                                     }
                                 }
-                                val b = if (firstRun && spin.value < 1f) 0f else breath
+                                val b = breath
                                 val scale = wakeScale * (1f + 0.018f * b)
                                 scaleX = scale
                                 scaleY = scale
@@ -471,11 +460,11 @@ internal fun SessionLaunchExperience(
                                 transformOrigin = TransformOrigin(0.65f, 0.51f)
                                 val reveal = arc1Reveal.value
                                 val (revScale, revX, revY) = arcRevealTransform(reveal, 0.80f, 1.03f, 1f, -18f, 3f, 0f, 5f, -1f, 0f)
-                                alpha = reveal * (0.82f + 0.18f * pulse1)
-                                scaleX = revScale * (0.985f + 0.06f * pulse1)
-                                scaleY = revScale * (0.985f + 0.06f * pulse1)
-                                translationX = (revX + (-2f + 12f * pulse1)) * localDensity.density
-                                translationY = (revY + (0.5f - 2.5f * pulse1)) * localDensity.density
+                                alpha = reveal * (0.82f + 0.18f * breath)
+                                scaleX = revScale * (0.985f + 0.06f * breath)
+                                scaleY = revScale * (0.985f + 0.06f * breath)
+                                translationX = (revX + (-2f + 12f * breath)) * localDensity.density
+                                translationY = (revY + (0.5f - 2.5f * breath)) * localDensity.density
                             },
                     )
                     Image(
@@ -770,6 +759,13 @@ private fun arcRevealTransform(
             peakY + (endY - peakY) * u,
         )
     }
+}
+
+/** CSS-style 3s breathe cycle: rest → peak → rest with ease-in-out on both halves and no hold. */
+internal fun breathingValue(clock: Float, delayMs: Long, easing: CubicBezierEasing): Float {
+    val phase = ((clock - delayMs / 3_000f) % 1f + 1f) % 1f
+    val triangle = if (phase < 0.5f) phase * 2f else (1f - phase) * 2f
+    return easing.transform(triangle)
 }
 
 @Composable
