@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.util
 
+import android.annotation.TargetApi
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
@@ -34,15 +35,26 @@ internal object MainProcessGuard {
 
     fun resolveProcessName(context: Context): String? {
         val app = context.applicationContext ?: context
-        return resolveProcessName(
-            sdkInt = Build.VERSION.SDK_INT,
-            currentPid = Process.myPid(),
-            api28ProcessName = { Application.getProcessName() },
-            runningProcesses = {
-                val manager = app.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                manager?.runningAppProcesses?.map { it.pid to it.processName }
-            },
-        )
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            api28ProcessName()?.takeIf { it.isNotBlank() }
+        } else {
+            resolveProcessName(
+                sdkInt = Build.VERSION.SDK_INT,
+                currentPid = Process.myPid(),
+                api28ProcessName = { null },
+                runningProcesses = {
+                    val manager = app.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    manager?.runningAppProcesses?.map { it.pid to it.processName }
+                },
+            )
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.P)
+    private fun api28ProcessName(): String? = try {
+        Application.getProcessName()
+    } catch (_: Throwable) {
+        null
     }
 
     fun isCurrentProcessMain(context: Context): Boolean {

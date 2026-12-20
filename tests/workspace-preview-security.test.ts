@@ -136,6 +136,28 @@ describe('isProtectedPath sensitive directory and file isolation', () => {
       else process.env.LOCALAPPDATA = previousLocalAppData
     }
   })
+
+  it('keeps Windows AppData protection when the host process reports a POSIX platform', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const previousAppData = process.env.APPDATA
+    const previousLocalAppData = process.env.LOCALAPPDATA
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    process.env.APPDATA = 'C:\\Users\\tester\\AppData\\Roaming'
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local'
+    try {
+      expect(isProtectedPath('C:\\Users\\tester\\AppData\\Roaming\\gcloud\\credentials.db')).toBe(true)
+      expect(
+        isProtectedPath('C:\\Users\\tester\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Network\\Cookies'),
+      ).toBe(true)
+      expect(isProtectedPath('C:\\Users\\tester\\Documents\\notes.txt')).toBe(false)
+    } finally {
+      Object.defineProperty(process, 'platform', platform)
+      if (previousAppData === undefined) delete process.env.APPDATA
+      else process.env.APPDATA = previousAppData
+      if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = previousLocalAppData
+    }
+  })
 })
 
 describe('workspace preview security, MIME, CSP, and HTTP Range', () => {

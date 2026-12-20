@@ -3,7 +3,7 @@ import { constants as fsConstants, realpathSync, type BigIntStats } from 'node:f
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path'
 import { json } from './http.js'
 import { WORKSPACE_FILE_MAX_BYTES } from './shared/file-limits.js'
 
@@ -107,6 +107,28 @@ function normalizeForComparison(filePath: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
+/** Windows absolute paths can arrive through APPDATA/storage config even when the host runs POSIX. */
+function isWindowsStylePath(filePath: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(filePath) || /^\\\\[^\\]+\\/.test(filePath)
+}
+
+function normalizeProtectedPath(filePath: string): string {
+  if (isWindowsStylePath(filePath)) {
+    return win32.normalize(filePath).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  }
+  const resolved = normalizeForComparison(filePath).replace(/\/+$/, '')
+  return resolved || '/'
+}
+
+function insideProtected(root: string, target: string): boolean {
+  const normalizedRoot = normalizeProtectedPath(root)
+  const normalizedTarget = normalizeProtectedPath(target)
+  return (
+    normalizedTarget === normalizedRoot ||
+    normalizedTarget.startsWith(normalizedRoot.endsWith('/') ? normalizedRoot : `${normalizedRoot}/`)
+  )
+}
+
 function inside(root: string, target: string): boolean {
   const part = relative(normalizeForComparison(root), normalizeForComparison(target))
   return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`))
@@ -116,16 +138,16 @@ function canonicalPath(filePath: string): string {
   try {
     return typeof realpathSync.native === 'function' ? realpathSync.native(filePath) : realpathSync(filePath)
   } catch {
-    return resolve(filePath)
+    return isWindowsStylePath(filePath) ? win32.normalize(filePath) : resolve(filePath)
   }
 }
 
 function insideProtectedRoot(root: string, realFilePath: string): boolean {
-  if (inside(root, realFilePath)) return true
+  if (insideProtected(root, realFilePath)) return true
   const resolvedRoot = canonicalPath(root)
-  if (inside(resolvedRoot, realFilePath)) return true
+  if (insideProtected(resolvedRoot, realFilePath)) return true
   const resolvedTarget = canonicalPath(realFilePath)
-  return inside(root, resolvedTarget) || inside(resolvedRoot, resolvedTarget)
+  return insideProtected(root, resolvedTarget) || insideProtected(resolvedRoot, resolvedTarget)
 }
 
 interface VerifiedOpenFile {
@@ -178,18 +200,24 @@ export function isProtectedPath(realFilePath: string, storageHome?: string): boo
   if (process.env.DSH_HOME) roots.push(resolve(process.env.DSH_HOME))
   if (storageHome) roots.push(resolve(storageHome))
   const appDataRoots = new Set<string>()
-  if (process.env.APPDATA) appDataRoots.add(resolve(process.env.APPDATA))
-  if (process.env.LOCALAPPDATA) appDataRoots.add(resolve(process.env.LOCALAPPDATA))
+  const addAppData = (value: string | undefined) => {
+    if (!value) return
+    appDataRoots.add(isWindowsStylePath(value) ? win32.normalize(value) : resolve(value))
+  }
+  addAppData(process.env.APPDATA)
+  addAppData(process.env.LOCALAPPDATA)
   if (process.platform === 'win32') {
     appDataRoots.add(resolve(home, 'AppData', 'Roaming'))
     appDataRoots.add(resolve(home, 'AppData', 'Local'))
   }
   for (const appData of appDataRoots) {
-    roots.push(resolve(appData, 'gcloud'))
-    roots.push(resolve(appData, 'Google', 'Chrome', 'User Data'))
-    roots.push(resolve(appData, 'Microsoft', 'Edge', 'User Data'))
-    roots.push(resolve(appData, 'BraveSoftware', 'Brave-Browser', 'User Data'))
-    roots.push(resolve(appData, 'Mozilla', 'Firefox', 'Profiles'))
+    const windows = isWindowsStylePath(appData)
+    const child = (...parts: string[]) => (windows ? win32.join(appData, ...parts) : resolve(appData, ...parts))
+    roots.push(child('gcloud'))
+    roots.push(child('Google', 'Chrome', 'User Data'))
+    roots.push(child('Microsoft', 'Edge', 'User Data'))
+    roots.push(child('BraveSoftware', 'Brave-Browser', 'User Data'))
+    roots.push(child('Mozilla', 'Firefox', 'Profiles'))
   }
 
   for (const root of roots) {
