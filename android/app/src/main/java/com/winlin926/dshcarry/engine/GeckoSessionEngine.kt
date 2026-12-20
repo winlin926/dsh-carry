@@ -702,10 +702,18 @@ internal object BootStatePayload {
             json.optDouble("progress", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
         }
         val label = if (!json.has("label") || json.isNull("label")) null else json.optString("label")
-        return normalize(stage, progress, label)
+        val done = if (json.has("done") && !json.isNull("done")) json.optInt("done", -1).takeIf { it >= 0 } else null
+        val total = if (json.has("total") && !json.isNull("total")) json.optInt("total", -1).takeIf { it > 0 } else null
+        return normalize(stage, progress, label, done, total)
     }
 
-    fun normalize(stage: BootStage, progress: Float?, label: String?): SessionBootState {
+    fun normalize(
+        stage: BootStage,
+        progress: Float?,
+        label: String?,
+        done: Int? = null,
+        total: Int? = null,
+    ): SessionBootState {
         val clamped = progress?.takeIf { !it.isNaN() }?.coerceIn(0f, 1f)
         val cleanLabel = label
             ?.map { if (it == '\n' || it == '\r' || it == '\t') ' ' else it }
@@ -714,7 +722,9 @@ internal object BootStatePayload {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.take(MAX_LABEL_LENGTH)
-        return SessionBootState(stage = stage, progress = clamped, label = cleanLabel)
+        val safeTotal = total?.takeIf { it > 0 }
+        val safeDone = done?.takeIf { it >= 0 }?.let { value -> if (safeTotal != null) value.coerceAtMost(safeTotal) else value }
+        return SessionBootState(stage = stage, progress = clamped, label = cleanLabel, done = safeDone, total = safeTotal)
     }
 }
 

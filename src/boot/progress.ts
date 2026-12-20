@@ -135,9 +135,20 @@ export function installBootProgress(options: {
       /* the native bridge may still be mounting; keep the latest state buffered */
     }
   }
-  const emitNative = (stage: NativeBootStage, progress: number | null, label: string): void => {
+  const emitNative = (
+    stage: NativeBootStage,
+    progress: number | null,
+    label: string,
+    done: number | null = null,
+    total: number | null = null,
+  ): void => {
     if (!isNativeShell) return
-    nativePayload = JSON.stringify({ stage, progress, label })
+    nativePayload = JSON.stringify({
+      stage,
+      progress,
+      label,
+      ...(done !== null && total !== null ? { done, total } : {}),
+    })
     flushNative()
   }
   const flushBufferedNative = (): void => {
@@ -300,7 +311,13 @@ export function installBootProgress(options: {
       label = say('正在更新界面组件…', 'Updating workspace…')
       progress = ratio ?? 0
     }
-    emitNative(stage, progress, label)
+    emitNative(
+      stage,
+      progress,
+      label,
+      stage === 'updating' && counted ? done : null,
+      stage === 'updating' && counted ? total : null,
+    )
   }
 
   const paint = (): void => {

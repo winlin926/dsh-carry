@@ -84,6 +84,32 @@ class SessionLoadingPolicyTest {
     }
 
     @Test
+    fun launchExperienceIsFastByDefaultAndNeverMovesProgressBackwards() {
+        assertEquals(620L, SessionLaunchPolicy.FAST_PATH_MS)
+        assertEquals(360L, SessionLaunchPolicy.PROGRESS_REVEAL_MS)
+        assertEquals(6_000L, SessionLaunchPolicy.STALL_TIMEOUT_MS)
+        assertEquals(0.15f, SessionLaunchPolicy.progressTarget(null, 0f), 0.0001f)
+        val updating = SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.UPDATING, 0.5f), 0.15f)
+        assertEquals(0.515f, updating, 0.0001f)
+        // Late/reordered events can never pull the bar backwards.
+        assertEquals(updating, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.CONNECTING), updating), 0.0001f)
+        assertEquals(1f, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.READY), updating), 0.0001f)
+        assertEquals(0.94f, SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.OPENING, 0.5f), 0.88f), 0.0001f)
+    }
+
+    @Test
+    fun launchCaptionUsesSingleLineCountsAndRecoveryCopy() {
+        assertEquals("正在检查插件变化…", SessionLaunchPolicy.caption(null, chinese = true, stalled = false))
+        val updating = SessionBootState(BootStage.UPDATING, 0.5f, done = 58, total = 116)
+        assertEquals("正在初始化插件 · 58 / 116", SessionLaunchPolicy.caption(updating, chinese = true, stalled = false))
+        assertEquals("Initializing plugins · 58 / 116", SessionLaunchPolicy.caption(updating, chinese = false, stalled = false))
+        assertEquals("正在接管工作区…", SessionLaunchPolicy.caption(SessionBootState(BootStage.OPENING), true, false))
+        assertEquals("工作区已就绪", SessionLaunchPolicy.caption(SessionBootState(BootStage.READY), true, false))
+        assertEquals("连接耗时较长 · 42 / 116", SessionLaunchPolicy.caption(updating.copy(done = 42), true, true))
+        assertEquals("启动失败，请重试", SessionLaunchPolicy.caption(SessionBootState(BootStage.FAILED), true, true))
+    }
+
+    @Test
     fun routeDotToneTracksBootStage() {
         assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(null))
         assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(BootStage.CONNECTING))

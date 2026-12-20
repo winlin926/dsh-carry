@@ -57,6 +57,17 @@ class GeckoSessionEnginePolicyTest {
     }
 
     @Test
+    fun bootStateCarriesClampedModuleCountsForTheSingleLineCaption() {
+        val parsed = BootStatePayload.normalize(BootStage.UPDATING, 0.5f, null, done = 107, total = 116)
+        assertEquals(107, parsed.done)
+        assertEquals(116, parsed.total)
+        val clamped = BootStatePayload.normalize(BootStage.UPDATING, 0.5f, null, done = 130, total = 116)
+        assertEquals(116, clamped.done)
+        assertEquals(116, clamped.total)
+        assertNull(BootStatePayload.normalize(BootStage.UPDATING, 0.5f, null, done = 2, total = 0).total)
+    }
+
+    @Test
     fun bootPayloadParserRejectsBlankAndMalformedTextWithoutThrowing() {
         assertNull(BootStatePayload.parse(null))
         assertNull(BootStatePayload.parse("   "))

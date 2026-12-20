@@ -55,6 +55,8 @@ data class SessionBootState(
     val stage: BootStage,
     val progress: Float? = null,
     val label: String? = null,
+    val done: Int? = null,
+    val total: Int? = null,
 )
 
 /** Main session rendering engine abstraction backed by GeckoView. */

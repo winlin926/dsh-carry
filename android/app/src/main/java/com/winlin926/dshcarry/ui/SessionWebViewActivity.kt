@@ -67,10 +67,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -110,6 +113,7 @@ import com.winlin926.dshcarry.notify.NotificationPrefs
 import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 /** Main session container backed by bundled GeckoView 150. */
 private enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC }
@@ -135,6 +139,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var bootState by mutableStateOf<SessionBootState?>(null)
     private var loadingShown by mutableStateOf(false)
     private var loadingFadeOut by mutableStateOf(false)
+    private var launchStalled by mutableStateOf(false)
+    private var launchAttempt by mutableStateOf(0)
+    private var launchFirstRun by mutableStateOf(false)
+    private var launchModeResolved = false
     private var loadingHomeTarget = false
     private var nonWorkspaceDocument = false
     private var lastExitHintAtMs: Long? = null
@@ -147,7 +155,16 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private val loadingTimeoutRunnable = Runnable {
         if (!isDestroyed && loadingShown && loadingHomeTarget) {
-            fadeOutLoading()
+            // Old hosts never report boot state: keep the short fallback to the official page.
+            // New hosts already sent progress, so treat the long timeout as a recoverable stall.
+            if (bootState == null) fadeOutLoading() else launchStalled = true
+        }
+    }
+
+    private val stallTimeoutRunnable = Runnable {
+        if (!isDestroyed && loadingShown && loadingHomeTarget) {
+            val stage = bootState?.stage
+            if (stage != BootStage.READY && stage != BootStage.FAILED) launchStalled = true
         }
     }
 
@@ -184,31 +201,64 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(pageBackground)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .imePadding(),
+                        .background(pageBackground),
                 ) {
-                    if (validLaunch) {
-                        AndroidView(
-                            factory = {
-                                val created = BrowserEngineFactory.createSessionEngine(
-                                    activity = this@SessionWebViewActivity,
-                                    host = this@SessionWebViewActivity,
-                                    backgroundColor = pageBackground.toArgb(),
+                    // Draw the native launch experience first; create GeckoView on the following
+                    // frame so the system splash hands off to the Compose hero without a blank frame.
+                    var attachEngine by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        withFrameNanos { }
+                        delay(40)
+                        attachEngine = true
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .imePadding(),
+                    ) {
+                        if (validLaunch && attachEngine) {
+                            AndroidView(
+                                factory = {
+                                    val created = BrowserEngineFactory.createSessionEngine(
+                                        activity = this@SessionWebViewActivity,
+                                        host = this@SessionWebViewActivity,
+                                        backgroundColor = pageBackground.toArgb(),
+                                    )
+                                    engine = created
+                                    created.loadInitial()
+                                    created.view
+                                },
+                                update = {
+                                    engine?.let { active ->
+                                        active.setBackgroundColor(pageBackground.toArgb())
+                                        active.ensureLayoutParams()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            pageError?.let { failure ->
+                                SessionFailureOverlay(
+                                    failure = failure,
+                                    expectedOrigin = expectedOrigin,
+                                    onRetry = { retryLoad() },
+                                    onBack = { returnToHostList(clearTask = false) },
                                 )
-                                engine = created
-                                created.loadInitial()
-                                created.view
-                            },
-                            update = {
-                                engine?.let { active ->
-                                    active.setBackgroundColor(pageBackground.toArgb())
-                                    active.ensureLayoutParams()
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                            }
+                        } else if (!validLaunch) {
+                            val pairingFailure = invalidLaunchKind == SessionErrorKind.PAIRING
+                            ErrorOverlay(
+                                message = if (pairingFailure) stringResource(R.string.session_error_pairing_message) else invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
+                                onRetry = null,
+                                onBack = { returnToHostList(clearTask = false) },
+                                title = if (pairingFailure) stringResource(R.string.session_error_pairing_title) else stringResource(R.string.session_error_title),
+                                iconRes = if (pairingFailure) R.drawable.ic_link_off else null,
+                                tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
+                            )
+                        }
+                    }
+                    if (validLaunch && loadingShown && loadingHomeTarget) {
                         AnimatedVisibility(
                             visible = loadingShown,
                             enter = EnterTransition.None,
@@ -219,35 +269,22 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                             },
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            val host = Uri.parse(expectedOrigin).host ?: expectedOrigin
-                            val saved = store.findByOrigin(expectedOrigin)
-                            val hostName = saved?.name?.trim()?.takeIf { it.isNotEmpty() } ?: host
-                            SessionLoadingScreen(
-                                hostName = hostName,
-                                routeLabel = host,
-                                chinese = chinese,
-                                bootState = bootState,
-                                onBack = { returnToHostList(clearTask = false) },
-                            )
+                            key(launchAttempt) {
+                                SessionLaunchExperience(
+                                    firstRun = launchFirstRun,
+                                    chinese = chinese,
+                                    bootState = bootState,
+                                    stalled = launchStalled,
+                                    hosts = store.getAll(),
+                                    currentOrigin = expectedOrigin,
+                                    onRetry = { retryLoad() },
+                                    onSelectHost = { host -> switchToHost(host) },
+                                    onOpenHostList = { returnToHostList(clearTask = false) },
+                                    onFinished = { hideLoadingImmediately() },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
-                        pageError?.let { failure ->
-                            SessionFailureOverlay(
-                                failure = failure,
-                                expectedOrigin = expectedOrigin,
-                                onRetry = { retryLoad() },
-                                onBack = { returnToHostList(clearTask = false) },
-                            )
-                        }
-                    } else {
-                        val pairingFailure = invalidLaunchKind == SessionErrorKind.PAIRING
-                        ErrorOverlay(
-                            message = if (pairingFailure) stringResource(R.string.session_error_pairing_message) else invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
-                            onRetry = null,
-                            onBack = { returnToHostList(clearTask = false) },
-                            title = if (pairingFailure) stringResource(R.string.session_error_pairing_title) else stringResource(R.string.session_error_title),
-                            iconRes = if (pairingFailure) R.drawable.ic_link_off else null,
-                            tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
-                        )
                     }
                 }
             }
@@ -409,12 +446,19 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun onPageStarted(url: String) {
         mainHandler.post {
+            val continuingLaunch = loadingShown && loadingHomeTarget && bootState == null
             pageError = null
             pageLoaded = false
             currentPageUrl = url
             bootState = null
             nonWorkspaceDocument = false
-            beginLoading(SessionPagePolicy.isWorkspaceHome(url, expectedOrigin))
+            val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
+            if (continuingLaunch && home) {
+                launchStalled = false
+                scheduleLoadingTimeout()
+            } else {
+                beginLoading(home)
+            }
         }
     }
 
@@ -455,11 +499,21 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             if (bootState?.stage == BootStage.FAILED && state.stage != BootStage.READY) return@post
             bootState = state
             when (state.stage) {
-                BootStage.READY -> fadeOutLoading()
-                BootStage.FAILED -> cancelLoadingTimeout()
-                // A live new Host reports progress: keep the native launch screen instead of
-                // falling back to the official Web spinner after the short legacy-host timeout.
-                else -> scheduleLoadingTimeout(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
+                BootStage.READY -> {
+                    launchStalled = false
+                    cancelLoadingTimeout()
+                    cancelStallTimeout()
+                }
+                BootStage.FAILED -> {
+                    launchStalled = true
+                    cancelLoadingTimeout()
+                    cancelStallTimeout()
+                }
+                else -> {
+                    launchStalled = false
+                    scheduleLoadingTimeout(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
+                    scheduleStallTimeout()
+                }
             }
         }
     }
@@ -605,9 +659,27 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         pageError = null
         pageLoaded = false
         bootState = null
+        launchStalled = false
         val target = currentPageUrl ?: initialUrlValue
         beginLoading(SessionPagePolicy.isWorkspaceHome(target, expectedOrigin))
         engine?.reloadOrLoadInitial()
+    }
+
+    private fun switchToHost(host: HostRecord) {
+        if (host.origin == expectedOrigin) {
+            retryLoad()
+            return
+        }
+        try {
+            startActivity(
+                Intent(this, SessionWebViewActivity::class.java)
+                    .putExtra(EXTRA_ORIGIN, host.origin),
+            )
+            overridePendingTransition(0, 0)
+            finish()
+        } catch (_: Exception) {
+            returnToHostList(clearTask = false)
+        }
     }
 
     private fun handleBackPressed() {
@@ -649,12 +721,26 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
-    private fun beginLoading(homeTarget: Boolean) {
+    private fun beginLoading(homeTarget: Boolean, restartExperience: Boolean = true) {
         cancelLoadingTimeout()
+        cancelStallTimeout()
         loadingHomeTarget = homeTarget
         loadingFadeOut = false
         loadingShown = true
+        launchStalled = false
+        if (restartExperience) {
+            launchAttempt += 1
+            if (homeTarget) resolveLaunchMode()
+        }
         if (homeTarget) scheduleLoadingTimeout()
+    }
+
+    private fun resolveLaunchMode() {
+        if (launchModeResolved) return
+        launchModeResolved = true
+        val prefs = getSharedPreferences(LAUNCH_PREFS, MODE_PRIVATE)
+        launchFirstRun = !prefs.getBoolean(KEY_WELCOME_SEEN, false)
+        prefs.edit().putBoolean(KEY_WELCOME_SEEN, true).apply()
     }
 
     private fun scheduleLoadingTimeout(delayMs: Long = SessionLoadingPolicy.TIMEOUT_MS) {
@@ -666,8 +752,18 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         mainHandler.removeCallbacks(loadingTimeoutRunnable)
     }
 
+    private fun scheduleStallTimeout() {
+        mainHandler.removeCallbacks(stallTimeoutRunnable)
+        mainHandler.postDelayed(stallTimeoutRunnable, SessionLaunchPolicy.STALL_TIMEOUT_MS)
+    }
+
+    private fun cancelStallTimeout() {
+        mainHandler.removeCallbacks(stallTimeoutRunnable)
+    }
+
     private fun fadeOutLoading() {
         cancelLoadingTimeout()
+        cancelStallTimeout()
         if (!loadingShown) return
         loadingFadeOut = true
         loadingShown = false
@@ -675,6 +771,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private fun hideLoadingImmediately() {
         cancelLoadingTimeout()
+        cancelStallTimeout()
         loadingFadeOut = false
         loadingShown = false
     }
@@ -754,6 +851,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         const val EXTRA_PAIRING_URL = "pairing_url"
         const val EXTRA_ORIGIN = "origin"
         private const val DISCOVERY_THROTTLE_MS = 3000L
+        private const val LAUNCH_PREFS = "dsh_carry_launch"
+        private const val KEY_WELCOME_SEEN = "welcome_seen"
     }
 }
 
