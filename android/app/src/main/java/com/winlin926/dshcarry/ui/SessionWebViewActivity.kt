@@ -457,7 +457,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             when (state.stage) {
                 BootStage.READY -> fadeOutLoading()
                 BootStage.FAILED -> cancelLoadingTimeout()
-                else -> Unit
+                // A live new Host reports progress: keep the native launch screen instead of
+                // falling back to the official Web spinner after the short legacy-host timeout.
+                else -> scheduleLoadingTimeout(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
             }
         }
     }
@@ -655,9 +657,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         if (homeTarget) scheduleLoadingTimeout()
     }
 
-    private fun scheduleLoadingTimeout() {
+    private fun scheduleLoadingTimeout(delayMs: Long = SessionLoadingPolicy.TIMEOUT_MS) {
         mainHandler.removeCallbacks(loadingTimeoutRunnable)
-        mainHandler.postDelayed(loadingTimeoutRunnable, SessionLoadingPolicy.TIMEOUT_MS)
+        mainHandler.postDelayed(loadingTimeoutRunnable, delayMs)
     }
 
     private fun cancelLoadingTimeout() {
@@ -1187,6 +1189,7 @@ internal enum class SessionStatusTone { BRAND, SUCCESS, ERROR }
 internal object SessionLoadingPolicy {
     const val READY_FADE_MS = 200
     const val TIMEOUT_MS = 12_000L
+    const val ACTIVE_BOOT_TIMEOUT_MS = 45_000L
     const val DEFAULT_UPDATING_PROGRESS = 0.35f
     const val DEFAULT_OPENING_PROGRESS = 0.85f
 

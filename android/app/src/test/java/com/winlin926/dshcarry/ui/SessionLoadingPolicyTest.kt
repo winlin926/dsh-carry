@@ -79,6 +79,7 @@ class SessionLoadingPolicyTest {
     fun loadingTimingMatchesSpecification() {
         assertEquals(200, SessionLoadingPolicy.READY_FADE_MS)
         assertEquals(12_000L, SessionLoadingPolicy.TIMEOUT_MS)
+        assertEquals(45_000L, SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
         assertEquals(2_000L, SessionBackPolicy.EXIT_HINT_WINDOW_MS)
     }
 
