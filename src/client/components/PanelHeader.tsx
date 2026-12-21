@@ -56,7 +56,7 @@ export function PanelHeader({
       : text('发现更新', 'Update')
     : failed
       ? current
-        ? `${failedLabel}（v${current}）`
+        ? text(`${failedLabel}（v${current}）`, `${failedLabel} (v${current})`)
         : failedLabel
       : restart
         ? text('需重启', 'Restart')

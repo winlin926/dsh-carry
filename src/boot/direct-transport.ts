@@ -381,7 +381,7 @@ export function createDirectControl(options: {
           this.emit('error', new Event('error'))
           return
         }
-        if (frame.type !== 'chunk') return
+        if (frame.type !== 'chunk' || typeof frame.data !== 'string') return
         this.buffer += frame.data
         for (;;) {
           const match = /\r\n\r\n|\n\n|\r\r/.exec(this.buffer)

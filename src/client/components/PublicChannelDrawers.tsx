@@ -380,10 +380,7 @@ export function CustomDomainDrawer({
                       type="button"
                       className="dsrc-ghost-sm dsrc-danger"
                       disabled={disabled}
-                      onClick={() => {
-                        if (current) setConfirmRemove(origin)
-                        else void act('removeCustomDomain', { publicUrl: origin })
-                      }}
+                      onClick={() => setConfirmRemove(origin)}
                     >
                       {rowAction === 'removeCustomDomain' ? text('删除中…', 'Removing…') : text('删除', 'Remove')}
                     </button>
@@ -825,7 +822,16 @@ export function ProxyDrawer({
         </fieldset>
       </div>
       {proxyMode === 'manual' ? (
-        <div className="dsrc-input dsrc-drawer-input">
+        <form
+          className="dsrc-input dsrc-drawer-input"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (disabled) return
+            void act('preferences', { proxyMode: 'manual', proxy: proxyValue.trim() }).then((ok) => {
+              if (ok) setProxyDraft(null)
+            })
+          }}
+        >
           <input
             type="url"
             value={proxyValue}
@@ -834,19 +840,10 @@ export function ProxyDrawer({
             disabled={disabled}
             onChange={(event) => setProxyDraft(event.currentTarget.value)}
           />
-          <button
-            type="button"
-            className="dsrc-button dsrc-ink-btn"
-            disabled={disabled}
-            onClick={() => {
-              void act('preferences', { proxyMode: 'manual', proxy: proxyValue.trim() }).then((ok) => {
-                if (ok) setProxyDraft(null)
-              })
-            }}
-          >
+          <button type="submit" className="dsrc-button dsrc-ink-btn" disabled={disabled}>
             {text('保存', 'Save')}
           </button>
-        </div>
+        </form>
       ) : null}
       {lanTls ? (
         <div className="dsrc-drawer-line">

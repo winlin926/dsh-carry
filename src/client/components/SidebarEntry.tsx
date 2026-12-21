@@ -261,9 +261,19 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
     if (!open || !element || !view) return
     // A soft keyboard shrinks the visual viewport without moving the layout viewport, so the dialog
     // is laid out against a height the keyboard then covers. Clamp it to what is actually visible.
+    const resetLayout = () => {
+      element.style.removeProperty('position')
+      element.style.removeProperty('top')
+      element.style.removeProperty('left')
+      element.style.removeProperty('right')
+      element.style.removeProperty('bottom')
+      element.style.removeProperty('width')
+      element.style.removeProperty('margin')
+      element.style.removeProperty('max-height')
+    }
     const sync = () => {
       if (view.height >= window.innerHeight - 80) {
-        element.style.cssText = ''
+        resetLayout()
         return
       }
       element.style.position = 'fixed'
@@ -281,7 +291,7 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
     return () => {
       view.removeEventListener('resize', sync)
       view.removeEventListener('scroll', sync)
-      element.style.cssText = ''
+      resetLayout()
     }
   }, [open])
 
@@ -333,11 +343,15 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
           if (event.target === event.currentTarget) setOpen(false)
         }}
         onCancel={(event) => {
-          if (event.target === event.currentTarget) setOpen(false)
+          if (event.target === event.currentTarget) {
+            event.stopPropagation()
+            setOpen(false)
+          }
         }}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
             if (event.defaultPrevented || event.nativeEvent.isComposing) return
+            event.stopPropagation()
             setOpen(false)
           }
         }}

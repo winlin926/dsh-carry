@@ -255,7 +255,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
     call.stopUpload?.()
     call.cleanup?.()
     if (error !== undefined) {
-      call.controller?.error(error)
+      try {
+        call.controller?.error(error)
+      } catch {
+        /* stream already closed or cancelled */
+      }
       call.reject(error)
     }
   }

@@ -372,56 +372,6 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   font-weight: 560;
 }
 
-.dsrc-awake-tip-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.dsrc-awake-tip-btn {
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--rc-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  opacity: .62;
-  transition: opacity .15s ease,color .15s ease;
-}
-
-.dsrc-awake-tip-btn:hover {
-  opacity: 1;
-  color: var(--rc-ink);
-}
-
-.dsrc-awake-tip-btn svg {
-  width: 13px;
-  height: 13px;
-}
-
-.dsrc-awake-popover {
-  position: absolute;
-  right: -12px;
-  top: calc(100% + 10px);
-  width: 256px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--rc-hint-bg);
-  border: 1px solid var(--rc-hint-border);
-  color: #f4f5f8;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-  box-shadow: var(--rc-popover-shadow);
-  z-index: 40;
-  text-align: left;
-  white-space: pre-line;
-  animation: dsrc-fade-slide .16s cubic-bezier(.22,1,.36,1);
-}
 
 .dsrc-host-awake .dsrc-switch-label {
   gap: 0;
