@@ -9,7 +9,9 @@ import type { DshCarryNativeBridge } from '../../shared/native-bridge.js'
 import { requestAndroidManage } from './AndroidAppDialog.js'
 import {
   ANDROID_APP_DISMISSED_KEY,
+  ANDROID_UPDATE_DISMISSED_PREFIX,
   isAndroidBrowser,
+  isOlderAppVersion,
   isWeChatBrowser,
   parseNativeBackgroundNotifyState,
   readStorage,
@@ -132,13 +134,17 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
   } | null>(null)
   const [androidAppFallback, setAndroidAppFallback] = React.useState(false)
   const androidDownloadSession = React.useRef(0)
+  const isNativeAndroid = nativeBridge?.getPlatform?.() === 'android'
+  const installedAppVersion = isNativeAndroid ? (nativeBridge?.getAppVersion?.()?.trim() ?? '') : ''
   const androidAppEligible = androidBrowser && !nativeBridge && !androidAppDismissed
+  const androidUpdateEligible = isNativeAndroid && installedAppVersion.length > 0
+  const shouldFetchAndroidAppInfo = androidAppEligible || androidUpdateEligible
 
   React.useEffect(() => {
     androidDownloadSession.current += 1
     setAndroidAppBusy(false)
     setAndroidAppFallback(false)
-    if (!androidAppEligible) {
+    if (!shouldFetchAndroidAppInfo) {
       setAndroidAppInfo(null)
       setAndroidAppNotice(null)
       return
@@ -146,11 +152,19 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
     let cancelled = false
     setAndroidAppInfo(null)
     setAndroidAppNotice(null)
-    // On-demand only: never fetch the release manifest until an Android browser control center mounts.
+    // On-demand only: fetch the release manifest when an Android browser or native Android control center mounts.
     void requestAndroidManage<AndroidAppInfoResult>('androidAppInfo', locale)
       .then((result) => {
         if (cancelled) return
         if (result.ok && result.status === 'available') {
+          if (androidUpdateEligible) {
+            const latest = result.manifest.versionName
+            const dismissed = readStorage(ANDROID_UPDATE_DISMISSED_PREFIX + latest) === '1'
+            if (dismissed || !isOlderAppVersion(installedAppVersion, latest)) {
+              setAndroidAppInfo(null)
+              return
+            }
+          }
           setAndroidAppInfo({ manifest: result.manifest, lanAvailable: result.lan?.available === true })
         } else {
           setAndroidAppInfo(null)
@@ -163,12 +177,16 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
       cancelled = true
       androidDownloadSession.current += 1
     }
-  }, [androidAppEligible, locale])
+  }, [shouldFetchAndroidAppInfo, androidUpdateEligible, installedAppVersion, locale])
 
   const handleDismissAndroidApp = () => {
     androidDownloadSession.current += 1
-    writeStorage(ANDROID_APP_DISMISSED_KEY, '1')
-    setAndroidAppDismissed(true)
+    if (isNativeAndroid && androidAppInfo) {
+      writeStorage(ANDROID_UPDATE_DISMISSED_PREFIX + androidAppInfo.manifest.versionName, '1')
+    } else {
+      writeStorage(ANDROID_APP_DISMISSED_KEY, '1')
+      setAndroidAppDismissed(true)
+    }
     setAndroidAppInfo(null)
     setAndroidAppNotice(null)
     setAndroidAppFallback(false)
@@ -252,6 +270,8 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
     backgroundNotifyBusy,
     handleToggleBackgroundNotify,
     androidAppInfo,
+    androidAppUpdateAvailable: isNativeAndroid && androidAppInfo !== null,
+    installedAppVersion,
     androidAppBusy,
     androidAppNotice,
     androidAppFallback,

@@ -674,7 +674,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     const switchHost = nodes.find((el) => el.props['data-action'] === 'switch-host')!
     expect(switchHost.type).toBe('button')
     expect(switchHost.props.href).toBeUndefined()
-    expect(textOf(switchHost)).toBe('切换电脑 →')
+    expect(textOf(switchHost)).toBe('主机与设置 →')
     switchHost.props.onClick?.()
     expect(openHostList).toHaveBeenCalledTimes(1)
 
@@ -707,7 +707,7 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(textOf(enTree)).toContain('Update the app to enable lock-screen alerts')
     expect(textOf(enTree)).not.toMatch(/[\u4e00-\u9fff]/)
     const enSwitch = walk(enTree).find((el) => el.props['data-action'] === 'switch-host')!
-    expect(textOf(enSwitch)).toBe('Switch computer →')
+    expect(textOf(enSwitch)).toBe('Hosts & Settings →')
   })
 
   it('re-reads the native bridge on each render instead of caching it at module level', () => {
@@ -2358,18 +2358,8 @@ describe('Android browser control center APK card', () => {
     expect(output).not.toContain('无法连接更新服务器。')
   })
 
-  it('never shows or queries the card on iOS, desktop browsers, or inside the native App', async () => {
-    const nativeBridge = {
-      getBridgeVersion: () => 1,
-      getPlatform: () => 'android',
-      getAppVersion: () => '1.2.3',
-      setKeepScreenOn: () => true,
-    }
-    for (const scenario of [
-      { userAgent: iosUa },
-      { userAgent: desktopUa },
-      { userAgent: androidUa, native: nativeBridge },
-    ]) {
+  it('never shows or queries the card on iOS or desktop browsers', async () => {
+    for (const scenario of [{ userAgent: iosUa }, { userAgent: desktopUa }]) {
       stubBrowserEnv(scenario)
       stubAnchorDocument()
       const fetchMock = vi.fn(async () => jsonResponse(availableInfo))
@@ -2384,5 +2374,52 @@ describe('Android browser control center APK card', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(fetchMock).not.toHaveBeenCalled()
     }
+  })
+
+  it('shows a gentle update prompt inside an older native Android App and hides it when up to date', async () => {
+    const latestVersion = availableInfo.manifest.versionName
+    const upToDateBridge = {
+      getBridgeVersion: () => 1,
+      getPlatform: () => 'android',
+      getAppVersion: () => latestVersion,
+      setKeepScreenOn: () => true,
+    }
+    stubBrowserEnv({ userAgent: androidUa, native: upToDateBridge })
+    stubAnchorDocument()
+    const upToDateFetch = vi.fn(async () => jsonResponse(availableInfo))
+    transportHolder.__DSH_TRANSPORT__ = { fetch: upToDateFetch }
+    const props = centerProps()
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => expect(upToDateFetch).toHaveBeenCalledOnce())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    reactHookState.beginRender()
+    expect(textOf(MobileControlCenter(props))).not.toContain('发现新版 App')
+
+    const outdatedBridge = {
+      getBridgeVersion: () => 1,
+      getPlatform: () => 'android',
+      getAppVersion: () => '1.0.0',
+      setKeepScreenOn: () => true,
+    }
+    const env = stubBrowserEnv({ userAgent: androidUa, native: outdatedBridge })
+    stubAnchorDocument()
+    const outdatedFetch = vi.fn(async () => jsonResponse(availableInfo))
+    transportHolder.__DSH_TRANSPORT__ = { fetch: outdatedFetch }
+    reactHookState.reset()
+    vi.mocked(React.useEffect).mockClear()
+    MobileControlCenter(props)
+    androidInfoEffect()!()
+    await vi.waitFor(() => expect(outdatedFetch).toHaveBeenCalledOnce())
+    await vi.waitFor(() => {
+      reactHookState.beginRender()
+      expect(textOf(MobileControlCenter(props))).toContain(`发现新版 App (v${latestVersion})`)
+    })
+    reactHookState.beginRender()
+    const close = walk(MobileControlCenter(props)).find((el) => el.props['data-action'] === 'dismiss-android-app')!
+    close.props.onClick?.()
+    expect(env.storage.get(`dsh-rc-android-update-dismissed:${latestVersion}`)).toBe('1')
   })
 })

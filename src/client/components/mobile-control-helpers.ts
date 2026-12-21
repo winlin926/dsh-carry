@@ -6,6 +6,7 @@ export const LOCAL_NOTIFY_KEY = 'dsh-rc-local-notify'
 export const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
 export const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
 export const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
+export const ANDROID_UPDATE_DISMISSED_PREFIX = 'dsh-rc-android-update-dismissed:'
 export const PWA_SW_PATH = '/rc/pwa-sw.js'
 export const PUSH_WORKER_TIMEOUT_MS = 10_000
 
@@ -208,4 +209,23 @@ export function triggerRouteReprobe(line?: 'lan' | 'public'): void {
   } catch {
     /* CustomEvent optional in minimal test harnesses */
   }
+}
+
+/** Returns true when `installed` is a valid semver strictly older than `latest`. */
+export function isOlderAppVersion(installed: string, latest: string): boolean {
+  const parse = (raw: string): number[] | null => {
+    const core = raw.trim().replace(/^v/i, '').split(/[-+]/)[0] ?? ''
+    if (!core || !/^\d+(\.\d+)*$/.test(core)) return null
+    return core.split('.').map((part) => Number(part))
+  }
+  const a = parse(installed)
+  const b = parse(latest)
+  if (!a || !b) return false
+  const len = Math.max(a.length, b.length)
+  for (let i = 0; i < len; i++) {
+    const av = a[i] ?? 0
+    const bv = b[i] ?? 0
+    if (av !== bv) return av < bv
+  }
+  return false
 }
