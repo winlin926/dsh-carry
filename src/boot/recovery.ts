@@ -364,11 +364,14 @@ export function installRecovery(options: {
 
   window.fetch = async (...args) => {
     const response = await routedFetch(args[0], args[1])
-    if (
-      new URL(String(args[0] instanceof Request ? args[0].url : args[0]), location.href).origin === location.origin &&
-      (await isUnpairedResponse(response))
-    )
-      revoke()
+    let sameOriginUrl = false
+    try {
+      sameOriginUrl =
+        new URL(String(args[0] instanceof Request ? args[0].url : args[0]), location.href).origin === location.origin
+    } catch {
+      sameOriginUrl = false
+    }
+    if (sameOriginUrl && (await isUnpairedResponse(response))) revoke()
     return response
   }
 

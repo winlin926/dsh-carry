@@ -75,6 +75,13 @@ export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): Re
   const titleId = React.useId()
   const descId = React.useId()
 
+  React.useEffect(() => {
+    return () => {
+      requestRef.current += 1
+      lanRequestRef.current += 1
+    }
+  }, [])
+
   const loadInfo = React.useCallback(() => {
     const ticket = ++requestRef.current
     lanRequestRef.current += 1
@@ -380,10 +387,24 @@ export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): Re
                   data-active={channel}
                   role="tablist"
                   aria-label={text('下载方式', 'Download method')}
+                  onKeyDown={(event) => {
+                    if (!lanAvailable) return
+                    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                      event.preventDefault()
+                      selectChannel(channel === 'github' ? 'lan' : 'github')
+                    } else if (event.key === 'Home') {
+                      event.preventDefault()
+                      selectChannel('github')
+                    } else if (event.key === 'End') {
+                      event.preventDefault()
+                      selectChannel('lan')
+                    }
+                  }}
                 >
                   <button
                     type="button"
                     role="tab"
+                    tabIndex={channel === 'github' ? 0 : -1}
                     aria-selected={channel === 'github'}
                     className={`dsrc-android-seg-btn${channel === 'github' ? ' is-active' : ''}`}
                     data-action="select-github"
@@ -394,6 +415,7 @@ export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): Re
                   <button
                     type="button"
                     role="tab"
+                    tabIndex={channel === 'lan' ? 0 : -1}
                     aria-selected={channel === 'lan'}
                     className={`dsrc-android-seg-btn${channel === 'lan' ? ' is-active' : ''}`}
                     data-action="prepare-lan-download"

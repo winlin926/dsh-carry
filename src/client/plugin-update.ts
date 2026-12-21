@@ -244,7 +244,7 @@ export class PluginUpdate {
     if (!force && this.state.checkedAt !== null && this.now() - this.state.checkedAt < this.cacheMs) return this.state
     let manager: PluginManagerFace | null
     try {
-      manager = this.options.manager()
+      manager = this.managerResolver()
     } catch (failure) {
       this.fail(
         failure instanceof Error

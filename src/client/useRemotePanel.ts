@@ -374,7 +374,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           if (data.quickPublic?.phase === 'idle') showToast(text('已取消开启外网。', 'Remote access setup canceled.'))
         } else if (data.quickPublic?.phase !== 'error') {
           showToast(
-            state?.quickPublic?.provider === 'cloudflared'
+            previous?.quickPublic?.provider === 'cloudflared'
               ? text(
                   '临时外网地址已失效，下次开启后需用新二维码重新配对。',
                   'Temporary public address expired. Scan the new QR code next time.',
@@ -437,9 +437,13 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       }
       return false
     } finally {
-      acting.current = false
-      setWorkingAction('')
-      setWorkingNode('')
+      if (ticket === revision.current) {
+        acting.current = false
+        if (mounted.current) {
+          setWorkingAction('')
+          setWorkingNode('')
+        }
+      }
     }
   }
 

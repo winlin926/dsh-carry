@@ -810,36 +810,6 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   font-weight: 500;
 }
 
-.dsrc-device-meta-right {
-  font-size: 12px;
-  color: var(--rc-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.dsrc-device-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 550;
-  line-height: 18px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--rc-teal);
-  background: color-mix(in srgb,var(--rc-teal) 9%,transparent);
-}
-
-.dsrc-device-pill[data-tone="fair"] {
-  color: var(--rc-warm);
-  background: color-mix(in srgb,var(--rc-warm) 11%,transparent);
-}
-
-.dsrc-device-pill[data-tone="poor"] {
-  color: var(--rc-danger);
-  background: color-mix(in srgb,var(--rc-danger) 10%,transparent);
-}
 
 .dsrc-icon-ops:not([hidden]) {
   display: inline-flex;
@@ -947,11 +917,6 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   background: color-mix(in srgb,var(--rc-danger) 9%,transparent);
 }
 
-.dsrc-device-time {
-  flex-basis: 100%;
-  font-size: 12px;
-  color: var(--rc-muted);
-}
 
 .dsrc-rename {
   height: 30px;

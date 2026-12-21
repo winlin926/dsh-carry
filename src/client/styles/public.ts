@@ -24,63 +24,13 @@ export const publicToolbar = `
   background: color-mix(in srgb,var(--rc-ink) 1.6%,var(--rc-paper));
 }
 
-.dsrc-net-hero-stats {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
 
-.dsrc-net-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
 
-.dsrc-net-stat-label {
-  font-size: 11.5px;
-  color: var(--rc-muted);
-}
 
-.dsrc-net-stat-val {
-  font-size: 13.5px;
-  font-weight: 650;
-  color: var(--rc-ink);
-  font-variant-numeric: tabular-nums;
-}
 
-.dsrc-net-stat-val.is-ok {
-  color: var(--rc-teal);
-}
 
-.dsrc-net-hero-url {
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--rc-hairline);
-  background: color-mix(in srgb,var(--rc-ink) 1.6%,var(--rc-paper));
-}
 
-.dsrc-url-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 12px;
-  border: 1px solid var(--rc-line);
-  border-radius: 11px;
-  background: color-mix(in srgb,var(--rc-paper) 82%,var(--rc-fill));
-  min-width: 0;
-}
 
-.dsrc-url-bar code {
-  flex: 1;
-  min-width: 0;
-  font: 12px/20px ui-monospace,Consolas,monospace;
-  color: var(--rc-ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .dsrc-url-bar .dsrc-button {
   min-height: 30px;
@@ -334,13 +284,6 @@ export const publicSettings = `
   animation: dsrc-pulse 1.1s ease-in-out infinite;
 }
 
-.dsrc-net-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--rc-teal);
-  flex: none;
-}
 
 .dsrc-net-chev {
   width: 16px;

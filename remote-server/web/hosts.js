@@ -507,7 +507,14 @@ async function selectHost(hostId) {
       return
     }
     showToast(language === 'zh-CN' ? `正在进入「${target.name}」…` : `Opening "${target.name}"…`)
-    location.assign(res.data?.redirect || '/')
+    let nextUrl = '/'
+    try {
+      const candidate = new URL(res.data?.redirect || '/', location.origin)
+      if (candidate.origin === location.origin) nextUrl = candidate.pathname + candidate.search + candidate.hash
+    } catch {
+      nextUrl = '/'
+    }
+    location.assign(nextUrl)
   } catch {
     showToast(t('networkSwitchFailed'))
   } finally {
