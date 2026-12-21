@@ -118,6 +118,8 @@ import org.json.JSONObject
 import java.net.URI
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -155,6 +157,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var launchAttempt by mutableStateOf(0)
     private var launchFirstRun by mutableStateOf(false)
     private var launchModeResolved = false
+    private var isNewHostLaunch = false
     private var loadingHomeTarget = false
     private var nonWorkspaceDocument = false
     private var lastExitHintAtMs: Long? = null
@@ -346,6 +349,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         invalidLaunchMessage = null
         invalidLaunchKind = SessionErrorKind.GENERIC
         pageLoaded = false
+        isNewHostLaunch = false
         val pairingRaw = intent?.getStringExtra(EXTRA_PAIRING_URL)
         val originRaw = intent?.getStringExtra(EXTRA_ORIGIN)
         when {
@@ -358,6 +362,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     expectedOrigin = link.origin
                     hostOrigin = link.origin
                     initialUrlValue = link.url
+                    isNewHostLaunch = true
                 }
             }
             !originRaw.isNullOrBlank() -> {
@@ -368,6 +373,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     expectedOrigin = origin
                     hostOrigin = origin
                     initialUrlValue = "$origin/"
+                    isNewHostLaunch = intent?.getBooleanExtra(EXTRA_NEW_HOST, false) == true || store.findByOrigin(origin) == null
                     registerHost(origin)
                 }
             }
@@ -973,8 +979,23 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         if (launchModeResolved) return
         launchModeResolved = true
         val prefs = getSharedPreferences(LAUNCH_PREFS, MODE_PRIVATE)
-        launchFirstRun = !prefs.getBoolean(KEY_WELCOME_SEEN, false)
-        prefs.edit().putBoolean(KEY_WELCOME_SEEN, true).apply()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val isColdLaunch = !processHadSessionLaunch
+        processHadSessionLaunch = true
+        launchFirstRun = SessionLaunchPolicy.shouldPlaySpinReveal(
+            lastSpinDay = prefs.getString(KEY_LAST_SPIN_DAY, null),
+            today = today,
+            lastSpinVersionCode = prefs.getInt(KEY_LAST_SPIN_VERSION, -1),
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            isColdLaunch = isColdLaunch,
+            isNewHostLaunch = isNewHostLaunch,
+        )
+        if (launchFirstRun) {
+            prefs.edit()
+                .putString(KEY_LAST_SPIN_DAY, today)
+                .putInt(KEY_LAST_SPIN_VERSION, BuildConfig.VERSION_CODE)
+                .apply()
+        }
     }
 
     private fun scheduleLoadingTimeout(delayMs: Long = SessionLoadingPolicy.TIMEOUT_MS) {
@@ -1089,9 +1110,13 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     companion object {
         const val EXTRA_PAIRING_URL = "pairing_url"
         const val EXTRA_ORIGIN = "origin"
+        const val EXTRA_NEW_HOST = "new_host"
         private const val DISCOVERY_THROTTLE_MS = 3000L
         private const val LAUNCH_PREFS = "dsh_carry_launch"
-        private const val KEY_WELCOME_SEEN = "welcome_seen"
+        private const val KEY_LAST_SPIN_DAY = "last_spin_day"
+        private const val KEY_LAST_SPIN_VERSION = "last_spin_version"
+        // Tracks whether this OS process has already opened a session (distinguishes cold launch).
+        private var processHadSessionLaunch = false
     }
 }
 

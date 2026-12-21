@@ -75,11 +75,13 @@
   }
 
   function installShimmerFix() {
+    if (typeof document === 'undefined' || !document) return;
     if (document.getElementById(SHIMMER_FIX_STYLE_ID)) return;
     const style = document.createElement('style');
     style.id = SHIMMER_FIX_STYLE_ID;
     style.textContent = SHIMMER_FIX_CSS;
-    (document.head || document.documentElement).appendChild(style);
+    const host = document.head || document.documentElement;
+    if (host) host.appendChild(style);
   }
 
   function installBridge() {

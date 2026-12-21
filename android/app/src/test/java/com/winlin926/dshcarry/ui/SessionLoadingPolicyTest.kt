@@ -92,6 +92,8 @@ class SessionLoadingPolicyTest {
     @Test
     fun launchExperienceIsFastByDefaultAndNeverMovesProgressBackwards() {
         assertEquals(620L, SessionLaunchPolicy.FAST_PATH_MS)
+        assertEquals(1_500L, SessionLaunchPolicy.FIRST_RUN_SPIN_MS)
+        assertEquals(1_150L, SessionLaunchPolicy.FIRST_RUN_REVEAL_MS)
         assertEquals(360L, SessionLaunchPolicy.PROGRESS_REVEAL_MS)
         assertEquals(6_000L, SessionLaunchPolicy.STALL_TIMEOUT_MS)
         assertEquals(3_500L, SessionLaunchPolicy.SLOW_HINT_MS)
@@ -221,5 +223,21 @@ class SessionLoadingPolicyTest {
             SessionBackAction.MOVE_TO_BACKGROUND,
             SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 10_500L),
         )
+    }
+
+    @Test
+    fun spinRevealPlaysOnFirstInstallUpgradeNewHostAndDailyFirstColdLaunch() {
+        // First install (no stored version)
+        assertTrue(SessionLaunchPolicy.shouldPlaySpinReveal(null, "2026-12-21", -1, 10, isColdLaunch = true, isNewHostLaunch = false))
+        // Same day, same version, subsequent launch -> breathing
+        assertFalse(SessionLaunchPolicy.shouldPlaySpinReveal("2026-12-21", "2026-12-21", 10, 10, isColdLaunch = true, isNewHostLaunch = false))
+        // Next day cold launch -> spin
+        assertTrue(SessionLaunchPolicy.shouldPlaySpinReveal("2026-12-21", "2026-12-22", 10, 10, isColdLaunch = true, isNewHostLaunch = false))
+        // Next day warm switch (app stayed alive in background) -> breathing
+        assertFalse(SessionLaunchPolicy.shouldPlaySpinReveal("2026-12-21", "2026-12-22", 10, 10, isColdLaunch = false, isNewHostLaunch = false))
+        // App version upgrade -> spin even on same day
+        assertTrue(SessionLaunchPolicy.shouldPlaySpinReveal("2026-12-21", "2026-12-21", 10, 11, isColdLaunch = false, isNewHostLaunch = false))
+        // Pairing a new computer -> spin even on same day
+        assertTrue(SessionLaunchPolicy.shouldPlaySpinReveal("2026-12-21", "2026-12-21", 10, 10, isColdLaunch = false, isNewHostLaunch = true))
     }
 }

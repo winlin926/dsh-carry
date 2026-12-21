@@ -385,13 +385,15 @@ class HostListActivity : ComponentActivity() {
 
     private fun openOrigin(origin: String) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
+        val isNewHost = store.findByOrigin(normalized) == null
         val host = Uri.parse(normalized).host ?: normalized
         val defaultKind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
         store.upsertOrigin(normalized, defaultName = host, defaultKind = defaultKind)
         reloadHosts()
         startActivity(
             Intent(this, SessionWebViewActivity::class.java)
-                .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized),
+                .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized)
+                .putExtra(SessionWebViewActivity.EXTRA_NEW_HOST, isNewHost),
         )
     }
 
