@@ -9,16 +9,22 @@ import {
   type RemoteSnapshot,
   type Status,
 } from '../model.js'
-import {
-  DEVICE_NAME_MAX_LENGTH,
-  type AndroidAppInfoResult,
-  type AndroidLanDownloadInfo,
-  type AndroidReleaseManifest,
-} from '../../shared/manage-contract.js'
+import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
 import { getNativeBridge } from '../../shared/native-bridge.js'
-import { requestAndroidManage } from './AndroidAppDialog.js'
 import { DSH_CARRY_LOGO_DATA_URL } from './dsh-carry-logo.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
+import {
+  HAS_HOSTS_SESSION_KEY,
+  HTTP_ALERTS_KEY,
+  WAKELOCK_KEY,
+  canOpenHostsPage,
+  isIosBrowser,
+  isStandalonePwa,
+  readStorage,
+  readWakeLockBootState,
+  triggerRouteReprobe,
+  writeStorage,
+} from './mobile-control-helpers.js'
 import {
   ActionFeedback,
   ConfirmDialog,
@@ -30,94 +36,24 @@ import {
   avatarTone,
   useText,
 } from './Primitives.js'
+import { useMobileAndroidApp } from './useMobileAndroidApp.js'
+import { useMobilePush } from './useMobilePush.js'
 
-const WAKELOCK_KEY = 'dsh-rc-wakelock'
-const PUSH_ENABLED_KEY = 'dsh-rc-push-enabled'
-const LOCAL_NOTIFY_KEY = 'dsh-rc-local-notify'
-const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
-const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
-const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
-const PWA_SW_PATH = '/rc/pwa-sw.js'
-const PUSH_WORKER_TIMEOUT_MS = 10_000
-
-/** `serviceWorker.ready` never rejects when no worker activates; bound it with a deadline. */
-export async function waitForPushRegistration<T>(
-  registration: T | null | undefined,
-  timeoutMs = PUSH_WORKER_TIMEOUT_MS,
-  failureMessage = '推送服务启动超时，请稍后重试。',
-): Promise<T> {
-  if (!registration) throw new Error(failureMessage)
-  if ((registration as unknown as ServiceWorkerRegistration).active) return registration
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(failureMessage)), timeoutMs)
-  })
-  try {
-    return await Promise.race([navigator.serviceWorker.ready.then(() => registration), timeout])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-}
-
-async function cleanupLocalPushSubscription(): Promise<void> {
-  try {
-    const sw = globalThis.navigator?.serviceWorker
-    if (!sw || typeof sw.getRegistration !== 'function') return
-    const reg = await sw.getRegistration()
-    const existing = await reg?.pushManager?.getSubscription()
-    await existing?.unsubscribe()
-  } catch {
-    /* local unsubscribe is best-effort once the Host revoked the subscription */
-  }
-}
-
-export interface NativeBackgroundNotifyState {
-  enabled: boolean
-  permissionGranted: boolean
-}
-
-interface NativeBackgroundNotifyUi extends NativeBackgroundNotifyState {
-  supported: boolean
-  error: string
-}
-
-/** Parse the optional v1 native bridge payload defensively; malformed JSON falls back to null. */
-export function parseNativeBackgroundNotifyState(raw: unknown): NativeBackgroundNotifyState | null {
-  if (typeof raw !== 'string') return null
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    const row = parsed as Record<string, unknown>
-    if (typeof row.enabled !== 'boolean' || typeof row.permissionGranted !== 'boolean') return null
-    return { enabled: row.enabled, permissionGranted: row.permissionGranted }
-  } catch {
-    return null
-  }
-}
-
-interface BackgroundNotifyRefreshTarget {
-  addEventListener?: (type: string, listener: () => void) => void
-  removeEventListener?: (type: string, listener: () => void) => void
-  hidden?: boolean
-}
-
-/** Refresh native background-alert state whenever the WebView regains focus or becomes visible. */
-export function subscribeBackgroundNotifyRefresh(
-  windowTarget: BackgroundNotifyRefreshTarget | undefined,
-  documentTarget: BackgroundNotifyRefreshTarget | undefined,
-  refresh: () => void,
-): () => void {
-  const onFocus = () => refresh()
-  const onVisibilityChange = () => {
-    if (!documentTarget?.hidden) refresh()
-  }
-  windowTarget?.addEventListener?.('focus', onFocus)
-  documentTarget?.addEventListener?.('visibilitychange', onVisibilityChange)
-  return () => {
-    windowTarget?.removeEventListener?.('focus', onFocus)
-    documentTarget?.removeEventListener?.('visibilitychange', onVisibilityChange)
-  }
-}
+export {
+  arrayBufferToBase64Url,
+  canOpenHostsPage,
+  isAndroidBrowser,
+  isIosBrowser,
+  isStandalonePwa,
+  isWeChatBrowser,
+  parseNativeBackgroundNotifyState,
+  resolveSameOriginAndroidDownload,
+  subscribeBackgroundNotifyRefresh,
+  triggerAndroidApkDownload,
+  urlBase64ToUint8Array,
+  waitForPushRegistration,
+  type NativeBackgroundNotifyState,
+} from './mobile-control-helpers.js'
 
 export interface MobileControlCenterProps {
   state: Status
@@ -134,128 +70,6 @@ export interface MobileControlCenterProps {
   copy: (value: string, target: string) => Promise<void>
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
-}
-
-/** Convert a VAPID base64url public key into a Uint8Array for `PushManager.subscribe`. */
-export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
-  const raw = atob(base64)
-  const output = new Uint8Array(new ArrayBuffer(raw.length))
-  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i)
-  return output
-}
-
-/** Encode a PushSubscription key ArrayBuffer into unpadded base64url. */
-export function arrayBufferToBase64Url(buffer: ArrayBuffer | null): string {
-  if (!buffer) return ''
-  const bytes = new Uint8Array(buffer)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
-}
-
-export function isStandalonePwa(): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    if (window.matchMedia?.('(display-mode: standalone)')?.matches) return true
-  } catch {
-    /* matchMedia optional in tests */
-  }
-  return (globalThis.navigator as (Navigator & { standalone?: boolean }) | undefined)?.standalone === true
-}
-
-export function isIosBrowser(): boolean {
-  const nav = globalThis.navigator as (Navigator & { maxTouchPoints?: number }) | undefined
-  if (!nav) return false
-  const ua = nav.userAgent ?? ''
-  return /iPhone|iPad|iPod/i.test(ua) || (nav.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1)
-}
-
-export function isAndroidBrowser(userAgent = globalThis.navigator?.userAgent ?? ''): boolean {
-  return /Android/i.test(userAgent)
-}
-
-export function isWeChatBrowser(userAgent = globalThis.navigator?.userAgent ?? ''): boolean {
-  return /MicroMessenger/i.test(userAgent)
-}
-
-/** Only a same-origin /rc/app-download/ capability URL may be launched by the LAN relay button. */
-export function resolveSameOriginAndroidDownload(rawUrl: string, pageOrigin?: string): string | null {
-  try {
-    const origin = pageOrigin ?? globalThis.window?.location?.origin ?? globalThis.location?.origin
-    const url = new URL(rawUrl, origin)
-    if (!url.pathname.startsWith('/rc/app-download/')) return null
-    if (!origin || url.origin !== origin) return null
-    return url.href
-  } catch {
-    return null
-  }
-}
-
-/** Click a hidden anchor so async LAN preparation still starts a browser download instead of navigating away. */
-export function triggerAndroidApkDownload(url: string): boolean {
-  const doc = globalThis.document
-  if (!doc?.createElement || !doc.body) return false
-  try {
-    const anchor = doc.createElement('a')
-    anchor.href = url
-    anchor.rel = 'noopener noreferrer'
-    anchor.style.display = 'none'
-    doc.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-    return true
-  } catch {
-    return false
-  }
-}
-
-export function canOpenHostsPage(state: Status, pageOrigin = globalThis.location?.origin): boolean {
-  if (state.local) return false
-  if (state.node.kind === 'service') return true
-  const relayOrigin = state.serviceNode?.origin
-  if (!relayOrigin) return false
-  if (!pageOrigin) return true
-  try {
-    return new URL(relayOrigin).origin === new URL(pageOrigin).origin
-  } catch {
-    return true
-  }
-}
-
-function readStorage(key: string): string | null {
-  try {
-    return globalThis.window?.localStorage?.getItem(key) ?? null
-  } catch {
-    return null
-  }
-}
-
-function writeStorage(key: string, value: string): void {
-  try {
-    globalThis.window?.localStorage?.setItem(key, value)
-  } catch {
-    /* storage optional */
-  }
-}
-
-function readWakeLockBootState(): { active?: boolean; error?: 'unsupported' | 'failed' } | undefined {
-  return (
-    globalThis.window as Window & { __DSH_RC_WAKELOCK_STATE__?: { active?: boolean; error?: 'unsupported' | 'failed' } }
-  )?.__DSH_RC_WAKELOCK_STATE__
-}
-
-function triggerRouteReprobe(line?: 'lan' | 'public'): void {
-  const win = globalThis.window as
-    | (Window & { __DSH_RC_CONNECTION__?: { reprobe?: (nextLine?: 'lan' | 'public') => void } })
-    | undefined
-  win?.__DSH_RC_CONNECTION__?.reprobe?.(line)
-  try {
-    win?.dispatchEvent?.(new CustomEvent('dsh-rc-reprobe', { detail: { line } }))
-  } catch {
-    /* CustomEvent optional in minimal test harnesses */
-  }
 }
 
 export function MobileControlCenter({
@@ -277,9 +91,6 @@ export function MobileControlCenter({
     (state.currentDeviceId ? state.devices.find((entry) => entry.id === state.currentDeviceId) : undefined) ??
     (state.devices.length === 1 ? state.devices[0] : undefined)
 
-  const [pushBusy, setPushBusy] = React.useState(false)
-  const [pushError, setPushError] = React.useState('')
-  const [pushGuide, setPushGuide] = React.useState<'ask' | 'blocked' | null>(null)
   const [reprobeNote, setReprobeNote] = React.useState('')
   const reprobeTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [wakeLockOn, setWakeLockOn] = React.useState(() =>
@@ -288,7 +99,6 @@ export function MobileControlCenter({
   const [wakeLockError, setWakeLockError] = React.useState<'unsupported' | 'failed' | null>(
     () => readWakeLockBootState()?.error ?? null,
   )
-  const [localNotifyOn, setLocalNotifyOn] = React.useState(() => readStorage(LOCAL_NOTIFY_KEY) === '1')
   const [httpAlertsOn, setHttpAlertsOn] = React.useState(() => readStorage(HTTP_ALERTS_KEY) === '1')
 
   const nameEditor = useInlineEdit()
@@ -300,227 +110,42 @@ export function MobileControlCenter({
   const standalone = isStandalonePwa()
   const iosRegularTab = isIosBrowser() && !standalone
   const nativeBridge = getNativeBridge()
-  const nativeBackgroundNotify = typeof nativeBridge?.setBackgroundNotifyEnabled === 'function'
-  const backgroundNotifyReadError = text(
-    '无法读取后台通知状态，请稍后重试。',
-    'Could not read background alert status. Please try again.',
-  )
-  const readNativeBackgroundNotify = React.useCallback((): NativeBackgroundNotifyUi => {
-    if (!nativeBackgroundNotify) return { supported: false, enabled: false, permissionGranted: false, error: '' }
-    try {
-      const parsed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
-      if (parsed) return { supported: true, ...parsed, error: '' }
-    } catch {
-      /* fall through to the safe fallback below */
-    }
-    return { supported: true, enabled: false, permissionGranted: false, error: backgroundNotifyReadError }
-  }, [backgroundNotifyReadError, nativeBackgroundNotify, nativeBridge])
-  const [backgroundNotify, setBackgroundNotify] = React.useState<NativeBackgroundNotifyUi>(readNativeBackgroundNotify)
-  const [backgroundNotifyBusy, setBackgroundNotifyBusy] = React.useState(false)
-  const refreshBackgroundNotify = React.useCallback(() => {
-    if (!nativeBackgroundNotify) return
-    try {
-      const parsed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
-      if (parsed) {
-        setBackgroundNotify({ supported: true, ...parsed, error: '' })
-        return
-      }
-    } catch {
-      /* fall through to the error notice below */
-    }
-    setBackgroundNotify((previous) => ({ ...previous, supported: true, error: backgroundNotifyReadError }))
-  }, [backgroundNotifyReadError, nativeBackgroundNotify, nativeBridge])
-  React.useEffect(() => {
-    if (!nativeBackgroundNotify) return
-    refreshBackgroundNotify()
-    return subscribeBackgroundNotifyRefresh(
-      globalThis.window as unknown as BackgroundNotifyRefreshTarget | undefined,
-      globalThis.document as unknown as BackgroundNotifyRefreshTarget | undefined,
-      refreshBackgroundNotify,
-    )
-  }, [nativeBackgroundNotify, refreshBackgroundNotify])
-  const handleToggleBackgroundNotify = (nextEnabled: boolean) => {
-    const setter = nativeBridge?.setBackgroundNotifyEnabled
-    if (!nativeBackgroundNotify || typeof setter !== 'function') return
-    setBackgroundNotifyBusy(true)
-    let accepted = false
-    try {
-      accepted = setter.call(nativeBridge, nextEnabled) === true
-    } catch {
-      accepted = false
-    }
-    let refreshed: NativeBackgroundNotifyState | null = null
-    try {
-      refreshed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
-    } catch {
-      refreshed = null
-    }
-    if (accepted) {
-      setBackgroundNotify((previous) => ({
-        supported: true,
-        enabled: refreshed ? refreshed.enabled : nextEnabled,
-        permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
-        error: refreshed ? '' : backgroundNotifyReadError,
-      }))
-    } else {
-      setBackgroundNotify((previous) => ({
-        supported: true,
-        enabled: nextEnabled ? false : previous.enabled,
-        permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
-        error: nextEnabled
-          ? text(
-              '无法开启后台消息通知，请检查系统通知权限后重试。',
-              'Could not enable background alerts. Check notification permission and try again.',
-            )
-          : text('关闭后台消息通知失败，请重试。', 'Could not disable background alerts. Please try again.'),
-      }))
-    }
-    setBackgroundNotifyBusy(false)
-  }
-  const userAgent = globalThis.navigator?.userAgent ?? ''
-  const androidBrowser = isAndroidBrowser(userAgent)
-  const weChatBrowser = isWeChatBrowser(userAgent)
-  const [androidAppDismissed, setAndroidAppDismissed] = React.useState(
-    () => readStorage(ANDROID_APP_DISMISSED_KEY) === '1',
-  )
-  const [androidAppInfo, setAndroidAppInfo] = React.useState<{
-    manifest: AndroidReleaseManifest
-    lanAvailable: boolean
-  } | null>(null)
-  const [androidAppBusy, setAndroidAppBusy] = React.useState(false)
-  const [androidAppNotice, setAndroidAppNotice] = React.useState<{
-    tone: 'warn' | 'danger'
-    text: string
-  } | null>(null)
-  const [androidAppFallback, setAndroidAppFallback] = React.useState(false)
-  const androidDownloadSession = React.useRef(0)
-  const androidAppEligible = androidBrowser && !nativeBridge && !androidAppDismissed
-  React.useEffect(() => {
-    androidDownloadSession.current += 1
-    setAndroidAppBusy(false)
-    setAndroidAppFallback(false)
-    if (!androidAppEligible) {
-      setAndroidAppInfo(null)
-      setAndroidAppNotice(null)
-      return
-    }
-    let cancelled = false
-    setAndroidAppInfo(null)
-    setAndroidAppNotice(null)
-    // On-demand only: never fetch the release manifest until an Android browser control center mounts.
-    void requestAndroidManage<AndroidAppInfoResult>('androidAppInfo', locale)
-      .then((result) => {
-        if (cancelled) return
-        if (result.ok && result.status === 'available') {
-          setAndroidAppInfo({ manifest: result.manifest, lanAvailable: result.lan?.available === true })
-        } else {
-          setAndroidAppInfo(null)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setAndroidAppInfo(null)
-      })
-    return () => {
-      cancelled = true
-      androidDownloadSession.current += 1
-    }
-  }, [androidAppEligible, locale])
-  const handleDismissAndroidApp = () => {
-    androidDownloadSession.current += 1
-    writeStorage(ANDROID_APP_DISMISSED_KEY, '1')
-    setAndroidAppDismissed(true)
-    setAndroidAppInfo(null)
-    setAndroidAppNotice(null)
-    setAndroidAppFallback(false)
-    setAndroidAppBusy(false)
-  }
-  const handleGithubAndroidDownload = () => {
-    const info = androidAppInfo
-    if (!info) return
-    setAndroidAppNotice(null)
-    setAndroidAppFallback(false)
-    if (!triggerAndroidApkDownload(info.manifest.apkUrl)) {
-      setAndroidAppNotice({
-        tone: 'danger',
-        text: text('无法打开下载链接，请稍后重试。', 'Could not open the download link. Please try again.'),
-      })
-    }
-  }
-  const handleDownloadAndroidApp = async () => {
-    const info = androidAppInfo
-    if (!info || androidAppBusy) return
-    const session = androidDownloadSession.current
-    setAndroidAppNotice(null)
-    setAndroidAppFallback(false)
-    if (weChatBrowser) {
-      setAndroidAppNotice({
-        tone: 'warn',
-        text: text(
-          '微信内无法直接下载安装包，请点右上角 ··· 在浏览器中打开',
-          'WeChat cannot download APK files directly. Tap ··· in the top-right corner and choose Open in browser.',
-        ),
-      })
-      return
-    }
-    if (state.entry === 'lan' && info.lanAvailable) {
-      setAndroidAppBusy(true)
-      try {
-        const prepared = await requestAndroidManage<AndroidLanDownloadInfo>('androidAppPrepareLan', locale)
-        if (session !== androidDownloadSession.current) return
-        if (prepared?.ok !== true || typeof prepared.url !== 'string') {
-          throw new Error(text('准备局域网下载失败，请重试。', 'Could not prepare the LAN download. Please try again.'))
-        }
-        const sameOrigin = resolveSameOriginAndroidDownload(prepared.url)
-        if (!sameOrigin) {
-          throw new Error(
-            text(
-              '局域网下载地址无效，请改用 GitHub 直连。',
-              'The LAN download address is invalid. Use the GitHub download instead.',
-            ),
-          )
-        }
-        if (!triggerAndroidApkDownload(sameOrigin)) {
-          throw new Error(text('无法开始下载，请稍后重试。', 'Could not start the download. Please try again.'))
-        }
-      } catch (failure) {
-        if (session !== androidDownloadSession.current) return
-        setAndroidAppNotice({
-          tone: 'danger',
-          text:
-            failure instanceof Error
-              ? failure.message
-              : text('准备局域网下载失败，请重试。', 'Could not prepare the LAN download. Please try again.'),
-        })
-        setAndroidAppFallback(true)
-      } finally {
-        if (session === androidDownloadSession.current) setAndroidAppBusy(false)
-      }
-      return
-    }
-    if (!triggerAndroidApkDownload(info.manifest.apkUrl)) {
-      setAndroidAppNotice({
-        tone: 'danger',
-        text: text('无法打开下载链接，请稍后重试。', 'Could not open the download link. Please try again.'),
-      })
-    }
-  }
+
+  const {
+    backgroundNotify,
+    backgroundNotifyBusy,
+    handleToggleBackgroundNotify,
+    androidAppInfo,
+    androidAppBusy,
+    androidAppNotice,
+    androidAppFallback,
+    handleDismissAndroidApp,
+    handleGithubAndroidDownload,
+    handleDownloadAndroidApp,
+  } = useMobileAndroidApp({ nativeBridge, entry: state.entry, locale, text })
+
+  const {
+    pushBusy,
+    pushError,
+    pushGuide,
+    setPushGuide,
+    localNotifyOn,
+    webPushApiAvailable,
+    pushEnabled,
+    effectivePushOn,
+    approvalsEnabled,
+    taskCompleteEnabled,
+    subscribePush,
+    handleTogglePush,
+    handleTogglePushPref,
+  } = useMobilePush({ push: state.push, disabled, secureContext, act, text })
+
   const wakeLockSupported =
     nativeBridge !== null ||
     (typeof globalThis.navigator !== 'undefined' &&
       typeof (globalThis.navigator as Navigator & { wakeLock?: { request?: unknown } }).wakeLock?.request ===
         'function')
-  const webPushApiAvailable =
-    secureContext &&
-    typeof globalThis.navigator !== 'undefined' &&
-    'serviceWorker' in globalThis.navigator &&
-    typeof globalThis.window !== 'undefined' &&
-    'PushManager' in globalThis.window &&
-    typeof globalThis.Notification !== 'undefined'
 
-  const pushEnabled = Boolean(state.push?.subscription?.enabled)
-  const effectivePushOn = pushEnabled || localNotifyOn
-  const approvalsEnabled = state.push?.subscription?.approvals ?? true
-  const taskCompleteEnabled = state.push?.subscription?.taskComplete ?? true
   const hostsAvailable = canOpenHostsPage(state)
   const nativeOpenHostList = nativeBridge?.openHostList
   const canOpenHostList = typeof nativeOpenHostList === 'function'
@@ -539,16 +164,6 @@ export function MobileControlCenter({
       /* sessionStorage optional */
     }
   }, [hostsAvailable])
-
-  // Sync push-enabled flag so boot/entry.ts knows whether to run lightweight foreground heartbeats.
-  React.useEffect(() => {
-    writeStorage(PUSH_ENABLED_KEY, pushEnabled ? '1' : '0')
-    try {
-      globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-    } catch {
-      /* optional */
-    }
-  }, [pushEnabled])
 
   // The boot runtime owns the real Wake Lock request; mirror its actual state and rollback failures.
   React.useEffect(() => {
@@ -614,174 +229,6 @@ export function MobileControlCenter({
     setReprobeNote(text('已开始重新检测线路', 'Re-checking routes…'))
     clearTimeout(reprobeTimer.current)
     reprobeTimer.current = setTimeout(() => setReprobeNote(''), 2200)
-  }
-
-  const subscribePush = async () => {
-    if (pushBusy || disabled) return
-    setPushError('')
-    const vapidKey = state.push?.vapidPublicKey
-    if (!webPushApiAvailable) {
-      setPushGuide(null)
-      setPushError(
-        text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
-      )
-      return
-    }
-    if (!vapidKey) {
-      setPushGuide(null)
-      setPushError(
-        text('电脑端尚未提供推送公钥，请稍后重试或升级插件。', 'Push public key unavailable from the computer.'),
-      )
-      return
-    }
-    setPushBusy(true)
-    try {
-      // Request permission BEFORE awaiting serviceWorker registration so mobile browsers preserve the user gesture.
-      const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
-      if (permission !== 'granted') {
-        if (permission === 'denied') {
-          setPushGuide('blocked')
-        } else {
-          setPushGuide(null)
-          setPushError(
-            text(
-              '未开启通知权限，可稍后再次开启。',
-              'Notifications were not enabled. You can turn them on again later.',
-            ),
-          )
-        }
-        return
-      }
-      setPushGuide(null)
-
-      const registration = await navigator.serviceWorker.register(PWA_SW_PATH, { scope: '/' })
-      const reg = await waitForPushRegistration(
-        registration,
-        PUSH_WORKER_TIMEOUT_MS,
-        text('推送服务启动超时，请稍后重试。', 'Push service did not start in time. Please try again.'),
-      )
-      let sub: PushSubscription | null = null
-      try {
-        sub = await reg.pushManager.getSubscription()
-        if (!sub) {
-          sub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(vapidKey),
-          })
-        }
-      } catch (subErr) {
-        const rawMsg = subErr instanceof Error ? subErr.message : ''
-        const fcmUnavailable =
-          /push service|Registration failed|AbortError/i.test(rawMsg) ||
-          (subErr instanceof Error && subErr.name === 'AbortError')
-        if (!fcmUnavailable) throw subErr
-        // Android in Mainland China often cannot reach Google FCM for PushManager.subscribe();
-        // fall back seamlessly to direct ServiceWorker local notifications without requiring Google Play/FCM.
-        setLocalNotifyOn(true)
-        writeStorage(LOCAL_NOTIFY_KEY, '1')
-        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-        void reg
-          .showNotification?.(text('DSH 手机通知已开启', 'DSH notifications enabled'), {
-            body: text(
-              '保持浏览器在后台运行，有审批或任务完成时会发送系统提醒',
-              'Keep the browser running in background to receive approval and task alerts',
-            ),
-            tag: 'dsh-notify-ready',
-            icon: '/rc/icon-512.png',
-            badge: '/rc/notification-badge.png',
-          })
-          ?.catch(() => {})
-        return
-      }
-      const p256dh = arrayBufferToBase64Url(sub.getKey('p256dh'))
-      const auth = arrayBufferToBase64Url(sub.getKey('auth'))
-      if (!sub.endpoint || !p256dh || !auth) {
-        setPushError(text('浏览器未返回完整的推送凭证，请重试。', 'Incomplete push subscription keys from browser.'))
-        return
-      }
-      const ok = await act('pushSubscribe', {
-        subscription: {
-          endpoint: sub.endpoint,
-          keys: { p256dh, auth },
-          approvals: true,
-          taskComplete: true,
-        },
-      })
-      if (ok) {
-        setLocalNotifyOn(false)
-        writeStorage(LOCAL_NOTIFY_KEY, '0')
-        writeStorage(PUSH_ENABLED_KEY, '1')
-        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-      }
-    } catch (failure) {
-      setPushGuide(null)
-      setPushError(
-        failure instanceof Error
-          ? failure.message
-          : text('开启推送通知失败，请重试。', 'Failed to enable push notifications.'),
-      )
-    } finally {
-      setPushBusy(false)
-    }
-  }
-
-  const handleTogglePush = async (next: boolean) => {
-    if (pushBusy || disabled) return
-    setPushError('')
-    if (!next) {
-      setPushGuide(null)
-      if (!pushEnabled) {
-        setLocalNotifyOn(false)
-        writeStorage(LOCAL_NOTIFY_KEY, '0')
-        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-        return
-      }
-      setPushBusy(true)
-      try {
-        const ok = await act('pushUnsubscribe')
-        if (!ok) {
-          setPushError(text('关闭推送通知失败，请重试。', 'Failed to disable push notifications. Please try again.'))
-          return
-        }
-        setLocalNotifyOn(false)
-        writeStorage(LOCAL_NOTIFY_KEY, '0')
-        writeStorage(PUSH_ENABLED_KEY, '0')
-        globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-        void cleanupLocalPushSubscription()
-      } catch (failure) {
-        setPushError(
-          failure instanceof Error
-            ? failure.message
-            : text('关闭推送通知失败，请重试。', 'Failed to disable push notifications.'),
-        )
-      } finally {
-        setPushBusy(false)
-      }
-      return
-    }
-
-    if (!webPushApiAvailable) {
-      setPushError(
-        text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
-      )
-      return
-    }
-    const perm = Notification.permission
-    if (perm === 'granted') {
-      await subscribePush()
-    } else if (perm === 'denied') {
-      setPushGuide('blocked')
-    } else {
-      setPushGuide('ask')
-    }
-  }
-
-  const handleTogglePushPref = (field: 'approvals' | 'taskComplete', next: boolean) => {
-    if (disabled || pushBusy) return
-    void act('pushPreferences', {
-      approvals: field === 'approvals' ? next : approvalsEnabled,
-      taskComplete: field === 'taskComplete' ? next : taskCompleteEnabled,
-    })
   }
 
   const handleToggleWakeLock = (next: boolean) => {
