@@ -70,17 +70,8 @@ export function resolvePublicEntry(params: {
   lastCheckReachable: boolean
   toleratedMiss: boolean
 }): PublicEntry | undefined {
-  const {
-    identityBlocked,
-    plan,
-    activeNode,
-    tunnel,
-    ticket,
-    gatewayPlan,
-    quick,
-    lastCheckReachable,
-    toleratedMiss,
-  } = params
+  const { identityBlocked, plan, activeNode, tunnel, ticket, gatewayPlan, quick, lastCheckReachable, toleratedMiss } =
+    params
   if (identityBlocked) return undefined
   if (plan?.kind === 'service' && activeNode) {
     return {

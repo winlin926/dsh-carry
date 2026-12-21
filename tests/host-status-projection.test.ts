@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { androidManageErrorCode, resolveAndroidLanBase } from '../src/host/android-app-handler.js'
-import {
-  projectStatusDevices,
-  resolveActivePublicChannel,
-  resolveStatusPhase,
-} from '../src/host/status.js'
+import { projectStatusDevices, resolveActivePublicChannel, resolveStatusPhase } from '../src/host/status.js'
 import type { QuickPublicState } from '../src/host/quick-public.js'
 
 const idleQuick: QuickPublicState = {
@@ -67,9 +63,9 @@ describe('host status projection helpers', () => {
         { phase: 'ready', provider: 'tailscale' },
       ),
     ).toBe('tailscale')
-    expect(resolveActivePublicChannel({ kind: 'gateway', origin: 'https://dsh.example.com', port: 8443 }, idleQuick)).toBe(
-      'domain',
-    )
+    expect(
+      resolveActivePublicChannel({ kind: 'gateway', origin: 'https://dsh.example.com', port: 8443 }, idleQuick),
+    ).toBe('domain')
     expect(resolveActivePublicChannel({ kind: 'lan', port: 8443 }, idleQuick)).toBeNull()
 
     const projected = projectStatusDevices(
