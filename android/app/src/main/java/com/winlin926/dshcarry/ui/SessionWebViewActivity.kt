@@ -486,10 +486,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             ?: Uri.parse(origin).host
             ?: origin
         if (!prefs.setTarget(origin, name)) return false
-        prefs.setEnabled(true)
         val runtimePermissionNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         if (!runtimePermissionNeeded) {
+            prefs.setEnabled(true)
             if (!NotificationMonitorService.hasNotificationPermission(this) || !NotificationMonitorService.start(this)) {
                 prefs.setEnabled(false)
                 refreshBackgroundNotifyUi()
@@ -1004,15 +1004,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         mainHandler.removeCallbacks(slowHintRunnable)
     }
 
-    private fun fadeOutLoading() {
-        cancelLoadingTimeout()
-        cancelStallTimeout()
-        cancelSlowHint()
-        if (!loadingShown) return
-        loadingFadeOut = true
-        loadingShown = false
-    }
-
     private fun hideLoadingImmediately() {
         val wasHomeOverlay = loadingShown && loadingHomeTarget
         cancelLoadingTimeout()
@@ -1088,7 +1079,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacks(loadingTimeoutRunnable)
+        mainHandler.removeCallbacksAndMessages(null)
         lanProbeScope.cancel()
         engine?.destroy()
         engine = null
@@ -1259,214 +1250,6 @@ private fun SessionFailureOverlay(
             onRetry = null,
             onBack = onBack,
         )
-    }
-}
-
-@Composable
-private fun SessionLoadingScreen(
-    hostName: String,
-    routeLabel: String,
-    chinese: Boolean,
-    bootState: SessionBootState?,
-    onBack: () -> Unit,
-) {
-    val transition = rememberInfiniteTransition(label = "session-loading")
-    val glowScale by transition.animateFloat(
-        initialValue = 0.97f,
-        targetValue = 1.03f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "session-glow-scale",
-    )
-    val glowAlpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.55f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "session-glow-alpha",
-    )
-    val flowPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing), RepeatMode.Restart),
-        label = "session-progress-flow",
-    )
-    val shimmerPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
-        label = "session-progress-shimmer",
-    )
-    val determinate = SessionLoadingPolicy.determinateProgress(bootState)
-    val animatedProgress by animateFloatAsState(
-        targetValue = determinate ?: 0f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-        label = "session-progress",
-    )
-    val fillAlpha by animateFloatAsState(
-        targetValue = if (determinate != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 280),
-        label = "session-progress-fill-alpha",
-    )
-    val flowAlpha by animateFloatAsState(
-        targetValue = if (determinate == null) 1f else 0f,
-        animationSpec = tween(durationMillis = 240),
-        label = "session-progress-flow-alpha",
-    )
-    val statusText = SessionLoadingCopy.statusText(bootState, chinese)
-    val failed = bootState?.stage == BootStage.FAILED
-    val dotColor = when (SessionLoadingPolicy.statusTone(bootState?.stage)) {
-        SessionStatusTone.BRAND -> Color(0xFF0E9CE4)
-        SessionStatusTone.SUCCESS -> Color(0xFF22C55E)
-        SessionStatusTone.ERROR -> MaterialTheme.colorScheme.error
-    }
-    val dark = isSystemInDarkTheme()
-    val trackColor = if (dark) Color(0xFF1D4EB8).copy(alpha = 0.30f) else Color(0xFF1D4EB8).copy(alpha = 0.10f)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            ),
-    ) {
-        Column(
-            modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(modifier = Modifier.size(96.dp), contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .requiredSize(164.dp)
-                        .graphicsLayer {
-                            scaleX = glowScale
-                            scaleY = glowScale
-                            alpha = glowAlpha
-                        }
-                        .background(
-                            Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF00D0FE).copy(alpha = 0.95f),
-                                    Color(0xFF0E9CE4).copy(alpha = 0.55f),
-                                    Color(0xFF1D4EB8).copy(alpha = 0.18f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                            CircleShape,
-                        ),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(96.dp)
-                        .shadow(
-                            elevation = 16.dp,
-                            shape = RoundedCornerShape(26.dp),
-                            ambientColor = Color(0x331D4EB8),
-                            spotColor = Color(0x401D4EB8),
-                        )
-                        .background(Color.White, RoundedCornerShape(26.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_dsh_logo_clean),
-                        contentDescription = null,
-                        modifier = Modifier.size(78.dp),
-                    )
-                }
-            }
-            Spacer(Modifier.height(20.dp))
-            Text(
-                hostName,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier
-                    .background(
-                        MaterialTheme.colorScheme.onBackground.copy(alpha = if (dark) 0.08f else 0.05f),
-                        RoundedCornerShape(50),
-                    )
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.size(6.dp).background(dotColor, CircleShape))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    routeLabel,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(30.dp))
-            Canvas(modifier = Modifier.width(220.dp).height(6.dp)) {
-                val radius = CornerRadius(size.height / 2f, size.height / 2f)
-                drawRoundRect(color = trackColor, cornerRadius = radius)
-                val fraction = animatedProgress.coerceIn(0f, 1f)
-                if (fillAlpha > 0.001f && fraction > 0f) {
-                    val fillWidth = (size.width * fraction).coerceIn(size.height, size.width)
-                    val fillSize = Size(fillWidth, size.height)
-                    val fillBrush = Brush.horizontalGradient(
-                        colors = listOf(Color(0xFF1D4EB8), Color(0xFF0E9CE4), Color(0xFF00D0FE)),
-                        startX = 0f,
-                        endX = size.width,
-                    )
-                    drawRoundRect(brush = fillBrush, size = fillSize, cornerRadius = radius, alpha = fillAlpha)
-                    val band = (fillWidth * 0.6f).coerceAtLeast(size.height * 2f)
-                    val center = -band + shimmerPhase * (fillWidth + 2f * band)
-                    val shimmerBrush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Transparent,
-                            0.5f to Color.White.copy(alpha = 0.46f),
-                            1f to Color.Transparent,
-                        ),
-                        startX = center - band / 2f,
-                        endX = center + band / 2f,
-                    )
-                    drawRoundRect(brush = shimmerBrush, size = fillSize, cornerRadius = radius, alpha = fillAlpha)
-                }
-                if (flowAlpha > 0.001f) {
-                    val segment = size.width * 0.38f
-                    val x = -segment + flowPhase * (size.width + segment)
-                    val flowBrush = Brush.horizontalGradient(
-                        colors = listOf(Color(0xFF1D4EB8), Color(0xFF0E9CE4), Color(0xFF00D0FE)),
-                        startX = x,
-                        endX = x + segment,
-                    )
-                    drawRoundRect(
-                        brush = flowBrush,
-                        topLeft = Offset(x, 0f),
-                        size = Size(segment, size.height),
-                        cornerRadius = radius,
-                        alpha = flowAlpha,
-                    )
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Crossfade(targetState = statusText, animationSpec = tween(260), label = "session-loading-status") { text ->
-                Text(
-                    text,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-            }
-        }
-        TextButton(
-            onClick = onBack,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-        ) {
-            Text(stringResource(R.string.session_loading_back), fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        }
     }
 }
 

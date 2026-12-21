@@ -499,7 +499,7 @@ internal class GeckoSessionEngine(
                 Log.w(TAG, "Proceeding without native bridge extension")
             }
             bridgeReady = extension != null
-            if (bridgeReady && pageStartedBeforeBridgeReady) {
+            if (bridgeReady && pageStartedBeforeBridgeReady && !lanLoadStarted) {
                 pageStartedBeforeBridgeReady = false
                 LaunchTiming.mark("reload_for_bridge")
                 session.reload()
