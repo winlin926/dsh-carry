@@ -11,20 +11,16 @@ import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.j
 import type { DiscoveryRouteHint, PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
 import {
-  ANDROID_APP_RELEASES_URL,
   LocalizedManageError,
-  type AndroidAppErrorCode,
   type AndroidAppInfoResult,
-  type AndroidLanAvailability,
   type AndroidLanDownloadInfo,
   type ManageRequestContext,
-  type ManageErrorCode,
-  type PublicChannelId,
   type PushSubscriptionPayload,
   type Status,
 } from '../shared/manage-contract.js'
 import { detectSystemProxy, type SystemProxy } from '../system-proxy.js'
-import { AndroidApkError, AndroidApkService, normalizeLanBaseUrl } from './android-apk.js'
+import { AndroidApkService } from './android-apk.js'
+import { getAndroidAppInfo, prepareAndroidAppLan } from './android-app-handler.js'
 import { appendBootReport } from './boot-report.js'
 import { KeepAwakeController } from './keep-awake.js'
 import {
@@ -49,7 +45,13 @@ import { QuickPublicCoordinator } from './quick-public-coordinator.js'
 import { installHints, type QuickPublicProvider } from './quick-public.js'
 import { RouteProbes } from './route-probe.js'
 import { ServiceNodeCoordinator } from './service-node-coordinator.js'
-import { pairingEntryStatus } from './status.js'
+import {
+  pairingEntryStatus,
+  projectStatusDevices,
+  resolveActivePublicChannel,
+  resolvePublicEntry,
+  resolveStatusPhase,
+} from './status.js'
 import {
   IDENTITY_CHANGE_ERROR,
   type HostPluginConfig,
@@ -100,24 +102,6 @@ export interface HostControllerOptions {
   keepAwake?: KeepAwakeController
   /** Optional test seam; the Host otherwise owns one AndroidApkService per controller. */
   androidApk?: AndroidApkService
-}
-
-function androidManageErrorCode(code: AndroidAppErrorCode): ManageErrorCode {
-  switch (code) {
-    case 'NOT_PUBLISHED':
-      return 'ANDROID_NOT_PUBLISHED'
-    case 'LAN_UNAVAILABLE':
-      return 'ANDROID_LAN_UNAVAILABLE'
-    case 'TOO_LARGE':
-    case 'SIZE_MISMATCH':
-    case 'CHECKSUM_MISMATCH':
-      return 'ANDROID_INTEGRITY_FAILED'
-    case 'INVALID_MANIFEST':
-    case 'URL_NOT_ALLOWED':
-      return 'ANDROID_UPDATE_UNAVAILABLE'
-    default:
-      return 'ANDROID_DOWNLOAD_FAILED'
-  }
 }
 
 export class HostController {
@@ -281,121 +265,18 @@ export class HostController {
     return resolveHostAlias(this.preferences.hostAlias)
   }
 
-  private androidLanBase(preferredBase?: string): string | undefined {
-    if (!this.gateway || !this.activePlan) return undefined
-    const bases = this.lanURLs()
-    if (preferredBase) {
-      try {
-        const normalized = normalizeLanBaseUrl(preferredBase)
-        if (bases.includes(normalized)) return normalized
-      } catch {
-        /* fall back to the Host's preferred LAN address */
-      }
-    }
-    for (const base of bases) {
-      try {
-        return normalizeLanBaseUrl(base)
-      } catch {
-        /* try the next LAN address */
-      }
-    }
-    return undefined
-  }
-
-  private androidLanAvailability(): AndroidLanAvailability {
-    if (this.androidLanBase()) return { available: true }
-    return {
-      available: false,
-      reason: {
-        zh: '远程网关未开启，或当前没有手机可访问的局域网地址。请先开启远程连接并确认电脑已连接局域网。',
-        en: 'Remote gateway is off or this computer has no LAN address reachable from your phone. Turn on Remote Control and connect to a LAN first.',
-      },
-    }
-  }
-
   /** On-demand lookup only: never called at startup or during status polling. */
-  async androidAppInfo(lanDirect = true): Promise<AndroidAppInfoResult> {
-    const lan: AndroidLanAvailability = lanDirect
-      ? this.androidLanAvailability()
-      : {
-          available: false,
-          reason: {
-            zh: '当前通过公网、自建服务器或代理访问，请使用 GitHub 直连下载 Android App。',
-            en: 'This session uses a public, relay, or proxied route. Download the Android app directly from GitHub instead.',
-          },
-        }
-    try {
-      const result = await this.androidApk.getReleaseInfo()
-      if (result.status === 'not-published') {
-        return {
-          ok: true,
-          status: 'not-published',
-          releasesUrl: ANDROID_APP_RELEASES_URL,
-          lan,
-          checkedAt: result.checkedAt,
-        }
-      }
-      return {
-        ok: true,
-        status: 'available',
-        manifest: result.manifest,
-        releasesUrl: ANDROID_APP_RELEASES_URL,
-        lan,
-        checkedAt: result.checkedAt,
-        cached: result.cached,
-      }
-    } catch (failure) {
-      const error =
-        failure instanceof AndroidApkError
-          ? failure
-          : new AndroidApkError(
-              'NETWORK',
-              '获取 Android App 信息失败，请稍后重试。',
-              'Could not load Android App information. Please try again.',
-            )
-      return {
-        ok: false,
-        status: 'error',
-        code: error.code,
-        error: error.localized.zh,
-        localized: error.localized,
-        releasesUrl: ANDROID_APP_RELEASES_URL,
-        lan,
-      }
-    }
+  androidAppInfo(lanDirect = true): Promise<AndroidAppInfoResult> {
+    return getAndroidAppInfo(this.androidApk, Boolean(this.gateway && this.activePlan), () => this.lanURLs(), lanDirect)
   }
 
-  async androidAppPrepareLan(preferredBase?: string): Promise<AndroidLanDownloadInfo> {
-    const base = this.androidLanBase(preferredBase)
-    if (!base) {
-      throw new LocalizedManageError(
-        'ANDROID_LAN_UNAVAILABLE',
-        '请先开启远程连接，并确认电脑有手机可访问的局域网地址，再使用局域网中转下载。',
-        'Turn on Remote Control and make sure this computer has a LAN address reachable from your phone before using LAN relay download.',
-        409,
-      )
-    }
-    try {
-      return await this.androidApk.prepareLanDownload(base)
-    } catch (failure) {
-      if (failure instanceof LocalizedManageError) throw failure
-      if (failure instanceof AndroidApkError) {
-        const code = failure.code
-        const status =
-          code === 'NOT_PUBLISHED' || code === 'LAN_UNAVAILABLE'
-            ? 409
-            : code === 'CHECKSUM_MISMATCH' || code === 'SIZE_MISMATCH' || code === 'TOO_LARGE'
-              ? 422
-              : 502
-        throw new LocalizedManageError(androidManageErrorCode(code), failure.localized.zh, failure.localized.en, status)
-      }
-      throw new LocalizedManageError(
-        'ANDROID_DOWNLOAD_FAILED',
-        '准备局域网下载失败，请稍后重试。',
-        'Could not prepare the LAN download. Please try again.',
-        502,
-      )
-    }
+  androidAppPrepareLan(preferredBase?: string): Promise<AndroidLanDownloadInfo> {
+    return prepareAndroidAppLan(
+      this.androidApk,
+      Boolean(this.gateway && this.activePlan),
+      () => this.lanURLs(),
+      preferredBase,
+    )
   }
 
   private persistConnectionState(enabled: boolean, quickProvider?: 'tailscale'): void {
@@ -1370,52 +1251,34 @@ export class HostController {
     const gatewayPlan = this.publicGatewayPlan
     const domain = gatewayPlan?.origin ?? this.access.savedDomain
     const quick = this.quickCoordinator.state
-    const publicEntry = identityBlocked
-      ? undefined
-      : plan?.kind === 'service' && activeNode
-        ? {
-            kind: 'service' as const,
-            base: plan.origin,
-            connected: tunnel?.connected,
-            ticket: this.serviceCoordinator.ticket,
-          }
-        : gatewayPlan
-          ? {
-              kind: gatewayPlan.kind,
-              base: gatewayPlan.origin,
-              reachable:
-                (gatewayPlan.kind === 'gateway' || quick.phase === 'ready') &&
-                (this.access.lastCheck?.reachable === true || this.toleratedMiss),
-            }
-          : undefined
+    const publicEntry = resolvePublicEntry({
+      identityBlocked,
+      plan,
+      activeNode,
+      tunnel,
+      ticket: this.serviceCoordinator.ticket,
+      gatewayPlan,
+      quick,
+      lastCheckReachable: this.access.lastCheck?.reachable === true,
+      toleratedMiss: this.toleratedMiss,
+    })
     const { entry, expiresAt, links } = pairingEntryStatus(local, this.qr, () => this.lanURLs(), publicEntry)
     const active = new Set(this.gateway?.onlineIds() ?? [])
     const devices = this.pairing.list()
     const publicNodeList = this.publicNodes?.list() ?? []
     const service = this.serviceCoordinator.panelStatus(record, activeNode, tunnel)
-    const phase = identityBlocked
-      ? 'error'
-      : quick.phase === 'probing' || quick.phase === 'starting' || quick.phase === 'verifying'
-        ? 'connecting'
-        : plan?.kind === 'service' && activeNode
-          ? tunnel?.connected
-            ? 'ready'
-            : 'connecting'
-          : this.enabled
-            ? 'ready'
-            : this.error
-              ? 'error'
-              : 'off'
+    const phase = resolveStatusPhase({
+      identityBlocked,
+      quickPhase: quick.phase,
+      plan,
+      activeNode,
+      tunnelConnected: tunnel?.connected,
+      enabled: this.enabled,
+      error: this.error,
+    })
     const lastError = identityBlocked ? IDENTITY_CHANGE_ERROR : this.error
     const isSecureContext = Boolean(this.lanTls || (plan && plan.kind !== 'lan'))
-    const activePublicChannel: PublicChannelId | null =
-      plan?.kind === 'quick' && quick.phase === 'ready' && quick.provider
-        ? quick.provider
-        : plan?.kind === 'service'
-          ? 'relay'
-          : plan?.kind === 'gateway'
-            ? 'domain'
-            : null
+    const activePublicChannel = resolveActivePublicChannel(plan, quick)
     return {
       enabled: this.enabled,
       busy: this.busy,
@@ -1471,23 +1334,13 @@ export class HostController {
       links,
       qr: local && links[0]?.url ? await this.qrImage(links[0].url) : undefined,
       requests: local ? this.pairing.requests() : [],
-      devices: devices
-        .map(({ host, via: pairedVia, ...device }) => {
-          const online = active.has(device.id)
-          const latencyMs = online ? this.gateway?.latency(device.id) : undefined
-          return {
-            ...device,
-            via:
-              pairedVia ??
-              (host && domain && host.toLowerCase() === new URL(domain).host.toLowerCase() ? 'public' : 'lan'),
-            online,
-            route: online ? this.gateway?.route(device.id) : undefined,
-            ...(latencyMs !== undefined ? { latencyMs } : {}),
-          }
-        })
-        .sort(
-          (a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt || b.createdAt - a.createdAt,
-        ),
+      devices: projectStatusDevices(
+        devices,
+        active,
+        domain,
+        (id) => this.gateway?.route(id),
+        (id) => this.gateway?.latency(id),
+      ),
       lanHint: this.options.config.lanTls
         ? '手机需在同一局域网，并将 HTTPS 域名解析到电脑的局域网地址。证书需由手机信任；插件不修改 DNS、防火墙或证书信任。'
         : '手机需与电脑处于同一局域网。若连接被防火墙阻断，请手动允许网关端口；插件不会修改防火墙。',
