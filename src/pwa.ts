@@ -4,6 +4,8 @@ import { PWA_ICON_PATH, unifiedWorkerScript } from './pwa-paths.js'
 export { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
 
 let cachedLogo: Buffer | undefined
+let cachedBadge: Buffer | undefined
+let cachedTouchIcon: Buffer | undefined
 
 export function pwaManifestJson(): string {
   return JSON.stringify({
@@ -36,6 +38,36 @@ export function readPwaLogo(): Buffer | undefined {
     if (existsSync(url)) {
       cachedLogo = readFileSync(url)
       return cachedLogo
+    }
+  }
+  return undefined
+}
+
+export function readPwaBadge(): Buffer | undefined {
+  if (cachedBadge) return cachedBadge
+  const candidates = [
+    new URL('../assets/notification-badge.png', import.meta.url),
+    new URL('../../assets/notification-badge.png', import.meta.url),
+  ]
+  for (const url of candidates) {
+    if (existsSync(url)) {
+      cachedBadge = readFileSync(url)
+      return cachedBadge
+    }
+  }
+  return undefined
+}
+
+export function readPwaTouchIcon(): Buffer | undefined {
+  if (cachedTouchIcon) return cachedTouchIcon
+  const candidates = [
+    new URL('../assets/apple-touch-icon.png', import.meta.url),
+    new URL('../../assets/apple-touch-icon.png', import.meta.url),
+  ]
+  for (const url of candidates) {
+    if (existsSync(url)) {
+      cachedTouchIcon = readFileSync(url)
+      return cachedTouchIcon
     }
   }
   return undefined

@@ -15,7 +15,8 @@ import { DEVICE_MODEL_HEADER, PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
-import { pwaManifestJson, pwaWorkerScript, readPwaLogo } from '../pwa.js'
+import { pwaManifestJson, pwaWorkerScript, readPwaBadge, readPwaLogo, readPwaTouchIcon } from '../pwa.js'
+import { APPLE_TOUCH_ICON_PATH, PWA_BADGE_PATH } from '../pwa-paths.js'
 import { LocalizedManageError, type ManageRequestContext } from '../shared/manage-contract.js'
 import { deviceCookieHeader, type GatewayAuth } from './auth.js'
 
@@ -449,7 +450,9 @@ export class GatewayRoutes {
       json(res, 405, { error: 'GET only' })
       return
     }
-    const logo = readPwaLogo()
+    const path = req.url?.split('?')[0]
+    const logo =
+      path === PWA_BADGE_PATH ? readPwaBadge() : path === APPLE_TOUCH_ICON_PATH ? readPwaTouchIcon() : readPwaLogo()
     if (!logo) {
       json(res, 404, { error: 'not found' })
       return

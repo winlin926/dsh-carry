@@ -204,7 +204,14 @@ export function runRemoteBoot(context: BootContext | null): void {
 
   const showLocalNotification = (title: string, body: string, tag: string): void => {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
-    const opts = { body, tag, icon: '/rc/icon-512.png', badge: '/rc/icon-512.png', renotify: true, data: { url: '/' } }
+    const opts = {
+      body,
+      tag,
+      icon: '/rc/icon-512.png',
+      badge: '/rc/notification-badge.png',
+      renotify: true,
+      data: { url: '/' },
+    }
     const sw = navigator.serviceWorker
     if (sw?.getRegistration) {
       void sw

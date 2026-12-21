@@ -15,7 +15,13 @@ import { json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import { DEVICE_MODEL_HEADER, type PairingService } from './pairing.js'
 import { PREVIEW_WORKER_PATH } from './preview-worker.js'
-import { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
+import {
+  APPLE_TOUCH_ICON_PATH,
+  PWA_BADGE_PATH,
+  PWA_ICON_PATH,
+  PWA_MANIFEST_PATH,
+  PWA_WORKER_PATH,
+} from './pwa-paths.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
 import type { ManageRequestContext } from './shared/manage-contract.js'
@@ -355,7 +361,7 @@ export class Gateway {
       this.localRoutes.pwaManifest(req, res)
       return
     }
-    if (url.pathname === PWA_ICON_PATH || url.pathname === APPLE_TOUCH_ICON_PATH) {
+    if (url.pathname === PWA_ICON_PATH || url.pathname === APPLE_TOUCH_ICON_PATH || url.pathname === PWA_BADGE_PATH) {
       this.localRoutes.pwaIcon(req, res)
       return
     }

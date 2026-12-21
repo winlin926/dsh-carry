@@ -1301,7 +1301,7 @@ it('announces the LAN route only after the landing page establishes its Host ses
 it('injects PWA manifest and mobile web app tags after the boot script without duplicating existing tags', () => {
   const html = injectBoot(page)
   expect(html).toContain('<link rel="manifest" href="/rc/manifest.webmanifest" crossorigin="use-credentials">')
-  expect(html).toContain('<link rel="apple-touch-icon" href="/rc/icon-512.png">')
+  expect(html).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
   expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes">')
   expect(html).toContain('<meta name="mobile-web-app-capable" content="yes">')
   expect(html).toContain('<meta name="apple-mobile-web-app-status-bar-style" content="default">')

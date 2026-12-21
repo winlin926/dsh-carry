@@ -998,6 +998,11 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect(appleIcon.status).toBe(200)
     expect(appleIcon.headers.get('content-type')).toBe('image/png')
 
+    const badge = await fetch(`${f.base}/rc/notification-badge.png`)
+    expect(badge.status).toBe(200)
+    expect(badge.headers.get('content-type')).toBe('image/png')
+    expect((await badge.arrayBuffer()).byteLength).toBeGreaterThan(100)
+
     const deniedSw = await fetch(`${f.base}/rc/pwa-sw.js`)
     expect(deniedSw.status).toBe(403)
 

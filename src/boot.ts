@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import type { BootContext } from './boot/types.js'
-import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
+import { APPLE_TOUCH_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
 
 export type { BootContext, BootDirect } from './boot/types.js'
 
@@ -33,7 +33,7 @@ function pwaHeadTags(html: string): string {
     tags.push(`<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials">`)
   }
   if (!/<link\b[^>]*\brel=["']apple-touch-icon["']/i.test(html)) {
-    tags.push(`<link rel="apple-touch-icon" href="${PWA_ICON_PATH}">`)
+    tags.push(`<link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_PATH}">`)
   }
   if (!/<meta\b[^>]*\bname=["']apple-mobile-web-app-capable["']/i.test(html)) {
     tags.push('<meta name="apple-mobile-web-app-capable" content="yes">')

@@ -688,6 +688,7 @@ export function MobileControlCenter({
             ),
             tag: 'dsh-notify-ready',
             icon: '/rc/icon-512.png',
+            badge: '/rc/notification-badge.png',
           })
           ?.catch(() => {})
         return
