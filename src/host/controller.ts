@@ -142,6 +142,7 @@ export class HostController {
   private lanTlsError: string | undefined
   private transitionQueue: Promise<void> = Promise.resolve()
   private transitioning = false
+  private mutating = false
   private transitionDepth = 0
   private disposed = false
   private activePlan: LaunchPlan | undefined
@@ -506,6 +507,16 @@ export class HostController {
   private runTransition<T>(fn: () => Promise<T>): Promise<T> {
     if (this.transitioning) return Promise.reject(new Error('连接操作正在进行，请稍后再试。'))
     return this.enqueueTransition(fn)
+  }
+
+  private async withControlLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.transitioning || this.mutating) throw new Error('请等待当前连接操作完成。')
+    this.mutating = true
+    try {
+      return await fn()
+    } finally {
+      this.mutating = false
+    }
   }
 
   private planNode(plan: LaunchPlan | undefined): PublicNodeRecord | undefined {
@@ -954,41 +965,44 @@ export class HostController {
   /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */
   async activatePublicDomain(rawUrl: string): Promise<void> {
     if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
-    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
     const origin = normalizePublicUrl(rawUrl)
     if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
-    await this.quickCoordinator.closeTunnel()
-    if (this.currentNode()?.kind === 'service') {
-      this.publicNodes?.setCurrent(null)
-    }
-    await this.access.saveDomain(origin)
-    this.saveModePreference('public')
-    this.migrateDevices()
-    await this.start()
+    await this.withControlLock(async () => {
+      await this.quickCoordinator.closeTunnel()
+      if (this.currentNode()?.kind === 'service') {
+        this.publicNodes?.setCurrent(null)
+      }
+      await this.access.saveDomain(origin)
+      this.saveModePreference('public')
+      this.migrateDevices()
+      await this.start()
+    })
   }
 
   /** Turn off any active public channel (quick tunnel, custom domain, or self-hosted relay) and stay on LAN. */
   async disablePublicAccess(): Promise<void> {
-    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
-    await this.quickCoordinator.abortActive('cancel')
-    await this.quickCoordinator.closeTunnel()
-    this.saveModePreference('lan')
-    if (this.enabled) {
-      await this.start()
-    }
+    await this.withControlLock(async () => {
+      await this.quickCoordinator.abortActive('cancel')
+      await this.quickCoordinator.closeTunnel()
+      this.saveModePreference('lan')
+      if (this.enabled) {
+        await this.start()
+      }
+    })
   }
 
   /** Select a public node and activate public mode immediately (closing any active quick tunnel). */
   async activatePublicNode(id: string): Promise<void> {
     if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
-    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
-    const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
-    await this.quickCoordinator.closeTunnel()
-    await handleSetCurrentPublicNode(this.publicNodeDeps(), { id })
-    this.saveModePreference('public')
-    if (!wasPublicNonQuick) {
-      await this.start()
-    }
+    await this.withControlLock(async () => {
+      const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
+      await this.quickCoordinator.closeTunnel()
+      await handleSetCurrentPublicNode(this.publicNodeDeps(), { id })
+      this.saveModePreference('public')
+      if (!wasPublicNonQuick) {
+        await this.start()
+      }
+    })
   }
 
   private routeTargets() {
@@ -1205,7 +1219,12 @@ export class HostController {
       if (input.proxy !== undefined) {
         const value = String(input.proxy).trim()
         if (value) {
-          const url = new URL(value)
+          let url: URL
+          try {
+            url = new URL(value)
+          } catch {
+            throw new Error('代理需为不带用户名和密码的 HTTP(S) 地址。')
+          }
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
             throw new Error('代理需为不带用户名和密码的 HTTP(S) 地址。')
         }
@@ -1267,7 +1286,9 @@ export class HostController {
       throw new Error('请先开启外网连接，再申请证书。')
     if (this.activePlan.port !== this.publicPort)
       throw new Error('外网监听端口与自定义域名转发目标不一致，请先修复端口配置。')
-    void this.access.certificates.ensure(true).catch(() => undefined)
+    void this.access.certificates.ensure(true).catch((failure: unknown) => {
+      this.error = failure instanceof Error && failure.message ? failure.message : '证书申请失败，请稍后重试。'
+    })
   }
 
   approveServicePairing(id: string): void {

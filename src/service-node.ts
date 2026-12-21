@@ -133,6 +133,8 @@ export class ServiceNode {
   private generation = 0
   private connected = false
   private lastError: string | undefined
+  private pendingForget?: Promise<void>
+  private proxyAgent?: { url: string; agent: import('node:http').Agent }
   private credentialsError: string | undefined
   private wsModule?: typeof import('ws')
   private socket?: TunnelSocket
@@ -216,6 +218,10 @@ export class ServiceNode {
       this.drainTimer = undefined
     }
     this.stopHeartbeat()
+    if (this.proxyAgent) {
+      this.proxyAgent.agent.destroy()
+      this.proxyAgent = undefined
+    }
     const socket = this.socket
     this.socket = undefined
     if (socket) {
@@ -368,11 +374,28 @@ export class ServiceNode {
     const generation = this.generation
     const current = (): boolean => this.active && generation === this.generation
     if (!current()) throw new ServiceNodeError('隧道已停止。')
+    if (this.pendingForget) {
+      await this.pendingForget.catch(() => undefined)
+      if (!current()) throw new ServiceNodeError('隧道已停止。')
+    }
     const credential = await this.ensureCredential(generation)
     if (!current()) throw new ServiceNodeError('隧道已停止。')
     const proxy = await this.options.resolveProxy?.()
     if (!current()) throw new ServiceNodeError('隧道已停止。')
-    const agent = proxy ? new (await import('https-proxy-agent')).HttpsProxyAgent(proxy) : undefined
+    let agent: import('node:http').Agent | undefined
+    if (proxy) {
+      if (this.proxyAgent?.url === proxy) {
+        agent = this.proxyAgent.agent
+      } else {
+        this.proxyAgent?.agent.destroy()
+        const nextAgent = new (await import('https-proxy-agent')).HttpsProxyAgent(proxy)
+        this.proxyAgent = { url: proxy, agent: nextAgent }
+        agent = nextAgent
+      }
+    } else if (this.proxyAgent) {
+      this.proxyAgent.agent.destroy()
+      this.proxyAgent = undefined
+    }
     if (!current()) throw new ServiceNodeError('隧道已停止。')
     const ws = await this.loadWs()
     if (!current()) throw new ServiceNodeError('隧道已停止。')
@@ -427,7 +450,12 @@ export class ServiceNode {
         response.resume()
         request.destroy()
         const authFailure = status === 401 || status === 403 || status === 404
-        if (authFailure && current()) void this.forgetCredential(credential)
+        if (authFailure && current()) {
+          const forgetting = this.forgetCredential(credential).finally(() => {
+            if (this.pendingForget === forgetting) this.pendingForget = undefined
+          })
+          this.pendingForget = forgetting
+        }
         const message = authFailure
           ? `节点拒绝了本机凭据（HTTP ${status}），将重新注册。`
           : `节点拒绝了隧道连接（HTTP ${status}）。`

@@ -166,17 +166,19 @@ export async function detectQuickPublicTools(options: QuickPublicOptions): Promi
   const env = options.env ?? process.env
   const command = options.command ?? runCommand
   const found: QuickPublicTools = {}
-  for (const provider of ['tailscale', 'cloudflared'] as const) {
-    for (const file of binaryCandidates(platform, provider, env)) {
-      options.signal?.throwIfAborted()
-      const result = await command(file, provider === 'tailscale' ? ['version'] : ['--version'], 5000, options.signal)
-      options.signal?.throwIfAborted()
-      if (result.missing) continue
-      // Installed but refusing `--version` still means the user has it; the real call reports why.
-      found[provider] = file
-      break
-    }
-  }
+  await Promise.all(
+    (['tailscale', 'cloudflared'] as const).map(async (provider) => {
+      for (const file of binaryCandidates(platform, provider, env)) {
+        options.signal?.throwIfAborted()
+        const result = await command(file, provider === 'tailscale' ? ['version'] : ['--version'], 5000, options.signal)
+        options.signal?.throwIfAborted()
+        if (result.missing) continue
+        // Installed but refusing `--version` still means the user has it; the real call reports why.
+        found[provider] = file
+        break
+      }
+    }),
+  )
   return found
 }
 
@@ -404,11 +406,22 @@ async function startCloudflared(options: QuickPublicOptions, file: string): Prom
   // HTTP/2 keeps the tunnel on TCP 7844, the one transport a computer proxy can carry.
   const args = ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', `http://127.0.0.1:${port}`]
   const child = spawnProcess(file, args, env)
+  const onProcessExit = () => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    try {
+      child.kill()
+    } catch {
+      /* ignore */
+    }
+  }
+  process.once('exit', onProcessExit)
+  child.once('exit', () => process.off('exit', onProcessExit))
   const timeoutMs = options.startTimeoutMs ?? 60_000
   let stopping = false
   const stop = async () => {
     if (stopping) return
     stopping = true
+    process.off('exit', onProcessExit)
     await endChild(child)
   }
   const url = await new Promise<string>((resolve, reject) => {

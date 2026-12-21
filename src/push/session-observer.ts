@@ -349,6 +349,16 @@ export class SessionPushObserver {
       const sessionId = this.sessionIdOf(session) || 'default'
       if (event.type === 'turn/start') {
         const ts = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : this.now()
+        if (this.turnStartedAt.size >= 512) {
+          const cutoff = ts - 24 * 60 * 60 * 1000
+          for (const [id, started] of this.turnStartedAt) {
+            if (started < cutoff) this.turnStartedAt.delete(id)
+          }
+          if (this.turnStartedAt.size >= 512) {
+            const oldest = this.turnStartedAt.keys().next().value
+            if (oldest !== undefined) this.turnStartedAt.delete(oldest)
+          }
+        }
         this.turnStartedAt.set(sessionId, ts)
         return
       }
