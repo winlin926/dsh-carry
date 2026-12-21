@@ -29,6 +29,7 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * GeckoView implementation of [SessionBrowserEngine] for the `gecko` flavor.
@@ -69,6 +70,10 @@ internal class GeckoSessionEngine(
 
     private var pendingFilePrompt: GeckoSession.PromptDelegate.FilePrompt? = null
     private var pendingFileResult: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? = null
+    private var filePromptGeneration = 0
+    private val fileStagingExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dsh-carry-picked-files").apply { isDaemon = true }
+    }
 
     private val connectivityManager: ConnectivityManager? by lazy {
         runCatching { activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }.getOrNull()
@@ -358,6 +363,7 @@ internal class GeckoSessionEngine(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.FilePrompt,
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                filePromptGeneration++
                 pendingFileResult?.complete(pendingFilePrompt?.dismiss())
                 val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
                 pendingFilePrompt = prompt
@@ -601,9 +607,9 @@ internal class GeckoSessionEngine(
     override fun deliverFileChooserResult(resultCode: Int, data: Intent?) {
         val prompt = pendingFilePrompt ?: return
         val result = pendingFileResult ?: return
-        pendingFilePrompt = null
-        pendingFileResult = null
         if (resultCode != ComponentActivity.RESULT_OK || data == null) {
+            pendingFilePrompt = null
+            pendingFileResult = null
             result.complete(prompt.dismiss())
             return
         }
@@ -617,9 +623,26 @@ internal class GeckoSessionEngine(
             data.data?.let { uris.add(it) }
         }
         if (uris.isEmpty()) {
+            pendingFilePrompt = null
+            pendingFileResult = null
             result.complete(prompt.dismiss())
-        } else {
-            result.complete(prompt.confirm(activity.applicationContext, uris.toTypedArray()))
+            return
+        }
+        val generation = filePromptGeneration
+        fileStagingExecutor.execute {
+            val staged = runCatching { PickedFileStager(activity.applicationContext).stage(uris) }
+                .getOrDefault(emptyList())
+            mainHandler.post {
+                if (destroyed || generation != filePromptGeneration) return@post
+                pendingFilePrompt = null
+                pendingFileResult = null
+                val response = if (staged.isEmpty()) {
+                    prompt.dismiss()
+                } else {
+                    prompt.confirm(activity.applicationContext, staged.toTypedArray())
+                }
+                result.complete(response)
+            }
         }
     }
 
@@ -724,6 +747,8 @@ internal class GeckoSessionEngine(
 
     override fun destroy() {
         destroyed = true
+        filePromptGeneration++
+        fileStagingExecutor.shutdownNow()
         mainHandler.removeCallbacks(suspendSessionRunnable)
         stopNetworkMonitor()
         pendingFileResult?.complete(pendingFilePrompt?.dismiss())
