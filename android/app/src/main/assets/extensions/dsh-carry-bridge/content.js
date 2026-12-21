@@ -2,6 +2,34 @@
   'use strict';
 
   const DEFAULT_NOTIFY_STATE = '{"enabled":false,"permissionGranted":false}';
+  const SHIMMER_FIX_STYLE_ID = 'dsh-carry-android-shimmer-fix';
+  // GeckoView composites the upstream shimmer's two opposite translate layers on different
+  // frames, leaving ghost glyphs on Android. Keep the decorative copy stationary and sweep a
+  // clip window over it instead, so there is no second moving text layer to fall out of sync.
+  const SHIMMER_FIX_CSS = `
+@keyframes dsh-carry-android-shimmer-clip {
+  0% { clip-path: polygon(-25% 0%, 0% 0%, 0% 100%, -25% 100%); }
+  66.6667%, 100% { clip-path: polygon(100% 0%, 125% 0%, 125% 100%, 100% 100%); }
+}
+[data-shimmer="true"] > [aria-hidden="true"] > span {
+  transform: none !important;
+  animation: dsh-carry-android-shimmer-clip 1.5s linear 0.3s infinite !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+[data-shimmer="true"] > [aria-hidden="true"] > span > span {
+  transform: none !important;
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-shimmer="true"] > [aria-hidden="true"] {
+    display: none !important;
+  }
+  [data-shimmer="true"] > [aria-hidden="true"] > span {
+    animation: none !important;
+  }
+}
+`;
 
   let state = {
     expectedOrigin: '',
@@ -46,10 +74,19 @@
     }
   }
 
+  function installShimmerFix() {
+    if (document.getElementById(SHIMMER_FIX_STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = SHIMMER_FIX_STYLE_ID;
+    style.textContent = SHIMMER_FIX_CSS;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
   function installBridge() {
     if (installed || !isAuthorizedOrigin()) return;
     const pageWin = window.wrappedJSObject;
     if (!pageWin || typeof exportFunction !== 'function') return;
+    installShimmerFix();
 
     const bridge = new pageWin.Object();
     exportFunction(
