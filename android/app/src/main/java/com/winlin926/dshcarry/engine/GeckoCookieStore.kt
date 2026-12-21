@@ -4,6 +4,11 @@ package com.winlin926.dshcarry.engine
 internal object GeckoCookieStore : EngineCookieStore {
     override fun getCookieHeader(urlOrOrigin: String): String? = GeckoRuntimeHolder.getCookieHeader(urlOrOrigin)
 
+    override fun getCookieHeaderIfReady(urlOrOrigin: String): String? =
+        GeckoRuntimeHolder.getCookieHeader(urlOrOrigin, allowRuntimeBoot = false)
+
+    override fun isRuntimeReady(): Boolean = GeckoRuntimeHolder.isRuntimeInitialized()
+
     override fun clearForOrigin(origin: String) {
         GeckoRuntimeHolder.clearDataForOrigin(origin)
     }

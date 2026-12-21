@@ -54,7 +54,7 @@ class NotificationMonitorService : Service() {
     private var generation = 0
     private var requestInFlight = false
     private var pollNowRequested = false
-    private var nextFailureDelayMs = INITIAL_BACKOFF_MS
+    private val pollPolicy = NotificationPollPolicy()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
 
@@ -112,11 +112,12 @@ class NotificationMonitorService : Service() {
         activeOrigin = origin
         generation++
         tracker = AttentionTracker()
-        nextFailureDelayMs = INITIAL_BACKOFF_MS
+        pollPolicy.reset()
         pollNowRequested = false
         // Drop notifications that belonged to a previous target/run; a stale in-flight result is ignored by generation.
         cancelNotification(NOTIFICATION_ID_APPROVAL)
         cancelNotification(NOTIFICATION_ID_TASK)
+        cancelNotification(NOTIFICATION_ID_PAUSED)
         if (appVisible.get()) cancelNotification(NOTIFICATION_ID_APPROVAL)
         mainHandler.removeCallbacks(pollRunnable)
         if (requestInFlight) {
@@ -129,8 +130,12 @@ class NotificationMonitorService : Service() {
 
     private fun enterForeground(notification: Notification): Boolean {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID_STATUS, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID_STATUS,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING,
+                )
             } else {
                 startForeground(NOTIFICATION_ID_STATUS, notification)
             }
@@ -145,31 +150,41 @@ class NotificationMonitorService : Service() {
         }
     }
 
-    /** Android 15+ caps dataSync foreground services; stop cleanly and truthfully instead of being killed. */
+    /** Defense-in-depth if the OS ever times out the foreground service: stop cleanly and notify the user. */
     override fun onTimeout(startId: Int, fgsType: Int) {
+        val origin = activeOrigin ?: if (::prefs.isInitialized) prefs.getHostOrigin() else null
         if (::prefs.isInitialized) prefs.setEnabled(false)
-        stopMonitoringAndSelf()
+        stopMonitoringAndSelf(clearPausedNotice = false)
+        if (origin != null) postPausedNotification(origin, isTimeout = true)
         super.onTimeout(startId, fgsType)
     }
 
     private fun stopByUser() {
         prefs.setEnabled(false)
-        stopMonitoringAndSelf()
+        stopMonitoringAndSelf(clearPausedNotice = true)
     }
 
     private fun handleRevoked() {
         // HTTP 403: unpaired, revoked, or untrusted origin. Forget the target and never poll again.
         prefs.setEnabled(false)
         prefs.clearTarget()
-        stopMonitoringAndSelf()
+        stopMonitoringAndSelf(clearPausedNotice = true)
     }
 
-    private fun stopMonitoringAndSelf() {
+    private fun handleSessionRequired() {
+        // Process restarted cold without GeckoRuntime/session cookies: keep user intent enabled so
+        // reopening SessionWebViewActivity resumes monitoring automatically, without booting Gecko in background.
+        val origin = activeOrigin ?: prefs.getHostOrigin()
+        stopMonitoringAndSelf(clearPausedNotice = false)
+        if (origin != null) postPausedNotification(origin, isTimeout = false)
+    }
+
+    private fun stopMonitoringAndSelf(clearPausedNotice: Boolean = true) {
         monitoring = false
         generation++
         pollNowRequested = false
         mainHandler.removeCallbacks(pollRunnable)
-        cancelAllNotifications()
+        cancelAllNotifications(includePaused = clearPausedNotice)
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: RuntimeException) {
@@ -185,7 +200,7 @@ class NotificationMonitorService : Service() {
             override fun onAvailable(network: Network) {
                 mainHandler.post {
                     if (destroyed || !monitoring) return@post
-                    nextFailureDelayMs = INITIAL_BACKOFF_MS
+                    pollPolicy.onNetworkAvailable()
                     requestPollNow()
                 }
             }
@@ -240,10 +255,15 @@ class NotificationMonitorService : Service() {
         requestInFlight = true
         try {
             exec.execute {
-                // Read only this origin's engine cookies off the main thread, and never log or persist them.
-                val cookie = BrowserEngineFactory.cookieStore(appCtx).getCookieHeader(origin)
+                // Read only this origin's engine cookies off the main thread without spawning GeckoRuntime on cold restarts.
+                val cookieStore = BrowserEngineFactory.cookieStore(appCtx)
+                val cookie = cookieStore.getCookieHeaderIfReady(origin)
                 val result = if (cookie.isNullOrBlank()) {
-                    HeartbeatResult.Failure
+                    if (!cookieStore.isRuntimeReady()) {
+                        HeartbeatResult.SessionRequired
+                    } else {
+                        HeartbeatResult.Failure
+                    }
                 } else {
                     sendHeartbeat(origin, cookie, visible)
                 }
@@ -339,32 +359,30 @@ class NotificationMonitorService : Service() {
             }
             return
         }
-        when (result) {
-            HeartbeatResult.Forbidden -> handleRevoked()
+        val outcome = when (result) {
+            HeartbeatResult.Forbidden -> NotificationPollPolicy.PollOutcome.Forbidden
+            HeartbeatResult.SessionRequired -> NotificationPollPolicy.PollOutcome.SessionRequired
+            HeartbeatResult.Failure -> NotificationPollPolicy.PollOutcome.Failure
             is HeartbeatResult.Success -> {
-                nextFailureDelayMs = INITIAL_BACKOFF_MS
-                handleSnapshot(result.snapshot)
-                val delay = if (pollNowRequested) 0L else POLL_INTERVAL_MS
-                pollNowRequested = false
-                schedulePoll(delay)
+                val hasNewEvents = handleSnapshot(result.snapshot)
+                NotificationPollPolicy.PollOutcome.Success(
+                    pendingCount = result.snapshot.approvals.coerceAtLeast(0) + result.snapshot.questions.coerceAtLeast(0),
+                    hasNewEvents = hasNewEvents,
+                    appVisible = appVisible.get(),
+                )
             }
-            HeartbeatResult.Failure -> {
-                val delay: Long
-                if (pollNowRequested) {
-                    // Network came back or visibility changed mid-request: retry now without burning a backoff step.
-                    delay = 0L
-                } else {
-                    delay = nextFailureDelayMs
-                    nextFailureDelayMs = minOf(nextFailureDelayMs * 2, MAX_BACKOFF_MS)
-                }
-                pollNowRequested = false
-                schedulePoll(delay)
-            }
+        }
+        val pollNow = pollNowRequested
+        pollNowRequested = false
+        when (val action = pollPolicy.decide(outcome, pollNowRequested = pollNow)) {
+            NotificationPollPolicy.NextAction.StopRevoked -> handleRevoked()
+            NotificationPollPolicy.NextAction.PauseNeedsSession -> handleSessionRequired()
+            is NotificationPollPolicy.NextAction.Schedule -> schedulePoll(action.delayMs)
         }
     }
 
-    private fun handleSnapshot(snapshot: AttentionTracker.Snapshot) {
-        val origin = activeOrigin ?: return
+    private fun handleSnapshot(snapshot: AttentionTracker.Snapshot): Boolean {
+        val origin = activeOrigin ?: return false
         val foreground = appVisible.get()
         val events = tracker.onSnapshot(snapshot, foreground)
         for (event in events) {
@@ -379,11 +397,13 @@ class NotificationMonitorService : Service() {
             }
         }
         if (foreground || appVisible.get()) cancelNotification(NOTIFICATION_ID_APPROVAL)
+        return events.isNotEmpty()
     }
 
     private fun onAppVisibilityChanged(visible: Boolean) {
         mainHandler.post {
             if (destroyed) return@post
+            pollPolicy.onVisibilityChanged(visible)
             if (visible) cancelNotification(NOTIFICATION_ID_APPROVAL)
             if (monitoring) requestPollNow()
         }
@@ -490,10 +510,31 @@ class NotificationMonitorService : Service() {
         }
     }
 
-    private fun cancelAllNotifications() {
+    private fun postPausedNotification(origin: String, isTimeout: Boolean) {
+        val nm = notificationManager ?: return
+        val textRes = if (isTimeout) R.string.notify_paused_timeout_text else R.string.notify_paused_session_text
+        val text = getString(textRes)
+        val notification = Notification.Builder(this, CHANNEL_TASK)
+            .setSmallIcon(R.drawable.ic_stat_dsh)
+            .setContentTitle(getString(R.string.notify_paused_title))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(openSessionPendingIntent(origin, REQUEST_OPEN_PAUSED))
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+        try {
+            nm.notify(NOTIFICATION_ID_PAUSED, notification)
+        } catch (_: RuntimeException) {
+            // Permission revoked in the meantime.
+        }
+    }
+
+    private fun cancelAllNotifications(includePaused: Boolean = true) {
         cancelNotification(NOTIFICATION_ID_STATUS)
         cancelNotification(NOTIFICATION_ID_APPROVAL)
         cancelNotification(NOTIFICATION_ID_TASK)
+        if (includePaused) cancelNotification(NOTIFICATION_ID_PAUSED)
     }
 
     private fun createNotificationChannels() {
@@ -542,7 +583,8 @@ class NotificationMonitorService : Service() {
         } catch (_: RuntimeException) {
         }
         // A result queued just before an explicit stop must not leave an orphaned alert behind.
-        cancelAllNotifications()
+        // Keep any paused-notice notification posted during handleSessionRequired()/onTimeout().
+        cancelAllNotifications(includePaused = false)
         if (runningInstance === this) runningInstance = null
         super.onDestroy()
     }
@@ -550,6 +592,7 @@ class NotificationMonitorService : Service() {
     private sealed interface HeartbeatResult {
         data class Success(val snapshot: AttentionTracker.Snapshot) : HeartbeatResult
         data object Forbidden : HeartbeatResult
+        data object SessionRequired : HeartbeatResult
         data object Failure : HeartbeatResult
     }
 
@@ -567,11 +610,9 @@ class NotificationMonitorService : Service() {
         const val NOTIFICATION_ID_STATUS = 1001
         const val NOTIFICATION_ID_APPROVAL = 1002
         const val NOTIFICATION_ID_TASK = 1003
+        const val NOTIFICATION_ID_PAUSED = 1004
 
         private const val MANAGE_PATH = "/api/dsh-remote-connect/manage"
-        private const val POLL_INTERVAL_MS = 5_500L
-        private const val INITIAL_BACKOFF_MS = 6_000L
-        private const val MAX_BACKOFF_MS = 30_000L
         private const val REQUEST_TIMEOUT_MS = 5_000
         private const val MAX_RESPONSE_BYTES = 64 * 1024
         private const val HEARTBEAT_VISIBLE = "{\"action\":\"pushHeartbeat\",\"visible\":true}"
@@ -580,6 +621,7 @@ class NotificationMonitorService : Service() {
         private const val REQUEST_OPEN_TASK = 2
         private const val REQUEST_OPEN_STATUS = 3
         private const val REQUEST_STOP_SERVICE = 4
+        private const val REQUEST_OPEN_PAUSED = 5
 
         private val appVisible = AtomicBoolean(false)
 
@@ -660,6 +702,7 @@ class NotificationMonitorService : Service() {
                 nm.cancel(NOTIFICATION_ID_STATUS)
                 nm.cancel(NOTIFICATION_ID_APPROVAL)
                 nm.cancel(NOTIFICATION_ID_TASK)
+                nm.cancel(NOTIFICATION_ID_PAUSED)
             }
             try {
                 app.stopService(Intent(app, NotificationMonitorService::class.java).setAction(ACTION_STOP))

@@ -176,6 +176,9 @@
     <string name="notify_task_error_text">A DSH task on the computer ended with an error.</string>
     <string name="notify_task_blocked_title">Task needs attention</string>
     <string name="notify_task_blocked_text">A DSH task is blocked and needs your input.</string>
+    <string name="notify_paused_title">Background alerts paused</string>
+    <string name="notify_paused_session_text">System restarted the app in the background. Tap to reopen the session and resume alerts.</string>
+    <string name="notify_paused_timeout_text">System paused background alerts. Tap to reopen the app and resume.</string>
 
     <!-- Update flow (optional shared keys for the update module) -->
     <string name="update_available_title">Update available</string>
