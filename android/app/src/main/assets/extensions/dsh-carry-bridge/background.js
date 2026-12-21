@@ -75,7 +75,7 @@
           name: item.name,
           value: item.value,
           path,
-          secure: false,
+          secure: typeof toOrigin === 'string' && toOrigin.startsWith('https://'),
           httpOnly: Boolean(item.httpOnly),
         };
         if (item.sameSite) details.sameSite = item.sameSite;

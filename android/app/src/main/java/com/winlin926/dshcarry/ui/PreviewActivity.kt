@@ -139,7 +139,10 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
                 modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { finish() }) {
+                IconButton(onClick = {
+                    val active = engine
+                    if (active != null && active.canGoBack()) active.goBack() else finish()
+                }) {
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_back),
                         contentDescription = stringResource(R.string.action_back),

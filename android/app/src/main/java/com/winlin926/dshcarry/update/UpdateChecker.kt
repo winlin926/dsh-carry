@@ -163,7 +163,7 @@ class UpdateChecker(
         var anyNoRelease = false
         var apiNoRelease = false
 
-        for (url in listOf(PRIMARY_MANIFEST_URL, MIRROR_MANIFEST_URL)) {
+        for (url in listOf(PRIMARY_MANIFEST_URL)) {
             when (val outcome = fetchManifest(url)) {
                 is FetchOutcome.Ok -> return toResult(outcome.manifest)
                 is FetchOutcome.NotFound -> anyNoRelease = true

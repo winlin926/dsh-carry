@@ -88,6 +88,10 @@ class ApkUpdateInstaller(context: Context) {
         manifest: UpdateManifest,
         onProgress: ((Int) -> Unit)? = null,
     ): InstallResult {
+        if (!canRequestPackageInstalls()) {
+            return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
+        }
+
         val updatesDir = File(appContext.cacheDir, UPDATES_DIR_NAME)
         if (!updatesDir.exists() && !updatesDir.mkdirs()) {
             return InstallResult.Failed(InstallError.STORAGE, "Cannot create updates cache directory")
@@ -95,7 +99,6 @@ class ApkUpdateInstaller(context: Context) {
         val safeVersion = manifest.versionName.replace(Regex("[^0-9A-Za-z.+-]"), "_")
         val finalFile = File(updatesDir, "dsh-carry-v$safeVersion.apk")
         val partFile = File(updatesDir, "dsh-carry-v$safeVersion.apk.part")
-        finalFile.delete()
         partFile.delete()
 
         var lastPercent = -1
@@ -106,30 +109,39 @@ class ApkUpdateInstaller(context: Context) {
                 onProgress?.invoke(clamped)
             }
         }
-        report(0)
 
-        val download = try {
-            downloadToPart(manifest, partFile, report)
-        } catch (e: IOException) {
-            partFile.delete()
-            return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-        } catch (e: SecurityException) {
-            partFile.delete()
-            return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-        } catch (e: RuntimeException) {
-            partFile.delete()
-            return InstallResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
-        }
-        if (download is DownloadOutcome.Failed) {
-            partFile.delete()
-            return InstallResult.Failed(download.code, download.detail)
-        }
-        if (!partFile.renameTo(finalFile)) {
-            partFile.delete()
+        val cachedVerified = finalFile.isFile && runCatching {
+            constantTimeEquals(sha256Hex(finalFile), manifest.sha256)
+        }.getOrDefault(false)
+
+        if (cachedVerified) {
+            report(100)
+        } else {
             finalFile.delete()
-            return InstallResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
+            report(0)
+            val download = try {
+                downloadToPart(manifest, partFile, report)
+            } catch (e: IOException) {
+                partFile.delete()
+                return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+            } catch (e: SecurityException) {
+                partFile.delete()
+                return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+            } catch (e: RuntimeException) {
+                partFile.delete()
+                return InstallResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
+            }
+            if (download is DownloadOutcome.Failed) {
+                partFile.delete()
+                return InstallResult.Failed(download.code, download.detail)
+            }
+            if (!partFile.renameTo(finalFile)) {
+                partFile.delete()
+                finalFile.delete()
+                return InstallResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
+            }
+            report(100)
         }
-        report(100)
 
         val fileSha = try {
             sha256Hex(finalFile)
