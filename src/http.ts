@@ -47,7 +47,11 @@ export function sameOrigin(req: IncomingMessage, origin?: string): boolean {
   if (!req.headers.origin) return req.headers['sec-fetch-site'] !== 'cross-site'
   try {
     const source = new URL(req.headers.origin)
-    return origin ? source.origin === origin : source.host === req.headers.host
+    if (origin) return source.origin === origin
+    if (source.host !== req.headers.host) return false
+    const encrypted = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted)
+    if (encrypted) return source.protocol === 'https:'
+    return source.protocol === 'http:' || source.protocol === 'https:'
   } catch {
     return false
   }

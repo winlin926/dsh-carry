@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { join } from 'node:path'
 import type { KeepAwakeStatus, LocalizedText } from '../shared/manage-contract.js'
 
@@ -152,6 +152,10 @@ async function stopChild(child: ChildProcess, useStdin: boolean): Promise<void> 
         /* ignore */
       }
       forceTimer = setTimeout(() => {
+        if (process.platform === 'win32' && child.pid) {
+          execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => finish())
+          return
+        }
         try {
           child.kill()
         } catch {

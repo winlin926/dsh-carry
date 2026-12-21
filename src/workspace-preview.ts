@@ -89,6 +89,8 @@ const PROTECTED_BASENAMES = new Set([
   '.git-credentials',
   'id_rsa',
   'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
   'application_default_credentials.json',
 ])
 
@@ -230,7 +232,14 @@ export function isProtectedPath(realFilePath: string, storageHome?: string): boo
     .map((part) => part.toLowerCase())
   const base = segments.at(-1) ?? ''
   if (PROTECTED_BASENAMES.has(base) || base.startsWith('.env.')) return true
-  if (base.endsWith('.pem') || base.endsWith('.key')) return true
+  if (
+    base.endsWith('.pem') ||
+    base.endsWith('.key') ||
+    base.endsWith('.p12') ||
+    base.endsWith('.pfx') ||
+    base.endsWith('.kdbx')
+  )
+    return true
 
   if (segments.length >= 2 && segments.at(-2) === '.git' && segments.at(-1) === 'config') return true
 

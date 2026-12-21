@@ -66,10 +66,12 @@ export class SessionService {
       this.repos.extendSession(hash, extended, now)
       resolvedSession = { ...session, expires_at: extended, last_seen_at: now }
       refreshedCookie = formatSessionCookie(token, extended, now)
-    } else {
+    } else if (session.last_seen_at === null || now - session.last_seen_at >= 60_000) {
       this.repos.touchSession(hash, now)
     }
-    this.repos.touchDevice(device.device_id, now)
+    if (device.last_seen_at === null || now - device.last_seen_at >= 60_000) {
+      this.repos.touchDevice(device.device_id, now)
+    }
     return refreshedCookie
       ? { session: resolvedSession, device, refreshedCookie }
       : { session: resolvedSession, device }

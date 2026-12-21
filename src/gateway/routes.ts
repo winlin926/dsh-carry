@@ -61,9 +61,10 @@ export class GatewayRoutes {
     if (typeof credential === 'string' && credential && credential.length <= 512) {
       if (!this.rate(`${bucket}:ticket`, this.digest(credential), limits.ticket)) return false
       // Credential-bearing traffic is isolated per ticket. Behind a local reverse proxy every
-      // client shares loopback, so a shared global bucket there would let one unpaired caller
-      // block all pairing. A direct peer still gets its own per-IP breaker.
-      return !ip || this.rate(bucket, `global:${ip}`, limits.global)
+      // client shares loopback, so keep a generous shared ceiling there to block random-ticket floods.
+      return ip
+        ? this.rate(bucket, `global:${ip}`, limits.global)
+        : this.rate(bucket, 'proxy-ceiling:loopback', limits.global * 6)
     }
     return this.rate(bucket, ip ? `global:${ip}` : 'fallback:loopback', limits.global)
   }
@@ -79,9 +80,11 @@ export class GatewayRoutes {
     if (identity && !this.rate('boot-report:identity', this.digest(identity), BOOT_REPORT_IDENTITY_LIMIT)) return false
     const ip = this.realClientIp(req)
     if (ip) return this.rate('boot-report', `global:${ip}`, BOOT_REPORT_GLOBAL_LIMIT)
-    // Reports with a device/origin identity are already bounded by their own bucket; only
-    // identity-less garbage shares the loopback fallback breaker.
-    return identity ? true : this.rate('boot-report', 'fallback:loopback', BOOT_REPORT_GLOBAL_LIMIT)
+    // Reports with a device/origin identity are bounded per identity, plus a generous loopback
+    // proxy ceiling so random forged identities cannot flood the limiter indefinitely.
+    return identity
+      ? this.rate('boot-report', 'proxy-ceiling:loopback', BOOT_REPORT_GLOBAL_LIMIT * 6)
+      : this.rate('boot-report', 'fallback:loopback', BOOT_REPORT_GLOBAL_LIMIT)
   }
 
   async acme(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {

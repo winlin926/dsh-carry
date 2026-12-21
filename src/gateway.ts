@@ -11,7 +11,7 @@ import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
 import { GatewayProxy } from './gateway/proxy.js'
 import { GatewayRoutes } from './gateway/routes.js'
 import type { AndroidApkDownloadHandler } from './host/android-apk.js'
-import { json, sameOrigin } from './http.js'
+import { isLoopback, json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import { DEVICE_MODEL_HEADER, type PairingService } from './pairing.js'
 import { PREVIEW_WORKER_PATH } from './preview-worker.js'
@@ -255,6 +255,8 @@ export class Gateway {
     const access = this.options.public?.()
     if (!access?.domain) return false
     if (req.headers.host?.toLowerCase() === new URL(access.domain).host.toLowerCase()) return true
+    // Only trust forwarding headers when the immediate peer is a local reverse proxy on loopback.
+    if (!isLoopback(req.socket.remoteAddress)) return false
     return Object.keys(req.headers).some(
       (name) =>
         name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-') || name.startsWith('cf-'),
@@ -314,6 +316,10 @@ export class Gateway {
       for (const [entryKey, row] of this.rates) if (row.until < now) this.rates.delete(entryKey)
     let row = this.rates.get(key)
     if (!row || row.until < now) {
+      if (this.rates.size >= 20_000) {
+        const oldest = this.rates.keys().next().value
+        if (oldest !== undefined) this.rates.delete(oldest)
+      }
       row = { count: 0, until: now + 60_000 }
       this.rates.set(key, row)
     }
