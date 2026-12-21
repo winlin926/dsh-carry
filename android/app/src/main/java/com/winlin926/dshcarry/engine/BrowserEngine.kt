@@ -131,6 +131,15 @@ interface EngineCookieStore {
      */
     fun getCookieHeader(urlOrOrigin: String): String?
 
+    /**
+     * Returns the Cookie header only when the browser engine is already active in memory,
+     * never booting GeckoRuntime on a cold background restart.
+     */
+    fun getCookieHeaderIfReady(urlOrOrigin: String): String? = getCookieHeader(urlOrOrigin)
+
+    /** True when the underlying browser runtime is already initialized in this process. */
+    fun isRuntimeReady(): Boolean = true
+
     /** Expires/clears all cookies and site data belonging to [origin]. */
     fun clearForOrigin(origin: String)
 

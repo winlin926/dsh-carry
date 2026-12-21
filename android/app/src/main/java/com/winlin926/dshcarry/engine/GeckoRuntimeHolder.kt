@@ -214,21 +214,25 @@ internal object GeckoRuntimeHolder {
         }
     }
 
+    fun isRuntimeInitialized(): Boolean = runtime != null
+
     fun getCachedCookieHeader(origin: String): String? = cookieCache[origin]?.takeIf { it.isNotEmpty() }
 
     /**
      * Reads the current Cookie header for [origin] (including HttpOnly cookies).
-     * Never blocks the main thread; when called from a worker thread and the cache is cold
-     * (e.g. sticky NotificationMonitorService restart), queries the built-in WebExtension.
+     * Never blocks the main thread; when [allowRuntimeBoot] is false and GeckoRuntime has not
+     * been started yet (e.g. sticky NotificationMonitorService cold restart), returns null without
+     * spawning GeckoRuntime in the background.
      */
-    fun getCookieHeader(urlOrOrigin: String): String? {
+    fun getCookieHeader(urlOrOrigin: String, allowRuntimeBoot: Boolean = true): String? {
         val origin = HostUrlPolicy.normalizeHostOrigin(urlOrOrigin) ?: return null
         val cached = getCachedCookieHeader(origin)
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            trackOriginCookies(origin)
+            if (allowRuntimeBoot || runtime != null) trackOriginCookies(origin)
             return cached
         }
         if (cached != null) return cached
+        if (!allowRuntimeBoot && runtime == null) return null
         val ctx = appContext ?: return null
         trackedOrigins.add(origin)
         val requestId = UUID.randomUUID().toString()

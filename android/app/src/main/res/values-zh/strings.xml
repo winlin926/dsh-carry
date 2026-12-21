@@ -172,6 +172,9 @@
     <string name="notify_task_error_text">电脑上的 DSH 任务异常结束。</string>
     <string name="notify_task_blocked_title">任务需要处理</string>
     <string name="notify_task_blocked_text">电脑上的 DSH 任务已阻塞，需要你处理。</string>
+    <string name="notify_paused_title">后台提醒已暂停</string>
+    <string name="notify_paused_session_text">系统在后台重启了进程，点击打开会话即可恢复后台提醒。</string>
+    <string name="notify_paused_timeout_text">系统已暂停后台提醒，点击打开应用即可恢复。</string>
 
     <!-- 更新流程（供更新模块选用的常用 key） -->
     <string name="update_available_title">有可用更新</string>
