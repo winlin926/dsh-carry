@@ -81,9 +81,9 @@ import kotlinx.coroutines.launch
 /** Pure timing/progress policy for the production launch experience. */
 internal object SessionLaunchPolicy {
     const val FAST_PATH_MS = 620L
-    const val FIRST_RUN_SPIN_MS = 2_150L
+    const val FIRST_RUN_SPIN_MS = 1_500L
     const val PROGRESS_REVEAL_MS = 360L
-    const val FIRST_RUN_REVEAL_MS = 1_450L
+    const val FIRST_RUN_REVEAL_MS = 1_150L
     const val STALL_TIMEOUT_MS = 6_000L
     const val SLOW_HINT_MS = 3_500L
     // First-packet Wi-Fi power-save latency can be several hundred ms. The probe starts in
@@ -127,6 +127,17 @@ internal object SessionLaunchPolicy {
             BootStage.FAILED -> if (chinese) "启动失败，请重试" else "Startup failed. Try again."
         }
     }
+
+    fun shouldPlaySpinReveal(
+        lastSpinDay: String?,
+        today: String,
+        lastSpinVersionCode: Int,
+        currentVersionCode: Int,
+        isColdLaunch: Boolean,
+        isNewHostLaunch: Boolean,
+    ): Boolean = isNewHostLaunch ||
+        lastSpinVersionCode != currentVersionCode ||
+        (isColdLaunch && lastSpinDay != today)
 
     private fun countsText(state: SessionBootState?): String {
         val done = state?.done ?: return ""
@@ -254,8 +265,8 @@ internal fun SessionLaunchExperience(
         ),
         label = "launch-motion-clock",
     )
-    val breathDelayMs = if (firstRun) 2_350L else 750L
-    val arc2DelayMs = if (firstRun) 2_490L else 890L
+    val breathDelayMs = if (firstRun) 1_650L else 750L
+    val arc2DelayMs = if (firstRun) 1_790L else 890L
     var breathStarted by remember { mutableStateOf(false) }
     var arc2PulseStarted by remember { mutableStateOf(false) }
     LaunchedEffect(firstRun) {
@@ -281,14 +292,14 @@ internal fun SessionLaunchExperience(
         if (firstRun) {
             wake.snapTo(1f)
             spin.snapTo(0f)
-            launch { delay(1_680); arc1Reveal.animateTo(1f, tween(680, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            launch { delay(1_840); arc2Reveal.animateTo(1f, tween(720, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            launch { glowBloom.animateTo(1f, tween(1_600, easing = LinearEasing)) }
-            launch { delay(1_850); ringReveal.animateTo(1f, tween(650, easing = LinearEasing)) }
-            launch { delay(1_550); lockupReveal.animateTo(1f, tween(800, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            launch { delay(1_800); tagEnReveal.animateTo(1f, tween(700, easing = LinearEasing)) }
-            launch { delay(1_980); tagZhReveal.animateTo(1f, tween(700, easing = LinearEasing)) }
-            spin.animateTo(1f, tween(2_150, easing = CubicBezierEasing(0.22f, 0.88f, 0.26f, 1f)))
+            launch { delay(1_060); arc1Reveal.animateTo(1f, tween(480, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
+            launch { delay(1_180); arc2Reveal.animateTo(1f, tween(500, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
+            launch { glowBloom.animateTo(1f, tween(1_100, easing = LinearEasing)) }
+            launch { delay(1_180); ringReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
+            launch { delay(980); lockupReveal.animateTo(1f, tween(520, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
+            launch { delay(1_140); tagEnReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
+            launch { delay(1_260); tagZhReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
+            spin.animateTo(1f, tween(SessionLaunchPolicy.FIRST_RUN_SPIN_MS.toInt(), easing = CubicBezierEasing(0.22f, 0.88f, 0.26f, 1f)))
         } else {
             spin.snapTo(0f)
             wake.snapTo(0f)
