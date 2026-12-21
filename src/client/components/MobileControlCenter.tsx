@@ -116,6 +116,8 @@ export function MobileControlCenter({
     backgroundNotifyBusy,
     handleToggleBackgroundNotify,
     androidAppInfo,
+    androidAppUpdateAvailable,
+    installedAppVersion,
     androidAppBusy,
     androidAppNotice,
     androidAppFallback,
@@ -311,7 +313,7 @@ export function MobileControlCenter({
               data-action="switch-host"
               onClick={() => nativeBridge?.openHostList?.()}
             >
-              {text('切换电脑 →', 'Switch computer →')}
+              {text('主机与设置 →', 'Hosts & Settings →')}
             </button>
           ) : hostsAvailable ? (
             <a href="/hosts" className="dsrc-m-sec-link" data-action="switch-host">
@@ -599,14 +601,30 @@ export function MobileControlCenter({
         <section
           className="dsrc-m-section"
           data-section="mobile-android-app"
-          aria-label={text('获取 App', 'Get the App')}
+          aria-label={
+            androidAppUpdateAvailable ? text('发现新版 App', 'App update available') : text('获取 App', 'Get the App')
+          }
         >
           <div className="dsrc-m-app-card">
             <div className="dsrc-m-app-row">
               <img className="dsrc-m-app-logo" src={DSH_CARRY_LOGO_DATA_URL} alt="" aria-hidden="true" />
               <div className="dsrc-m-app-copy">
-                <strong>{text('获取 App', 'Get the App')}</strong>
-                <span>{text('锁屏也能收审批提醒', 'Get approval alerts while locked')}</span>
+                <strong>
+                  {androidAppUpdateAvailable
+                    ? text(
+                        `发现新版 App (v${androidAppInfo.manifest.versionName})`,
+                        `App update available (v${androidAppInfo.manifest.versionName})`,
+                      )
+                    : text('获取 App', 'Get the App')}
+                </strong>
+                <span>
+                  {androidAppUpdateAvailable
+                    ? text(
+                        `当前 v${installedAppVersion}，建议更新以适配新功能`,
+                        `Current v${installedAppVersion}. Update for the latest features.`,
+                      )
+                    : text('锁屏也能收审批提醒', 'Get approval alerts while locked')}
+                </span>
               </div>
               <button
                 type="button"
@@ -616,7 +634,11 @@ export function MobileControlCenter({
                 aria-busy={androidAppBusy}
                 onClick={() => void handleDownloadAndroidApp()}
               >
-                {androidAppBusy ? text('准备中…', 'Preparing…') : text('下载', 'Download')}
+                {androidAppBusy
+                  ? text('准备中…', 'Preparing…')
+                  : androidAppUpdateAvailable
+                    ? text('更新', 'Update')
+                    : text('下载', 'Download')}
               </button>
               <button
                 type="button"

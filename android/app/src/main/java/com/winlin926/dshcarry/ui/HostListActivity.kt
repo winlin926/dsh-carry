@@ -173,6 +173,7 @@ class HostListActivity : ComponentActivity() {
     private var awaitingSessionReturn = false
     private var pendingKeepAliveEnable = false
     private var autoUpdateChecked = false
+    private var openUpdateCheckRequested = false
     private var updateCheckRunning = false
     private var pendingManualUpdateResult = false
     private var installRunning = false
@@ -226,6 +227,7 @@ class HostListActivity : ComponentActivity() {
         autoConnectLastHost = store.isAutoConnectLastHost()
         refreshBackgroundKeepAliveState()
         refreshBatteryOptimizationState()
+        openUpdateCheckRequested = intent?.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false) == true
         // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
         if (savedInstanceState == null && tryAutoConnect()) {
             awaitingSessionReturn = true
@@ -302,7 +304,11 @@ class HostListActivity : ComponentActivity() {
         renderHostListContent()
         refresh()
         refreshDiscoveries()
-        if (!autoUpdateChecked) {
+        if (openUpdateCheckRequested) {
+            openUpdateCheckRequested = false
+            autoUpdateChecked = true
+            checkForUpdates(manual = true)
+        } else if (!autoUpdateChecked) {
             autoUpdateChecked = true
             checkForUpdates(manual = false)
         }
@@ -313,6 +319,9 @@ class HostListActivity : ComponentActivity() {
         setIntent(intent)
         if (!::store.isInitialized) return
         awaitingSessionReturn = false
+        if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false)) {
+            openUpdateCheckRequested = true
+        }
         refreshBatteryOptimizationState()
         refreshBackgroundKeepAliveState()
         renderHostListContent()
@@ -651,6 +660,7 @@ class HostListActivity : ComponentActivity() {
     companion object {
         /** Pass as true when returning to the list from a session so it never auto-opens the host again. */
         const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
+        const val EXTRA_OPEN_UPDATE_CHECK = "open_update_check"
         private const val RELEASES_URL = "https://github.com/winlin926/dsh-carry/releases"
     }
 }

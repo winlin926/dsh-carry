@@ -114,6 +114,9 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
+import com.winlin926.dshcarry.update.UpdateCheckResult
+import com.winlin926.dshcarry.update.UpdateChecker
+import com.winlin926.dshcarry.update.UpdateManifest
 import org.json.JSONObject
 import java.net.URI
 import java.util.concurrent.CountDownLatch
@@ -165,6 +168,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val landingLock = Any()
     private var pendingBackgroundNotifyEnable = false
+    private var autoUpdateChecked = false
+    private var availableUpdate by mutableStateOf<UpdateManifest?>(null)
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
@@ -306,6 +311,21 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                                 tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
                             )
                         }
+                    }
+                    availableUpdate?.takeIf { validLaunch && !loadingShown && pageError == null }?.let { manifest ->
+                        SessionUpdateBanner(
+                            versionName = manifest.versionName,
+                            chinese = chinese,
+                            onUpdate = {
+                                availableUpdate = null
+                                openHostListForUpdate()
+                            },
+                            onDismiss = { availableUpdate = null },
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
                     }
                     if (validLaunch && loadingHomeTarget) {
                         AnimatedVisibility(
@@ -804,6 +824,20 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     /** Called by the bridge (main thread) or local back/error UI. */
+    private fun openHostListForUpdate() {
+        val intent = Intent(this, HostListActivity::class.java)
+            .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
+            .putExtra(HostListActivity.EXTRA_OPEN_UPDATE_CHECK, true)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            returnToHostList(clearTask = false)
+            return
+        }
+        finish()
+    }
+
     override fun returnToHostList(clearTask: Boolean) {
         // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
         // list in this task, while sessions opened from the list return to the existing instance.
@@ -1097,6 +1131,27 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             }
         }
         refreshBackgroundNotifyUi()
+        checkForUpdatesSilently()
+    }
+
+    private fun checkForUpdatesSilently() {
+        if (autoUpdateChecked || BuildConfig.DEBUG) return
+        autoUpdateChecked = true
+        val appContext = applicationContext
+        Thread({
+            val result = try {
+                UpdateChecker(appContext).checkBlocking(force = false)
+            } catch (_: Throwable) {
+                return@Thread
+            }
+            if (result is UpdateCheckResult.Available) {
+                mainHandler.post {
+                    if (!isDestroyed && !isFinishing) {
+                        availableUpdate = result.manifest
+                    }
+                }
+            }
+        }, "dsh-session-update-check").apply { isDaemon = true }.start()
     }
 
     override fun onDestroy() {
@@ -1117,6 +1172,60 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         private const val KEY_LAST_SPIN_VERSION = "last_spin_version"
         // Tracks whether this OS process has already opened a session (distinguishes cold launch).
         private var processHadSessionLaunch = false
+    }
+}
+
+@Composable
+private fun SessionUpdateBanner(
+    versionName: String,
+    chinese: Boolean,
+    onUpdate: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
+        shadowElevation = 4.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (chinese) "发现新版本 v$versionName" else "Update v$versionName available",
+                modifier = Modifier.weight(1f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(
+                onClick = onUpdate,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = if (chinese) "去更新" else "Update",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            TextButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "×",
+                    fontSize = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
