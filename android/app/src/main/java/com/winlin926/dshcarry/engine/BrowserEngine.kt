@@ -85,6 +85,7 @@ interface SessionBrowserEngine {
     fun loadUrl(url: String)
     fun canGoBack(): Boolean
     fun goBack()
+    fun dispatchBackToWeb(timeoutMs: Long = 120L, onResult: (Boolean) -> Unit) { onResult(false) }
     fun hasPopup(): Boolean
     fun dismissPopup()
     fun deliverFileChooserResult(resultCode: Int, data: Intent?)

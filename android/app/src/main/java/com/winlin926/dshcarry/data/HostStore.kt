@@ -44,6 +44,13 @@ class HostStore(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_CONNECT_LAST_HOST, enabled).apply()
     }
 
+    /** True after the user explicitly leaves a session for the host list, surviving task removal. */
+    fun shouldStayOnHostList(): Boolean = prefs.getBoolean(KEY_STAY_ON_HOST_LIST, false)
+
+    fun setStayOnHostList(stay: Boolean) {
+        prefs.edit().putBoolean(KEY_STAY_ON_HOST_LIST, stay).apply()
+    }
+
     fun findByOrigin(rawOrigin: String): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
         return synchronized(lock) { load().firstOrNull { it.origin == origin } }
@@ -241,6 +248,7 @@ class HostStore(context: Context) {
         private const val PREFS_NAME = "dsh_carry_hosts"
         private const val KEY_HOSTS = "hosts_v1"
         private const val KEY_AUTO_CONNECT_LAST_HOST = "auto_connect_last_host"
+        private const val KEY_STAY_ON_HOST_LIST = "stay_on_host_list"
         private const val LEGACY_DISCOVERY_NAME = "DeepSeek Harness"
 
         /** [explicit] is null until the user manually toggles the switch. */

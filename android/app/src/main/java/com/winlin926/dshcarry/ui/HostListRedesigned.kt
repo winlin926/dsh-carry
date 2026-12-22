@@ -121,7 +121,6 @@ internal fun HostListRedesigned(
     updateState: UpdateUiState,
     showUpdateDialog: Boolean,
     isRefreshing: Boolean,
-    versionName: String,
     openManualSignal: Int = 0,
     onRefresh: () -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
@@ -138,6 +137,7 @@ internal fun HostListRedesigned(
     onRetryUpdateCheck: () -> Unit,
     onInstallUpdate: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
+    onRootBack: () -> Unit,
 ) {
     val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("list") }
@@ -151,11 +151,14 @@ internal fun HostListRedesigned(
     val views = hosts.associate { host -> host.id to host.routeView(probeStates) }
     val scrim = if (isSystemInDarkTheme()) Color(0x99000000) else Color(0x6B0F1115)
 
-    BackHandler(enabled = page != "list") {
-        page = if (page == "manual") manualParentPage else "list"
+    BackHandler(enabled = true) {
+        when {
+            drawerOpen -> drawerOpen = false
+            detailHostId != null -> detailHostId = null
+            page != "list" -> page = if (page == "manual") manualParentPage else "list"
+            else -> onRootBack()
+        }
     }
-    BackHandler(enabled = detailHostId != null) { detailHostId = null }
-    BackHandler(enabled = drawerOpen) { drawerOpen = false }
     LaunchedEffect(openManualSignal) {
         if (openManualSignal > 0) {
             manualParentPage = "list"
@@ -250,7 +253,6 @@ internal fun HostListRedesigned(
                 autoConnectLastHost = autoConnectLastHost,
                 backgroundKeepAlive = backgroundKeepAlive,
                 batteryOptimizationIgnored = batteryOptimizationIgnored,
-                versionName = versionName,
                 onAutoConnectChange = onAutoConnectChange,
                 onBackgroundKeepAliveChange = onBackgroundKeepAliveChange,
                 onBatteryOptimizationClick = onBatteryOptimizationClick,
@@ -770,7 +772,6 @@ private fun DrawerSheet(
     autoConnectLastHost: Boolean,
     backgroundKeepAlive: Boolean,
     batteryOptimizationIgnored: Boolean,
-    versionName: String,
     onAutoConnectChange: (Boolean) -> Unit,
     onBackgroundKeepAliveChange: (Boolean) -> Unit,
     onBatteryOptimizationClick: () -> Unit,
@@ -907,14 +908,12 @@ private fun DrawerSheet(
             DrawerActionRow(
                 iconRes = R.drawable.ic_update,
                 label = stringResource(R.string.hostlist_check_updates),
-                meta = stringResource(R.string.settings_version_label, versionName),
                 onClick = onCheckUpdates,
             )
             DrawerDivider()
             DrawerActionRow(
                 iconRes = R.drawable.ic_github,
                 label = stringResource(R.string.hostlist_github_repo),
-                meta = stringResource(R.string.hostlist_github_repo_meta),
                 onClick = onGithub,
             )
         }

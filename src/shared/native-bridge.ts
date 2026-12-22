@@ -20,6 +20,8 @@ export interface DshCarryNativeBridge {
   reportLaunchTiming?(jsonPayload: string): boolean
   /** Optional v1 extension: current Android transport label (wifi/cellular/ethernet/vpn/none). */
   getNetworkType?(): string
+  /** Optional v1 extension: replies to a native back-press query from the Android shell. */
+  replyBack?(requestId: string, consumed: boolean): void
 }
 
 const NATIVE_PLATFORMS: readonly NativePlatform[] = ['android', 'ios', 'harmony']

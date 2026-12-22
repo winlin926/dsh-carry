@@ -157,6 +157,8 @@ class SessionLoadingPolicyTest {
         assertFalse(SessionLoadingCopy.isChinese(null))
         assertEquals("再滑一次退到后台", SessionLoadingCopy.exitHint(true))
         assertEquals("Swipe again to run in background", SessionLoadingCopy.exitHint(false))
+        assertEquals("再滑一次返回主机列表", SessionLoadingCopy.returnToHostsHint(true))
+        assertEquals("Swipe again to return to hosts", SessionLoadingCopy.returnToHostsHint(false))
     }
 
     @Test
@@ -184,13 +186,13 @@ class SessionLoadingPolicyTest {
     }
 
     @Test
-    fun normalSessionNeedsSecondBackWithinTwoSecondsToBackground() {
+    fun normalSessionNeedsSecondBackWithinTwoSecondsToReturnToHosts() {
         assertEquals(
             SessionBackAction.SHOW_EXIT_HINT,
             SessionBackPolicy.decide(false, false, false, false, false, null, 10_000L),
         )
         assertEquals(
-            SessionBackAction.MOVE_TO_BACKGROUND,
+            SessionBackAction.RETURN_TO_HOSTS,
             SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 12_000L),
         )
         assertEquals(
@@ -200,28 +202,6 @@ class SessionLoadingPolicyTest {
         assertEquals(
             SessionBackAction.SHOW_EXIT_HINT,
             SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 9_000L),
-        )
-    }
-
-    @Test
-    fun routerLaunchedSessionWithoutHostListBelowReturnsToHostsOnBack() {
-        assertEquals(
-            SessionBackAction.RETURN_TO_HOSTS,
-            SessionBackPolicy.decide(
-                hasPopup = false,
-                canGoBack = false,
-                hasErrorOverlay = false,
-                isPairingPage = false,
-                invalidLaunch = false,
-                lastHintAtMs = 10_000L,
-                nowMs = 10_500L,
-                hasHostListInBackStack = false,
-            ),
-        )
-        // Existing double-back-to-background stays intact when HostList is beneath the session.
-        assertEquals(
-            SessionBackAction.MOVE_TO_BACKGROUND,
-            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 10_500L),
         )
     }
 

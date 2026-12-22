@@ -12,6 +12,7 @@ class LaunchRouterPolicyTest {
     fun autoConnectRoutesOnlyWhenEnabledAndALastHostExists() {
         assertEquals("https://dsh.example", LaunchRouterPolicy.autoConnectOrigin(true, "https://dsh.example"))
         assertEquals("https://dsh.example", LaunchRouterPolicy.autoConnectOrigin(true, "  https://dsh.example  "))
+        assertNull(LaunchRouterPolicy.autoConnectOrigin(true, "https://dsh.example", stayOnHostList = true))
         assertNull(LaunchRouterPolicy.autoConnectOrigin(false, "https://dsh.example"))
         assertNull(LaunchRouterPolicy.autoConnectOrigin(true, null))
         assertNull(LaunchRouterPolicy.autoConnectOrigin(true, "   "))

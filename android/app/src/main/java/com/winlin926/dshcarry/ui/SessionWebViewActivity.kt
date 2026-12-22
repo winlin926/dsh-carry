@@ -6,6 +6,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -240,6 +242,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             }
         })
         if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
+            store.setStayOnHostList(false)
             beginLoading(SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin))
             startLanEntryProbe()
         }
@@ -825,6 +828,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     /** Called by the bridge (main thread) or local back/error UI. */
     private fun openHostListForUpdate() {
+        store.setStayOnHostList(true)
         val intent = Intent(this, HostListActivity::class.java)
             .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
             .putExtra(HostListActivity.EXTRA_OPEN_UPDATE_CHECK, true)
@@ -839,6 +843,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     override fun returnToHostList(clearTask: Boolean) {
+        // Persist that the user exited to the host list so killing and relaunching the app stays here.
+        if (::store.isInitialized) store.setStayOnHostList(true)
         // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
         // list in this task, while sessions opened from the list return to the existing instance.
         val hostListBelow = !isTaskRoot
@@ -951,6 +957,25 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private fun handleBackPressed() {
         val active = engine
+        val hasError = pageError != null || bootState?.stage == BootStage.FAILED
+        val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
+        val pairingPage = SessionPagePolicy.isPairingPage(currentPageUrl ?: initialUrlValue, expectedOrigin)
+        if (active != null && !active.hasPopup() && !hasError && !invalidLaunch && !pairingPage) {
+            active.dispatchBackToWeb { consumed ->
+                if (isDestroyed || isFinishing) return@dispatchBackToWeb
+                if (consumed) {
+                    lastExitHintAtMs = null
+                } else {
+                    executeFallbackBack()
+                }
+            }
+            return
+        }
+        executeFallbackBack()
+    }
+
+    private fun executeFallbackBack() {
+        val active = engine
         val now = SystemClock.elapsedRealtime()
         val hasError = pageError != null || bootState?.stage == BootStage.FAILED
         val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
@@ -963,7 +988,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             invalidLaunch = invalidLaunch,
             lastHintAtMs = lastExitHintAtMs,
             nowMs = now,
-            hasHostListInBackStack = !isTaskRoot,
         )
         when (action) {
             SessionBackAction.DISMISS_POPUP -> {
@@ -980,11 +1004,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             }
             SessionBackAction.SHOW_EXIT_HINT -> {
                 lastExitHintAtMs = now
-                Toast.makeText(this, SessionLoadingCopy.exitHint(chineseLocale()), Toast.LENGTH_SHORT).show()
-            }
-            SessionBackAction.MOVE_TO_BACKGROUND -> {
-                lastExitHintAtMs = null
-                moveTaskToBack(true)
+                Toast.makeText(this, SessionLoadingCopy.returnToHostsHint(chineseLocale()), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1072,8 +1092,11 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private fun chineseLocale(): Boolean =
         SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
 
-    private fun syncSystemBarAppearance() {
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    private fun syncSystemBarAppearance(night: Boolean = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) {
+        window.setBackgroundDrawable(ColorDrawable(if (night) AndroidColor.parseColor("#151517") else AndroidColor.WHITE))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !night
             isAppearanceLightNavigationBars = !night
@@ -1083,10 +1106,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val night = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !night
-            isAppearanceLightNavigationBars = !night
-        }
+        syncSystemBarAppearance(night)
     }
 
     private fun handleLanding(url: String?) {
@@ -1428,11 +1448,14 @@ internal object SessionPagePolicy {
     )
 }
 
-internal enum class SessionBackAction { DISMISS_POPUP, WEB_BACK, RETURN_TO_HOSTS, SHOW_EXIT_HINT, MOVE_TO_BACKGROUND }
+internal enum class SessionBackAction { DISMISS_POPUP, WEB_BACK, RETURN_TO_HOSTS, SHOW_EXIT_HINT }
 
-/** Back-button priority: popup, web history, error/pairing pages, then double-back to background. */
+/** Back-button priority: popup, web history, error/pairing pages, then double-back to host list. */
 internal object SessionBackPolicy {
     const val EXIT_HINT_WINDOW_MS = 2_000L
+
+    fun isWithinExitWindow(lastHintAtMs: Long?, nowMs: Long): Boolean =
+        lastHintAtMs != null && nowMs >= lastHintAtMs && nowMs - lastHintAtMs <= EXIT_HINT_WINDOW_MS
 
     fun decide(
         hasPopup: Boolean,
@@ -1442,14 +1465,12 @@ internal object SessionBackPolicy {
         invalidLaunch: Boolean,
         lastHintAtMs: Long?,
         nowMs: Long,
-        hasHostListInBackStack: Boolean = true,
     ): SessionBackAction {
         if (hasPopup) return SessionBackAction.DISMISS_POPUP
         if (canGoBack) return SessionBackAction.WEB_BACK
         if (invalidLaunch || hasErrorOverlay || isPairingPage) return SessionBackAction.RETURN_TO_HOSTS
-        if (!hasHostListInBackStack) return SessionBackAction.RETURN_TO_HOSTS
-        if (lastHintAtMs != null && nowMs >= lastHintAtMs && nowMs - lastHintAtMs <= EXIT_HINT_WINDOW_MS) {
-            return SessionBackAction.MOVE_TO_BACKGROUND
+        if (isWithinExitWindow(lastHintAtMs, nowMs)) {
+            return SessionBackAction.RETURN_TO_HOSTS
         }
         return SessionBackAction.SHOW_EXIT_HINT
     }
@@ -1501,4 +1522,7 @@ internal object SessionLoadingCopy {
 
     fun exitHint(chinese: Boolean): String =
         if (chinese) "再滑一次退到后台" else "Swipe again to run in background"
+
+    fun returnToHostsHint(chinese: Boolean): String =
+        if (chinese) "再滑一次返回主机列表" else "Swipe again to return to hosts"
 }

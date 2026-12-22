@@ -9,8 +9,16 @@ const source = readFileSync(
 
 class FakeEvent {
   type: string
-  constructor(type: string) {
+  detail?: unknown
+  cancelable: boolean
+  defaultPrevented = false
+  constructor(type: string, init?: { detail?: unknown; cancelable?: boolean }) {
     this.type = type
+    this.detail = init?.detail
+    this.cancelable = Boolean(init?.cancelable)
+  }
+  preventDefault(): void {
+    if (this.cancelable) this.defaultPrevented = true
   }
 }
 
@@ -19,12 +27,20 @@ function loadContentScript() {
   const posted: unknown[] = []
   let onMessage: ((message: unknown) => void) | undefined
   let onDisconnect: (() => void) | undefined
+  const listeners = new Map<string, Array<(event: FakeEvent) => void>>()
   const pageWindow = {
     Object,
     Event: FakeEvent,
+    CustomEvent: FakeEvent,
+    addEventListener: (type: string, fn: (event: FakeEvent) => void) => {
+      const list = listeners.get(type) ?? []
+      list.push(fn)
+      listeners.set(type, list)
+    },
     dispatchEvent: (event: FakeEvent) => {
       events.push(event.type)
-      return true
+      for (const fn of listeners.get(event.type) ?? []) fn(event)
+      return !event.defaultPrevented
     },
   } as Record<string, any>
   const window = {
@@ -48,7 +64,17 @@ function loadContentScript() {
   ) => {
     target[options.defineAs] = fn
   }
-  new Function('window', 'browser', 'exportFunction', 'Event', source)(window, browser, exportFunction, FakeEvent)
+  const cloneInto = (value: unknown, _target: unknown) => {
+    if (value && typeof value === 'object') return structuredClone(value)
+    return value
+  }
+  new Function('window', 'browser', 'exportFunction', 'cloneInto', 'Event', source)(
+    window,
+    browser,
+    exportFunction,
+    cloneInto,
+    FakeEvent,
+  )
   return {
     window,
     pageWindow,
@@ -100,4 +126,34 @@ it('exposes device name and boot reporting, and forwards native network events t
   const before = content.events.length
   content.message({ type: 'networkChanged' })
   expect(content.events).toHaveLength(before)
+})
+
+it('forwards replyBack and backPress messages while enforcing origin checks', () => {
+  const content = loadContentScript()
+  content.init()
+  const bridge = content.pageWindow.dshCarryNative
+
+  bridge.replyBack('back-1', true)
+  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-1', consumed: true })
+
+  // Unhandled backPress immediately replies consumed=false so Android does not wait for timeout.
+  content.message({ type: 'backPress', id: 'back-2' })
+  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-2', consumed: false })
+
+  // Handled backPress via preventDefault() suppresses the immediate fallback reply even with structured cloneInto.
+  content.pageWindow.addEventListener('dsh-rc-native-back', (event: FakeEvent) => {
+    event.preventDefault()
+  })
+  const countBefore = content.posted.length
+  content.message({ type: 'backPress', id: 'back-3' })
+  expect(content.posted).toHaveLength(countBefore)
+
+  // Origin drift blocks replyBack and prevents backPress from dispatching to the page.
+  content.window.location.origin = 'https://evil.example'
+  const countAfterEvil = content.posted.length
+  const eventsAfterEvil = content.events.length
+  bridge.replyBack('back-3', true)
+  content.message({ type: 'backPress', id: 'back-4' })
+  expect(content.posted).toHaveLength(countAfterEvil)
+  expect(content.events).toHaveLength(eventsAfterEvil)
 })

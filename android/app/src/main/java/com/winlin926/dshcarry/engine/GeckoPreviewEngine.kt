@@ -23,7 +23,9 @@ internal class GeckoPreviewEngine(
     backgroundColor: Int,
 ) : PreviewBrowserEngine {
     private val runtime = BrowserEngineFactory.runtime(activity)
-    private val geckoView = GeckoView(activity)
+    private val geckoView = GeckoView(activity).apply {
+        setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+    }
     private val session: GeckoSession
     private var canNavigateBack = false
     private var currentUrl: String? = null

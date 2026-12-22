@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -158,6 +159,12 @@ internal object HostListLaunchPolicy {
         !skipAutoConnect
 }
 
+internal object HostListBackPolicy {
+    /** Requires a second back press within the exit window before moving the host list to background. */
+    fun shouldMoveToBackground(lastHintAtMs: Long?, nowMs: Long): Boolean =
+        SessionBackPolicy.isWithinExitWindow(lastHintAtMs, nowMs)
+}
+
 class HostListActivity : ComponentActivity() {
     private lateinit var store: HostStore
     private lateinit var probeClient: HostProbeClient
@@ -177,6 +184,7 @@ class HostListActivity : ComponentActivity() {
     private var updateCheckRunning = false
     private var pendingManualUpdateResult = false
     private var installRunning = false
+    private var lastExitHintAtMs: Long? = null
     private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
     private var showUpdateDialog by mutableStateOf(false)
     private var isRefreshing by mutableStateOf(false)
@@ -251,11 +259,11 @@ class HostListActivity : ComponentActivity() {
                     updateState = updateUiState,
                     showUpdateDialog = showUpdateDialog,
                     isRefreshing = isRefreshing,
-                    versionName = BuildConfig.VERSION_NAME,
                     openManualSignal = openManualSignal,
                     onRefresh = { refresh(userInitiated = true) },
                     onAutoConnectChange = { enabled ->
                         store.setAutoConnectLastHost(enabled)
+                        if (enabled) store.setStayOnHostList(false)
                         autoConnectLastHost = enabled
                     },
                     onBackgroundKeepAliveChange = { enabled -> updateBackgroundKeepAlive(enabled) },
@@ -288,6 +296,7 @@ class HostListActivity : ComponentActivity() {
                     onRetryUpdateCheck = { checkForUpdates(manual = true) },
                     onInstallUpdate = { manifest -> startInstall(manifest) },
                     onOpenReleases = { openReleasesPage() },
+                    onRootBack = { handleHostListBackPressed() },
                 )
             }
         }
@@ -319,6 +328,7 @@ class HostListActivity : ComponentActivity() {
         setIntent(intent)
         if (!::store.isInitialized) return
         awaitingSessionReturn = false
+        lastExitHintAtMs = null
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false)) {
             openUpdateCheckRequested = true
         }
@@ -329,12 +339,26 @@ class HostListActivity : ComponentActivity() {
 
     override fun onPause() {
         awaitingSessionReturn = false
+        lastExitHintAtMs = null
         super.onPause()
+    }
+
+    private fun handleHostListBackPressed() {
+        val now = SystemClock.elapsedRealtime()
+        if (HostListBackPolicy.shouldMoveToBackground(lastExitHintAtMs, now)) {
+            lastExitHintAtMs = null
+            moveTaskToBack(true)
+        } else {
+            lastExitHintAtMs = now
+            val chinese = SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
+            Toast.makeText(this, SessionLoadingCopy.exitHint(chinese), Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Opens the most recently used host on a fresh launch when auto-connect is enabled. */
     private fun tryAutoConnect(): Boolean {
         if (intent?.getBooleanExtra(EXTRA_SKIP_AUTO_CONNECT, false) == true) return false
+        if (store.shouldStayOnHostList()) return false
         if (!store.isAutoConnectLastHost()) return false
         val recent = store.getAll().firstOrNull() ?: return false
         return try {

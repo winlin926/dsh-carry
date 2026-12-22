@@ -12,7 +12,12 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 /** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
 internal object LaunchRouterPolicy {
     /** Returns the origin to open immediately, or null when the host list should be shown. */
-    fun autoConnectOrigin(autoConnect: Boolean, lastOrigin: String?): String? {
+    fun autoConnectOrigin(
+        autoConnect: Boolean,
+        lastOrigin: String?,
+        stayOnHostList: Boolean = false,
+    ): String? {
+        if (stayOnHostList) return null
         val origin = lastOrigin?.trim().orEmpty()
         return if (autoConnect && origin.isNotEmpty()) origin else null
     }
@@ -39,8 +44,11 @@ class LaunchRouterActivity : ComponentActivity() {
         }
         val store = HostStore(applicationContext)
         val recent = store.getAll().firstOrNull()
-        val origin = LaunchRouterPolicy.autoConnectOrigin(store.isAutoConnectLastHost(), recent?.origin)
-            ?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+        val origin = LaunchRouterPolicy.autoConnectOrigin(
+            autoConnect = store.isAutoConnectLastHost(),
+            lastOrigin = recent?.origin,
+            stayOnHostList = store.shouldStayOnHostList(),
+        )?.let { HostUrlPolicy.normalizeHostOrigin(it) }
         try {
             if (origin != null) {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session", "origin" to origin))

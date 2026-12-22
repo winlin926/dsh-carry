@@ -43,7 +43,11 @@ internal class GeckoSessionEngine(
 ) : SessionBrowserEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val runtime = BrowserEngineFactory.runtime(activity)
-    private val geckoView = GeckoView(activity)
+    // Use TextureView so Gecko stays synchronized with Compose imePadding / WindowInsets animations
+    // instead of exposing SurfaceView black punch-hole frames when the soft keyboard dismisses.
+    private val geckoView = GeckoView(activity).apply {
+        setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+    }
     private val session: GeckoSession
     private var canNavigateBack = false
     private var currentUrl: String? = null
@@ -56,6 +60,10 @@ internal class GeckoSessionEngine(
     private var destroyed = false
     private var attachedExtension: WebExtension? = null
     private var activeBridgePort: WebExtension.Port? = null
+    private var backRequestSeq = 0
+    private var pendingBackId: String? = null
+    private var pendingBackCallback: ((Boolean) -> Unit)? = null
+    private var pendingBackTimeout: Runnable? = null
     private val userAgent = GeckoUserAgent.build(Build.VERSION.RELEASE, BuildConfig.VERSION_NAME)
     private val deviceName: String by lazy {
         runCatching { DeviceNameResolver.resolve(activity) }
@@ -152,12 +160,19 @@ internal class GeckoSessionEngine(
                     val raw = if (payload.isNull("payload")) null else payload.optString("payload")
                     if (!raw.isNullOrBlank()) host.onLaunchTiming(raw)
                 }
+                "backResult" -> {
+                    val id = payload.optString("id", "")
+                    if (id.isNotEmpty() && id == pendingBackId) {
+                        resolvePendingBack(payload.optBoolean("consumed", false))
+                    }
+                }
             }
         }
 
         override fun onDisconnect(port: WebExtension.Port) {
             if (activeBridgePort === port) {
                 activeBridgePort = null
+                resolvePendingBack(false)
             }
         }
     }
@@ -585,6 +600,44 @@ internal class GeckoSessionEngine(
         session.goBack()
     }
 
+    override fun dispatchBackToWeb(timeoutMs: Long, onResult: (Boolean) -> Unit) {
+        val port = activeBridgePort
+        if (destroyed || port == null) {
+            onResult(false)
+            return
+        }
+        // Supersede any in-flight request without firing fallback navigation for the older press.
+        clearPendingBack()
+        val id = "back-${++backRequestSeq}"
+        pendingBackId = id
+        pendingBackCallback = onResult
+        val timeout = Runnable {
+            if (pendingBackId == id) resolvePendingBack(false)
+        }
+        pendingBackTimeout = timeout
+        mainHandler.postDelayed(timeout, timeoutMs.coerceIn(40L, 500L))
+        val sent = runCatching {
+            port.postMessage(JSONObject().put("type", "backPress").put("id", id))
+            true
+        }.getOrDefault(false)
+        if (!sent && pendingBackId == id) {
+            resolvePendingBack(false)
+        }
+    }
+
+    private fun clearPendingBack() {
+        pendingBackTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingBackTimeout = null
+        pendingBackId = null
+        pendingBackCallback = null
+    }
+
+    private fun resolvePendingBack(consumed: Boolean) {
+        val cb = pendingBackCallback ?: return
+        clearPendingBack()
+        cb(consumed)
+    }
+
     override fun hasPopup(): Boolean = popupSession != null
 
     override fun dismissPopup() {
@@ -754,6 +807,7 @@ internal class GeckoSessionEngine(
         pendingFileResult?.complete(pendingFilePrompt?.dismiss())
         pendingFilePrompt = null
         pendingFileResult = null
+        clearPendingBack()
         dismissPopup()
         activeBridgePort?.let { runCatching { it.disconnect() } }
         activeBridgePort = null

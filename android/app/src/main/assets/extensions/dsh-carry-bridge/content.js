@@ -183,6 +183,14 @@
       bridge,
       { defineAs: 'getNetworkType' },
     );
+    exportFunction(
+      function replyBack(requestId, consumed) {
+        if (!isAuthorizedOrigin() || typeof requestId !== 'string' || !requestId) return;
+        postAction({ type: 'backResult', id: requestId, consumed: Boolean(consumed) });
+      },
+      bridge,
+      { defineAs: 'replyBack' },
+    );
 
     try {
       Object.defineProperty(pageWin, 'dshCarryNative', {
@@ -235,6 +243,29 @@
           state.networkType = message.networkType;
         }
         dispatchPageEvent('dsh-rc-network-changed');
+      }
+    } else if (message.type === 'backPress') {
+      const id = typeof message.id === 'string' ? message.id : '';
+      if (!id) return;
+      if (!installed || !isAuthorizedOrigin()) {
+        postAction({ type: 'backResult', id, consumed: false });
+        return;
+      }
+      let handled = false;
+      try {
+        const pageWin = window.wrappedJSObject || window;
+        // Clone the entire CustomEventInit dict into pageWin; GeckoView Xray blocks
+        // page constructors from reading properties off an uncloned content-script object.
+        const payload = { detail: { id, handled: false }, cancelable: true };
+        const init = typeof cloneInto === 'function' ? cloneInto(payload, pageWin) : payload;
+        const ev = new pageWin.CustomEvent('dsh-rc-native-back', init);
+        const notCanceled = pageWin.dispatchEvent(ev);
+        handled = !notCanceled || Boolean(ev.detail && ev.detail.handled);
+      } catch (_err) {
+        handled = false;
+      }
+      if (!handled) {
+        postAction({ type: 'backResult', id, consumed: false });
       }
     }
   });

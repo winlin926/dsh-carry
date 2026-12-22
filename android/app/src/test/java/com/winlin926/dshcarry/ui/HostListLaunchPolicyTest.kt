@@ -30,4 +30,13 @@ class HostListLaunchPolicyTest {
         assertFalse(duplicate(action = null))
         assertFalse(duplicate(launcher = false))
     }
+
+    @Test
+    fun hostListNeedsSecondBackWithinTwoSecondsToMoveToBackground() {
+        assertFalse(HostListBackPolicy.shouldMoveToBackground(null, 10_000L))
+        assertTrue(HostListBackPolicy.shouldMoveToBackground(10_000L, 10_500L))
+        assertTrue(HostListBackPolicy.shouldMoveToBackground(10_000L, 12_000L))
+        assertFalse(HostListBackPolicy.shouldMoveToBackground(10_000L, 12_001L))
+        assertFalse(HostListBackPolicy.shouldMoveToBackground(10_000L, 9_000L))
+    }
 }
