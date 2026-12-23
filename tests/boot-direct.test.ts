@@ -4,6 +4,7 @@ import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
 import { createDirectControl } from '../src/boot/direct-transport.js'
 import { createLocalRouteMemory } from '../src/boot/route-cache.js'
 import { DIRECT_PROTOCOL } from '../src/direct/protocol.js'
+import { createRemoteRuntime } from '../src/remote-runtime.js'
 
 /** One fake DataChannel: what the page sends, and a way to hand frames back. */
 function fakePeer() {
@@ -413,6 +414,26 @@ describe('phone direct client', () => {
     },
   )
 
+  it('streams files when Gecko hides Request.body without buffering the entire request', async () => {
+    const { link, frames, receive } = await connectedPhone()
+    const hidden = vi.spyOn(Request.prototype, 'body', 'get').mockReturnValue(null)
+    const buffer = vi.spyOn(Request.prototype, 'arrayBuffer')
+    try {
+      const response = link.fetch('/upload', { method: 'POST', body: new Blob(['one', 'two']) })
+      await settle()
+      expect(buffer).not.toHaveBeenCalled()
+      const id = readId(frames('open')[0]!)
+      expect(Buffer.concat(frames('body').map((frame) => frame.subarray(3 + id.length))).toString()).toBe('onetwo')
+      receive('result', id, control({ status: 204 }))
+      receive('done', id)
+      expect((await response).status).toBe(204)
+    } finally {
+      hidden.mockRestore()
+      buffer.mockRestore()
+      link.stop()
+    }
+  })
+
   it('buffers whole request bodies when request streams are hidden and accepts a genuine empty POST', async () => {
     const { link, frames, receive } = await connectedPhone()
     try {
@@ -667,7 +688,7 @@ describe('foreground resume & transport edge cases', () => {
         globals,
         context: null,
         originalFetch: async () => new Response('ok'),
-        runtime: { reportLatency: () => {}, observeMux: () => {} } as any,
+        runtime: createRemoteRuntime(),
         onMuxLost: () => {},
       })
 
@@ -895,6 +916,28 @@ describe('ChannelSocket FIFO ordering & capacity pre-check', () => {
       { kind: 'text', value: 'second-text' },
       { kind: 'bin', value: 'third-bin' },
     ])
+  })
+
+  it('releases a failed Blob queue without letting later writes overtake it', async () => {
+    const text = vi.fn()
+    const socket = new ChannelSocket(
+      'wss://example.test',
+      text,
+      () => {
+        throw new Error('full')
+      },
+      vi.fn(),
+    )
+    socket.emitOpen('')
+    const failed = vi.fn()
+    socket.onerror = failed
+    socket.send(new Blob(['abc']))
+    socket.send('中文')
+    expect(socket.bufferedAmount).toBe(9)
+    await vi.waitFor(() => expect(socket.readyState).toBe(3))
+    expect(failed).toHaveBeenCalledOnce()
+    expect(text).not.toHaveBeenCalled()
+    expect(socket.bufferedAmount).toBe(0)
   })
 
   it('rejects oversized or over-budget socket payloads before emitting any frames', () => {

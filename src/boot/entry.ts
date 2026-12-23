@@ -6,6 +6,7 @@ import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installFileLinkInterceptor } from './file-links.js'
 import { createLaunchTiming } from './launch-timing.js'
+import { installMobileComposer } from './mobile-composer.js'
 import { installMobileGestures } from './mobile-gestures.js'
 import { installBootProgress } from './progress.js'
 import { installRecovery } from './recovery.js'
@@ -444,5 +445,6 @@ export function runRemoteBoot(context: BootContext | null): void {
 
   installFileLinkInterceptor({ link, language, say })
   installMobileGestures()
+  installMobileComposer(say)
   installBootProgress({ globals, transport, originalFetch, language, say, timing })
 }

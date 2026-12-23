@@ -290,6 +290,17 @@ describe('mobile-gestures', () => {
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
 
+  it('includes the initial displacement when a quick swipe only has one move', () => {
+    const { chatBody, leftOpener } = mountShell(fakeDoc)
+    const opened = vi.fn()
+    leftOpener.addEventListener('click', opened)
+    teardown = installMobileGestures()
+    fakeDoc.dispatchEvent(makeTouchEvent('touchstart', 80, 300, chatBody, 100))
+    fakeDoc.dispatchEvent(makeTouchEvent('touchmove', 260, 300, chatBody, 150))
+    fakeDoc.dispatchEvent(makeTouchEvent('touchend', 260, 300, chatBody, 160))
+    expect(opened).toHaveBeenCalledOnce()
+  })
+
   it('leaves outer 20px edge untouched for Android system back gesture', () => {
     const { chatBody, leftOpener } = mountShell(fakeDoc)
     const onOpen = vi.fn()

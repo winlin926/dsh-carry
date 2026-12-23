@@ -440,6 +440,11 @@ export class Gateway {
         Array.isArray(reported) ? reported[0] : reported,
       )
     }
+    if (url.pathname === '/rc/ping' && req.method === 'GET') {
+      res.writeHead(204, { 'cache-control': 'no-store' })
+      res.end()
+      return
+    }
     if (url.pathname === DIRECT_SIGNAL_PATH) {
       return this.localRoutes.directSignal(req, res, device.id, source === 'direct', () =>
         this.rate('direct-signal', device.id, 120),
@@ -512,7 +517,8 @@ export class Gateway {
       )
       return
     }
-    this.proxy.websocket(req, socket, head, url, device.id, { ws: this.ws, wss: this.wss }, (ws) => {
+    const route = this.auth.directDevice(req) ? 'direct' : this.publicRequest(req) ? 'public' : 'lan'
+    this.proxy.websocket(req, socket, head, url, device.id, { ws: this.ws, wss: this.wss, route }, (ws) => {
       if (url.pathname === '/api/remote.mux') {
         let sessions = this.routes.get(device.id)
         if (!sessions) {
@@ -521,7 +527,6 @@ export class Gateway {
         }
         const activeSessions = sessions
         const previousRoute = this.route(device.id)
-        const route = this.auth.directDevice(req) ? 'direct' : this.publicRequest(req) ? 'public' : 'lan'
         activeSessions.set(ws, route)
         if (previousRoute && previousRoute !== route) this.latencies.delete(device.id)
         ws.once('close', () => {

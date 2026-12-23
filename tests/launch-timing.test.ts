@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createLaunchTiming } from '../src/boot/launch-timing.js'
 
-function bridge(report: (payload: string) => boolean | void) {
+function bridge(report: (payload: string) => boolean) {
   return {
     getBridgeVersion: () => 1,
     getPlatform: () => 'android',

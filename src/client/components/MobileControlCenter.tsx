@@ -91,6 +91,7 @@ export function MobileControlCenter({
     (state.currentDeviceId ? state.devices.find((entry) => entry.id === state.currentDeviceId) : undefined) ??
     (state.devices.length === 1 ? state.devices[0] : undefined)
 
+  const [checkingRoute, setCheckingRoute] = React.useState(false)
   const [reprobeNote, setReprobeNote] = React.useState('')
   const reprobeTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [wakeLockOn, setWakeLockOn] = React.useState(() =>
@@ -197,9 +198,9 @@ export function MobileControlCenter({
   const currentLine: 'lan' | 'public' = state.line === 'public' ? 'public' : 'lan'
   const activeRoute = remote?.route ?? selfDevice?.route ?? state.entry
   const activeLatencyMs =
-    activeRoute === 'direct' || activeRoute === 'lan'
+    activeRoute === 'direct'
       ? (remote?.directLatencyMs ?? selfDevice?.latencyMs)
-      : activeRoute === 'public'
+      : activeRoute === 'public' || activeRoute === 'lan'
         ? (remote?.upstreamLatencyMs ?? selfDevice?.latencyMs)
         : selfDevice?.latencyMs
 
@@ -226,11 +227,15 @@ export function MobileControlCenter({
     }
   }
 
-  const handleReprobe = () => {
-    triggerRouteReprobe()
-    setReprobeNote(text('已开始重新检测线路', 'Re-checking routes…'))
+  const handleReprobe = async () => {
+    if (checkingRoute) return
     clearTimeout(reprobeTimer.current)
-    reprobeTimer.current = setTimeout(() => setReprobeNote(''), 2200)
+    setReprobeNote('')
+    setCheckingRoute(true)
+    const result = await triggerRouteReprobe()
+    setCheckingRoute(false)
+    setReprobeNote(result ? `${result} ms` : text('未测得延迟', 'No response'))
+    reprobeTimer.current = setTimeout(() => setReprobeNote(''), 4000)
   }
 
   const handleToggleWakeLock = (next: boolean) => {
@@ -376,12 +381,15 @@ export function MobileControlCenter({
               <span className="dsrc-m-route-label">{text('线路偏好', 'Route preference')}</span>
               <button
                 type="button"
-                className={reprobeNote ? 'dsrc-m-reprobe is-checking' : 'dsrc-m-reprobe'}
+                disabled={checkingRoute}
+                className={checkingRoute ? 'dsrc-m-reprobe is-checking' : 'dsrc-m-reprobe'}
                 data-action="reprobe-route"
                 onClick={handleReprobe}
               >
                 <RefreshIcon />
-                <span>{reprobeNote ? text('检测中…', 'Checking…') : text('重新测速', 'Re-check')}</span>
+                <span>
+                  {checkingRoute ? text('检测中…', 'Checking…') : reprobeNote || text('重新测速', 'Re-check')}
+                </span>
               </button>
             </div>
             <fieldset className="dsrc-m-seg" aria-label={text('线路偏好选择', 'Route preference')}>

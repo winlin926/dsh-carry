@@ -8,6 +8,7 @@ export interface DshCarryNativeBridge {
   setKeepScreenOn(enabled: boolean): boolean
   openPreview?(url: string): boolean
   openHostList?(): void
+  requestPublicEntry?(): boolean
   /** Optional v1 extension: JSON `{"enabled":boolean,"permissionGranted":boolean}` for background alerts. */
   getBackgroundNotifyState?(): string
   /** Optional v1 extension: enable/disable the lightweight background alert service. */

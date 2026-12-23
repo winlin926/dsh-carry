@@ -211,6 +211,8 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   transition: background .18s ease,border-color .18s ease,color .18s ease,transform .12s ease;
 }
 
+.dsrc-qr-actions .dsrc-qr-tool-refresh { display: none; }
+
 .dsrc-qr-copy-btn:hover:not(:disabled) {
   background: var(--rc-fill);
   border-color: transparent;

@@ -1,20 +1,29 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import type { BootContext } from './boot/types.js'
 import { APPLE_TOUCH_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
 
 export type { BootContext, BootDirect } from './boot/types.js'
 
-let cachedBootBundle: string | undefined
+const candidates = [new URL('./boot.js', import.meta.url), new URL('../lib/boot.js', import.meta.url)]
+let cachedBootBundle: { url: URL; modified: number; bytes: number; script: string } | undefined
 
 function readBootBundle(): string {
-  if (cachedBootBundle !== undefined) return cachedBootBundle
-  const candidates = [new URL('./boot.js', import.meta.url), new URL('../lib/boot.js', import.meta.url)]
+  // Revalidate on page loads so a linked development build can refresh
+  // boot.js without interrupting active desktop sessions.
   for (const url of candidates) {
-    if (existsSync(url)) {
-      cachedBootBundle = readFileSync(url, 'utf8')
-      return cachedBootBundle
-    }
+    const info = statSync(url, { throwIfNoEntry: false })
+    if (!info?.size) continue
+    if (
+      cachedBootBundle?.url === url &&
+      cachedBootBundle.modified === info.mtimeMs &&
+      cachedBootBundle.bytes === info.size
+    )
+      return cachedBootBundle.script
+    const script = readFileSync(url, 'utf8')
+    cachedBootBundle = { url, modified: info.mtimeMs, bytes: info.size, script }
+    return script
   }
+  if (cachedBootBundle) return cachedBootBundle.script
   throw new Error('缺少远程启动脚本产物 lib/boot.js，请先构建插件。')
 }
 

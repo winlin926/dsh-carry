@@ -199,11 +199,13 @@ export function readWakeLockBootState(): { active?: boolean; error?: 'unsupporte
   )?.__DSH_RC_WAKELOCK_STATE__
 }
 
-export function triggerRouteReprobe(line?: 'lan' | 'public'): void {
+export function triggerRouteReprobe(line?: 'lan' | 'public'): Promise<number | undefined> | undefined {
   const win = globalThis.window as
-    | (Window & { __DSH_RC_CONNECTION__?: { reprobe?: (nextLine?: 'lan' | 'public') => void } })
+    | (Window & {
+        __DSH_RC_CONNECTION__?: { reprobe?: (nextLine?: 'lan' | 'public') => Promise<number | undefined> | undefined }
+      })
     | undefined
-  win?.__DSH_RC_CONNECTION__?.reprobe?.(line)
+  if (win?.__DSH_RC_CONNECTION__?.reprobe) return win.__DSH_RC_CONNECTION__.reprobe(line)
   try {
     win?.dispatchEvent?.(new CustomEvent('dsh-rc-reprobe', { detail: { line } }))
   } catch {

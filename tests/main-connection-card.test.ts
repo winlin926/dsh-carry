@@ -121,7 +121,7 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
   expect(refreshBtn.props.disabled).toBe(false)
   refreshBtn.props.onClick?.()
   expect(refreshCode).toHaveBeenCalledOnce()
-  // Active QR box holds the hover refresh trigger while keeping only the ghost copy button below.
+  // Mouse users can hover. Touch users get a separate control outside the QR image.
   const qrBox = render().find(({ props }) =>
     String(props.className ?? '')
       .split(' ')
@@ -133,7 +133,11 @@ it.each(['zh', 'en'] as const)('keeps pairing, QR refresh and network selection 
     ),
   ).toBe(true)
   const actions = render().find(({ props }) => props.className === 'dsrc-qr-actions')!
-  expect(elements(actions).filter(({ type }) => type === 'button')).toHaveLength(1)
+  const tools = elements(actions).filter(({ type }) => type === 'button')
+  expect(tools).toHaveLength(2)
+  expect(tools[1]?.props.className).toContain('dsrc-qr-tool-refresh')
+  tools[1]?.props.onClick?.()
+  expect(refreshCode).toHaveBeenCalledTimes(2)
   expect(initialText).not.toContain(language === 'zh' ? '关闭连接' : 'Turn off')
 
   // Compact NIC trigger opens floating popover without shifting card height.

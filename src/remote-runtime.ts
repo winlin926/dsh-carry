@@ -140,10 +140,41 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
     connection.reconnect()
     return 'reconnect'
   }
+  // A successful ping can race the Host's own online handler. Aborting its new
+  // WebSocket here would start yet another browser reconnect delay.
+  let lastWake = -Infinity
+  const wakeCarrier = (available: () => boolean, mark?: (event: string) => void) => {
+    const owner = connection
+    const attempt = mux
+    const allowed = () => owner === connection && available() && !document.hidden && snapshot.phase === 'reconnecting'
+    const resume = () => {
+      if (performance.now() - lastWake < 1000) return
+      if (retry() === 'reconnect') {
+        lastWake = performance.now()
+        mark?.('carrier_wake')
+      }
+    }
+    if (!allowed()) return
+    if (!attempt) {
+      resume()
+      return
+    }
+    if (entry !== 'lan') return
+    // A socket from before the network change can still report OPEN. Only
+    // replace that particular attempt if it makes no further progress.
+    const opened = attempt.open
+    const timer = setTimeout(
+      () => {
+        if (allowed() && mux === attempt && attempt.open === opened) resume()
+      },
+      opened ? 2900 : 1800,
+    )
+    return () => clearTimeout(timer)
+  }
   let wake: ReturnType<typeof setTimeout> | undefined
   let nudged = false
   const wakeForeground = () => {
-    if (document.hidden || nudged || wake !== undefined) return
+    if (entry === 'lan' || document.hidden || nudged || wake !== undefined) return
     wake = setTimeout(() => {
       wake = undefined
       if (document.hidden || !seenMux || mux || navigator.onLine === false || snapshot.phase !== 'reconnecting') return
@@ -171,5 +202,5 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) wakeForeground()
   })
-  return { api, observeMux, report, reportLatency, retry }
+  return { api, observeMux, report, reportLatency, retry, wakeCarrier }
 }

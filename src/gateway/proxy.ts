@@ -144,7 +144,7 @@ export class GatewayProxy {
     head: Buffer,
     url: URL,
     deviceId: string,
-    transport: { ws: typeof import('ws'); wss: WebSocketServer },
+    transport: { ws: typeof import('ws'); wss: WebSocketServer; route: 'direct' | 'public' | 'lan' },
     onOpen: (ws: WebSocket) => void,
   ): void {
     // Only registered Host WS routes are reachable; no port or destination supplied by clients.
@@ -210,13 +210,15 @@ export class GatewayProxy {
           ws.ping()
         }, HEARTBEAT_INTERVAL_MS)
         heartbeat.unref()
+        // Compress history snapshots, but skip zlib work for small streaming deltas on LAN.
+        const local = transport.route === 'lan'
         const send = (destination: WebSocket, data: Buffer, binary: boolean) => {
           if (destination.readyState !== OPEN || destination.bufferedAmount > 8 * 1024 * 1024) {
             ws.terminate()
             upstream.terminate()
             return
           }
-          destination.send(data, { binary })
+          destination.send(data, { binary, compress: !local || data.byteLength >= 1024 })
         }
         ws.on('message', (data, binary) => send(upstream, data as Buffer, binary))
         upstream.on('message', (data, binary) => send(ws, data as Buffer, binary))
@@ -246,7 +248,12 @@ export class GatewayProxy {
     const decoder = new StringDecoder('utf8')
     const upstream = upstreamRequest(this.options.upstreamOrigin, { path, headers }, (response) => {
       if (response.statusCode !== 200 || !response.headers['content-type']?.includes('text/event-stream')) {
-        ws.send(JSON.stringify({ type: 'error' }))
+        ws.send(
+          JSON.stringify({
+            type: 'error',
+            retryable: (response.statusCode ?? 502) >= 500 || response.statusCode === 429,
+          }),
+        )
         response.destroy()
         ws.close()
         return

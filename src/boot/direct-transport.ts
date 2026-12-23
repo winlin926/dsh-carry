@@ -1,3 +1,5 @@
+import { DeferredSocket } from './deferred-socket.js'
+import { installRouteProbe } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
@@ -17,7 +19,7 @@ export function createDirectControl(options: {
 }): {
   link: ReturnType<typeof remoteDirect> | undefined
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-  reprobe: (line?: 'lan' | 'public') => void
+  reprobe: (line?: 'lan' | 'public') => Promise<number | undefined>
 } {
   const { globals, context, originalFetch, runtime, onMuxLost, timing } = options
   const direct = context?.direct
@@ -168,17 +170,9 @@ export function createDirectControl(options: {
     return response
   }
 
-  const reprobe = (nextLine?: 'lan' | 'public'): void => {
-    if (!link) return
-    if (typeof link.reprobe === 'function') {
-      link.reprobe(nextLine)
-      return
-    }
-    link.invalidateUpstream()
-    if (!document.hidden) link.checkLines()
-  }
-
-  globals.__DSH_FILE_UPLOAD__ = { fetch: routedFetch }
+  const { reprobe, unavailable } = installRouteProbe(context?.entry, link, networkHint, routedFetch, runtime, timing)
+  // Keep DSH's worker and incremental XHR progress on LAN. Only route-switching pages need a hook.
+  if (link || typeof window.Worker !== 'function') globals.__DSH_FILE_UPLOAD__ = { fetch: routedFetch }
   // Read-only diagnostics: a phone that cannot reach its own line is otherwise undebuggable.
   if (link) {
     globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
@@ -218,10 +212,7 @@ export function createDirectControl(options: {
     window.addEventListener('offline', link.invalidateUpstream)
     window.addEventListener('online', () => checkNetwork(true))
     window.addEventListener('dsh-rc-network-changed', () => checkNetwork(true))
-    window.addEventListener('dsh-rc-reprobe', (event) => {
-      const detail = (event as CustomEvent<{ line?: 'lan' | 'public' }>).detail
-      reprobe(detail?.line)
-    })
+
     const network = (navigator as Navigator & { connection?: EventTarget }).connection
     network?.addEventListener('change', () => checkNetwork(true))
     if (window.isSecureContext && navigator.serviceWorker) {
@@ -266,14 +257,55 @@ export function createDirectControl(options: {
     void navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' }).catch(() => {})
   }
 
+  let lanSettlingUntil = 0
   const watchMux = (socket: Pick<WebSocket, 'addEventListener'>, route: 'lan' | 'public' | 'direct' | undefined) => {
+    const redial = hadMux && route === 'lan'
+    let opened = false
+    if (redial) timing?.('lan_dial')
     runtime.observeMux(socket, route)
     socket.addEventListener('open', () => {
+      if (redial) timing?.('lan_open')
+      opened = true
       hadMux = true
     })
     socket.addEventListener('close', () => {
+      if (hadMux && route === 'lan') {
+        if (opened && /\bDshCarry\//.test(navigator.userAgent ?? '')) lanSettlingUntil = performance.now() + 1200
+        timing?.('lan_close')
+      }
       if (hadMux) onMuxLost()
     })
+  }
+
+  // Android can report internet access on cellular while the LAN is offline.
+  // A failed auxiliary handshake can otherwise hold Gecko's per-address queue.
+  const waitForLan = (start: () => void, primary = false) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cancel = () => {
+      clearTimeout(timer)
+      off()
+      window.removeEventListener('online', resume)
+      window.removeEventListener('dsh-rc-network-changed', resume)
+    }
+    const run = () => {
+      if (unavailable()) {
+        timer = undefined
+        return
+      }
+      cancel()
+      start()
+    }
+    const resume = () => {
+      if (unavailable()) return
+      if (primary) timer ??= setTimeout(run, 0)
+      else if (runtime.api.getSnapshot().phase === 'connected') run()
+      else timer ??= setTimeout(run, 2800)
+    }
+    const off = runtime.api.subscribe(resume)
+    if (!unavailable()) timer = setTimeout(run, primary ? Math.max(0, lanSettlingUntil - performance.now()) : 2800)
+    window.addEventListener('online', resume)
+    window.addEventListener('dsh-rc-network-changed', resume)
+    return cancel
   }
 
   const OriginalSocket = window.WebSocket
@@ -295,13 +327,31 @@ export function createDirectControl(options: {
         if (mux) watchMux(socket, 'direct')
         return socket as unknown as WebSocket
       }
-      const socket = new Target(url, protocols)
-      if (localSocket) upstream.add(socket)
-      socket.addEventListener('close', () => {
-        upstream.delete(socket)
-      })
-      if (mux) watchMux(socket, context?.entry)
-      return socket
+      const open = () => {
+        const socket = new Target(url, protocols)
+        if (localSocket && !mux && context?.entry === 'lan' && hadMux) {
+          timing?.('aux_dial')
+          socket.addEventListener('open', () => timing?.('aux_open'), { once: true })
+        }
+        if (localSocket) upstream.add(socket)
+        socket.addEventListener('close', () => {
+          upstream.delete(socket)
+        })
+        if (mux) watchMux(socket, context?.entry)
+        return socket
+      }
+      // A socket can fail before Android reports that Wi-Fi disappeared.
+      // Do not race the transport notification with a dial over cellular.
+      if (
+        localSocket &&
+        context?.entry === 'lan' &&
+        (!mux || hadMux) &&
+        (unavailable() || performance.now() < lanSettlingUntil)
+      ) {
+        timing?.(mux ? 'lan_deferred' : 'aux_deferred')
+        return new DeferredSocket(target.href, (start) => waitForLan(start, mux), open) as unknown as WebSocket
+      }
+      return open()
     },
   })
 
@@ -327,8 +377,10 @@ export function createDirectControl(options: {
     private lastId = ''
     private retry = 3000
     private backoff = 0
+    private paused = false
     private readonly onResume = (): void => {
-      if (this.readyState === 2 || document.hidden || this.timer === undefined) return
+      if (this.readyState === 2 || document.hidden || unavailable() || (!this.paused && this.timer === undefined))
+        return
       clearTimeout(this.timer)
       this.timer = undefined
       this.backoff = 0
@@ -340,6 +392,7 @@ export function createDirectControl(options: {
       this.withCredentials = init?.withCredentials ?? false
       document.addEventListener('visibilitychange', this.onResume)
       window.addEventListener('online', this.onResume)
+      window.addEventListener('dsh-rc-network-changed', this.onResume)
       this.connect()
     }
     private emit(type: string, event: Event): void {
@@ -354,8 +407,21 @@ export function createDirectControl(options: {
               : undefined
       callback?.call(this, event as MessageEvent)
     }
-    private connect(): void {
-      if (this.readyState === 2) return
+    private offPriority?: () => void
+    private connect(waitForSession = true): void {
+      if (this.readyState === 2 || this.offPriority) return
+      this.paused = unavailable()
+      if (this.paused) return
+      // Gecko serializes handshakes per address. Let the session go first after
+      // Wi-Fi returns, with a deadline for hosts that never bind the session API.
+      if (waitForSession && context?.entry === 'lan' && hadMux && runtime.api.getSnapshot().phase === 'reconnecting') {
+        const start = () => {
+          this.offPriority = undefined
+          this.connect(false)
+        }
+        this.offPriority = waitForLan(start)
+        return
+      }
       const url = new URL('/rc/sse', location.href)
       url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       const source = new URL(this.url)
@@ -364,7 +430,7 @@ export function createDirectControl(options: {
       const socket = new NativeSocket(url)
       this.socket = socket
       socket.onmessage = (event) => {
-        let frame: { type?: string; data?: string }
+        let frame: { type?: string; data?: string; retryable?: boolean }
         try {
           frame = JSON.parse(event.data)
         } catch {
@@ -377,7 +443,7 @@ export function createDirectControl(options: {
           return
         }
         if (frame.type === 'error') {
-          this.close()
+          if (!frame.retryable) this.close()
           this.emit('error', new Event('error'))
           return
         }
@@ -426,10 +492,13 @@ export function createDirectControl(options: {
     }
     close(): void {
       this.readyState = 2
+      this.offPriority?.()
+      this.offPriority = undefined
       clearTimeout(this.timer)
       this.timer = undefined
       document.removeEventListener('visibilitychange', this.onResume)
       window.removeEventListener('online', this.onResume)
+      window.removeEventListener('dsh-rc-network-changed', this.onResume)
       this.socket?.close()
     }
   }

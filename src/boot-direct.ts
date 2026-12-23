@@ -801,9 +801,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
         headers[name] = value
       })
       const method = request.method.toUpperCase()
-      const stream = request.body
+      // Gecko exposes Blob.stream even on versions without Request.body.
+      const stream =
+        request.body ??
+        (init?.body instanceof Blob && typeof init.body.stream === 'function' ? init.body.stream() : undefined)
       const reader = typeof stream?.getReader === 'function' ? stream.getReader() : undefined
-      // ponytail: engines without request streams (GeckoView) buffer the whole body in RAM; route huge uploads upstream if that becomes hot.
       const bufferedBody = method !== 'GET' && method !== 'HEAD' && !reader
       request.signal.throwIfAborted()
       const dc = channel

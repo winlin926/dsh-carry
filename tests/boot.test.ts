@@ -232,11 +232,18 @@ function bootPage(
     addEventListener: (type: string, listener: (event: unknown) => void) => {
       listeners.set(type, [...(listeners.get(type) ?? []), listener])
     },
+    removeEventListener: (type: string, listener: (event: unknown) => void) => {
+      listeners.set(
+        type,
+        (listeners.get(type) ?? []).filter((item) => item !== listener),
+      )
+    },
     dispatchEvent: (event: Event) => {
       fire(event.type, event)
       session.onWindowEvent?.(event)
       return true
     },
+    Worker: class {},
     WebSocket: StandInSocket,
     EventSource: NativeEventSource,
     __DSH_TRANSPORT__: transport,
@@ -273,6 +280,8 @@ function bootPage(
     readyState: 'loading',
     hidden: false,
     addEventListener: window.addEventListener,
+    removeEventListener: window.removeEventListener,
+    querySelector: (selector: string) => root.querySelector(selector),
     getElementById: (id: string) => elements.find((node) => node.id === id && node.parentElement) ?? null,
     createElement,
     body: createElement('body'),
@@ -406,6 +415,7 @@ function bootPage(
       advance(8000)
       return JSON.parse(requests.filter((request) => request.url === '/rc/boot-report').at(-1)!.body!)
     },
+    pong: () => waiting.shift()?.resolve(new Response(null, { status: 204 })),
     answer: () =>
       waiting.shift()?.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })),
     heartbeatAnswer: (pendingAttention: object) => {
@@ -994,6 +1004,113 @@ function connectionFor(f: ReturnType<typeof bootPage>) {
   return { runtime, reconnect, openMux, ready, lost, setState, setGeneration }
 }
 
+it('keeps native upload progress and resumes LAN on foreground without replacing a fresh handshake', async () => {
+  let type = 'cellular'
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' }, native: nativeBridge({ getNetworkType: () => type }) })
+  expect(f.window.__DSH_FILE_UPLOAD__).toBeUndefined()
+  const host = connectionFor(f)
+  const first = host.openMux()
+  host.ready()
+  host.lost()
+  first.fire('close')
+  f.answer()
+  await settle()
+  const pingCount = () => f.requests.filter((request) => request.url === '/rc/ping').length
+  f.fire('online', new Event('online'))
+  f.advance(300)
+  expect(pingCount()).toBe(0)
+  f.document.hidden = true
+  type = 'wifi'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(300)
+  expect(pingCount()).toBe(0)
+  f.document.hidden = false
+  f.fire('visibilitychange', new Event('visibilitychange'))
+  f.advance(200)
+  expect(pingCount()).toBe(1)
+  const next = new f.window.WebSocket('/api/remote.mux') as StandInSocket
+  f.pong()
+  await settle()
+  expect(host.reconnect).not.toHaveBeenCalled()
+  next.fire('open')
+  host.ready()
+  expect(host.runtime.getSnapshot().phase).toBe('connected')
+})
+
+it.each(['stalled', 'replaced', 'hidden', 'offline', 'open'])(
+  'bounds the LAN handshake wait when %s',
+  async (state) => {
+    const f = bootPage(undefined, {}, { context: { entry: 'lan' } })
+    const host = connectionFor(f)
+    const socket = host.openMux()
+    host.ready()
+    host.lost()
+    socket.fire('close')
+    f.answer()
+    await settle()
+    const pending = new f.window.WebSocket('/api/remote.mux') as StandInSocket
+    f.fire('online', new Event('online'))
+    f.advance(220)
+    f.pong()
+    await settle()
+    f.advance(1200)
+    expect(host.reconnect).not.toHaveBeenCalled()
+    if (state === 'replaced') new f.window.WebSocket('/api/remote.mux')
+    if (state === 'hidden') f.document.hidden = true
+    if (state === 'offline') f.fire('offline', new Event('offline'))
+    if (state === 'open') pending.fire('open')
+    f.advance(1000)
+    expect(host.reconnect).toHaveBeenCalledTimes(state === 'stalled' ? 1 : 0)
+    expect(f.reloads()).toBe(0)
+  },
+)
+
+it('reports LAN recovery while waiting for a stalled open socket and only nudges it once', async () => {
+  let type = 'cellular'
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' }, native: nativeBridge({ getNetworkType: () => type }) })
+  const host = connectionFor(f)
+  host.openMux()
+  host.ready()
+  host.lost()
+  f.advance(2000)
+  const label = () => connectionStatus(f)?.children.find((child) => child.tagName === 'BUTTON')?.textContent
+  expect(label()).toContain('等待局域网')
+  type = 'wifi'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(100)
+  f.pong()
+  await settle()
+  expect(label()).toContain('正在恢复会话')
+  f.advance(3100)
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  f.advance(9000)
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  expect(f.reloads()).toBe(0)
+})
+
+it('wakes a disconnected LAN carrier once after a successful network probe', async () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' } })
+  const host = connectionFor(f)
+  const socket = host.openMux()
+  host.ready()
+  host.lost()
+  socket.fire('close')
+  f.answer()
+  await settle()
+  f.fire('online', new Event('online'))
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(200)
+  expect(f.requests.filter((r) => r.url === '/rc/ping')).toHaveLength(1)
+  expect(host.reconnect).not.toHaveBeenCalled()
+  f.pong()
+  await settle()
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  new f.window.WebSocket('/api/remote.mux')
+  f.advance(6000)
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  expect(f.reloads()).toBe(0)
+})
+
 it('keeps the current page and the reconnect indicator until the Host handshake succeeds', async () => {
   const f = bootPage(undefined, {}, { context: { entry: 'public', version: '0.7.1' } })
   const host = connectionFor(f)
@@ -1207,6 +1324,86 @@ it('deduplicates authorization probes after the first session opens', async () =
   await new Promise((resolve) => setImmediate(resolve))
   open('/api/remote.mux').fire('close')
   expect(requests).toHaveLength(2)
+})
+
+it('waits for the native network callback when a LAN socket closes first', () => {
+  let type = 'wifi'
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'lan' },
+      navigator: { userAgent: 'Android DshCarry/1.3' },
+      native: nativeBridge({ getNetworkType: () => type }),
+    },
+  )
+  const host = connectionFor(f)
+  const first = host.openMux()
+  host.ready()
+  host.lost()
+  first.fire('close')
+  f.advance(480)
+  const pending = new f.window.WebSocket('/api/remote.mux')
+  type = 'cellular'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(12000)
+  expect(f.sockets).toHaveLength(1)
+  expect(pending.readyState).toBe(0)
+  type = 'wifi'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(10)
+  expect(f.sockets).toHaveLength(2)
+})
+
+it('defers offline auxiliary sockets without delaying the mux or replaying cancelled attempts', async () => {
+  let type = 'cellular'
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' }, native: nativeBridge({ getNetworkType: () => type }) })
+  const host = connectionFor(f)
+  const initial = host.openMux()
+  host.ready()
+  host.lost()
+  initial.fire('close')
+  const before = f.sockets.length
+  const cancelled = new f.window.WebSocket('/api/secondary')
+  const closed = vi.fn()
+  cancelled.onclose = closed
+  cancelled.close()
+  await settle()
+  expect(closed).toHaveBeenCalledOnce()
+  const deferred = new f.window.WebSocket('/api/secondary', 'events')
+  deferred.binaryType = 'arraybuffer'
+  expect(() => deferred.send('unsafe')).toThrow()
+  f.advance(5000)
+  expect(f.sockets).toHaveLength(before)
+  type = 'wifi'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  host.openMux()
+  expect(f.sockets).toHaveLength(before + 1)
+  host.ready()
+  f.advance(3000)
+  expect(f.sockets).toHaveLength(before + 2)
+  expect(f.sockets.at(-1)?.protocols).toBe('events')
+  expect(f.sockets.at(-1)).toMatchObject({ binaryType: 'arraybuffer' })
+})
+
+it('lets the LAN session reconnect before resuming a secondary event stream', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' } })
+  const host = connectionFor(f)
+  const first = host.openMux()
+  host.ready()
+  host.lost()
+  first.fire('close')
+  const before = f.sockets.length
+  const stream = new f.window.EventSource('/api/sse')
+  const cancelled = new f.window.EventSource('/api/sse')
+  cancelled.close()
+  expect(f.sockets).toHaveLength(before)
+  host.openMux()
+  host.ready()
+  expect(f.sockets).toHaveLength(before + 2)
+  f.advance(3500)
+  expect(f.sockets).toHaveLength(before + 2)
+  expect(stream.readyState).toBe(0)
 })
 
 it('backs a failing carrier off from 3s to 30s and resets after a live connection', () => {
@@ -1545,7 +1742,15 @@ it('reports native cold-start timing milestones for graph, React, and ready', as
   await loading
   f.root.replaceChildren(f.createElement('main'))
   f.mutate()
+  const host = connectionFor(f)
+  const mux = host.openMux()
+  host.ready()
+  host.lost()
+  mux.fire('close')
+  host.openMux()
+  host.ready()
   const names = timings.map((item) => item.event)
+  expect(names.filter((name) => String(name).startsWith('ws_'))).toEqual(['ws_connected', 'ws_reconnected'])
   expect(names).toContain('graph_ready')
   expect(names).toContain('react_first_frame')
   expect(names).toContain('ready')

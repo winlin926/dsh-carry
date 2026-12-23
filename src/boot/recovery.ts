@@ -1,5 +1,6 @@
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
 
 const RECONNECT_BANNER_DELAY_MS = 1800
@@ -37,7 +38,7 @@ const DISCONNECTED_STYLE = `
   justify-content: center;
   box-sizing: border-box;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 6px 12px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.14));
   border-radius: 10px;
   background: transparent;
@@ -69,12 +70,36 @@ const STATUS_STYLE = `
 #dsh-rc-connection-status {
   position: fixed;
   inset-inline: 16px;
-  top: calc(env(safe-area-inset-top, 0px) + 6px);
+  top: calc(env(safe-area-inset-top, 0px) + 52px);
   z-index: 2147483646;
-  display: grid;
-  justify-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: center;
   pointer-events: none;
 }
+[data-composer-seat] > #dsh-rc-connection-status {
+  position: relative;
+  inset: auto;
+  flex: none;
+  margin: 0;
+  padding: 4px 8px;
+  background: var(--dsw-alias-background-primary, Canvas);
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+[data-composer-seat] > #dsh-rc-connection-status .connection-line {
+  border: 0;
+  border-radius: 14px;
+  box-shadow: none;
+  padding: 4px 10px;
+  color: var(--dsw-alias-label-primary, inherit);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+[data-composer-seat] > #dsh-rc-connection-status button + button {
+  color: var(--dsw-alias-brand-primary, #3982e5);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+[data-composer-seat] > #dsh-rc-connection-status span.connection-line { min-block-size: 32px }
 #dsh-rc-connection-status button + [role="status"] {
   position: absolute;
   inline-size: 1px;
@@ -87,16 +112,17 @@ const STATUS_STYLE = `
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-inline-size: 0;
   min-block-size: 44px;
   max-inline-size: min(100%, 420px);
   padding: 0 14px;
   border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.88);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.97);
   color: var(--dsw-alias-label-primary, #1d1d1f);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  text-wrap: balance;
+  box-sizing: border-box;
   font: inherit;
   font-size: 12.5px;
   font-weight: 550;
@@ -105,7 +131,7 @@ const STATUS_STYLE = `
 }
 @media (prefers-color-scheme: dark) {
   #dsh-rc-connection-status .connection-line {
-    background: rgba(28, 28, 30, 0.88);
+    background: rgba(28, 28, 30, 0.97);
     color: var(--dsw-alias-label-primary, #f5f5f7);
     border-color: rgba(255, 255, 255, 0.14);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -114,7 +140,7 @@ const STATUS_STYLE = `
 :root[data-theme="dark"] #dsh-rc-connection-status .connection-line,
 :root.dark #dsh-rc-connection-status .connection-line,
 [data-theme="dark"] #dsh-rc-connection-status .connection-line {
-  background: rgba(28, 28, 30, 0.88);
+  background: rgba(28, 28, 30, 0.97);
   color: var(--dsw-alias-label-primary, #f5f5f7);
   border-color: rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -249,7 +275,11 @@ export function installRecovery(options: {
     dialog.showModal()
   }
 
+  let reachable = false
+  let stopTrackingStatus: (() => void) | undefined
   function connectionStatus(message: string, retry = false, duration = 2600): void {
+    stopTrackingStatus?.()
+    stopTrackingStatus = undefined
     document.getElementById('dsh-rc-connection-status')?.remove()
     if (!message || document.getElementById('dsh-rc-disconnected')) return
     const bar = document.createElement('div')
@@ -264,16 +294,45 @@ export function installRecovery(options: {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'connection-line'
-      button.textContent = message
+      const network = getNativeBridge()?.getNetworkType?.()
+      const waiting = runtime.api.getSnapshot().entry === 'lan' && (network === 'cellular' || network === 'none')
+      button.textContent = waiting
+        ? say('等待局域网 · 重试', 'Waiting for LAN · Retry')
+        : reachable
+          ? say('正在恢复会话…', 'Restoring session…')
+          : message
       button.title = say('重试连接电脑', 'Retry the connection')
       button.setAttribute('aria-label', say('正在重新连接，点击重试', 'Reconnecting. Retry the connection'))
       button.onclick = () => retryConnection(status, button)
       bar.append(button)
+      const bridge = getNativeBridge()
+      if (bridge?.requestPublicEntry) {
+        const alternate = document.createElement('button')
+        alternate.type = 'button'
+        alternate.className = 'connection-line'
+        alternate.textContent = say('切换公网', 'Use public')
+        alternate.onclick = () => bridge.requestPublicEntry?.()
+        bar.append(alternate)
+      }
     } else {
       status.className = 'connection-line'
     }
     bar.append(status)
-    ;(document.body ?? document.documentElement).append(bar)
+    // DSH measures its composer seat. Reserve space there instead of covering chat tabs.
+    const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
+    const seat = native ? document.querySelector<HTMLElement>('[data-composer-seat]') : null
+    if (seat?.getClientRects().length) {
+      seat.prepend(bar)
+      if (retry) {
+        const observer = new MutationObserver(() => {
+          if (bar.isConnected) return
+          observer.disconnect()
+          document.body.append(bar)
+        })
+        observer.observe(document.body, { childList: true, subtree: true })
+        stopTrackingStatus = () => observer.disconnect()
+      }
+    } else (document.body ?? document.documentElement).append(bar)
     status.textContent =
       message === say('正在重新连接…', 'Reconnecting…')
         ? say('正在重新连接电脑…', 'Reconnecting to the computer…')
@@ -288,12 +347,23 @@ export function installRecovery(options: {
     disconnected(say('设备授权已失效', 'Device access expired'), false, relayDetected)
   }
 
+  window.addEventListener('dsh-rc-lan-reachable', () => {
+    if (runtime.api.getSnapshot().phase !== 'reconnecting') return
+    reachable = true
+    if (lastMessage) connectionStatus(lastMessage, true)
+  })
+  window.addEventListener('offline', () => {
+    reachable = false
+    if (lastMessage && runtime.api.getSnapshot().phase === 'reconnecting') connectionStatus(lastMessage, true)
+  })
+
   let lastRoute: 'lan' | 'public' | 'direct' | undefined
   let lastMessage = ''
   let hasConnected = false
   runtime.api.subscribe(() => {
     const { phase, route, reason } = runtime.api.getSnapshot()
     if (phase === 'connected' || phase === 'blocked') {
+      reachable = false
       clearReconnectTimer()
       if (phase === 'connected') {
         document.getElementById('dsh-rc-disconnected')?.remove()
@@ -379,10 +449,13 @@ export function installRecovery(options: {
   let probing: Promise<unknown> | undefined
   const probeAuthorization = (): void => {
     if (probing || runtime.api.getSnapshot().phase === 'blocked') return
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 5000)
     probing = originalFetch('/api/dsh-remote-connect/manage', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'status' }),
+      signal: controller.signal,
     })
       .then(async (response) => {
         if (await isUnpairedResponse(response, true)) revoke(response.status === 401)
@@ -390,6 +463,7 @@ export function installRecovery(options: {
       })
       .catch(() => window.dispatchEvent(new Event('dsh-rc-offline')))
       .finally(() => {
+        clearTimeout(timeout)
         probing = undefined
       })
   }

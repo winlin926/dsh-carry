@@ -78,7 +78,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\" && tsc && tsdown",
+    "build": "node -e \"require('node:fs').rmSync('lib/types', { recursive: true, force: true })\" && tsc && tsdown --out-dir lib/.stage && node scripts/install-bundles.mjs",
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "vitest run",
@@ -88,6 +88,7 @@
     "qa:setup": "playwright install chromium",
     "qa:host": "node scripts/launch-qa.mjs",
     "qa:browser": "node scripts/browser-qa.mjs",
+    "qa:android": "node scripts/android-smoke.mjs",
     "qa:mobile": "node scripts/mobile-smoke.mjs"
   },
   "dependencies": {

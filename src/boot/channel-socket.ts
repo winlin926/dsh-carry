@@ -52,7 +52,7 @@ export class ChannelSocket extends EventTarget {
   private readonly sendText: (data: string) => void
   private readonly sendBinary: (data: Uint8Array) => void
   private readonly sendClose: (code: number, reason: string) => void
-  private readonly sendQueue: QueuedSend[] = []
+  private readonly sendQueue: { data: QueuedSend; size: number }[] = []
   private draining = false
 
   constructor(
@@ -101,98 +101,68 @@ export class ChannelSocket extends EventTarget {
   emitClose(code: number, reason: string, wasClean: boolean): void {
     if (this.readyState === 3) return
     this.readyState = 3
+    this.bufferedAmount = 0
     this.sendQueue.length = 0
     this.emit(new CloseEvent('close', { code, reason, wasClean }))
   }
 
-  private deliverSync(item: string | Uint8Array): void {
-    if (typeof item === 'string') this.sendText(item)
-    else this.sendBinary(item)
-  }
-
   private async drainQueue(): Promise<void> {
-    if (this.draining) return
     this.draining = true
     try {
-      while (this.sendQueue.length > 0) {
-        if (this.readyState !== 1) {
-          this.sendQueue.length = 0
-          return
+      while (this.readyState === 1 && this.sendQueue.length) {
+        const { data, size } = this.sendQueue[0]!
+        if (typeof data === 'string') this.sendText(data)
+        else {
+          const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data
+          if (this.readyState !== 1) return
+          this.sendBinary(bytes)
         }
-        const item = this.sendQueue.shift()!
-        if (typeof item === 'string' || item instanceof Uint8Array) {
-          try {
-            this.deliverSync(item)
-          } catch {
-            /* channel closed or backpressured while draining queued writes */
-          }
-          continue
-        }
-        let buffer: ArrayBuffer
-        try {
-          buffer = await item.arrayBuffer()
-        } catch {
-          continue
-        }
-        if (this.readyState !== 1) {
-          this.sendQueue.length = 0
-          return
-        }
-        try {
-          this.sendBinary(new Uint8Array(buffer))
-        } catch {
-          /* channel closed or backpressured after Blob read */
-        }
+        if (this.readyState !== 1) return
+        this.bufferedAmount -= size
+        this.sendQueue.shift()
+      }
+    } catch {
+      // An asynchronous write cannot throw back to send(). Never skip a failed frame.
+      if (this.readyState === 1) {
+        this.close(4001, 'Queued write failed')
+        this.emitError()
+        this.emitClose(1006, 'Queued write failed', false)
       }
     } finally {
       this.draining = false
-      if (this.sendQueue.length > 0 && this.readyState === 1) {
-        void this.drainQueue()
-      }
     }
   }
 
   send(data: string | ArrayBufferLike | ArrayBufferView | Blob): void {
     if (this.readyState === 0) throw new DOMException('WebSocket is not open.', 'InvalidStateError')
     if (this.readyState !== 1) return
-
-    const needsQueue = this.draining || this.sendQueue.length > 0
-    if (typeof data === 'string') {
-      if (!needsQueue) {
-        this.sendText(data)
-        return
-      }
-      this.sendQueue.push(data)
-      void this.drainQueue()
+    const item =
+      typeof data === 'string' || data instanceof Blob
+        ? data
+        : ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data)
+    if (!this.draining && !(item instanceof Blob)) {
+      if (typeof item === 'string') this.sendText(item)
+      else this.sendBinary(item)
       return
     }
-    if (data instanceof ArrayBuffer) {
-      if (!needsQueue) {
-        this.sendBinary(new Uint8Array(data))
-        return
-      }
-      // Snapshot bytes so caller reuse of the buffer does not corrupt queued frames.
-      this.sendQueue.push(new Uint8Array(data).slice())
-      void this.drainQueue()
-      return
-    }
-    if (ArrayBuffer.isView(data)) {
-      const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-      if (!needsQueue) {
-        this.sendBinary(view)
-        return
-      }
-      this.sendQueue.push(view.slice())
-      void this.drainQueue()
-      return
-    }
-    this.sendQueue.push(data as Blob)
-    void this.drainQueue()
+    const size =
+      typeof item === 'string'
+        ? new TextEncoder().encode(item).length
+        : item instanceof Blob
+          ? item.size
+          : item.byteLength
+    if (this.bufferedAmount + size > DIRECT_MAX_BUFFERED_AMOUNT) throw new Error('直连发送队列已满。')
+    this.bufferedAmount += size
+    this.sendQueue.push({ data: item instanceof Uint8Array ? item.slice() : item, size })
+    if (!this.draining) void this.drainQueue()
   }
 
   close(code?: number, reason?: string): void {
     if (this.readyState >= 2) return
     this.readyState = 2
+    this.bufferedAmount = 0
     this.sendQueue.length = 0
     try {
       this.sendClose(code ?? 1000, reason ?? '')

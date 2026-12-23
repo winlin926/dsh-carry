@@ -175,7 +175,7 @@ function isNonDrawerOverlay(el: Element): boolean {
 }
 
 function hasBlockingOverlay(doc: Document): boolean {
-  if (doc.querySelector('.dsrc-dialog[open]')) return true
+  if (doc.querySelector('.dsrc-dialog[open]') || doc.querySelector('#dsh-rc-attachments[open]')) return true
   const modals = doc.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], [data-menu-popup]')
   for (const el of modals) {
     if (isNonDrawerOverlay(el) && isVisibleElement(el)) return true
@@ -226,6 +226,11 @@ function dispatchEscape(doc: Document): void {
  * Priority: remote dialog -> modal/menu -> left drawer -> right drawer -> global panel.
  */
 export function dismissTopWebLayer(doc: Document = document): boolean {
+  const attachments = doc.querySelector<HTMLDialogElement>('#dsh-rc-attachments[open]')
+  if (attachments) {
+    attachments.close()
+    return true
+  }
   // 1. Remote control panel dialog
   const remoteDialog = doc.querySelector<HTMLDialogElement>('.dsrc-dialog[open]')
   if (remoteDialog) {
@@ -471,10 +476,10 @@ export function installMobileGestures(): () => void {
       document.documentElement.setAttribute(DRAGGING_ATTR, 'true')
       activeDrag = {
         mode,
-        startX: touch.clientX,
-        startY: touch.clientY,
-        lastX: touch.clientX,
-        lastTime: now,
+        startX: pendingStart.x,
+        startY: pendingStart.y,
+        lastX: pendingStart.x,
+        lastTime: pendingStart.time,
         velocity: 0,
         width: Math.max(160, measuredWidth),
         progress: 0,

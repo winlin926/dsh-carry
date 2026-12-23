@@ -708,6 +708,16 @@ describe('gateway admission and transport', () => {
     expect(await failed).toBe('closed')
     expect(f.pairing.authenticate(f.credential)).toBeDefined()
   })
+  it('answers paired latency checks locally without waking the upstream', async () => {
+    const f = await fixture()
+    const url = f.base + '/rc/ping'
+    expect((await fetch(url)).status).toBe(403)
+    const pong = await fetch(url, { headers: { cookie: f.cookie, origin: f.base } })
+    expect(pong.status).toBe(204)
+    expect(pong.headers.get('cache-control')).toBe('no-store')
+    expect(f.calls()).toBe(0)
+  })
+
   it('does not expose the public-domain health identity on a loopback-only gateway', async () => {
     const f = await fixture()
     expect((await fetch(f.base + '/rc/health')).status).toBe(404)

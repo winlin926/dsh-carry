@@ -666,18 +666,23 @@ export function installBootProgress(options: {
   })
 
   let wsConnectedReported = false
+  let wasConnected = false
   const reportConnection = (): void => {
-    if (wsConnectedReported) return
     const connection = globals.__DSH_RC_CONNECTION__ as
       | { getSnapshot?: () => { phase?: string; route?: string; durationMs?: number } }
       | undefined
     const snapshot = connection?.getSnapshot?.()
-    if (snapshot?.phase !== 'connected') return
-    wsConnectedReported = true
-    timing?.('ws_connected', {
+    if (snapshot?.phase !== 'connected') {
+      wasConnected = false
+      return
+    }
+    if (wasConnected) return
+    wasConnected = true
+    timing?.(wsConnectedReported ? 'ws_reconnected' : 'ws_connected', {
       ...(typeof snapshot.route === 'string' ? { route: snapshot.route } : {}),
       ...(typeof snapshot.durationMs === 'number' ? { connectionMs: snapshot.durationMs } : {}),
     })
+    wsConnectedReported = true
   }
   try {
     const connection = globals.__DSH_RC_CONNECTION__ as { subscribe?: (listener: () => void) => () => void } | undefined

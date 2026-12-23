@@ -156,6 +156,20 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   const pending = state.requests.length || state.serviceNode?.pendingPairings.length
   const hasQr = Boolean(state.enabled && state.qr)
   const refreshing = workingAction === 'refresh'
+  const refreshButton = (touch: boolean) => (
+    <button
+      type="button"
+      className={touch ? 'dsrc-qr-tool-refresh dsrc-qr-copy-btn' : 'dsrc-qr-hover-refresh dsrc-refresh-qr'}
+      title={text('刷新二维码', 'Refresh QR code')}
+      aria-label={refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR code')}
+      aria-busy={refreshing}
+      disabled={disabled}
+      onClick={refreshCode}
+    >
+      <RefreshIcon />
+      {touch ? text('刷新二维码', 'Refresh QR') : null}
+    </button>
+  )
   const placeholder = !state.enabled
     ? domainBlocked
       ? text('配置域名后即可配对', 'Set a domain to pair a phone')
@@ -274,17 +288,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 </span>
               </div>
             ) : (
-              <button
-                type="button"
-                className="dsrc-qr-hover-refresh dsrc-refresh-qr"
-                title={text('刷新二维码', 'Refresh QR code')}
-                aria-label={refreshing ? text('刷新中…', 'Refreshing…') : text('刷新二维码', 'Refresh QR code')}
-                aria-busy={refreshing}
-                disabled={disabled}
-                onClick={refreshCode}
-              >
-                <RefreshIcon />
-              </button>
+              refreshButton(false)
             )}
           </div>
           <div className="dsrc-qr-actions">
@@ -302,6 +306,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
                 {copiedMainLink ? text('已复制配对链接', 'Link copied') : text('复制配对链接', 'Copy pairing link')}
               </span>
             </button>
+            {!expired && refreshButton(true)}
           </div>
         </>
       ) : (

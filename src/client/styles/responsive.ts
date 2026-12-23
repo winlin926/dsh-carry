@@ -276,10 +276,10 @@ export const responsive = `
     pointer-events: auto;
   }
 
-  .dsrc-qr-hover-refresh {
-    opacity: 1;
-    transform: scale(1);
-  }
+  .dsrc-qr-hover-refresh { display: none; }
+  .dsrc-qr-actions .dsrc-qr-tool-refresh { display: inline-flex; gap: 4px; }
+  .dsrc-qr-tool-refresh svg { width: 15px; height: 15px; }
+  .dsrc-qr-actions .dsrc-qr-copy-btn { padding-inline: 7px; }
 
   .dsrc-icon-btn {
     width: 36px;
