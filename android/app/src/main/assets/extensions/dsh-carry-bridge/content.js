@@ -40,6 +40,7 @@
     deviceName: '',
     networkType: 'unknown',
   };
+  let lanSuspended = false;
   let installed = false;
   let port = null;
 
@@ -54,6 +55,12 @@
         // Best-effort page notification only.
       }
     }
+  }
+
+  function pauseLan(paused) {
+    if (!state.lanEntry || paused === lanSuspended) return;
+    lanSuspended = paused;
+    dispatchPageEvent(paused ? 'offline' : 'online');
   }
 
   function notifyFocus() {
@@ -84,6 +91,507 @@
     if (host) host.appendChild(style);
   }
 
+  // A global page unmounts the conversation and clears aria-selected in the sidebar.
+  // Remember only the current row key, never a history of tabs or a chat's contents.
+  let returnRow = null;
+  const SESSION_ROW = '[data-row-key^="session:"][role="treeitem"]';
+
+  function rememberConversation(event) {
+    if (!isAuthorizedOrigin() || !event.target.closest?.('[data-shortcut-modal="sidebar"], [role="menuitem"], [data-conversation-header-leading], header[data-window-drag]')) return;
+    if (document.querySelector('[data-global-panel]')) return;
+    const selected = document.querySelector(SESSION_ROW + '[aria-selected="true"]');
+    const session = document.querySelector('[data-conversation-variant="main"][data-conversation-session]');
+    returnRow = selected?.getAttribute('data-row-key') ||
+      (session ? 'session:' + session.getAttribute('data-conversation-session') : null);
+  }
+
+  function visible(element) {
+    if (!element || element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    return element.getClientRects().length > 0 && window.getComputedStyle(element).visibility !== 'hidden';
+  }
+
+  function visibleControl(root, selector) {
+    return Array.from(root.querySelectorAll(selector)).find(visible);
+  }
+
+  function focusedElement() {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active;
+  }
+
+  // A tap on More or a long press can expose several independent message rows.
+  // Keep only their order, without retaining messages removed by the host.
+  const actionOrder = new WeakMap();
+  let actionSequence = 0;
+  function rememberActions(event) {
+    if (!isAuthorizedOrigin()) return;
+    const toggle = event.type === 'contextmenu'
+      ? event.target.closest?.('[data-chat-flow-kind="user"], [data-turn-tail]')?.querySelector('button.carry-more')
+      : event.target.closest?.('button.carry-more');
+    if (toggle) actionOrder.set(toggle, ++actionSequence);
+  }
+
+  function foldMessageActions() {
+    let latest = null;
+    for (const toggle of document.querySelectorAll('[data-chat-flow] [data-clock] > button.carry-more[aria-expanded="true"]')) {
+      if (!visible(toggle) || toggle.parentElement.querySelector('[data-action-ongoing]')) continue;
+      // Scrolled-away or covered rows must not swallow Back.
+      const rect = toggle.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !toggle.contains(hit)) continue;
+      if (!latest || (actionOrder.get(toggle) || 0) >= (actionOrder.get(latest) || 0)) latest = toggle;
+    }
+    if (!latest) return false;
+    latest.click();
+    return true;
+  }
+
+  // Plugin details replace the list inside the same scroll viewport. Capture
+  // before React handles the click, including navigation via the header itself.
+  const pluginOffsets = new WeakMap();
+  function trackPluginNavigation(event) {
+    if (!isAuthorizedOrigin()) return;
+    const panel = event.target.closest?.('[data-plugin-panel]');
+    if (!panel) return;
+    const row = event.target.closest('[data-plugin-package], [data-plugin-item]');
+    if (row) {
+      const body = row.closest('[data-plugin-body]');
+      if (body) pluginOffsets.set(panel, body.scrollTop);
+      return;
+    }
+    const offset = pluginOffsets.get(panel);
+    if (!offset || !event.target.closest('[data-window-drag] button') ||
+        !event.target.closest('[data-plugin-detail], [data-plugin-item-detail]')) return;
+    // Row settings have a separate back step to the package. Only restore
+    // once the actual list is back, never on an intermediate detail page.
+    let frames = 12;
+    const restore = () => {
+      if (!panel.isConnected || pluginOffsets.get(panel) !== offset) return;
+      const body = panel.querySelector('[data-plugin-body]');
+      if (body?.querySelector('[data-plugin-group]')) {
+        body.scrollTop = offset;
+        if (body.scrollTop >= offset - 1) {
+          pluginOffsets.delete(panel);
+          return;
+        }
+      }
+      if (--frames > 0) requestAnimationFrame(restore);
+    };
+    requestAnimationFrame(restore);
+  }
+
+  function backFromPanel(panel) {
+    // Use the page's navigation controls. A generic "close" inside a plugin might
+    // close a document or stop a task instead of taking the user back.
+    const back = visibleControl(panel,
+      'button[data-detail-back], button[aria-label="返回"], button[aria-label="Back" i], ' +
+      '[data-plugin-panel] [data-window-drag] button:is([aria-label^="返回"], [aria-label^="Back to " i]), ' +
+      '[data-testid="task-manager-page"] aside button:is([aria-label="关闭详情"], [aria-label="关闭创建页"], ' +
+      '[aria-label="Close details" i], [aria-label="Close creation form" i])');
+    if (back) {
+      back.click();
+      return;
+    }
+    // The collapsed drawer is inert but its Session rows remain mounted.
+    const row = returnRow && Array.from(document.querySelectorAll(SESSION_ROW))
+      .find(el => el.getAttribute('data-row-key') === returnRow);
+    if (row) row.click();
+    else document.querySelector('[data-sidebar-opener]')?.click();
+  }
+
+  const MAIN = '[data-conversation-content][data-conversation-variant="main"]';
+  const TABS = '[data-conversation-tabs] > button[role="tab"]:first-child';
+  // Model detail panes supplied by plugins are groups, even if they contain
+  // no menu items. Escape on the portal delegates one step to the host.
+  const POPUPS = '[role="menu"], [data-menu-popup], [data-model-menu], [role="listbox"], [role="dialog"], ' +
+    '[role="alertdialog"], [aria-modal="true"], dialog[open], :popover-open';
+
+  function topPopup() {
+    // Open shadow trees are invisible to document.querySelectorAll. Follow
+    // only the focus path instead of walking every node in a long transcript.
+    let focus = focusedElement();
+    while (focus && focus.getRootNode() !== document) {
+      const popup = focus.closest(POPUPS);
+      if (popup && visible(popup)) return popup;
+      focus = focus.getRootNode().host;
+    }
+    const layers = Array.from(document.querySelectorAll(POPUPS)).reverse().filter(el =>
+      el.getAttribute('data-shortcut-modal') !== 'sidebar' && visible(el));
+    // A portalled menu can be outside its owning modal. Prefer the menu with
+    // focus or an actual top-layer element over an unrelated background popup.
+    const focused = layers.find(el => el.contains(document.activeElement));
+    return layers.find(el => el.matches(':popover-open, :modal') && (!focused || !el.contains(focused))) ||
+      layers.find(el => el.matches('[role="menu"], [role="listbox"], [data-menu-popup], [data-model-menu]')) ||
+      focused || layers[0];
+  }
+
+  function dismissPopup(popup) {
+    if (popup.matches('#dsh-rc-attachments')) {
+      popup.close();
+      return;
+    }
+    if (popup.matches('.dsrc-dialog')) {
+      const close = visibleControl(popup, '.dsrc-close');
+      if (close) close.click();
+      else popup.requestClose();
+      return;
+    }
+    if (popup.matches(':popover-open')) {
+      popup.hidePopover();
+      return;
+    }
+    // The host's menu capture listener handles submenus before the enclosing
+    // modal. A slash / @ listbox keeps keyboard focus in the composer.
+    const composer = popup.closest('[data-trigger-menu]')?.closest('[data-composer-card]');
+    const active = popup.getRootNode().activeElement;
+    const target = popup.contains(active) || composer?.contains(active) ? active : popup;
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape', code: 'Escape', bubbles: true, composed: true, cancelable: true,
+    });
+    if (target.dispatchEvent(escape) && popup.matches('dialog[open]')) popup.requestClose();
+  }
+
+  function dismissSearch(panel) {
+    const clear = visibleControl(panel, '[data-sidebar-workspace-header] input[tabindex="0"] + button');
+    if (clear) {
+      clear.click();
+      return true;
+    }
+    // Restrict clearing to search controls, never editors, paths or drafts.
+    // Folded docks and inactive tabs can keep their inputs mounted.
+    const inputs = Array.from(panel.querySelectorAll(
+      'input:is([type="search"], [role="searchbox"], [data-files-search]):enabled:not([readonly])',
+    )).filter(input => {
+      if (!visible(input)) return false;
+      const box = input.getBoundingClientRect();
+      return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === input;
+    });
+    const openToggle = input => input.closest('[data-files-page]')?.querySelector('[data-files-search-toggle][aria-expanded="true"]');
+    const field = inputs.find(input => input === document.activeElement) ||
+      inputs.find(input => input.value || visible(openToggle(input)));
+    if (!field) return false;
+    const toggle = openToggle(field);
+    if (field.value) {
+      // Use the platform setter so React's input tracker sees a real change.
+      // The stock clear button would focus the input and reopen the IME.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '');
+      field.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    }
+    field.blur();
+    if (visible(toggle)) toggle.click();
+    return true;
+  }
+
+  // DSH and older plugins with custom non-modal panels still need their own
+  // collapse controls. These handlers can consume Back but never authorize exit.
+  function dismissWorkspaceLayer() {
+    const alertClose = visibleControl(document, '[data-dsh-ctx-alert] [role="alert"] button');
+    if (alertClose) {
+      alertClose.click();
+      return true;
+    }
+    const left = document.querySelector('[data-sidebar-drawer]:not([data-sidebar-collapsed])');
+    if (left) {
+      const plugins = visibleControl(left, '[data-cordis-badge][aria-expanded="true"]');
+      if (!plugins && dismissSearch(left)) return true;
+      (plugins || left.querySelector('[data-sidebar-mask]') || left.querySelector('[data-sidebar-toggle]'))?.click();
+      return true;
+    }
+    const right = visibleControl(document, '[data-sidebar-right-panel][data-sidebar-right-open]');
+    if (right) {
+      if (dismissSearch(right)) return true;
+      const files = visibleControl(right, '[data-files-navigator-mode="overlay"], [data-files-navigator-mode="fill"]');
+      const toggle = files && visibleControl(right, '[data-files-navigator-toggle][aria-expanded="true"]');
+      (toggle || visibleControl(right, '[data-sidebar-right-toggle]'))?.click();
+      return true;
+    }
+    // The reminder catalog is a plain list, not a role=menu popup. Only the
+    // expanded trigger is a toggle; a single-task trigger would open a detail.
+    const reminders = visibleControl(document, '[data-schedule-reminder-entry][aria-expanded="true"]');
+    if (reminders) {
+      reminders.click();
+      return true;
+    }
+    const panel = visibleControl(document, '[data-global-panel]');
+    if (panel) {
+      backFromPanel(panel);
+      return true;
+    }
+    const sessionPanel = visibleControl(document, '[data-session-panel="overlay"]:not([data-session-panel-motion="exit"])');
+    if (sessionPanel) {
+      visibleControl(document, '[data-session-panel-toggle][aria-expanded="true"]')?.click();
+      return true;
+    }
+    // Better Sidebar keeps the workbench mounted even while folded. Use the
+    // active header toggle (including its fallback), never a tab's close button.
+    const bottom = visibleControl(document,
+      'button[data-dsh-bottom-toggle]:is([data-active="true"], [aria-pressed="true"])');
+    if (bottom && !document.body.hasAttribute('data-dsh-sidebar-fullscreen')) {
+      const dock = visibleControl(document, '[data-dsh-bottom-panel], [data-shell-bottom] [data-inspector-panel]');
+      if (dock && dismissSearch(dock)) return true;
+      bottom.click();
+      return true;
+    }
+    const inspector = visibleControl(document, '#trajectory-detail-panel')?.closest('aside');
+    const close = inspector && visibleControl(inspector, 'button[aria-label="关闭详情"], button[aria-label="Close details" i]');
+    if (close) {
+      close.click();
+      return true;
+    }
+    // Only fold explicit composer controls. Never touch queue edits or inline
+    // reasoning, tool results and other expandable parts of a message.
+    const fold = visibleControl(document,
+      '[data-queue-dock] button[aria-controls][aria-expanded="true"]:enabled, ' +
+      '[data-testid="todo-panel"] button[aria-expanded="true"]:enabled');
+    if (fold) {
+      fold.click();
+      return true;
+    }
+    return foldMessageActions();
+  }
+
+  function mainConversation() {
+    const views = Array.from(document.querySelectorAll(MAIN)).filter(visible);
+    if (views.length !== 1) return null;
+    return views[0];
+  }
+
+  // The first React layout can be an unbound workspace picker. DSH assigns
+  // an id even to a new blank chat. A mounted flow alone may still be replaying.
+  function conversationReady(main) {
+    if (!main?.getAttribute('data-conversation-session') || main.closest('[aria-busy="true"]')) return false;
+    const phase = main.getAttribute('data-content-phase');
+    if (phase !== main.closest('[data-phase]')?.getAttribute('data-phase')) return false;
+    if (phase === 'hero') {
+      const input = main.querySelector('[data-composer-seat] [data-composer-input]');
+      return !!input && !input.matches(':disabled, [aria-disabled="true"], [contenteditable="false"]');
+    }
+    if (phase !== 'active') return false;
+    // Renderers can replace a row but preserve the host's turn anchor or
+    // tail. Keep this proof inside the visible main transcript. Neither a
+    // nested side chat nor an empty loading/error container qualifies.
+    const flow = visibleControl(main, '[data-chat-flow]');
+    if (!flow || flow.closest('[data-conversation-content]') !== main || flow.closest('[aria-busy="true"]')) return false;
+    const row = flow.querySelector(
+      '[data-chat-flow-key], [data-chat-flow-kind], [data-chat-turn], [data-chat-anchor-key], [data-turn-tail]',
+    );
+    return !!row && row.closest('[data-conversation-content]') === main;
+  }
+
+  // Delay only the native reveal of a known, unbound chat shell. The bounded
+  // wait keeps workspace selection, custom views and errors accessible. Its
+  // expiration never grants permission to exit.
+  let revealTimer = null;
+  function reportBoot(payload) {
+    let stage;
+    try { stage = JSON.parse(payload)?.stage; } catch (_) { return false; }
+    const send = () => postAction({ type: 'reportBootState', payload });
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    if (stage !== 'ready' || typeof document === 'undefined') return send();
+    const waiting = () => {
+      const main = document.querySelector(MAIN);
+      if (!main || document.querySelector('[data-global-panel]') || conversationReady(main)) return false;
+      return !main.hasAttribute('data-conversation-session') ||
+        main.getAttribute('data-content-phase') === 'settling' || !!main.querySelector('[data-chat-flow]');
+    };
+    if (!waiting()) return send();
+    const deadline = performance.now() + 5000;
+    const reveal = () => {
+      if (performance.now() < deadline && waiting()) {
+        revealTimer = setTimeout(reveal, 80);
+        return;
+      }
+      revealTimer = null;
+      send();
+    };
+    if (!postAction({ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' })) return false;
+    revealTimer = setTimeout(reveal, 80);
+    return true;
+  }
+
+  // Only look at hit targets on Back, never watch mutations in a streaming chat.
+  // This also catches non-ARIA plugin sheets mounted outside DSH's main column.
+  function coveringLayer(main) {
+    const rect = main.getBoundingClientRect();
+    for (const [x, y] of [[0.5, 0.5], [0.5, 0.9], [0.5, 0.1], [0.15, 0.5], [0.85, 0.5]]) {
+      const hit = document.elementFromPoint(rect.left + x * rect.width, rect.top + y * rect.height);
+      if (!hit) continue;
+      if (!main.contains(hit)) return hit;
+      for (let node = hit; node !== main; node = node.parentElement) {
+        if (window.getComputedStyle(node).position === 'fixed') return node;
+      }
+    }
+    return null;
+  }
+
+  function handleSessionBack() {
+    if (typeof document === 'undefined') return false;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      return true;
+    }
+    const popup = topPopup();
+    if (popup) {
+      dismissPopup(popup);
+      return true;
+    }
+    const expanded = visibleControl(document,
+      'button[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"], [type="submit"]):enabled');
+    if (expanded) {
+      expanded.click();
+      return true;
+    }
+    if (dismissWorkspaceLayer()) return true;
+    const main = mainConversation();
+    const cover = main && coveringLayer(main);
+    if (cover) {
+      // Never guess at an unlabeled close button or remove plugin DOM.
+      const layer = cover.closest('[data-shell-overlay] > *, [data-shell-bottom] > *, [role="region"]') || cover;
+      const back = visibleControl(layer, 'button[data-detail-back], button[data-back]');
+      if (back) back.click();
+      else dismissPopup(layer);
+      return true;
+    }
+    const frame = main?.closest('[data-phase]');
+    const detail = frame && visibleControl(frame, 'button[data-detail-back]:enabled');
+    if (detail) {
+      detail.click();
+      return true;
+    }
+    // DSH pins chat first. In a narrow header the active view can be in More,
+    // leaving every visible tab unselected. Ignore all other tablists.
+    const chat = visibleControl(frame || document, TABS);
+    if (chat?.getAttribute('aria-selected') === 'false' && !chat.disabled) {
+      chat.click();
+      return true;
+    }
+    // A side conversation or subagent exposes its parent before the current
+    // title. Follow the nearest parent, without drilling into message links.
+    const parent = frame && Array.from(frame.querySelectorAll(
+      'header[data-window-drag] nav[aria-label] > span:not(:last-child) > button',
+    )).filter(visible).at(-1);
+    if (parent) {
+      parent.click();
+      return true;
+    }
+    return false;
+  }
+
+  // A negative answer from a page listener only means "I did not handle it".
+  // Prove home independently, twice if a page listener took the request.
+  let pendingBack = null;
+  let homeGeneration = 0;
+  const homeKeys = new WeakMap();
+
+  function confirmedHome() {
+    if (typeof document === 'undefined' || document.hidden || document.fullscreenElement ||
+        revealTimer !== null || document.readyState === 'loading' || topPopup() ||
+        window.getSelection()?.isCollapsed === false) return 0;
+    if (visibleControl(document,
+      '[data-global-panel], [data-sidebar-drawer]:not([data-sidebar-collapsed]), [data-sidebar-right-open], ' +
+      '[data-session-panel="overlay"], [data-shell-bottom] [data-inspector-panel], [data-trigger-menu], ' +
+      '[data-dsh-bottom-toggle][aria-pressed="true"], [data-dsh-bottom-toggle][data-active="true"], ' +
+      '[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"]), [data-detail-back], ' +
+      '[data-shell-overlay] [data-state="open"], [data-shell-overlay] [role="region"]',
+    )) return 0;
+
+    const main = mainConversation();
+    if (!conversationReady(main)) return 0;
+    const frame = main.closest('[data-phase]');
+    const phase = main.getAttribute('data-content-phase');
+    if (!frame?.querySelector('[data-conversation-header-leading]') || coveringLayer(main)) return 0;
+    const composer = visibleControl(main, '[data-composer-seat] [data-composer-card]');
+    if (!composer || composer.closest(MAIN) !== main) return 0;
+    const box = composer.getBoundingClientRect();
+    if (!composer.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))) return 0;
+    const session = main.getAttribute('data-conversation-session');
+    const tabs = visibleControl(frame, '[data-conversation-tabs]');
+    if (phase === 'hero') {
+      if (tabs || !visibleControl(composer, '[data-composer-input]')) return 0;
+    } else if (phase === 'active') {
+      if (tabs && visibleControl(tabs, TABS)?.getAttribute('aria-selected') !== 'true') return 0;
+    } else {
+      return 0;
+    }
+
+    // A local sequence number lets Android compare presses without sending
+    // Session ids, URLs or any conversation text over the bridge.
+    const previous = homeKeys.get(main);
+    if (previous && previous.session === session && previous.phase === phase) return previous.generation;
+    homeKeys.set(main, { session, phase, generation: ++homeGeneration });
+    return homeGeneration;
+  }
+
+  function finishBack(id, consumed) {
+    const query = pendingBack;
+    if (!query || query.id !== id) return;
+    pendingBack = null;
+    const reply = { type: 'backResult', id, consumed: consumed === true };
+    if (consumed === false && query.url === window.location.href) {
+      if (query.home && confirmedHome() === query.home) reply.chatHome = query.home;
+      else if (query.history) reply.history = true;
+    }
+    postAction(reply);
+  }
+
+  // Lexical uses a DOM range, whereas native text fields keep an independent
+  // selection. Only move the caret. Do not focus, blur, edit or emit input.
+  function collapseEditorSelection() {
+    if (document.hidden || !document.hasFocus()) return false;
+    const field = focusedElement();
+    if (!field || !field.closest('[data-composer-input], [data-composer-card]')) return false;
+    if (field.matches('input, textarea')) {
+      const end = field.selectionEnd;
+      if (end == null || end === field.selectionStart) return false;
+      field.setSelectionRange(end, end);
+      return true;
+    }
+    if (!field.isContentEditable) return false;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed ||
+        !field.contains(selection.anchorNode) || !field.contains(selection.focusNode)) return false;
+    selection.collapseToEnd();
+    return true;
+  }
+
+  function dispatchBack(id) {
+    pendingBack = null;
+    const pageWin = window.wrappedJSObject || window;
+    // Opt-in for plugin-owned layers, including shadow DOM and canvas views.
+    // A listener that dismisses one layer calls preventDefault synchronously.
+    if (typeof document !== 'undefined') {
+      // Gecko may hide its floating ActionMode while the range is still
+      // selected (e.g. after scrolling). Collapse only the range, never text.
+      const selection = window.getSelection();
+      const editorHandled = collapseEditorSelection();
+      if (editorHandled || (selection && !selection.isCollapsed && selection.rangeCount)) {
+        if (!editorHandled) selection.collapseToEnd();
+        postAction({ type: 'backResult', id, consumed: true });
+        return;
+      }
+      const options = { cancelable: true };
+      const init = typeof cloneInto === 'function' ? cloneInto(options, pageWin) : options;
+      if (!pageWin.dispatchEvent(new pageWin.CustomEvent('dsh-rc-before-back', init)) || handleSessionBack()) {
+        postAction({ type: 'backResult', id, consumed: true });
+        return;
+      }
+    }
+    const home = confirmedHome();
+    // Only a separate web document can delegate to Gecko history. Missing
+    // elements in a still-mounted DSH shell are never an instruction to leave.
+    const history = !home && typeof document !== 'undefined' && document.readyState === 'complete' &&
+      window.location.pathname !== '/' && !document.querySelector(
+        '[data-conversation-content], [data-sidebar-opener], [data-global-panel], [data-shell-overlay], [data-composer-card]',
+      );
+    pendingBack = { id, home, history, url: window.location.href };
+    const payload = { detail: { id, handled: false }, cancelable: true };
+    const init = typeof cloneInto === 'function' ? cloneInto(payload, pageWin) : payload;
+    const ev = new pageWin.CustomEvent('dsh-rc-native-back', init);
+    if (pageWin.dispatchEvent(ev) && !ev.detail?.handled) finishBack(id, false);
+  }
+
   function installBridge() {
     if (installed || !isAuthorizedOrigin()) return;
     const pageWin = window.wrappedJSObject;
@@ -91,6 +599,9 @@
     installShimmerFix();
 
     const bridge = new pageWin.Object();
+    if (state.canReturnToPublic) {
+      exportFunction(() => postAction({ type: 'publicEntry' }), bridge, { defineAs: 'requestPublicEntry' });
+    }
     exportFunction(
       function getBridgeVersion() {
         return isAuthorizedOrigin() ? state.bridgeVersion : 0;
@@ -163,7 +674,7 @@
     exportFunction(
       function reportBootState(jsonPayload) {
         if (!isAuthorizedOrigin() || typeof jsonPayload !== 'string') return false;
-        return postAction({ type: 'reportBootState', payload: jsonPayload });
+        return reportBoot(jsonPayload);
       },
       bridge,
       { defineAs: 'reportBootState' },
@@ -186,7 +697,7 @@
     exportFunction(
       function replyBack(requestId, consumed) {
         if (!isAuthorizedOrigin() || typeof requestId !== 'string' || !requestId) return;
-        postAction({ type: 'backResult', id: requestId, consumed: Boolean(consumed) });
+        finishBack(requestId, consumed);
       },
       bridge,
       { defineAs: 'replyBack' },
@@ -203,6 +714,12 @@
       pageWin.dshCarryNative = bridge;
     }
     installed = true;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('click', rememberConversation, true);
+      document.addEventListener('click', trackPluginNavigation, true);
+      document.addEventListener('click', rememberActions, true);
+      document.addEventListener('contextmenu', rememberActions, true);
+    }
     notifyFocus();
     dispatchPageEvent('dsh-rc-native-ready');
   }
@@ -222,6 +739,8 @@
       if (!origin || window.location.origin !== origin) return;
       state = {
         expectedOrigin: origin,
+        lanEntry: message.lanEntry === true,
+        canReturnToPublic: message.canReturnToPublic === true,
         bridgeVersion: typeof message.bridgeVersion === 'number' ? message.bridgeVersion : 1,
         platform: typeof message.platform === 'string' ? message.platform : 'android',
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
@@ -237,13 +756,21 @@
       if (installed && isAuthorizedOrigin()) {
         notifyFocus();
       }
+    } else if (message.type === 'lanUnavailable') {
+      if (isAuthorizedOrigin() && state.lanEntry) {
+        state.networkType = 'none';
+        pauseLan(true);
+      }
     } else if (message.type === 'networkChanged') {
       if (isAuthorizedOrigin()) {
         if (typeof message.networkType === 'string' && message.networkType) {
           state.networkType = message.networkType;
         }
+        pauseLan(state.networkType === 'cellular' || state.networkType === 'none');
         dispatchPageEvent('dsh-rc-network-changed');
       }
+    } else if (message.type === 'imeHidden') {
+      if (installed && isAuthorizedOrigin()) collapseEditorSelection();
     } else if (message.type === 'backPress') {
       const id = typeof message.id === 'string' ? message.id : '';
       if (!id) return;
@@ -251,26 +778,20 @@
         postAction({ type: 'backResult', id, consumed: false });
         return;
       }
-      let handled = false;
       try {
-        const pageWin = window.wrappedJSObject || window;
-        // Clone the entire CustomEventInit dict into pageWin; GeckoView Xray blocks
-        // page constructors from reading properties off an uncloned content-script object.
-        const payload = { detail: { id, handled: false }, cancelable: true };
-        const init = typeof cloneInto === 'function' ? cloneInto(payload, pageWin) : payload;
-        const ev = new pageWin.CustomEvent('dsh-rc-native-back', init);
-        const notCanceled = pageWin.dispatchEvent(ev);
-        handled = !notCanceled || Boolean(ev.detail && ev.detail.handled);
+        dispatchBack(id);
       } catch (_err) {
-        handled = false;
-      }
-      if (!handled) {
+        pendingBack = null;
         postAction({ type: 'backResult', id, consumed: false });
       }
     }
   });
 
   port.onDisconnect.addListener(() => {
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    pendingBack = null;
     port = null;
+    if (isAuthorizedOrigin()) pauseLan(false);
   });
 })();

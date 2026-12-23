@@ -6,43 +6,31 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.os.Environment
+import android.view.ActionMode
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.webkit.URLUtil
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,15 +40,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -70,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -78,14 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -95,45 +73,47 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.BootStage
+import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.EngineSchemes
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.SessionBootState
 import com.winlin926.dshcarry.engine.SessionBrowserEngine
 import com.winlin926.dshcarry.engine.SessionEngineHost
+import com.winlin926.dshcarry.engine.WebBackResult
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
+import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
 import com.winlin926.dshcarry.update.UpdateCheckResult
 import com.winlin926.dshcarry.update.UpdateChecker
 import com.winlin926.dshcarry.update.UpdateManifest
-import org.json.JSONObject
-import java.net.URI
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 /** Main session container backed by bundled GeckoView 150. */
-private enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC }
+private enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC, ENGINE }
 
 private data class SessionFailure(val kind: SessionErrorKind, val message: String? = null)
 
@@ -156,16 +136,25 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private var currentPageUrl by mutableStateOf<String?>(null)
     private var bootState by mutableStateOf<SessionBootState?>(null)
     private var loadingShown by mutableStateOf(false)
-    private var loadingFadeOut by mutableStateOf(false)
     private var launchStalled by mutableStateOf(false)
     private var launchSlow by mutableStateOf(false)
     private var launchAttempt by mutableStateOf(0)
     private var launchFirstRun by mutableStateOf(false)
     private var launchModeResolved = false
     private var isNewHostLaunch = false
-    private var loadingHomeTarget = false
+    private var loadingHomeTarget by mutableStateOf(false)
     private var nonWorkspaceDocument = false
-    private var lastExitHintAtMs: Long? = null
+    private data class ExitHint(val home: WebBackResult.Home, val pressedAt: Long)
+    private var exitHint: ExitHint? = null
+    private var actionMode: ActionMode? = null
+    private lateinit var exitLabel: BackHintView
+    private var backEpoch = 0L
+
+    private fun resetBackSequence() {
+        exitHint = null
+        if (::exitLabel.isInitialized) exitLabel.dismiss()
+        backEpoch++
+    }
     private var lastDiscoveryAt: Long = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val landingLock = Any()
@@ -218,9 +207,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
-    private val fileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        engine?.deliverFileChooserResult(result.resultCode, result.data)
-    }
+    private var showPublicEntryConfirmation by mutableStateOf(false)
+    private val filePicker = SessionFilePicker(this) { code, data -> engine?.deliverFileChooserResult(code, data) }
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         onNotificationPermissionResult(granted)
     }
@@ -241,125 +229,147 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                 handleBackPressed()
             }
         })
-        if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
+        val validLaunch = expectedOrigin.isNotEmpty() && initialUrlValue != null
+        if (validLaunch) {
             store.setStayOnHostList(false)
             beginLoading(SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin))
             startLanEntryProbe()
+            // Overlap Gecko extension startup with the first Compose layout and the LAN probe.
+            LaunchTiming.mark("gecko_init_trigger")
+            BrowserEngineFactory.runtime(this)
         }
-        setContent {
-            DshCarryTheme {
-                val pageBackground = dshPageBackground()
-                val chinese = SessionLoadingCopy.isChinese(LocalConfiguration.current.locales[0].language)
-                val validLaunch = expectedOrigin.isNotEmpty() && initialUrlValue != null
-                Box(
+        val root = FrameLayout(this)
+        var imeVisible = false
+        // Apply the per-edge union once. Both Gecko views and the Compose overlays share
+        // this viewport. Keep Gecko's own decor listener intact for keyboard events.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            // The IME can consume Back before the activity sees it. Observe the
+            // transition once for both system and app-initiated keyboard dismissal.
+            val shown = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (imeVisible != shown) {
+                imeVisible = shown
+                resetBackSequence()
+                if (!shown && hasWindowFocus() && !isFinishing && !loadingShown) {
+                    engine?.onKeyboardHidden()
+                }
+            }
+            val safe = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        if (validLaunch) {
+            val browser = BrowserEngineFactory.createSessionEngine(this, this, pageBackground(isNightMode(resources)).toArgb())
+            engine = browser
+            root.addView(browser.view, MATCH_PARENT, MATCH_PARENT)
+        }
+        val overlays = ComposeView(this)
+        overlays.setContent { SessionOverlays(overlays) }
+        root.addView(overlays, MATCH_PARENT, WRAP_CONTENT)
+        exitLabel = BackHintView(root)
+        setContentView(root)
+        engine?.loadInitial()
+    }
+
+    @Composable
+    private fun SessionOverlays(overlays: ComposeView) {
+        val validLaunch = engine != null
+        val launch = validLaunch && loadingShown && loadingHomeTarget
+        val blocking = !validLaunch || pageError != null || launch
+        val update = availableUpdate?.takeIf { validLaunch && !loadingShown && pageError == null }
+        val visible = blocking || update != null || showPublicEntryConfirmation
+        SideEffect {
+            overlays.visibility = if (visible) View.VISIBLE else View.GONE
+            engine?.view?.importantForAccessibility = if (blocking) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
+        }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            LaunchTiming.mark("compose_first_frame")
+        }
+        LaunchedEffect(blocking, showPublicEntryConfirmation) {
+            if (!blocking && !showPublicEntryConfirmation && engine?.hasPopup() == false) {
+                engine?.view?.requestFocus()
+            }
+        }
+        if (!visible) return
+        DshOverlayTheme {
+            val chinese = SessionLoadingCopy.isChinese(LocalConfiguration.current.locales[0].language)
+            if (validLaunch) {
+                pageError?.let { failure ->
+                    SessionFailureOverlay(
+                        failure = failure,
+                        expectedOrigin = expectedOrigin,
+                        onRetry = { retryLoad() },
+                        onBack = { returnToHostList(clearTask = false) },
+                    )
+                }
+            } else {
+                val pairingFailure = invalidLaunchKind == SessionErrorKind.PAIRING
+                ErrorOverlay(
+                    message = if (pairingFailure) stringResource(R.string.session_error_pairing_message) else invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
+                    onRetry = null,
+                    onBack = { returnToHostList(clearTask = false) },
+                    title = if (pairingFailure) stringResource(R.string.session_error_pairing_title) else stringResource(R.string.session_error_title),
+                    iconRes = if (pairingFailure) R.drawable.ic_link_off else null,
+                    tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
+                )
+            }
+            if (showPublicEntryConfirmation) {
+                AlertDialog(
+                    onDismissRequest = { showPublicEntryConfirmation = false },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                    title = { Text(stringResource(R.string.public_entry_title)) },
+                    text = { Text(stringResource(R.string.public_entry_notice)) },
+                    dismissButton = {
+                        TextButton(onClick = { showPublicEntryConfirmation = false }) {
+                            Text(stringResource(android.R.string.cancel))
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showPublicEntryConfirmation = false
+                            if (canReturnToPublic) retryLoad(publicOnly = true)
+                        }) { Text(stringResource(R.string.public_entry_action)) }
+                    },
+                )
+            }
+            update?.let { manifest ->
+                SessionUpdateBanner(
+                    versionName = manifest.versionName,
+                    chinese = chinese,
+                    onUpdate = {
+                        availableUpdate = null
+                        openHostListForUpdate()
+                    },
+                    onDismiss = { availableUpdate = null },
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(pageBackground),
-                ) {
-                    // Draw the native launch experience first; create GeckoView on the following
-                    // frame so the system splash hands off to the Compose hero without a blank frame.
-                    var attachEngine by remember { mutableStateOf(false) }
-                    LaunchedEffect(Unit) {
-                        withFrameNanos { }
-                        LaunchTiming.mark("compose_first_frame")
-                        // Next frame after the splash is presented: warm Gecko without waiting for an
-                        // indeterminate Application idle slot, and without delaying the first frame.
-                        withFrameNanos { }
-                        LaunchTiming.mark("gecko_init_trigger")
-                        attachEngine = true
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .imePadding(),
-                    ) {
-                        if (validLaunch && attachEngine) {
-                            AndroidView(
-                                factory = {
-                                    val created = BrowserEngineFactory.createSessionEngine(
-                                        activity = this@SessionWebViewActivity,
-                                        host = this@SessionWebViewActivity,
-                                        backgroundColor = pageBackground.toArgb(),
-                                    )
-                                    engine = created
-                                    created.loadInitial()
-                                    created.view
-                                },
-                                update = {
-                                    engine?.let { active ->
-                                        active.setBackgroundColor(pageBackground.toArgb())
-                                        active.ensureLayoutParams()
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            pageError?.let { failure ->
-                                SessionFailureOverlay(
-                                    failure = failure,
-                                    expectedOrigin = expectedOrigin,
-                                    onRetry = { retryLoad() },
-                                    onBack = { returnToHostList(clearTask = false) },
-                                )
-                            }
-                        } else if (!validLaunch) {
-                            val pairingFailure = invalidLaunchKind == SessionErrorKind.PAIRING
-                            ErrorOverlay(
-                                message = if (pairingFailure) stringResource(R.string.session_error_pairing_message) else invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
-                                onRetry = null,
-                                onBack = { returnToHostList(clearTask = false) },
-                                title = if (pairingFailure) stringResource(R.string.session_error_pairing_title) else stringResource(R.string.session_error_title),
-                                iconRes = if (pairingFailure) R.drawable.ic_link_off else null,
-                                tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
-                            )
-                        }
-                    }
-                    availableUpdate?.takeIf { validLaunch && !loadingShown && pageError == null }?.let { manifest ->
-                        SessionUpdateBanner(
-                            versionName = manifest.versionName,
-                            chinese = chinese,
-                            onUpdate = {
-                                availableUpdate = null
-                                openHostListForUpdate()
-                            },
-                            onDismiss = { availableUpdate = null },
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .statusBarsPadding()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
-                    }
-                    if (validLaunch && loadingHomeTarget) {
-                        AnimatedVisibility(
-                            visible = loadingShown,
-                            enter = EnterTransition.None,
-                            exit = if (loadingFadeOut) {
-                                fadeOut(tween(SessionLoadingPolicy.READY_FADE_MS))
-                            } else {
-                                ExitTransition.None
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            key(launchAttempt) {
-                                SessionLaunchExperience(
-                                    firstRun = launchFirstRun,
-                                    chinese = chinese,
-                                    bootState = bootState,
-                                    stalled = launchStalled,
-                                    slow = launchSlow,
-                                    hosts = store.getAll(),
-                                    currentOrigin = hostOrigin.ifEmpty { expectedOrigin },
-                                    onRetry = { retryLoad() },
-                                    onSelectHost = { host -> switchToHost(host) },
-                                    onOpenHostList = { returnToHostList(clearTask = false) },
-                                    onTransitionStart = { LaunchTiming.mark("launch_transition_start") },
-                                    onFinished = { hideLoadingImmediately() },
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                    }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
+            if (launch) {
+                key(launchAttempt) {
+                    SessionLaunchExperience(
+                        firstRun = launchFirstRun,
+                        chinese = chinese,
+                        bootState = bootState,
+                        stalled = launchStalled,
+                        slow = launchSlow,
+                        hosts = remember(launchAttempt) { store.getAll() },
+                        currentOrigin = hostOrigin.ifEmpty { expectedOrigin },
+                        onRetry = { retryLoad() },
+                        onSelectHost = { host -> switchToHost(host) },
+                        onOpenHostList = { returnToHostList(clearTask = false) },
+                        onTransitionStart = { LaunchTiming.mark("launch_transition_start") },
+                        onFinished = { hideLoadingImmediately() },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
         }
@@ -439,9 +449,20 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private suspend fun runLanProbe(lanTarget: String, latch: CountDownLatch): Boolean {
         val started = SystemClock.uptimeMillis()
-        val result = LanFastProbe.probe(lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
+        // A single lost packet after Wi-Fi wake should not consume the entire startup budget.
+        val budget = SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
+        val first = LanFastProbe.probe(lanTarget, budget * 2 / 3)
+        val remaining = budget - (SystemClock.uptimeMillis() - started)
+        val result = if (first.outcome == ProbeOutcome.UNKNOWN && remaining > 0 && lanProbeLatch === latch) {
+            LaunchTiming.mark("lan_probe_retry")
+            LanFastProbe.probe(lanTarget, remaining)
+        } else first
         val elapsed = SystemClock.uptimeMillis() - started
         val online = result.online
+        if (lanProbeLatch !== latch) {
+            latch.countDown()
+            return false
+        }
         if (online) {
             lanProbeResult = lanTarget
             LaunchTiming.mark(
@@ -480,6 +501,13 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         initialUrlValue = "$normalized/"
         LaunchTiming.mark("lan_entry_selected", mapOf("origin" to normalized, "hostOrigin" to hostOrigin))
         GeckoRuntimeHolder.trackOriginCookies(normalized)
+    }
+
+    override val canReturnToPublic: Boolean
+        get() = expectedOrigin != hostOrigin && hostOrigin.startsWith("https://")
+
+    override fun confirmPublicEntry() {
+        if (canReturnToPublic && !isFinishing && !isDestroyed) showPublicEntryConfirmation = true
     }
 
     private fun useCanonicalOrigin(origin: String) {
@@ -571,6 +599,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        resetBackSequence()
         val previousOrigin = expectedOrigin
         val previousUrl = initialUrlValue
         val previousPageLoaded = pageLoaded
@@ -595,6 +624,14 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
+    override fun onEngineStopped() {
+        if (isFinishing || isDestroyed) return
+        pageLoaded = false
+        bootState = null
+        hideLoadingImmediately()
+        pageError = SessionFailure(SessionErrorKind.ENGINE)
+    }
+
     override fun onSslError() {
         mainHandler.post {
             pageLoaded = false
@@ -605,7 +642,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     override fun onPageStarted(url: String) {
+        resetBackSequence()
         mainHandler.post {
+            if (pageError?.kind == SessionErrorKind.ENGINE) return@post
             val continuingLaunch = loadingShown && loadingHomeTarget && bootState == null
             pageError = null
             pageLoaded = false
@@ -643,6 +682,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun onLanding(url: String) {
         if (HostUrlPolicy.isHttpUrl(url)) {
+            if (url != currentPageUrl) resetBackSequence()
             currentPageUrl = url
         }
         handleLanding(url)
@@ -732,12 +772,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
-    override fun launchFileChooser(intent: Intent): Boolean = try {
-        fileChooserLauncher.launch(intent)
-        true
-    } catch (_: Exception) {
-        false
-    }
+    override fun launchFileChooser(intent: Intent): Boolean = filePicker.launch(intent)
 
     override fun handleDownload(url: String, userAgent: String?, contentDisposition: String?, mimetype: String?) {
         val uri = Uri.parse(url)
@@ -843,6 +878,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     override fun returnToHostList(clearTask: Boolean) {
+        resetBackSequence()
         // Persist that the user exited to the host list so killing and relaunching the app stays here.
         if (::store.isInitialized) store.setStayOnHostList(true)
         // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
@@ -874,7 +910,11 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         return true
     }
 
-    private fun retryLoad() {
+    private fun retryLoad(publicOnly: Boolean = false) {
+        if (pageError?.kind == SessionErrorKind.ENGINE) {
+            recreate()
+            return
+        }
         pageError = null
         pageLoaded = false
         bootState = null
@@ -883,7 +923,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         lastTimedBootStage = null
         LaunchTiming.mark("launch_retry")
         val pairingLaunch = intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true
-        if (pairingLaunch) {
+        if (pairingLaunch && !publicOnly) {
             val target = currentPageUrl ?: initialUrlValue
             beginLoading(SessionPagePolicy.isWorkspaceHome(target, expectedOrigin))
             engine?.reloadOrLoadInitial()
@@ -895,7 +935,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             engine?.reloadOrLoadInitial()
             return
         }
-        val lanTarget = rememberedLanOriginForFastEntry()
+        lanProbeLatch = CountDownLatch(0)
+        val lanTarget = if (publicOnly) null else rememberedLanOriginForFastEntry()
         if (lanTarget == null) {
             loadRetryOrigin(canonical)
             return
@@ -917,7 +958,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                 )
             }
             mainHandler.post {
-                if (isDestroyed || isFinishing) return@post
+                if (isDestroyed || isFinishing || lanProbeLatch !== latch) return@post
                 val useLan = online && copied
                 val origin = if (useLan) lanTarget else canonical
                 if (useLan) useLanEntry(lanTarget) else useCanonicalOrigin(canonical)
@@ -955,28 +996,74 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
+    override fun onActionModeStarted(mode: ActionMode) {
+        super.onActionModeStarted(mode)
+        actionMode = mode
+        resetBackSequence()
+    }
+
+    override fun onActionModeFinished(mode: ActionMode) {
+        if (actionMode === mode) {
+            actionMode = null
+            resetBackSequence()
+        }
+        super.onActionModeFinished(mode)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) resetBackSequence()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // A tap between Back presses starts a new interaction, even if the user
+        // has already closed the resulting panel using its own controls.
+        if (event.actionMasked == MotionEvent.ACTION_UP) resetBackSequence()
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun keyboardVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
     private fun handleBackPressed() {
         val active = engine
+        val mode = actionMode
+        val keyboard = keyboardVisible()
+        if (active?.clearTextSelection() == true || mode != null || keyboard) {
+            resetBackSequence()
+            if (mode != null && actionMode === mode) mode.finish()
+            if (keyboard) WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.ime())
+            return
+        }
+        val pressedAt = SystemClock.elapsedRealtime()
+        val previous = exitHint
+        resetBackSequence()
+        val epoch = backEpoch
         val hasError = pageError != null || bootState?.stage == BootStage.FAILED
         val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
         val pairingPage = SessionPagePolicy.isPairingPage(currentPageUrl ?: initialUrlValue, expectedOrigin)
         if (active != null && !active.hasPopup() && !hasError && !invalidLaunch && !pairingPage) {
-            active.dispatchBackToWeb { consumed ->
-                if (isDestroyed || isFinishing) return@dispatchBackToWeb
-                if (consumed) {
-                    lastExitHintAtMs = null
-                } else {
-                    executeFallbackBack()
+            if (loadingShown || showPublicEntryConfirmation) return
+            active.dispatchBackToWeb { result ->
+                if (isDestroyed || isFinishing || epoch != backEpoch || engine !== active) return@dispatchBackToWeb
+                if (loadingShown || pageError != null || bootState?.stage == BootStage.FAILED ||
+                    showPublicEntryConfirmation || active.hasPopup() || actionMode != null || !hasWindowFocus() || keyboardVisible()
+                ) return@dispatchBackToWeb
+                if (result is WebBackResult.Home && !nonWorkspaceDocument &&
+                    SessionPagePolicy.isWorkspaceHome(currentPageUrl ?: initialUrlValue, expectedOrigin)
+                ) {
+                    executeBack(pressedAt, result, previous?.takeIf { it.home == result }?.pressedAt)
+                } else if (result == WebBackResult.History && active.canGoBack()) {
+                    active.goBack()
                 }
             }
             return
         }
-        executeFallbackBack()
+        executeBack(pressedAt)
     }
 
-    private fun executeFallbackBack() {
+    private fun executeBack(pressedAt: Long, home: WebBackResult.Home? = null, previousPress: Long? = null) {
         val active = engine
-        val now = SystemClock.elapsedRealtime()
         val hasError = pageError != null || bootState?.stage == BootStage.FAILED
         val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
         val pairingPage = SessionPagePolicy.isPairingPage(currentPageUrl ?: initialUrlValue, expectedOrigin)
@@ -986,25 +1073,18 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             hasErrorOverlay = hasError,
             isPairingPage = pairingPage,
             invalidLaunch = invalidLaunch,
-            lastHintAtMs = lastExitHintAtMs,
-            nowMs = now,
+            lastHintAtMs = previousPress,
+            nowMs = pressedAt,
+            confirmedHome = home != null,
         )
         when (action) {
-            SessionBackAction.DISMISS_POPUP -> {
-                lastExitHintAtMs = null
-                active?.dismissPopup()
-            }
-            SessionBackAction.WEB_BACK -> {
-                lastExitHintAtMs = null
-                active?.goBack()
-            }
-            SessionBackAction.RETURN_TO_HOSTS -> {
-                lastExitHintAtMs = null
-                returnToHostList(clearTask = false)
-            }
+            SessionBackAction.STAY -> Unit
+            SessionBackAction.DISMISS_POPUP -> active?.dismissPopup()
+            SessionBackAction.WEB_BACK -> active?.goBack()
+            SessionBackAction.RETURN_TO_HOSTS -> returnToHostList(clearTask = false)
             SessionBackAction.SHOW_EXIT_HINT -> {
-                lastExitHintAtMs = now
-                Toast.makeText(this, SessionLoadingCopy.returnToHostsHint(chineseLocale()), Toast.LENGTH_SHORT).show()
+                exitHint = ExitHint(home ?: return, pressedAt)
+                exitLabel.showHint(SessionLoadingCopy.returnToHostsHint(chineseLocale()), pressedAt)
             }
         }
     }
@@ -1014,7 +1094,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         cancelStallTimeout()
         cancelSlowHint()
         loadingHomeTarget = homeTarget
-        loadingFadeOut = false
         loadingShown = true
         launchStalled = false
         launchSlow = false
@@ -1063,7 +1142,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     private fun scheduleStallTimeout() {
         mainHandler.removeCallbacks(stallTimeoutRunnable)
-        mainHandler.postDelayed(stallTimeoutRunnable, SessionLaunchPolicy.STALL_TIMEOUT_MS)
+        mainHandler.postDelayed(stallTimeoutRunnable, SessionLaunchPolicy.stallTimeoutMs(bootState?.stage))
     }
 
     private fun cancelStallTimeout() {
@@ -1084,7 +1163,6 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         cancelLoadingTimeout()
         cancelStallTimeout()
         cancelSlowHint()
-        loadingFadeOut = false
         loadingShown = false
         if (wasHomeOverlay) LaunchTiming.mark("launch_overlay_hidden")
     }
@@ -1093,7 +1171,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
 
     private fun syncSystemBarAppearance(night: Boolean = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) {
-        window.setBackgroundDrawable(ColorDrawable(if (night) AndroidColor.parseColor("#151517") else AndroidColor.WHITE))
+        val color = pageBackground(night).toArgb()
+        window.setBackgroundDrawable(ColorDrawable(color))
+        engine?.setBackgroundColor(color)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -1133,6 +1213,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     }
 
     override fun onPause() {
+        resetBackSequence()
         NotificationMonitorService.setAppVisible(false)
         super.onPause()
         BrowserEngineFactory.cookieStore(applicationContext).flush()
@@ -1371,6 +1452,12 @@ private fun SessionFailureOverlay(
     onBack: () -> Unit,
 ) {
     when (failure.kind) {
+        SessionErrorKind.ENGINE -> ErrorOverlay(
+            title = stringResource(R.string.session_error_title),
+            message = stringResource(R.string.session_engine_error),
+            onRetry = onRetry,
+            onBack = onBack,
+        )
         SessionErrorKind.OFFLINE -> ErrorOverlay(
             title = stringResource(R.string.session_error_offline_title),
             message = stringResource(R.string.session_error_offline_message),
@@ -1405,124 +1492,4 @@ private fun SessionFailureOverlay(
             onBack = onBack,
         )
     }
-}
-
-/** Pure URL classification for workspace home vs pairing pages. */
-internal object SessionPagePolicy {
-    private fun pathOf(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        return runCatching { URI(url).rawPath }.getOrNull()
-    }
-
-    fun isWorkspaceHome(url: String?, expectedOrigin: String): Boolean {
-        if (url == null || expectedOrigin.isEmpty() || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) return false
-        val rawPath = pathOf(url) ?: return false
-        val path = rawPath.lowercase(Locale.ROOT).trimEnd('/').ifEmpty { "/" }
-        // Any same-origin route is a workspace route unless it is an explicit service/error page.
-        // Keep the native mask through deep routes until boot.js reports READY.
-        val excluded = listOf("/pair", "/hosts", "/rc/workspace-preview", "/rc/workspace-file")
-        if (excluded.any { path == it || path.startsWith("$it/") }) return false
-        return true
-    }
-
-    fun isPairingPage(url: String?, expectedOrigin: String): Boolean {
-        if (url == null || expectedOrigin.isEmpty() || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) return false
-        val path = pathOf(url) ?: return false
-        return path == "/pair" || path.startsWith("/pair/")
-    }
-
-    /** Server-rendered denial/unavailable pages reuse the workspace path, so recognize their titles. */
-    fun isNonWorkspaceTitle(title: String?): Boolean {
-        val normalized = title?.trim()?.lowercase(Locale.ROOT) ?: return false
-        if (normalized.isEmpty()) return false
-        return normalized in NON_WORKSPACE_TITLES
-    }
-
-    private val NON_WORKSPACE_TITLES = setOf(
-        "设备尚未授权",
-        "device not authorized",
-        "需要重新连接",
-        "connect again",
-        "电脑暂时没有响应",
-        "your computer is not responding",
-    )
-}
-
-internal enum class SessionBackAction { DISMISS_POPUP, WEB_BACK, RETURN_TO_HOSTS, SHOW_EXIT_HINT }
-
-/** Back-button priority: popup, web history, error/pairing pages, then double-back to host list. */
-internal object SessionBackPolicy {
-    const val EXIT_HINT_WINDOW_MS = 2_000L
-
-    fun isWithinExitWindow(lastHintAtMs: Long?, nowMs: Long): Boolean =
-        lastHintAtMs != null && nowMs >= lastHintAtMs && nowMs - lastHintAtMs <= EXIT_HINT_WINDOW_MS
-
-    fun decide(
-        hasPopup: Boolean,
-        canGoBack: Boolean,
-        hasErrorOverlay: Boolean,
-        isPairingPage: Boolean,
-        invalidLaunch: Boolean,
-        lastHintAtMs: Long?,
-        nowMs: Long,
-    ): SessionBackAction {
-        if (hasPopup) return SessionBackAction.DISMISS_POPUP
-        if (canGoBack) return SessionBackAction.WEB_BACK
-        if (invalidLaunch || hasErrorOverlay || isPairingPage) return SessionBackAction.RETURN_TO_HOSTS
-        if (isWithinExitWindow(lastHintAtMs, nowMs)) {
-            return SessionBackAction.RETURN_TO_HOSTS
-        }
-        return SessionBackAction.SHOW_EXIT_HINT
-    }
-}
-
-internal enum class SessionStatusTone { BRAND, SUCCESS, ERROR }
-
-internal object SessionLoadingPolicy {
-    const val READY_FADE_MS = 200
-    const val TIMEOUT_MS = 12_000L
-    const val ACTIVE_BOOT_TIMEOUT_MS = 45_000L
-    const val DEFAULT_UPDATING_PROGRESS = 0.35f
-    const val DEFAULT_OPENING_PROGRESS = 0.85f
-
-    /** Null means the flowing indeterminate capsule; otherwise the determinate target 0..1. */
-    fun determinateProgress(state: SessionBootState?): Float? = when (state?.stage) {
-        null, BootStage.CONNECTING, BootStage.DOWNLOADING -> null
-        BootStage.UPDATING -> (state.progress ?: DEFAULT_UPDATING_PROGRESS).coerceIn(0f, 1f)
-        BootStage.OPENING -> (state.progress ?: DEFAULT_OPENING_PROGRESS).coerceIn(0f, 1f)
-        BootStage.READY -> 1f
-        BootStage.FAILED -> 0f
-    }
-
-    /** Route capsule status dot: connecting=brand blue, active/completed=green, failed=error. */
-    fun statusTone(stage: BootStage?): SessionStatusTone = when (stage) {
-        null, BootStage.CONNECTING, BootStage.DOWNLOADING -> SessionStatusTone.BRAND
-        BootStage.UPDATING, BootStage.OPENING, BootStage.READY -> SessionStatusTone.SUCCESS
-        BootStage.FAILED -> SessionStatusTone.ERROR
-    }
-}
-
-/** Inline bilingual copy for the native loading screen (no shared string resources touched). */
-internal object SessionLoadingCopy {
-    fun isChinese(language: String?): Boolean = language?.startsWith("zh", ignoreCase = true) == true
-
-    fun defaultStatus(stage: BootStage?, chinese: Boolean): String = when (stage) {
-        null, BootStage.CONNECTING -> if (chinese) "正在连接电脑…" else "Connecting to computer…"
-        BootStage.DOWNLOADING -> if (chinese) "正在下载界面…" else "Downloading interface…"
-        BootStage.UPDATING -> if (chinese) "正在更新界面组件…" else "Updating workspace…"
-        BootStage.OPENING -> if (chinese) "正在打开对话…" else "Opening chat…"
-        BootStage.READY -> if (chinese) "已就绪" else "Ready"
-        BootStage.FAILED -> if (chinese) "启动失败，请返回重试" else "Startup failed. Please go back and try again."
-    }
-
-    fun statusText(state: SessionBootState?, chinese: Boolean): String {
-        val label = state?.label?.trim()?.takeIf { it.isNotEmpty() }
-        return label ?: defaultStatus(state?.stage, chinese)
-    }
-
-    fun exitHint(chinese: Boolean): String =
-        if (chinese) "再滑一次退到后台" else "Swipe again to run in background"
-
-    fun returnToHostsHint(chinese: Boolean): String =
-        if (chinese) "再滑一次返回主机列表" else "Swipe again to return to hosts"
 }

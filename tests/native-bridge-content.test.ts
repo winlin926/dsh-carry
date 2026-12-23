@@ -134,7 +134,7 @@ it('forwards replyBack and backPress messages while enforcing origin checks', ()
   const bridge = content.pageWindow.dshCarryNative
 
   bridge.replyBack('back-1', true)
-  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-1', consumed: true })
+  expect(content.posted).toHaveLength(0)
 
   // Unhandled backPress immediately replies consumed=false so Android does not wait for timeout.
   content.message({ type: 'backPress', id: 'back-2' })
@@ -147,6 +147,8 @@ it('forwards replyBack and backPress messages while enforcing origin checks', ()
   const countBefore = content.posted.length
   content.message({ type: 'backPress', id: 'back-3' })
   expect(content.posted).toHaveLength(countBefore)
+  bridge.replyBack('back-3', true)
+  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-3', consumed: true })
 
   // Origin drift blocks replyBack and prevents backPress from dispatching to the page.
   content.window.location.origin = 'https://evil.example'
@@ -156,4 +158,30 @@ it('forwards replyBack and backPress messages while enforcing origin checks', ()
   content.message({ type: 'backPress', id: 'back-4' })
   expect(content.posted).toHaveLength(countAfterEvil)
   expect(content.events).toHaveLength(eventsAfterEvil)
+})
+
+it('pauses LAN retries once on cellular and resumes only when a network is back', () => {
+  const content = loadContentScript()
+  content.init({ lanEntry: true, networkType: 'wifi' })
+  content.message({ type: 'lanUnavailable' })
+  expect(content.events.at(-1)).toBe('offline')
+  for (const networkType of ['cellular', 'cellular', 'none', 'wifi', 'wifi'])
+    content.message({ type: 'networkChanged', networkType })
+  expect(content.events.filter((type) => type === 'online' || type === 'offline')).toEqual(['offline', 'online'])
+  expect(content.pageWindow.dshCarryNative.requestPublicEntry).toBeUndefined()
+
+  const remote = loadContentScript()
+  remote.init({ lanEntry: false })
+  remote.message({ type: 'networkChanged', networkType: 'cellular' })
+  expect(remote.events).not.toContain('offline')
+})
+
+it('offers a public switch only for entries with a paired fallback', () => {
+  const content = loadContentScript()
+  content.init({ lanEntry: true, canReturnToPublic: true })
+  expect(content.pageWindow.dshCarryNative.requestPublicEntry()).toBe(true)
+  expect(content.posted).toEqual([{ type: 'publicEntry' }])
+  content.window.location.origin = 'https://other.example'
+  expect(content.pageWindow.dshCarryNative.requestPublicEntry()).toBe(false)
+  expect(content.posted).toHaveLength(1)
 })

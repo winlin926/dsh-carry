@@ -219,4 +219,9 @@
     <string name="update_install_error_blocked">Could not download the update from this address. Use GitHub Releases instead.</string>
     <string name="update_install_error_installer">The system package installer is unavailable or rejected the request.</string>
     <string name="update_install_error_storage">Could not save the update package. Check storage space and try again.</string>
+    <string name="pick_read_failed">Could not read %1$d file(s). Check storage and try again.</string>
+    <string name="session_engine_error">The page stopped responding. Reload to reopen it.</string>
+    <string name="public_entry_title">Switch to the public connection?</string>
+    <string name="public_entry_notice">This reloads the workspace. Save unsent text first. You may need to select attachments again.</string>
+    <string name="public_entry_action">Switch</string>
 </resources>

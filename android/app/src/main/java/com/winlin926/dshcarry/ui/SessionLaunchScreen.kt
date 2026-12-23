@@ -1,6 +1,5 @@
 package com.winlin926.dshcarry.ui
 
-import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -11,12 +10,12 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,23 +27,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -52,13 +48,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -67,7 +64,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.R
@@ -80,17 +77,18 @@ import kotlinx.coroutines.launch
 
 /** Pure timing/progress policy for the production launch experience. */
 internal object SessionLaunchPolicy {
-    const val FAST_PATH_MS = 620L
     const val FIRST_RUN_SPIN_MS = 1_500L
     const val PROGRESS_REVEAL_MS = 360L
     const val FIRST_RUN_REVEAL_MS = 1_150L
     const val STALL_TIMEOUT_MS = 6_000L
+    // Updated plugin batches may execute for several seconds before the next progress report.
+    fun stallTimeoutMs(stage: BootStage?) = if (stage == BootStage.UPDATING) 12_000L else STALL_TIMEOUT_MS
+
     const val SLOW_HINT_MS = 3_500L
     // First-packet Wi-Fi power-save latency can be several hundred ms. The probe starts in
     // onCreate on an IO thread, so a 1s budget is covered by first-frame + Gecko initialization.
     const val LAN_PROBE_TIMEOUT_MS = 1_000L
-    const val READY_HOLD_MS = 180L
-    const val FLIGHT_MS = 560L
+    const val FLIGHT_MS = 180L
     const val LEGACY_HOST_TIMEOUT_MS = 12_000L
     const val ACTIVE_BOOT_TIMEOUT_MS = 45_000L
 
@@ -107,22 +105,23 @@ internal object SessionLaunchPolicy {
         return maxOf(current.coerceIn(0f, 1f), raw.coerceIn(0f, 1f))
     }
 
+    fun tagline(chinese: Boolean) = if (chinese) "桌面任务，随身带走" else "Take your desktop anywhere"
+
     fun caption(state: SessionBootState?, chinese: Boolean, stalled: Boolean): String {
         if (stalled || state?.stage == BootStage.FAILED) {
             if (state?.stage == BootStage.FAILED) {
                 return if (chinese) "启动失败，请重试" else "Startup failed. Try again."
             }
-            val counts = countsText(state)
-            return if (chinese) "连接耗时较长$counts" else "Taking longer than expected$counts"
+            if (state?.stage == BootStage.UPDATING) {
+                return if (chinese) "初始化耗时较长" else "Initialization is taking longer"
+            }
+            return if (chinese) "连接耗时较长" else "Taking longer than expected"
         }
         return when (state?.stage) {
             null, BootStage.CONNECTING -> if (chinese) "正在连接电脑…" else "Connecting to computer…"
             BootStage.DOWNLOADING -> if (chinese) "正在下载界面…" else "Downloading interface…"
-            BootStage.UPDATING -> {
-                val counts = countsText(state)
-                if (chinese) "正在初始化插件$counts" else "Initializing plugins$counts"
-            }
-            BootStage.OPENING -> if (chinese) "正在接管工作区…" else "Taking over workspace…"
+            BootStage.UPDATING -> if (chinese) "正在初始化插件" else "Initializing plugins"
+            BootStage.OPENING -> if (chinese) "正在打开工作区…" else "Opening workspace…"
             BootStage.READY -> if (chinese) "工作区已就绪" else "Workspace ready"
             BootStage.FAILED -> if (chinese) "启动失败，请重试" else "Startup failed. Try again."
         }
@@ -139,10 +138,9 @@ internal object SessionLaunchPolicy {
         lastSpinVersionCode != currentVersionCode ||
         (isColdLaunch && lastSpinDay != today)
 
-    private fun countsText(state: SessionBootState?): String {
-        val done = state?.done ?: return ""
-        val total = state?.total ?: return ""
-        return " · $done / $total"
+    fun countsText(state: SessionBootState?): String? {
+        if (state?.stage != BootStage.UPDATING || state.done == null || state.total == null) return null
+        return "${state.done} / ${state.total}"
     }
 }
 
@@ -152,36 +150,29 @@ private data class LaunchPalette(
     val textSecondary: Color,
     val textMuted: Color,
     val track: Color,
-    val dot: Color,
-    val done: Color,
-    val stalled: Color,
+    val count: Color,
     val card: Color,
     val cardBorder: Color,
     val surface: Color,
     val scrim: Color,
-    val homeIndicator: Color,
     val ripple: Color,
     val glow: Color,
     val primaryButton: Color,
 )
 
-@Composable
 private fun launchPalette(dark: Boolean): LaunchPalette {
     return if (dark) {
         LaunchPalette(
             background = Brush.radialGradient(listOf(Color(0xFF102347), Color(0xFF0A162D), Color(0xFF070F1F))),
             textPrimary = Color(0xFFF1F7FF),
             textSecondary = Color(0xFF92AED8),
-            textMuted = Color(0xFF627DA8),
+            textMuted = Color(0xFF95AECD),
             track = Color(0xFF00D0FE).copy(alpha = 0.14f),
-            dot = Color(0xFF00D0FE),
-            done = Color(0xFF10B981),
-            stalled = Color(0xFFF59E0B),
+            count = Color(0xFF68CFFF),
             card = Color(0xFF0F1D38),
             cardBorder = Color(0xFF94C5FF).copy(alpha = 0.11f),
             surface = Color(0xFF081122),
             scrim = Color(0xFF02060F).copy(alpha = 0.62f),
-            homeIndicator = Color(0xFFF1F7FF).copy(alpha = 0.26f),
             ripple = Color(0xFF00D0FE),
             glow = Color(0xFF00D0FE).copy(alpha = 0.22f),
             primaryButton = Color(0xFF00C4FA),
@@ -191,16 +182,13 @@ private fun launchPalette(dark: Boolean): LaunchPalette {
             background = Brush.radialGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF8FBFF), Color(0xFFEEF6FF))),
             textPrimary = Color(0xFF0F1F44),
             textSecondary = Color(0xFF52678D),
-            textMuted = Color(0xFF8597B6),
+            textMuted = Color(0xFF576F90),
             track = Color(0xFF0E9CE4).copy(alpha = 0.12f),
-            dot = Color(0xFF00C4FA),
-            done = Color(0xFF10B981),
-            stalled = Color(0xFFF59E0B),
+            count = Color(0xFF2055B3),
             card = Color(0xFFFFFFFF),
             cardBorder = Color(0xFF0F1F44).copy(alpha = 0.07f),
             surface = Color(0xFFF6F9FD),
             scrim = Color(0xFF0A1224).copy(alpha = 0.34f),
-            homeIndicator = Color(0xFF0F1F44).copy(alpha = 0.20f),
             ripple = Color(0xFF00C4FA),
             glow = Color(0xFF00D0FE).copy(alpha = 0.16f),
             primaryButton = Color(0xFF0E9CE4),
@@ -220,22 +208,28 @@ internal fun SessionLaunchExperience(
     onRetry: () -> Unit,
     onSelectHost: (HostRecord) -> Unit,
     onOpenHostList: () -> Unit,
+    modifier: Modifier = Modifier,
     onTransitionStart: () -> Unit = {},
     onFinished: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val dark = isSystemInDarkTheme()
-    val palette = launchPalette(dark)
+    val palette = remember(dark) { launchPalette(dark) }
+    val whaleTint = remember(dark) {
+        if (dark) ColorFilter.tint(Color(0x3D60C5FF), BlendMode.SrcAtop) else null
+    }
+    val wordmark = remember(dark) {
+        Brush.linearGradient(
+            if (dark) listOf(Color(0xFF69DBFF), Color(0xFF659CFF))
+            else listOf(Color(0xFF00A8E8), Color(0xFF1570CE), Color(0xFF1D4EB8)),
+        )
+    }
     val localDensity = LocalDensity.current
-    val statusTopPx = WindowInsets.statusBars.getTop(localDensity)
-    val targetCenter = Offset(with(localDensity) { 42.dp.toPx() }, statusTopPx + with(localDensity) { 34.dp.toPx() })
-    val targetScale = (30f * 0.78f) / 160f
-    val startedAt = remember { SystemClock.elapsedRealtime() }
+    val targetCenter = Offset(with(localDensity) { 42.dp.toPx() }, with(localDensity) { 34.dp.toPx() })
     val latestStage = rememberUpdatedState(bootState?.stage)
 
     var logoCenter by remember { mutableStateOf(Offset.Zero) }
     var progressVisible by remember { mutableStateOf(false) }
-    var targetProgress by remember { mutableStateOf(0f) }
+    var targetProgress by remember { mutableFloatStateOf(0f) }
     var flying by remember { mutableStateOf(false) }
     var showHostSheet by remember { mutableStateOf(false) }
 
@@ -246,8 +240,7 @@ internal fun SessionLaunchExperience(
     val glowBloom = remember { Animatable(0f) }
     val ringReveal = remember { Animatable(0f) }
     val lockupReveal = remember { Animatable(0f) }
-    val tagEnReveal = remember { Animatable(0f) }
-    val tagZhReveal = remember { Animatable(0f) }
+    val tagReveal = remember { Animatable(0f) }
     val backdropAlpha = remember { Animatable(1f) }
     val flightUiAlpha = remember { Animatable(1f) }
     val flightProgress = remember { Animatable(0f) }
@@ -279,12 +272,12 @@ internal fun SessionLaunchExperience(
             arc2PulseStarted = true
         }
     }
-    val breath = if (breathStarted) breathingValue(motionClock, breathDelayMs, motionEasing) else 0f
-    val pulse2 = if (arc2PulseStarted) breathingValue(motionClock, arc2DelayMs, motionEasing) else 0f
+    fun breath() = if (breathStarted) breathingValue(motionClock, breathDelayMs, motionEasing) else 0f
+    fun pulse2() = if (arc2PulseStarted) breathingValue(motionClock, arc2DelayMs, motionEasing) else 0f
 
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
-        animationSpec = tween(durationMillis = 180, easing = LinearEasing),
+        animationSpec = if (flying) tween(100) else spring(stiffness = 650f, visibilityThreshold = 0.0005f),
         label = "launch-progress",
     )
 
@@ -297,8 +290,7 @@ internal fun SessionLaunchExperience(
             launch { glowBloom.animateTo(1f, tween(1_100, easing = LinearEasing)) }
             launch { delay(1_180); ringReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
             launch { delay(980); lockupReveal.animateTo(1f, tween(520, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            launch { delay(1_140); tagEnReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
-            launch { delay(1_260); tagZhReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
+            launch { delay(1_140); tagReveal.animateTo(1f, tween(460, easing = LinearEasing)) }
             spin.animateTo(1f, tween(SessionLaunchPolicy.FIRST_RUN_SPIN_MS.toInt(), easing = CubicBezierEasing(0.22f, 0.88f, 0.26f, 1f)))
         } else {
             spin.snapTo(0f)
@@ -308,8 +300,7 @@ internal fun SessionLaunchExperience(
             launch { glowBloom.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
             launch { delay(250); ringReveal.animateTo(1f, tween(550, easing = LinearEasing)) }
             launch { delay(120); lockupReveal.animateTo(1f, tween(480, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            launch { delay(220); tagEnReveal.animateTo(1f, tween(450, easing = LinearEasing)) }
-            launch { delay(300); tagZhReveal.animateTo(1f, tween(450, easing = LinearEasing)) }
+            launch { delay(220); tagReveal.animateTo(1f, tween(450, easing = LinearEasing)) }
             wake.animateTo(1f, tween(580, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
         }
     }
@@ -328,23 +319,14 @@ internal fun SessionLaunchExperience(
 
     LaunchedEffect(bootState?.stage) {
         if (bootState?.stage != BootStage.READY || flying) return@LaunchedEffect
-        val elapsed = SystemClock.elapsedRealtime() - startedAt
-        if (progressVisible) {
-            targetProgress = 1f
-            delay(if (firstRun) 120L else SessionLaunchPolicy.READY_HOLD_MS)
-        } else {
-            val minMs = if (firstRun) SessionLaunchPolicy.FIRST_RUN_SPIN_MS else SessionLaunchPolicy.FAST_PATH_MS
-            if (elapsed < minMs) delay(minMs - elapsed)
-        }
-        if (flying) return@LaunchedEffect
+        targetProgress = 1f
         flying = true
         onTransitionStart()
         coroutineScope {
-            launch { backdropAlpha.animateTo(0f, tween(450, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            launch { flightUiAlpha.animateTo(0f, tween(240, easing = LinearEasing)) }
-            flightProgress.animateTo(1f, tween(560, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+            launch { backdropAlpha.animateTo(0f, tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
+            launch { flightUiAlpha.animateTo(0f, tween(120, easing = LinearEasing)) }
+            flightProgress.animateTo(1f, tween(SessionLaunchPolicy.FLIGHT_MS.toInt(), easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
         }
-        delay(30)
         onFinished()
     }
 
@@ -353,12 +335,7 @@ internal fun SessionLaunchExperience(
     val showProgress = progressVisible || stalledVisual
     val recoveryVisible = stalledVisual && !flying
     val caption = SessionLaunchPolicy.caption(bootState, chinese, stalled || failed)
-    val dotColor = when {
-        failed -> palette.stalled
-        stalled -> palette.stalled
-        bootState?.stage == BootStage.READY -> palette.done
-        else -> palette.dot
-    }
+    val counts = SessionLaunchPolicy.countsText(bootState)
 
     Box(
         modifier = modifier
@@ -374,47 +351,48 @@ internal fun SessionLaunchExperience(
                 .fillMaxSize()
                 .graphicsLayer { alpha = backdropAlpha.value }
                 .background(palette.background),
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .offset(y = (-30).dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(modifier = Modifier.size(176.dp), contentAlignment = Alignment.Center) {
+            LaunchTide(Modifier.align(Alignment.BottomCenter), dark)
+        }
+
+        LaunchLayout {
+            Box(contentAlignment = Alignment.Center) {
                 Box(
                     modifier = Modifier
                         .size(280.dp)
                         .graphicsLayer {
                             val bloom = glowBloom.value
-                            val scale = if (breathStarted) 0.93f + 0.21f * breath else 0.75f + 0.20f * bloom
+                            val breath = breath()
+                            val scale = if (breathStarted) 1.18f + 0.12f * breath else 0.85f + 0.33f * bloom
                             scaleX = scale
                             scaleY = scale
                             alpha = (if (breathStarted) 0.72f + 0.28f * breath else 0.78f * bloom) * flightUiAlpha.value
                         }
                         .background(Brush.radialGradient(listOf(palette.glow, Color.Transparent)), CircleShape),
                 )
+                repeat(2) { index ->
+                    Box(
+                        Modifier.fillMaxSize(if (index == 0) 0.74f else 0.94f)
+                            .graphicsLayer {
+                                val reveal = ringReveal.value
+                                val pulse = if (index == 0) breath() else pulse2()
+                                val scale = 0.84f + 0.12f * reveal + 0.07f * pulse
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = reveal * (if (index == 0) 0.25f else 0.12f) * flightUiAlpha.value
+                            }
+                            .border(1.dp, palette.ripple, CircleShape),
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .size(126.dp)
-                        .graphicsLayer {
-                            val reveal = ringReveal.value
-                            val scale = if (breathStarted) 1.06f + 0.38f * breath else 0.92f + 0.14f * reveal
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = (if (breathStarted) 0.16f + 0.26f * breath else 0.16f * reveal) * flightUiAlpha.value
-                        }
-                        .border(1.5.dp, palette.ripple, CircleShape),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(160.dp)
+                        .fillMaxSize(0.9f)
                         .onGloballyPositioned { logoCenter = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f) }
                         .graphicsLayer {
                             val p = flightProgress.value
                             val dx = targetCenter.x - logoCenter.x
                             val dy = targetCenter.y - logoCenter.y
+                            val targetScale = 23.4.dp.toPx() / size.width.coerceAtLeast(1f)
                             translationX = dx * p
                             translationY = dy * p
                             val scale = 1f + (targetScale - 1f) * p
@@ -428,8 +406,9 @@ internal fun SessionLaunchExperience(
                     Image(
                         painter = painterResource(R.drawable.ic_dsh_whale_clean),
                         contentDescription = null,
+                        colorFilter = whaleTint,
                         modifier = Modifier
-                            .size(160.dp)
+                            .fillMaxSize()
                             .graphicsLayer {
                                 val p = if (firstRun) spin.value else wake.value
                                 val wakeScale: Float
@@ -463,27 +442,28 @@ internal fun SessionLaunchExperience(
                                         wakeRotation = 3f * (1f - u)
                                     }
                                 }
-                                val b = breath
+                                val b = breath()
                                 val scale = wakeScale * (1f + 0.018f * b)
                                 scaleX = scale
                                 scaleY = scale
                                 rotationZ = wakeRotation + 0.9f * b
-                                translationY = -4.dp.toPx() * b
+                                translationY = -2.5.dp.toPx() * b
                             },
                     )
                     Image(
                         painter = painterResource(R.drawable.ic_dsh_arc1_clean),
                         contentDescription = null,
                         modifier = Modifier
-                            .size(160.dp)
+                            .fillMaxSize()
                             .graphicsLayer {
                                 transformOrigin = TransformOrigin(0.65f, 0.51f)
                                 val reveal = arc1Reveal.value
+                                val breath = breath()
                                 val (revScale, revX, revY) = arcRevealTransform(reveal, 0.80f, 1.03f, 1f, -18f, 3f, 0f, 5f, -1f, 0f)
                                 alpha = reveal * (0.82f + 0.18f * breath)
                                 scaleX = revScale * (0.985f + 0.06f * breath)
                                 scaleY = revScale * (0.985f + 0.06f * breath)
-                                translationX = (revX + (-2f + 12f * breath)) * localDensity.density
+                                translationX = (revX + 3.5f * breath) * localDensity.density
                                 translationY = (revY + (0.5f - 2.5f * breath)) * localDensity.density
                             },
                     )
@@ -491,21 +471,21 @@ internal fun SessionLaunchExperience(
                         painter = painterResource(R.drawable.ic_dsh_arc2_clean),
                         contentDescription = null,
                         modifier = Modifier
-                            .size(160.dp)
+                            .fillMaxSize()
                             .graphicsLayer {
                                 transformOrigin = TransformOrigin(0.665f, 0.51f)
                                 val reveal = arc2Reveal.value
+                                val pulse2 = pulse2()
                                 val (revScale, revX, revY) = arcRevealTransform(reveal, 0.76f, 1.04f, 1f, -24f, 4f, 0f, 7f, -1f, 0f)
                                 alpha = reveal * (0.72f + 0.28f * pulse2)
                                 scaleX = revScale * (0.975f + 0.095f * pulse2)
                                 scaleY = revScale * (0.975f + 0.095f * pulse2)
-                                translationX = (revX + (-3f + 19f * pulse2)) * localDensity.density
+                                translationX = (revX + 5f * pulse2) * localDensity.density
                                 translationY = (revY + (1f - 4f * pulse2)) * localDensity.density
                             },
                     )
                 }
             }
-            Spacer(Modifier.height(20.dp))
             Column(
                 modifier = Modifier.graphicsLayer {
                     alpha = lockupReveal.value * flightUiAlpha.value
@@ -517,7 +497,7 @@ internal fun SessionLaunchExperience(
                     Text(
                         "DSH",
                         modifier = Modifier.alignByBaseline(),
-                        fontSize = 27.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.54).sp,
                         color = palette.textPrimary,
@@ -527,127 +507,98 @@ internal fun SessionLaunchExperience(
                         "Carry",
                         modifier = Modifier.alignByBaseline(),
                         style = TextStyle(
-                            brush = Brush.linearGradient(
-                                listOf(Color(0xFF00C6FB), Color(0xFF1570CE), Color(0xFF1D4EB8)),
-                            ),
-                            fontSize = 27.sp,
+                            brush = wordmark,
+                            fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-0.54).sp,
                         ),
                     )
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    "Take your desktop anywhere",
+                    SessionLaunchPolicy.tagline(chinese),
                     modifier = Modifier.graphicsLayer {
-                        alpha = tagEnReveal.value * flightUiAlpha.value
-                        translationY = (1f - tagEnReveal.value) * 5.dp.toPx()
+                        alpha = tagReveal.value
+                        translationY = (1f - tagReveal.value) * 5.dp.toPx()
                     },
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.2.sp,
+                    fontSize = 14.sp,
+                    letterSpacing = if (chinese) 1.6.sp else 0.sp,
+                    textAlign = TextAlign.Center,
                     color = palette.textSecondary,
                 )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "桌面任务，随身带走",
-                    modifier = Modifier.graphicsLayer {
-                        alpha = tagZhReveal.value * flightUiAlpha.value
-                        translationY = (1f - tagZhReveal.value) * 5.dp.toPx()
-                    },
-                    fontSize = 12.sp,
-                    letterSpacing = 1.7.sp,
-                    color = palette.textMuted,
-                )
             }
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 38.dp, end = 38.dp, bottom = 22.dp)
-                .graphicsLayer { alpha = flightUiAlpha.value },
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            AnimatedVisibility(
-                visible = showProgress,
-                enter = fadeIn(tween(360)) + slideInVertically(tween(400, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
-                exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
-            ) {
-                Column(
-                    modifier = Modifier.widthIn(max = 210.dp).fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            Box(Modifier.graphicsLayer { alpha = flightUiAlpha.value }) {
+                AnimatedVisibility(
+                    visible = showProgress,
+                    enter = fadeIn(tween(300)) + slideInVertically(tween(340, easing = FastOutSlowInEasing)) { it / 8 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 },
                 ) {
-                    LaunchProgressTrack(animatedProgress, stalledVisual, palette)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(5.5.dp)
-                                .background(dotColor, CircleShape),
-                        )
-                        Text(
-                            caption,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textSecondary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(fontFeatureSettings = "tnum"),
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = slow && !stalledVisual && !flying,
-                        enter = fadeIn(tween(320)) + slideInVertically(tween(320)) { it / 2 },
-                        exit = fadeOut(tween(180)),
-                    ) {
-                        Text(
-                            if (chinese) "线路较慢，仍在继续…" else "Slow connection, still trying…",
-                            fontSize = 10.5.sp,
-                            color = palette.textMuted,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = recoveryVisible,
-                        enter = fadeIn(tween(320)) + slideInVertically(tween(350, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
-                        exit = fadeOut(tween(180)),
-                    ) {
+                        LaunchProgressTrack({ animatedProgress }, { motionClock }, stalledVisual, palette.track, dark)
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            LaunchPillButton(
-                                label = if (chinese) "重新连接" else "Reconnect",
-                                primary = true,
-                                palette = palette,
-                                onClick = onRetry,
+                            Text(
+                                caption,
+                                modifier = Modifier.weight(1f).alignByBaseline(),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
                             )
-                            LaunchPillButton(
-                                label = if (chinese) "切换主机" else "Switch host",
-                                primary = false,
-                                palette = palette,
-                                onClick = { showHostSheet = true },
+                            if (counts != null) {
+                                Text(
+                                    counts,
+                                    modifier = Modifier.alignByBaseline(),
+                                    fontSize = 14.sp,
+                                    color = palette.count,
+                                    fontWeight = FontWeight.Medium,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = slow && !stalledVisual && !flying,
+                            enter = fadeIn(tween(320)) + slideInVertically(tween(320)) { it / 2 },
+                            exit = fadeOut(tween(180)),
+                        ) {
+                            Text(
+                                if (chinese) "请稍候，仍在加载…" else "Still loading…",
+                                fontSize = 12.sp,
+                                color = palette.textMuted,
+                                textAlign = TextAlign.Center,
                             )
+                        }
+                        AnimatedVisibility(
+                            visible = recoveryVisible,
+                            enter = fadeIn(tween(320)) + slideInVertically(tween(350, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
+                            exit = fadeOut(tween(180)),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LaunchPillButton(
+                                    label = if (chinese) "重新连接" else "Reconnect",
+                                    primary = true,
+                                    palette = palette,
+                                    onClick = onRetry,
+                                )
+                                LaunchPillButton(
+                                    label = if (chinese) "切换主机" else "Switch host",
+                                    primary = false,
+                                    palette = palette,
+                                    onClick = { showHostSheet = true },
+                                )
+                            }
                         }
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .padding(top = 4.dp)
-                    .size(width = 116.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(palette.homeIndicator),
-            )
         }
 
         AnimatedVisibility(
@@ -682,7 +633,6 @@ internal fun SessionLaunchExperience(
                                 indication = null,
                                 onClick = {},
                             )
-                            .navigationBarsPadding()
                             .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -692,7 +642,7 @@ internal fun SessionLaunchExperience(
                                 .padding(bottom = 6.dp)
                                 .size(width = 36.dp, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(palette.homeIndicator),
+                                .background(palette.textPrimary.copy(alpha = 0.22f)),
                         )
                         Text(
                             if (chinese) "切换桌面主机" else "Switch computer",
@@ -765,6 +715,34 @@ internal fun SessionLaunchExperience(
     }
 }
 
+// The activity has already removed the system bars. Measure recovery actions first so the
+// waterline can move up on short screens without displacing the brand on normal launches.
+@Composable
+private fun LaunchLayout(content: @Composable () -> Unit) {
+    Layout(content = content, modifier = Modifier.fillMaxSize()) { children, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val margin = 12.dp.roundToPx()
+        val available = (width - 2 * margin).coerceAtLeast(0)
+        val trackWidth = (width * 0.65f).toInt().coerceIn(232.dp.roundToPx(), 320.dp.roundToPx())
+        // Android scales large sp values nonlinearly. Base the width on the actual label size.
+        val footerWidth = maxOf(trackWidth, (16 * 14.sp.toPx()).toInt()).coerceAtMost(available)
+        val footer = children[2].measure(Constraints(maxWidth = footerWidth, maxHeight = height))
+        val footerTop = minOf((height * 0.79f).toInt() - WakeBaseline.roundToPx(), height - footer.height - margin)
+            .coerceAtLeast(0)
+        val title = children[1].measure(Constraints(maxWidth = available, maxHeight = footerTop))
+        val room = (footerTop - title.height - margin).coerceAtLeast(0)
+        val diameter = minOf((width * 0.52f).toInt(), 200.dp.roundToPx(), room)
+        val logo = children[0].measure(Constraints.fixed(diameter, diameter))
+        val top = ((height * 0.38f).toInt() - diameter / 2).coerceIn(0, room - diameter)
+        layout(width, height) {
+            logo.place((width - diameter) / 2, top)
+            title.place((width - title.width) / 2, top + diameter + margin)
+            footer.place((width - footer.width) / 2, footerTop)
+        }
+    }
+}
+
 private fun arcRevealTransform(
     p: Float,
     startScale: Float,
@@ -802,39 +780,6 @@ internal fun breathingValue(clock: Float, delayMs: Long, easing: CubicBezierEasi
 }
 
 @Composable
-private fun LaunchProgressTrack(progress: Float, stalled: Boolean, palette: LaunchPalette) {
-    Canvas(modifier = Modifier.fillMaxWidth().height(3.dp)) {
-        val radius = CornerRadius(size.height / 2f, size.height / 2f)
-        drawRoundRect(color = palette.track, cornerRadius = radius)
-        val fraction = progress.coerceIn(0f, 1f)
-        val width = size.width * fraction
-        if (width <= 0f) return@Canvas
-        val fill = if (stalled) {
-            Brush.horizontalGradient(listOf(Color(0xFFD97706), Color(0xFFF59E0B)), startX = 0f, endX = size.width)
-        } else {
-            Brush.horizontalGradient(
-                listOf(Color(0xFF1D4EB8), Color(0xFF0E9CE4), Color(0xFF00D0FE)),
-                startX = 0f,
-                endX = size.width,
-            )
-        }
-        drawRoundRect(brush = fill, size = Size(width, size.height), cornerRadius = radius)
-        val head = minOf(width, 16.dp.toPx())
-        val sheen = Brush.horizontalGradient(
-            listOf(Color.Transparent, Color.White.copy(alpha = 0.85f)),
-            startX = width - head,
-            endX = width,
-        )
-        drawRoundRect(
-            brush = sheen,
-            topLeft = Offset(width - head, 0f),
-            size = Size(head, size.height),
-            cornerRadius = radius,
-        )
-    }
-}
-
-@Composable
 private fun LaunchPillButton(
     label: String,
     primary: Boolean,
@@ -846,7 +791,7 @@ private fun LaunchPillButton(
     val textColor = if (primary) Color.White else palette.textPrimary
     Box(
         modifier = Modifier
-            .height(34.dp)
+            .heightIn(min = 48.dp)
             .clip(shape)
             .background(background)
             .then(if (primary) Modifier else Modifier.border(1.dp, palette.cardBorder, shape))
@@ -854,6 +799,6 @@ private fun LaunchPillButton(
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+        Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = textColor, textAlign = TextAlign.Center)
     }
 }

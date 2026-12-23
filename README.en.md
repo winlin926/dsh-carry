@@ -137,6 +137,15 @@ docker compose up -d --build
   - **Android**: Browsers with Google Play Services / FCM reachability support background Web Push; devices without GMS automatically fall back to direct foreground notifications.
 - **What if a device ships a locked old System WebView (e.g. Huawei/Honor Chromium 99)?**
   - The Android app bundles **GeckoView 150** (`arm64-v8a`, package `com.winlin926.dshcarry`) directly, with native CSS Anchor Positioning and modern rendering—no System WebView updates or compatibility polyfills required. Build it locally with `./gradlew assembleDebug`.
+  - The main session displays the official DSH web UI and plugins on a native SurfaceView. While the app process stays alive, returning to the foreground reconnects the display and keeps the current page. File previews use a separate browser session without the main session’s native bridge.
+- **What do the wave and numbers on the Android launch screen mean?**
+  - The wave follows loading progress and settles while the app waits. During plugin initialization, the counter shows how many plugins have been processed out of the total. The tagline and status messages follow the system language, with Chinese for Chinese locales and English for all others.
+- **How does Android Back work?**
+  - Back clears a text selection or dismisses the keyboard, search, submenus, dialogs, drawers, and detail pages one layer at a time. Hiding the keyboard clears the selection in the chat input and keeps the draft. From Trajectory, Context, Team, or another session view, Back goes straight to Chat.
+  - To return to the host list, press Back twice within two seconds on the same fully loaded chat screen. This also works for a new chat connected to a workspace. Press Back twice again on the host list to put the app in the background. Both hints disappear when you leave their screen.
+  - Repeated Back presses do not exit while the page is loading, a plugin view is unrecognized, or the native bridge is unavailable. You can also switch computers from the remote control panel. Pairing and connection error pages retain their own Back behavior.
+  - With Better Sidebar, Back closes the “+” menu before folding the bottom workbench. Open files and side chat tabs stay in place.
+  - If several messages have “More actions” open, Back collapses the most recently opened visible row first. Actions in progress continue running.
 - **SSH tunnels or remote Linux servers?**
   - Forward with `ssh -R 127.0.0.1:43128:127.0.0.1:43128` behind Caddy ([Caddy guide](docs/public-access-caddy.en.md)), or install `dsh-carry` directly on the remote Linux host running DSH.
 

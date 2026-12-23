@@ -26,6 +26,7 @@ internal class PickedFileStager(context: Context) {
         var batch: File? = null
         var batchUsed = false
         try {
+            pruneExpiredBatches()
             for (uri in uris) {
                 when (uri.scheme?.lowercase(Locale.ROOT)) {
                     "file" -> staged += uri
@@ -45,25 +46,32 @@ internal class PickedFileStager(context: Context) {
 
     private fun createBatch(): File? {
         if (!root.exists() && !root.mkdirs()) return null
-        pruneExpiredBatches()
         return File(root, UUID.randomUUID().toString()).takeIf { it.mkdirs() }
     }
 
     private fun pruneExpiredBatches() {
         val cutoff = System.currentTimeMillis() - STAGED_FILE_TTL_MS
         root.listFiles()?.forEach { entry ->
-            if (entry.lastModified() < cutoff) runCatching { entry.deleteRecursively() }
+            if (entry.name == "camera") {
+                entry.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+            } else if (entry.lastModified() < cutoff) runCatching { entry.deleteRecursively() }
         }
     }
 
     private fun copyContent(uri: Uri, directory: File): File? {
         val name = sanitizeFileName(queryDisplayName(uri) ?: fallbackName(uri))
-        val destination = File(directory, name)
+        val destination = stagingFile(directory, name) ?: return null
         return try {
             val input = resolver.openInputStream(uri) ?: return null
             input.use { source ->
                 destination.outputStream().buffered().use { sink ->
-                    source.copyTo(sink)
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        sink.write(buffer, 0, count)
+                    }
                 }
             }
             destination
@@ -89,6 +97,12 @@ internal class PickedFileStager(context: Context) {
     }
 
     companion object {
+        // Different providers can return the same display name, even within a single selection.
+        internal fun stagingFile(batch: File, name: String): File? {
+            val item = File(batch, UUID.randomUUID().toString())
+            return if (item.mkdir()) File(item, name) else null
+        }
+
         private const val STAGING_DIR = "picked-files"
         // ponytail: copies live until a later pick prunes them after 24h; tie cleanup to upload receipts if cache pressure matters.
         private const val STAGED_FILE_TTL_MS = 24 * 60 * 60 * 1000L

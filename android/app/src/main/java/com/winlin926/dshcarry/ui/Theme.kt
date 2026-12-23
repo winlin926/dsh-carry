@@ -91,7 +91,7 @@ private val DarkColors = darkColorScheme(
 
 @Composable
 fun DshCarryTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors) {
+    DshOverlayTheme(darkTheme) {
         // Paint the themed canvas from the very first Compose frame to match the cold-start window.
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -99,6 +99,12 @@ fun DshCarryTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composab
             content = content,
         )
     }
+}
+
+/** No full-screen Surface: the browser below must stay visible and receive touches. */
+@Composable
+internal fun DshOverlayTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
 }
 
 /** True when the current resource configuration uses the dark theme. */
@@ -133,4 +139,6 @@ fun dshOnSelfHostContainer(): Color = if (isSystemInDarkTheme()) Color(0xFF93C5F
 
 /** DSH page canvas behind the edge-to-edge WebView: white in light, matching the pairing page in dark. */
 @Composable
-fun dshPageBackground(): Color = if (isSystemInDarkTheme()) Color(0xFF151517) else Color(0xFFFFFFFF)
+fun dshPageBackground(): Color = pageBackground(isSystemInDarkTheme())
+
+internal fun pageBackground(dark: Boolean): Color = if (dark) Color(0xFF151517) else Color(0xFFFFFFFF)

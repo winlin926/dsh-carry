@@ -34,6 +34,222 @@ function assertFreshBuild() {
     throw new Error('lib/client.js is older than src/client; run pnpm build before pnpm qa:mobile')
 }
 
+// Exercise the compiled Android adapter against the DSH slots it consumes.
+// No real documents, uploads, LAN addresses or user sessions are involved.
+async function checkComposer(browser) {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 680 },
+    locale: 'zh-CN',
+    hasTouch: true,
+    isMobile: true,
+    userAgent: 'Android DshCarry/1.3',
+    colorScheme: 'dark',
+  })
+  try {
+    page.setDefaultTimeout(4000)
+    await page.route('**/*', (route) => route.fulfill({ status: 204 }))
+    await page.route('http://carry.test/', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      <div data-composer-seat><div data-composer-card>
+        <button aria-haspopup="listbox" onclick="this.dataset.open='yes'">+</button><input type=file hidden multiple>
+      </div></div><div data-chat-flow></div>`,
+      }),
+    )
+    await page.goto('http://carry.test/')
+    await page.addScriptTag({ path: join(root, 'lib/boot.js') })
+    await page.evaluate(() => {
+      window.__dshBootBundle.runRemoteBoot({ entry: 'lan' })
+      document.querySelector('[data-chat-flow]').innerHTML =
+        '<div data-clock="end"><button aria-label="复制"></button><button aria-label="朗读"></button></div>'
+    })
+    const plus = page.getByText('+', { exact: true })
+    for (const action of ['相册', '拍照', '文件', '指令']) {
+      await plus.tap()
+      const sheet = page.getByRole('dialog')
+      assert.ok(
+        await sheet.evaluate((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth),
+      )
+      const choice = sheet.getByText(action, { exact: true })
+      if (action === '指令') {
+        await choice.tap()
+        assert.equal(await plus.getAttribute('data-open'), 'yes')
+      } else {
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'), choice.tap()])
+        await chooser.setFiles([])
+        assert.equal(await page.locator('input').getAttribute('capture'), null)
+        assert.ok(await page.locator('input').evaluate((e) => e.multiple))
+      }
+      await sheet.waitFor({ state: 'hidden' })
+    }
+    const speak = page.locator('[aria-label="朗读"]')
+    const more = page.getByRole('button', { name: '更多操作' })
+    assert.ok(await page.getByRole('button', { name: '复制' }).isVisible())
+    assert.ok(await speak.isHidden())
+    await more.tap()
+    assert.ok(await speak.isVisible())
+    await speak.evaluate((e) => e.setAttribute('data-action-ongoing', ''))
+    await more.tap()
+    assert.ok(await speak.isVisible())
+  } finally {
+    await page.close()
+  }
+}
+
+// Run the APK's content script against rendered elements. No desktop boot script
+// is present, matching an older host that knows nothing about Android Back.
+async function checkSessionBack(browser) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  try {
+    await page.route('http://carry.test/', (route) =>
+      route.fulfill({
+        contentType: 'text/html',
+        body: `
+          <div hidden><div data-conversation-tabs><button role="tab" aria-selected="false">Hidden</button></div></div>
+          <div data-conversation-tabs><button role="tab" aria-selected="false">Chat</button>
+            <button role="tab" aria-selected="false">Trace</button></div>
+          <div data-sidebar-drawer data-sidebar-collapsed>
+            <div data-sidebar-mask></div><div data-shortcut-modal="sidebar" role="dialog">
+              <button id="plugins">Plugins</button>
+              <div role="treeitem" data-row-key="session:other">Other</div>
+              <div role="treeitem" data-row-key="session:current" aria-selected="true">Current</div>
+            </div>
+          </div>
+          <aside><button aria-label="Close details">Close</button><div id="trajectory-detail-panel">Details</div></aside>
+          <button data-dsh-bottom-toggle data-active="true" aria-pressed="true">Workbench</button>
+          <div data-dsh-bottom-panel><button id="close-tab">Close file</button></div>
+          <button data-schedule-reminder-entry aria-expanded="false">Tasks</button>
+          <div role="menu">More</div>`,
+      }),
+    )
+    await page.goto('http://carry.test/')
+    await page.evaluate(() => {
+      window.wrappedJSObject = window
+      window.exportFunction = (fn, target, { defineAs }) => {
+        target[defineAs] = fn
+      }
+      window.results = []
+      window.browser = {
+        runtime: {
+          connectNative: () => ({
+            onMessage: { addListener: (fn) => (window.deliver = fn) },
+            onDisconnect: { addListener() {} },
+            postMessage: (event) => window.results.push(event),
+          }),
+        },
+      }
+    })
+    await page.addScriptTag({ path: join(root, 'android/app/src/main/assets/extensions/dsh-carry-bridge/content.js') })
+    const steps = await page.evaluate(() => {
+      const actions = []
+      const chat = document.querySelector('body > [data-conversation-tabs] button')
+      const trace = chat.nextElementSibling
+      chat.onclick = () => {
+        chat.setAttribute('aria-selected', 'true')
+        trace.setAttribute('aria-selected', 'false')
+        actions.push('chat')
+      }
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        document.querySelector('[role="menu"]').remove()
+        actions.push('menu')
+      })
+      document.querySelector('aside button').onclick = () => {
+        document.querySelector('aside').remove()
+        actions.push('details')
+      }
+      window.deliver({ type: 'init', expectedOrigin: location.origin })
+      const back = (id) => window.deliver({ type: 'backPress', id })
+      const dock = document.querySelector('[data-dsh-bottom-toggle]')
+      dock.onclick = () => {
+        dock.removeAttribute('data-active')
+        dock.setAttribute('aria-pressed', 'false')
+        actions.push('fold')
+      }
+      document.querySelector('#close-tab').onclick = () => actions.push('closed-file')
+      const reminder = document.querySelector('[data-schedule-reminder-entry]')
+      reminder.onclick = () => {
+        reminder.setAttribute('aria-expanded', 'false')
+        actions.push('reminder')
+      }
+      trace.setAttribute('aria-selected', 'true')
+      back('1')
+      back('dock')
+      // The panel stays mounted during its exit animation. Do not toggle it open again.
+      reminder.setAttribute('aria-expanded', 'true')
+      back('reminder')
+      back('2')
+      back('3')
+      // A view picked from More (Context or Team) leaves no visible tab selected.
+      chat.setAttribute('aria-selected', 'false')
+      back('4')
+      back('5')
+      document.querySelector('#plugins').onclick = () => {
+        document.querySelector('[role="treeitem"][aria-selected]').removeAttribute('aria-selected')
+        document.body.insertAdjacentHTML(
+          'beforeend',
+          '<section data-global-panel><button data-detail-back>Back</button></section>',
+        )
+        const button = document.querySelector('[data-detail-back]')
+        button.onclick = () => {
+          button.remove()
+          actions.push('list')
+        }
+      }
+      for (const row of document.querySelectorAll('[role="treeitem"]')) {
+        row.onclick = () => actions.push(row.getAttribute('data-row-key'))
+      }
+      document.querySelector('#plugins').click()
+      back('6')
+      back('7')
+      return { actions, results: window.results }
+    })
+    assert.deepEqual(steps.actions, ['menu', 'fold', 'reminder', 'details', 'chat', 'chat', 'list', 'session:current'])
+    assert.deepEqual(
+      steps.results,
+      ['1', 'dock', 'reminder', '2', '3', '4', '5', '6', '7'].map((id) => ({
+        type: 'backResult',
+        id,
+        consumed: id !== '5',
+      })),
+    )
+
+    // Back folds the most recently expanded visible row. It must not invoke any
+    // adjacent message action, cancel running work, or discard a queued edit.
+    const folded = await page.evaluate(() => {
+      document.body.innerHTML = `
+        <div data-chat-flow>
+          <div data-clock="start"><button class="carry-more" aria-expanded="false">User</button></div>
+          <div data-clock="end"><button class="carry-more" aria-expanded="false">Assistant</button></div>
+          <div data-clock="end"><button class="carry-more" aria-expanded="true">Busy</button><i data-action-ongoing></i></div>
+          <div data-clock="end" style="position:fixed;top:-300px"><button class="carry-more" aria-expanded="true">Offscreen</button></div>
+        </div>
+        <div data-queue-dock><button disabled aria-expanded="true" aria-controls="pending">Editing</button></div>
+        <section data-testid="todo-panel"><button aria-expanded="true">Tasks</button></section>`
+      const order = []
+      for (const el of document.querySelectorAll('button')) {
+        el.onclick = () => {
+          const open = el.getAttribute('aria-expanded') === 'true'
+          if (open) order.push(el.textContent)
+          el.setAttribute('aria-expanded', String(!open))
+        }
+      }
+      const [user, assistant] = document.querySelectorAll('.carry-more')
+      assistant.click()
+      user.click()
+      window.results = []
+      for (let i = 0; i < 4; i++) window.deliver({ type: 'backPress', id: 'row-' + i })
+      return { order, consumed: window.results.map((event) => event.consumed) }
+    })
+    assert.deepEqual(folded, { order: ['Tasks', 'User', 'Assistant'], consumed: [true, true, true, false] })
+  } finally {
+    await page.close()
+  }
+}
+
 async function freePort() {
   return await new Promise((resolvePort, reject) => {
     const server = createServer()
@@ -117,7 +333,7 @@ async function measure(page) {
       body: { rect: rect(body), scrollWidth: body?.scrollWidth, clientWidth: body?.clientWidth },
       qr: {
         rect: rect(qr),
-        buttons: qr?.querySelectorAll('button').length ?? -1,
+        buttons: qr ? [...qr.querySelectorAll('button')].filter((el) => el.getClientRects().length).length : -1,
         image: {
           rect: rect(image),
           complete: image?.complete === true,
@@ -148,22 +364,6 @@ async function measure(page) {
   })
 }
 
-async function dismissIntroNotices(page) {
-  for (let step = 0; step < 8; step++) {
-    const clicked = await page.evaluate(() => {
-      const buttons = [...document.querySelectorAll('button')].filter((button) =>
-        /^(继续|Continue|知道了|Got it)$/u.test((button.textContent || '').trim()),
-      )
-      const target = buttons.findLast((button) => button.getClientRects().length > 0)
-      if (!target) return false
-      target.click()
-      return true
-    })
-    if (!clicked) break
-    await page.waitForTimeout(350)
-  }
-}
-
 function validate(metrics, width) {
   const { dialog, body, qr, actions, copy, refresh, close } = metrics
   assert.equal(metrics.viewport.width, width, 'viewport width changed')
@@ -180,7 +380,7 @@ function validate(metrics, width) {
     qr.rect.width >= 160 && Math.abs(qr.rect.width - qr.rect.height) <= 1,
     `QR frame is not a usable square: ${JSON.stringify(qr.rect)}`,
   )
-  assert.equal(qr.buttons, 0, 'ready QR frame must not contain buttons')
+  assert.equal(qr.buttons, 0, 'ready QR frame must not be covered by visible buttons')
   assert.ok(qr.image.complete && qr.image.naturalWidth > 0, 'QR image did not load')
   assert.ok(inside(qr.image.rect, qr.rect), 'QR image escapes its frame')
   assert.ok(actions.rect && inside(actions.rect, dialog.rect), 'QR toolbar is missing or outside the dialog')
@@ -265,18 +465,29 @@ try {
   hostPid = connection.pid
 
   browser = await chromium.launch({ headless: true, args: ['--proxy-server=direct://', '--proxy-bypass-list=*'] })
+  await checkComposer(browser)
+  await checkSessionBack(browser)
   const context = await browser.newContext({
     locale: 'zh-CN',
     colorScheme: 'light',
     viewport: { width: 1280, height: 900 },
   })
   const page = await context.newPage()
+  // Onboarding can make #root inert after the entry is visible. Wait for its
+  // action to become enabled and handle it even if it arrives during a click.
+  const intro = page
+    .locator('dialog[open]:not(.dsrc-dialog), [role="presentation"] [role="dialog"]')
+    .getByRole('button', { name: /^(继续|Continue|知道了|Got it|关闭|Close)$/u })
+    .and(page.locator('button:enabled'))
+    .last()
+  // A late notice can sit behind the native <dialog>. Activate only the
+  // isolated host notice by DOM, retaining real hit testing for Carry.
+  await page.addLocatorHandler(intro, (button) => button.evaluate((el) => el.click()), { noWaitAfter: true, times: 8 })
   await page.goto(connection.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
   await page.waitForSelector('button.dsrc-entry', { state: 'visible', timeout: 30_000 })
-  await dismissIntroNotices(page)
+  await intro.waitFor({ state: 'visible', timeout: 3500 }).catch(() => {})
   await page.locator('button.dsrc-entry').click()
-  await page.waitForSelector('.dsrc-dialog[open] .dsrc-host', { state: 'visible', timeout: 10_000 })
-  await dismissIntroNotices(page)
+  await page.waitForSelector('.dsrc-dialog[open] .dsrc-host', { state: 'visible', timeout: 30_000 })
   const powerOff = page.locator('.dsrc-dialog[open] .dsrc-host[data-state="off"] .dsrc-power').first()
   if (await powerOff.count()) await powerOff.click()
   await page.waitForSelector('.dsrc-dialog[open] .dsrc-qr-code img', { state: 'visible', timeout: 20_000 })

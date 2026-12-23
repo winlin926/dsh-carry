@@ -17,6 +17,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -185,6 +186,7 @@ class HostListActivity : ComponentActivity() {
     private var pendingManualUpdateResult = false
     private var installRunning = false
     private var lastExitHintAtMs: Long? = null
+    private var exitLabel: BackHintView? = null
     private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
     private var showUpdateDialog by mutableStateOf(false)
     private var isRefreshing by mutableStateOf(false)
@@ -300,6 +302,7 @@ class HostListActivity : ComponentActivity() {
                 )
             }
         }
+        exitLabel = BackHintView(findViewById(android.R.id.content), edgeToEdge = true)
     }
 
     override fun onResume() {
@@ -328,7 +331,7 @@ class HostListActivity : ComponentActivity() {
         setIntent(intent)
         if (!::store.isInitialized) return
         awaitingSessionReturn = false
-        lastExitHintAtMs = null
+        resetHostBack()
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false)) {
             openUpdateCheckRequested = true
         }
@@ -339,19 +342,34 @@ class HostListActivity : ComponentActivity() {
 
     override fun onPause() {
         awaitingSessionReturn = false
-        lastExitHintAtMs = null
+        resetHostBack()
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) resetHostBack()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_UP) resetHostBack()
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun resetHostBack() {
+        lastExitHintAtMs = null
+        exitLabel?.dismiss()
     }
 
     private fun handleHostListBackPressed() {
         val now = SystemClock.elapsedRealtime()
         if (HostListBackPolicy.shouldMoveToBackground(lastExitHintAtMs, now)) {
-            lastExitHintAtMs = null
+            resetHostBack()
             moveTaskToBack(true)
         } else {
             lastExitHintAtMs = now
             val chinese = SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
-            Toast.makeText(this, SessionLoadingCopy.exitHint(chinese), Toast.LENGTH_SHORT).show()
+            exitLabel?.showHint(SessionLoadingCopy.exitHint(chinese), now)
         }
     }
 

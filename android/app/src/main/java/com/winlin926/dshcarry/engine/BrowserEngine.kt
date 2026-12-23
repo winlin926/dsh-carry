@@ -12,6 +12,7 @@ interface SessionEngineHost {
     val appVersion: String
 
     fun onPageError(message: String)
+    fun onEngineStopped()
     fun onSslError()
     fun onPageStarted(url: String)
     fun onPageFinished(success: Boolean)
@@ -43,6 +44,8 @@ interface SessionEngineHost {
 
     /** Switches this launch from the canonical Host origin to its verified LAN entry origin. */
     fun useLanEntry(origin: String) {}
+    val canReturnToPublic: Boolean
+    fun confirmPublicEntry()
 }
 
 /** Boot stages shared with the web boot script (`reportBootState` payload). */
@@ -72,12 +75,19 @@ data class SessionBootState(
     val total: Int? = null,
 )
 
+/** Only the bundled extension can confirm the foreground conversation. */
+sealed interface WebBackResult {
+    data object Handled : WebBackResult
+    data object Unknown : WebBackResult
+    data object History : WebBackResult
+    data class Home(val document: Long, val generation: Int) : WebBackResult
+}
+
 /** Main session rendering engine abstraction backed by GeckoView. */
 interface SessionBrowserEngine {
     val view: View
 
     fun setBackgroundColor(color: Int)
-    fun ensureLayoutParams()
     fun loadInitial()
     fun reloadOrLoadInitial()
 
@@ -85,7 +95,9 @@ interface SessionBrowserEngine {
     fun loadUrl(url: String)
     fun canGoBack(): Boolean
     fun goBack()
-    fun dispatchBackToWeb(timeoutMs: Long = 120L, onResult: (Boolean) -> Unit) { onResult(false) }
+    fun clearTextSelection(): Boolean
+    fun onKeyboardHidden()
+    fun dispatchBackToWeb(timeoutMs: Long = 500L, onResult: (WebBackResult) -> Unit)
     fun hasPopup(): Boolean
     fun dismissPopup()
     fun deliverFileChooserResult(resultCode: Int, data: Intent?)
@@ -102,6 +114,7 @@ interface PreviewEngineHost {
 
     fun onUrlChanged(url: String)
     fun onTitleChanged(title: String?)
+    fun onEngineStopped()
     fun onSslError()
     fun onLoadError(errorCode: Int)
     fun onLoadStarted()

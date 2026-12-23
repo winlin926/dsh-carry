@@ -83,7 +83,6 @@ class SessionLoadingPolicyTest {
 
     @Test
     fun loadingTimingMatchesSpecification() {
-        assertEquals(200, SessionLoadingPolicy.READY_FADE_MS)
         assertEquals(12_000L, SessionLoadingPolicy.TIMEOUT_MS)
         assertEquals(45_000L, SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
         assertEquals(2_000L, SessionBackPolicy.EXIT_HINT_WINDOW_MS)
@@ -91,11 +90,12 @@ class SessionLoadingPolicyTest {
 
     @Test
     fun launchExperienceIsFastByDefaultAndNeverMovesProgressBackwards() {
-        assertEquals(620L, SessionLaunchPolicy.FAST_PATH_MS)
+        assertTrue(SessionLaunchPolicy.FLIGHT_MS <= 200L)
         assertEquals(1_500L, SessionLaunchPolicy.FIRST_RUN_SPIN_MS)
         assertEquals(1_150L, SessionLaunchPolicy.FIRST_RUN_REVEAL_MS)
         assertEquals(360L, SessionLaunchPolicy.PROGRESS_REVEAL_MS)
-        assertEquals(6_000L, SessionLaunchPolicy.STALL_TIMEOUT_MS)
+        assertEquals(6_000L, SessionLaunchPolicy.stallTimeoutMs(BootStage.CONNECTING))
+        assertEquals(12_000L, SessionLaunchPolicy.stallTimeoutMs(BootStage.UPDATING))
         assertEquals(3_500L, SessionLaunchPolicy.SLOW_HINT_MS)
         assertEquals(0.10f, SessionLaunchPolicy.progressTarget(null, 0f), 0.0001f)
         val downloading = SessionLaunchPolicy.progressTarget(SessionBootState(BootStage.DOWNLOADING), 0.10f)
@@ -109,16 +109,50 @@ class SessionLoadingPolicyTest {
     }
 
     @Test
-    fun launchCaptionUsesSingleLineCountsAndRecoveryCopy() {
+    fun launchCaptionKeepsPluginCountsSeparateFromLocalizedStatus() {
         assertEquals("正在连接电脑…", SessionLaunchPolicy.caption(null, chinese = true, stalled = false))
         assertEquals("正在下载界面…", SessionLaunchPolicy.caption(SessionBootState(BootStage.DOWNLOADING), true, false))
         val updating = SessionBootState(BootStage.UPDATING, 0.5f, done = 58, total = 116)
-        assertEquals("正在初始化插件 · 58 / 116", SessionLaunchPolicy.caption(updating, chinese = true, stalled = false))
-        assertEquals("Initializing plugins · 58 / 116", SessionLaunchPolicy.caption(updating, chinese = false, stalled = false))
-        assertEquals("正在接管工作区…", SessionLaunchPolicy.caption(SessionBootState(BootStage.OPENING), true, false))
+        assertEquals("正在初始化插件", SessionLaunchPolicy.caption(updating, chinese = true, stalled = false))
+        assertEquals("Initializing plugins", SessionLaunchPolicy.caption(updating, chinese = false, stalled = false))
+        assertEquals("58 / 116", SessionLaunchPolicy.countsText(updating))
+        assertNull(SessionLaunchPolicy.countsText(updating.copy(total = null)))
+        assertNull(SessionLaunchPolicy.countsText(updating.copy(stage = BootStage.READY)))
+        assertEquals("正在打开工作区…", SessionLaunchPolicy.caption(SessionBootState(BootStage.OPENING), true, false))
         assertEquals("工作区已就绪", SessionLaunchPolicy.caption(SessionBootState(BootStage.READY), true, false))
-        assertEquals("连接耗时较长 · 42 / 116", SessionLaunchPolicy.caption(updating.copy(done = 42), true, true))
+        assertEquals("初始化耗时较长", SessionLaunchPolicy.caption(updating, true, true))
+        assertEquals("Initialization is taking longer", SessionLaunchPolicy.caption(updating, false, true))
         assertEquals("启动失败，请重试", SessionLaunchPolicy.caption(SessionBootState(BootStage.FAILED), true, true))
+    }
+
+    @Test
+    fun launchTaglineUsesTheSameLanguageAsProgress() {
+        assertEquals("桌面任务，随身带走", SessionLaunchPolicy.tagline(SessionLoadingCopy.isChinese("zh-Hant")))
+        for (locale in listOf("en", "fr", null)) {
+            assertEquals("Take your desktop anywhere", SessionLaunchPolicy.tagline(SessionLoadingCopy.isChinese(locale)))
+        }
+    }
+
+    @Test
+    fun wakeRespondsToMotionAcrossClockWrapThenSettlesAtRest() {
+        val wake = WakeMotion()
+        wake.advance(0.95f, 0.28f)
+        assertEquals(0f, wake.energy, 0f)
+        wake.advance(0.99f, 0.34f)
+        val energy = wake.energy
+        assertTrue(energy in 0.5f..1f)
+        val drop = wake.drops.first()
+        assertEquals(0.34f, drop.origin, 0f)
+        wake.advance(0.01f, 0.36f)
+        assertTrue(wake.energy > energy)
+        assertTrue(drop.age > 0f)
+        assertEquals(0.34f, drop.origin, 0f)
+        repeat(24) { wake.advance(0.03f + it * 0.02f, 0.36f) }
+        assertTrue(wake.energy < 0.001f)
+        assertTrue(wake.drops.all { it.age >= 1f })
+        wake.advance(0.85f, 0.87f)
+        assertEquals(0f, wake.energy, 0f)
+        assertTrue(wake.drops.all { it.age >= 1f })
     }
 
     @Test
@@ -189,19 +223,19 @@ class SessionLoadingPolicyTest {
     fun normalSessionNeedsSecondBackWithinTwoSecondsToReturnToHosts() {
         assertEquals(
             SessionBackAction.SHOW_EXIT_HINT,
-            SessionBackPolicy.decide(false, false, false, false, false, null, 10_000L),
+            SessionBackPolicy.decide(false, false, false, false, false, null, 10_000L, confirmedHome = true),
         )
         assertEquals(
             SessionBackAction.RETURN_TO_HOSTS,
-            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 12_000L),
+            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 12_000L, confirmedHome = true),
         )
         assertEquals(
             SessionBackAction.SHOW_EXIT_HINT,
-            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 12_001L),
+            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 12_001L, confirmedHome = true),
         )
         assertEquals(
             SessionBackAction.SHOW_EXIT_HINT,
-            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 9_000L),
+            SessionBackPolicy.decide(false, false, false, false, false, 10_000L, 9_000L, confirmedHome = true),
         )
     }
 

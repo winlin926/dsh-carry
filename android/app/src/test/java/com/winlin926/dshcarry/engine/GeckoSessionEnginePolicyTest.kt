@@ -8,6 +8,33 @@ import org.junit.Test
 
 class GeckoSessionEnginePolicyTest {
     @Test
+    fun bridgeAndRouteMayCompleteInEitherOrderButNavigateOnlyOnce() {
+        for (route in listOf(null, "http://192.168.1.5")) {
+            for (bridgeFirst in listOf(true, false)) {
+                val loads = mutableListOf<String?>()
+                val launch = InitialNavigation { loads.add(it) }
+                if (bridgeFirst) launch.bridgeReady() else launch.routeReady(route)
+                assertTrue(loads.isEmpty())
+                if (bridgeFirst) launch.routeReady(route) else launch.bridgeReady()
+                launch.routeReady("http://192.168.1.6")
+                launch.bridgeReady()
+                assertEquals(listOf(route), loads)
+            }
+        }
+    }
+
+    @Test
+    fun switchingBetweenTwoWifiNetworksNotifiesOnce() {
+        val d = NetworkChangeDebouncer(500)
+        d.baseline(NetworkChangePolicy.WIFI)
+        assertTrue(d.onSignal(NetworkChangePolicy.WIFI, 100, networkChanged = true))
+        assertFalse(d.onSignal(NetworkChangePolicy.WIFI, 150))
+        assertTrue(d.shouldEmit(600))
+        assertTrue(d.consume())
+        assertFalse(d.consume())
+    }
+
+    @Test
     fun userAgentAppendsDshCarryVersionToStandardMobileUa() {
         assertEquals(
             "Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0 DshCarry/0.1.0",
@@ -75,6 +102,15 @@ class GeckoSessionEnginePolicyTest {
     }
 
     @Test
+    fun lanSuspendsOnlyWhenNoLocalTransportRemains() {
+        assertTrue(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.CELLULAR))
+        assertTrue(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.NONE))
+        assertFalse(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.WIFI or NetworkChangePolicy.CELLULAR))
+        assertFalse(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.VPN or NetworkChangePolicy.CELLULAR))
+        assertEquals("vpn", NetworkChangePolicy.typeName(NetworkChangePolicy.VPN or NetworkChangePolicy.CELLULAR))
+    }
+
+    @Test
     fun networkTransportMaskDetectsWifiCellularAndVpnChanges() {
         assertEquals(NetworkChangePolicy.WIFI, NetworkChangePolicy.mask(true, false, false, false))
         assertEquals(NetworkChangePolicy.CELLULAR, NetworkChangePolicy.mask(false, true, false, false))
@@ -135,7 +171,7 @@ class GeckoSessionEnginePolicyTest {
 
     @Test
     fun engineTimingConstantsMatchSpecification() {
-        assertEquals(500L, GeckoSessionEngine.NETWORK_DEBOUNCE_MS)
+        assertEquals(500L, SessionNetworkMonitor.NETWORK_DEBOUNCE_MS)
         assertEquals(180_000L, GeckoSessionEngine.SUSPEND_DELAY_MS)
     }
 }

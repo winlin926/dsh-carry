@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
 
@@ -52,6 +53,8 @@ class LaunchRouterActivity : ComponentActivity() {
         try {
             if (origin != null) {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session", "origin" to origin))
+                // Start the process-wide extension while Android launches the session Activity.
+                BrowserEngineFactory.runtime(applicationContext)
                 startActivity(
                     Intent(this, SessionWebViewActivity::class.java)
                         .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin),

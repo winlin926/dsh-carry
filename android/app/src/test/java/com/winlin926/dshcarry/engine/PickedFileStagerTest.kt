@@ -7,6 +7,22 @@ import org.junit.Test
 
 class PickedFileStagerTest {
     @Test
+    fun equalDisplayNamesHaveIndependentContents() {
+        val batch = java.nio.file.Files.createTempDirectory("picked").toFile()
+        try {
+            val first = requireNotNull(PickedFileStager.stagingFile(batch, "photo.png"))
+            val second = requireNotNull(PickedFileStager.stagingFile(batch, "photo.png"))
+            first.writeText("blue")
+            second.writeText("white")
+            assertEquals("blue", first.readText())
+            assertEquals("white", second.readText())
+            assertEquals(first.name, second.name)
+        } finally {
+            batch.deleteRecursively()
+        }
+    }
+
+    @Test
     fun keepsOrdinaryGalleryNameAndExtension() {
         assertEquals(
             "Screenshot_20261221_231450_com_winlin926_dshcarry.jpg",

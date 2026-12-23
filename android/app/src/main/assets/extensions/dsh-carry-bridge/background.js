@@ -5,6 +5,8 @@
   const trackedOrigins = new Set();
   let port = null;
   let reconnectTimer = null;
+  // The built-in background page can start before Android registers its native delegate.
+  let reconnectDelay = 100;
   let changeTimer = null;
 
   function hostnameOf(origin) {
@@ -102,6 +104,7 @@
       return;
     }
     port.onMessage.addListener((message) => {
+      reconnectDelay = 100;
       if (!message || typeof message !== 'object') return;
       const origin = typeof message.origin === 'string' ? message.origin : '';
       if (!origin) return;
@@ -133,7 +136,8 @@
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
       connect();
-    }, 1000);
+    }, reconnectDelay);
+    reconnectDelay = Math.min(1000, reconnectDelay * 2);
   }
 
   browser.cookies.onChanged.addListener((changeInfo) => {

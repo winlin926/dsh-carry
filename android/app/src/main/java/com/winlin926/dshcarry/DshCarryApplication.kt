@@ -5,10 +5,6 @@ import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.util.MainProcessGuard
 
-/**
- * Initializes process-wide context only. GeckoRuntime warm-up is driven by the session launch
- * screen after its first frame so a cold start never blocks on an unpredictable idle slot.
- */
 class DshCarryApplication : Application() {
     override fun onCreate() {
         super.onCreate()

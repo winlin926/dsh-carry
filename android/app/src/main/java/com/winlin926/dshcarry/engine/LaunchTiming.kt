@@ -3,6 +3,8 @@ package com.winlin926.dshcarry.engine
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -26,6 +28,25 @@ internal object LaunchTiming {
     private var sessionStartUptimeMs: Long? = null
     private var origin: String? = null
     private var events = JSONArray()
+    private val writer by lazy {
+        Handler(HandlerThread("carry-timing", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }.looper)
+    }
+    private var writePending = false
+    private val persist = Runnable {
+        val ctx = appContext ?: return@Runnable
+        val network = detectNetworkType(ctx)
+        val report = synchronized(lock) {
+            writePending = false
+            JSONObject()
+                .put("schema", SCHEMA)
+                .put("version", BuildConfig.VERSION_NAME)
+                .put("origin", origin ?: "")
+                .put("network", network)
+                .put("events", JSONArray(List(events.length()) { events.get(it) }))
+        }
+        runCatching { File(ctx.filesDir, FILE_NAME).writeText(report.toString()) }
+            .onFailure { Log.w(TAG, "Unable to persist launch timing", it) }
+    }
 
     fun start(context: Context) {
         synchronized(lock) {
@@ -70,7 +91,6 @@ internal object LaunchTiming {
     }
 
     private fun appendLocked(name: String, fields: Map<String, Any?>?) {
-        val ctx = appContext ?: return
         val now = SystemClock.uptimeMillis()
         val event = JSONObject()
             .put("name", name.take(48))
@@ -82,16 +102,9 @@ internal object LaunchTiming {
                 event.put(key.take(40), value ?: JSONObject.NULL)
             }
         }
+        if (events.length() >= 160) events.remove(0)
         events.put(event)
-        val report = JSONObject()
-            .put("schema", SCHEMA)
-            .put("version", BuildConfig.VERSION_NAME)
-            .put("origin", origin ?: "")
-            .put("network", detectNetworkType(ctx))
-            .put("events", events)
-        runCatching {
-            File(ctx.filesDir, FILE_NAME).writeText(report.toString())
-        }.onFailure { Log.w(TAG, "Unable to persist launch timing", it) }
+        if (!writePending) writePending = writer.postDelayed(persist, 150L)
         Log.i(TAG, event.toString())
     }
 

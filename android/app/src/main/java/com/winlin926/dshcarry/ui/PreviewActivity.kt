@@ -268,6 +268,14 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
         previewTitle = title
     }
 
+    private var engineStopped = false
+
+    override fun onEngineStopped() {
+        engineStopped = true
+        previewProgressVisible = false
+        previewError = getString(R.string.session_engine_error)
+    }
+
     override fun onSslError() {
         mainHandler.post {
             previewProgressVisible = false
@@ -302,6 +310,10 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
     }
 
     private fun retryPreview() {
+        if (engineStopped) {
+            recreate()
+            return
+        }
         previewError = null
         previewProgress = 0
         previewProgressVisible = true

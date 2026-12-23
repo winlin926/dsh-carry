@@ -9,7 +9,6 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
-import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.util.Locale
 
@@ -23,9 +22,7 @@ internal class GeckoPreviewEngine(
     backgroundColor: Int,
 ) : PreviewBrowserEngine {
     private val runtime = BrowserEngineFactory.runtime(activity)
-    private val geckoView = GeckoView(activity).apply {
-        setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
-    }
+    private val geckoView = BrowserEngineFactory.createPreviewView(activity)
     private val session: GeckoSession
     private var canNavigateBack = false
     private var currentUrl: String? = null
@@ -119,6 +116,9 @@ internal class GeckoPreviewEngine(
             }
         }
         session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onCrash(session: GeckoSession) = host.onEngineStopped()
+            override fun onKill(session: GeckoSession) = host.onEngineStopped()
+
             override fun onTitleChange(session: GeckoSession, title: String?) {
                 host.onTitleChanged(title?.trim()?.takeIf { it.isNotEmpty() })
             }

@@ -44,6 +44,7 @@ internal object GeckoRuntimeHolder {
 
     @Volatile
     private var extensionInstalling = false
+    private var installAttempt = 0
 
     @Volatile
     private var cookiePort: WebExtension.Port? = null
@@ -58,15 +59,31 @@ internal object GeckoRuntimeHolder {
     private val pendingMirrorResults = ConcurrentHashMap<String, Boolean>()
     private val trackedOrigins = ConcurrentHashMap.newKeySet<String>()
 
+    // A built-in extension update can deliver two ports in the same main-loop turn.
+    // Keep commands queued until the replacement port has settled.
+    private var connectingPort: WebExtension.Port? = null
+    private val activateBridge = Runnable {
+        val port = connectingPort ?: return@Runnable
+        connectingPort = null
+        val queued = synchronized(cookieCommandLock) {
+            cookiePort = port
+            pendingCookieCommands.toList().also { pendingCookieCommands.clear() }
+        }
+        LaunchTiming.mark("bridge_port_ready")
+        for (message in queued) runCatching { port.postMessage(message) }
+        for (origin in trackedOrigins) sendCookieCommand("trackOrigin", origin, requestId = null)
+    }
+
     private val cookiePortDelegate = object : WebExtension.PortDelegate {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
             val json = message as? JSONObject ?: return
             val type = json.optString("type")
             if (type == "cookieMirrorResult") {
                 val id = json.optString("id", "")
-                if (id.isNotEmpty()) {
+                pendingMirrorWaiters[id]?.let { waiter ->
                     pendingMirrorResults[id] = json.optBoolean("ok", false)
-                    pendingMirrorWaiters.remove(id)?.countDown()
+                    if (pendingMirrorWaiters.remove(id, waiter)) waiter.countDown()
+                    else pendingMirrorResults.remove(id)
                 }
                 return
             }
@@ -80,15 +97,20 @@ internal object GeckoRuntimeHolder {
                 cookieCache.remove(origin)
             }
             val requestId = json.optString("id", "").takeIf { it.isNotEmpty() && it != "null" }
-            if (requestId != null) {
+            if (requestId != null) pendingCookieWaiters[requestId]?.let { waiter ->
                 pendingCookieResults[requestId] = cookie
-                pendingCookieWaiters.remove(requestId)?.countDown()
+                if (pendingCookieWaiters.remove(requestId, waiter)) waiter.countDown()
+                else pendingCookieResults.remove(requestId)
             }
         }
 
         override fun onDisconnect(port: WebExtension.Port) {
-            if (cookiePort === port) {
-                cookiePort = null
+            if (connectingPort === port) {
+                mainHandler.removeCallbacks(activateBridge)
+                connectingPort = null
+            }
+            synchronized(cookieCommandLock) {
+                if (cookiePort === port) cookiePort = null
             }
         }
     }
@@ -100,17 +122,10 @@ internal object GeckoRuntimeHolder {
                 return
             }
             port.setDelegate(cookiePortDelegate)
-            val queued = synchronized(cookieCommandLock) {
-                cookiePort = port
-                pendingCookieCommands.toList().also { pendingCookieCommands.clear() }
-            }
-            for (message in queued) {
-                runCatching { port.postMessage(message) }
-            }
-            // Re-subscribe any origins tracked before a port reconnect.
-            for (origin in trackedOrigins) {
-                sendCookieCommand("trackOrigin", origin, requestId = null)
-            }
+            synchronized(cookieCommandLock) { cookiePort = null }
+            connectingPort = port
+            mainHandler.removeCallbacks(activateBridge)
+            mainHandler.postDelayed(activateBridge, 32L)
         }
     }
 
@@ -171,32 +186,33 @@ internal object GeckoRuntimeHolder {
                 extensionInstalling = true
             }
             val rt = getOrCreate(ctx)
-            rt.webExtensionController
-                .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
-                .accept(
-                    { ext ->
-                        mainHandler.post {
-                            if (ext != null) {
-                                ext.setMessageDelegate(cookieMessageDelegate, COOKIE_NATIVE_APP)
-                            }
-                            val callbacks = synchronized(lock) {
-                                bridgeExtension = ext
-                                extensionInstalling = false
-                                ArrayList(extensionWaiters).also { extensionWaiters.clear() }
-                            }
-                            LaunchTiming.mark("bridge_extension_ready", mapOf("ok" to (ext != null)))
-                            callbacks.forEach { it(ext) }
-                        }
-                    },
+            val attempt = ++installAttempt
+            fun complete(ext: WebExtension?) {
+                if (attempt != installAttempt || !extensionInstalling) return
+                ext?.setMessageDelegate(cookieMessageDelegate, COOKIE_NATIVE_APP)
+                val callbacks = synchronized(lock) {
+                    bridgeExtension = ext
+                    extensionInstalling = false
+                    ArrayList(extensionWaiters).also { extensionWaiters.clear() }
+                }
+                LaunchTiming.mark("bridge_extension_ready", mapOf("ok" to (ext != null)))
+                callbacks.forEach { it(ext) }
+            }
+            val timeout = Runnable { complete(null) }
+            mainHandler.postDelayed(timeout, 10_000)
+            try {
+                rt.webExtensionController.ensureBuiltIn(EXTENSION_URI, EXTENSION_ID).accept(
+                    { ext -> mainHandler.post { mainHandler.removeCallbacks(timeout); complete(ext) } },
                     { error ->
                         Log.w(TAG, "Failed to install built-in bridge WebExtension", error)
-                        val callbacks = synchronized(lock) {
-                            extensionInstalling = false
-                            ArrayList(extensionWaiters).also { extensionWaiters.clear() }
-                        }
-                        callbacks.forEach { it(null) }
+                        mainHandler.post { mainHandler.removeCallbacks(timeout); complete(null) }
                     },
                 )
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Bridge unavailable", error)
+                mainHandler.removeCallbacks(timeout)
+                complete(null)
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             runOnMain.run()
@@ -325,6 +341,7 @@ internal object GeckoRuntimeHolder {
         } finally {
             pendingMirrorWaiters.remove(id)
             pendingMirrorResults.remove(id)
+            synchronized(cookieCommandLock) { pendingCookieCommands.remove(message) }
         }
     }
 
