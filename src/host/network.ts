@@ -6,6 +6,21 @@ import { loopbackOrigin, upstreamRequest } from '../upstream-http.js'
 
 const INTERNAL_COOKIE_NAME = 'dsh-rc-internal'
 
+/** Older hosts expose properties directly. Cordis can restrict sibling access to ctx.get(). */
+export function readConnectionService<T>(
+  ctx: Pick<Context, 'get'>,
+  connection: object,
+  name: 'authentication' | 'requestRejection',
+): T | undefined {
+  try {
+    const value = (connection as Record<string, unknown>)[name]
+    if (value != null) return value as T
+  } catch {
+    // The Cordis proxy can reject property reads for services not explicitly injected.
+  }
+  return (ctx.get(`connection:${name}`) ?? ctx.get(`connection.${name}`)) as T | undefined
+}
+
 interface LegacyHostConnection {
   authenticatedUrl?: (base: string) => string
   authorizeIndex?: (

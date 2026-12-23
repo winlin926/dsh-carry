@@ -505,9 +505,9 @@ try {
   await dismissOnboarding(phone)
 
   await desktop.bringToFront()
-  const renameButton = desktop.locator(
-    '.dsrc-dialog[open] .dsrc-device-row:not(.is-pending) .dsrc-icon-btn[title="重命名"]',
-  )
+  const pairedDevice = desktop.locator('.dsrc-dialog[open] .dsrc-device-row:not(.is-pending)')
+  await pairedDevice.hover()
+  const renameButton = pairedDevice.locator('.dsrc-icon-btn[title="重命名"]')
   await renameButton.waitFor({ state: 'visible', timeout: 10_000 })
   await renameButton.click()
   const renameInput = desktop.locator('.dsrc-rename')
@@ -641,12 +641,14 @@ try {
     const dialog = document.querySelector('.dsrc-dialog[open]')
     return {
       hasKeepAwake: !!dialog.querySelector('input[data-action="toggle-keep-awake"]'),
-      hasUpdateControls: !!dialog.querySelector('[data-section="host"], .dsrc-ver-pill, .dsrc-power'),
+      version: dialog.querySelector('.dsrc-m-head span.dsrc-ver-pill')?.textContent,
+      hasUpdateControls: !!dialog.querySelector('[data-section="host"], button.dsrc-ver-pill, .dsrc-power'),
       shown: dialog.innerText.includes('电脑防休眠'),
     }
   })
   assert.equal(mobile.hasKeepAwake, true, 'phone keep-awake switch missing')
   assert.equal(mobile.shown, true, 'phone keep-awake label missing')
+  assert.equal(mobile.version, `v${connection.artifact.version}`, 'phone shows the installed plugin version')
   assert.equal(mobile.hasUpdateControls, false, 'phone remote panel must not render local-only controls')
   results.push('phone panel hides local-only update and power controls')
   await phone.emulateMedia({ colorScheme: 'light' })

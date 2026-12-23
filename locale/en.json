@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Remote Control (dsh-carry)",
-    "description": "Ready-to-use remote control plugin: scan from your phone on any network to open the native DSH Web UI, with dual-device keep-awake for a desktop-like experience."
+    "description": "Pair the Android app or mobile browser with DeepSeek Harness to continue chats, approve tools and view workspace files."
   }
 }

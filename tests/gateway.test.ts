@@ -219,6 +219,27 @@ describe('gateway admission and transport', () => {
     expect(boot).toContain('__DSH_TRANSPORT__')
     expect(boot).toContain('__DSH_REMOTE_CONTROL__')
   })
+  it('keeps same-named previews and their relative assets separate across workspace directories', async () => {
+    const f = await fixture()
+    const previews = []
+    for (const name of ['frontend', '第二目录']) {
+      const root = join(f.folder, name)
+      mkdirSync(root)
+      const page = join(root, 'index.html')
+      writeFileSync(page, `<link rel="stylesheet" href="site.css"><p>${name}</p>`)
+      writeFileSync(join(root, 'site.css'), `/* ${name} */`)
+      const response = await fetch(`${f.base}/rc/workspace-file?p=${encodeURIComponent(page)}`, {
+        headers: { cookie: f.cookie },
+        redirect: 'manual',
+      })
+      expect(response.status).toBe(303)
+      previews.push({ name, url: new URL(response.headers.get('location')!, f.base) })
+    }
+    for (const { name, url } of previews) {
+      expect(await (await fetch(url)).text()).toContain(`<p>${name}</p>`)
+      expect(await (await fetch(new URL('site.css', url))).text()).toBe(`/* ${name} */`)
+    }
+  })
   it('opens a complete local HTML site in an isolated temporary preview', async () => {
     const f = await fixture(),
       site = join(f.folder, 'site')

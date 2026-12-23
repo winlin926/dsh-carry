@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
-<p align="center"><strong>Ready-to-use DSH remote control plugin: scan from your phone on any network and go straight into the official native Web UI, with dual-device keep-awake built in.</strong></p>
+<p align="center"><strong>Continue your DSH session from the Android app or a mobile browser.</strong></p>
 <p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
@@ -15,9 +15,10 @@
   <a href="https://github.com/winlin926/dsh-carry/blob/main/README.md">简体中文</a> · English
 </p>
 
-`dsh-carry` is a remote-control plugin for DeepSeek Harness (DSH). Scan a QR code from your phone browser to continue sessions, approve tool calls, download workspace files, and preview HTML outputs—everything stays on your host computer, and your phone acts as a second screen.
+DSH Carry connects your phone to DeepSeek Harness (DSH) running on your computer. Open the official DSH Web UI to continue a chat, approve a tool call, or preview a file. Keep DSH running and your computer awake while you work remotely.
 
-- **Scan and go, no native app required**: Pair once in your mobile browser and optionally add it to your Home Screen for a full-screen PWA experience.
+- **Android app** · Save multiple computers, auto-connect to your usual one, and swipe from either edge to open a sidebar.
+- **Mobile browser** · Scan to connect on iPhone, iPad, or Android. Add the page to your Home Screen for quicker access.
 - **One-click remote access & route latency probing**: Start free remote access via Tailscale Funnel (persistent HTTPS) or `cloudflared` (zero-account temporary tunnel), or save multiple custom domains (FRP / ZeroNews / cpolar / Caddy / DDNS), test latency in parallel, and switch to the fastest route in one click.
 - **Dedicated mobile control center & dual-device keep-awake**: Switch LAN/public route preference, toggle **Keep computer awake** and **Keep phone screen awake** (synced both ways, allows screen dimming and locking), rename or unpair only the current phone, and receive alerts for approvals and completed tasks.
 - **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
@@ -34,7 +35,7 @@
 
 ## 📦 Install and pair your phone
 
-> DSH `0.2.x` starting with `0.2.2-rc.1` requires Node.js `>=24.9.0`. DSH `0.3.x`, including `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, and `0.3.0-rc.4`, requires Node.js `^24.22.3 || >=26.13.1`.
+> DSH Carry 1.3.0 supports DSH `0.2.x` from `0.2.2-rc.1` (Node.js `>=24.9.0`), DSH `0.3.x` including the `0.3.0` release candidates, and DSH `0.4.0-alpha.1`. For the latter two, use Node.js `^24.22.3 || >=26.13.1`.
 
 ### Option 1: Let your local AI set it up (recommended)
 
@@ -57,11 +58,17 @@ See the full [AI Setup Guide](docs/ai-setup.en.md).
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-Pair in three steps:
+### Pair your phone
+
+**Android app (Android 8.0+, arm64-v8a)** · Open **Get the Android App** in the desktop panel and scan the download code. Choose GitHub or a LAN download when available. You can also get the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases). Install it, then use the scanner inside the app for the pairing code below.
+
+**Mobile browser** · Go straight to the steps below. Existing browser users can keep their pairing. Pair separately if you switch to the app.
 
 1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click the **Same Wi-Fi** dropdown above the QR code to switch addresses).
 2. For access outside your Wi‑Fi, click **Enable remote** or open **Remote Access** to configure Tailscale, Cloudflare, custom domains, or a self-hosted relay.
-3. Scan the QR code from your phone and click **Allow** on your computer (confirm matching fingerprints on both screens for first-time public pairing). Use your browser menu's **Add to Home Screen** for instant full-screen access.
+3. Scan the pairing code in the app or open the pairing link in your browser. Check the device name on the computer. For public access, also compare the fingerprints on both screens before approving.
+
+> Only approve devices you trust. A paired device can operate DSH with your desktop permissions. Revoke lost devices from the desktop panel.
 
 Click the computer name to rename it. **Enable** and **Turn off** control Remote Control and remember your last connection state across DSH restarts (off by default on first install; turning it off keeps your saved device authorizations).
 
@@ -74,8 +81,8 @@ Click the version next to the title to check for updates. Confirm an update to i
 | A long task runs after you step away | Follow streaming output, send follow-ups, and toggle **Keep phone screen awake** |
 | Tool approval or AI question is waiting | Review and approve directly; away notifications auto-dismiss once handled on desktop |
 | Reviewing generated files or pages | Download workspace files or preview HTML pages directly in the browser |
-| Moving between home Wi‑Fi and cellular | Direct LAN WebRTC on the same network, seamless public fallback away from home |
-| Multiple computers | Deploy the self-hosted relay to switch between hosts from `/hosts` |
+| Moving between Wi‑Fi and cellular | Configure public access first. Carry checks available routes and tries to reconnect after a network change. |
+| Multiple computers | Save each computer in the Android app, or use `/hosts` on a self-hosted relay in your browser. |
 
 <p align="center">
   <img src="assets/mobile-control-center.png" width="260" alt="Dedicated mobile control center: keep computer awake, route preference, notifications & screen, and this phone management" />

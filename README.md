@@ -2,7 +2,7 @@
   <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
 </p>
 <h1 align="center">dsh-carry</h1>
-<p align="center"><strong>开箱即用的 DSH 远程控制插件：手机扫码，任何网络直连官方原生 Web 界面，自带双端防休眠。</strong></p>
+<p align="center"><strong>用 Android App 或手机浏览器，接着处理电脑上的 DSH 会话。</strong></p>
 <p align="center">
   <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
@@ -15,9 +15,10 @@
   简体中文 · <a href="https://github.com/winlin926/dsh-carry/blob/main/README.en.md">English</a>
 </p>
 
-`dsh-carry` 是 DeepSeek Harness（DSH）的远程控制插件。手机浏览器扫码即可接管电脑上正在运行的 DSH——继续对话、审批工具调用、查看工作区文件或预览 HTML 页面。所有模型、会话与文件都留在你的电脑本地，手机只是你的另一块屏幕。
+DSH Carry 让你离开工位后，仍能在手机上打开电脑的 DeepSeek Harness（DSH）官方 Web 界面。可以接着对话、审批工具调用、查看文件或预览 HTML。远程使用时，请保持电脑唤醒并让 DSH 持续运行。
 
-- **扫码即用，免装 App**：手机浏览器扫一下即可连接，支持添加到主屏幕像原生 App 一样全屏打开。
+- **Android App** · 保存多台电脑，自动连接常用主机，从屏幕两侧滑出侧栏。
+- **手机浏览器** · iPhone、iPad 和 Android 均可直接扫码，也可以把页面添加到主屏幕。
 - **一键开启外网 + 线路测速**：免域名、免服务器一键开通（优先 Tailscale 固定地址，自动兜底 Cloudflare 临时通道）；同时配了多条自定义域名（FRP / ZeroNews / cpolar / Caddy / DDNS）时支持并发测速、一键切到最快线路。
 - **手机专属控制中心 & 双端防休眠**：手机端可随时切换局域网/公网优先、开启电脑防休眠与手机屏幕常亮（两端状态双向同步，不阻止息屏锁屏）、查看实时延迟，并接收待审批与长任务完成提醒。
 - **双端指纹校验与权限隔离**：首次外网配对核对两端指纹；手机端提供防休眠、线路偏好、通知与屏幕等日常开关，只能管理本机设备；开启/关闭连接、改代理、改转发端口、管理域名与撤销其他设备等设置仍锁定在电脑端。
@@ -34,7 +35,7 @@
 
 ## 📦 安装与首次连接
 
-> DSH `0.2.x` 从 `0.2.2-rc.1` 起支持，Node.js 需满足 `>=24.9.0`。DSH `0.3.x`（含 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4`）要求 Node.js `^24.22.3 || >=26.13.1`。
+> DSH Carry 1.3.0 支持 DSH `0.2.x`（从 `0.2.2-rc.1` 起，Node.js `>=24.9.0`）、`0.3.x`（含 `0.3.0` 各 RC 版）和 `0.4.0-alpha.1`。后两者要求 Node.js `^24.22.3 || >=26.13.1`。
 
 ### 方式一：让本地 AI 帮你配（推荐）
 
@@ -57,11 +58,17 @@
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-首次配对只需三步：
+### 选择手机端并配对
+
+**Android App（Android 8.0 及以上，arm64-v8a）** · 在电脑端「远程控制」面板打开「获取 Android App」，用手机扫描下载码。可选 GitHub 直连，局域网下载可用时也可以从电脑下载。也可在 [GitHub Releases](https://github.com/winlin926/dsh-carry/releases) 下载 APK。安装后，在 App 内扫描下方步骤中的配对码。
+
+**手机浏览器** · 直接按下面的步骤操作。原来已配对的浏览器可以继续使用，改用 App 时需要单独配对。
 
 1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码上方的 **同一 Wi-Fi** 下拉切换网卡地址）。
 2. 如需外出跨网使用，点右侧 **一键开启外网**，或切到「外网访问」配置 Tailscale / Cloudflare / 自定义域名 / 自建服务器。
-3. 手机扫码，电脑端在「设备」里核对设备名后点击 **允许**（首次通过外网配对时，先核对两端指纹一致）。配对后可在手机浏览器菜单选择「添加到主屏幕」，下次像 App 一样一键打开。
+3. 用 App 扫描配对码，或用手机扫码后在浏览器打开。电脑端核对设备名，首次外网配对还要核对两端指纹，一致后再批准。
+
+> 只批准你信任的设备。配对后，手机可以用你在电脑上的权限操作 DSH。手机丢失时，请在电脑端撤销该设备的授权。
 
 点击电脑名称即可改名。「开启连接」和「关闭连接」控制远程连接并记住上次的连接状态（首次安装默认关闭，关闭后仍保留已保存的设备授权）。
 
@@ -74,8 +81,8 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 | 离开工位，长任务还在跑 | 实时查看流式回复、随时补充指令，开启「手机屏幕常亮」保持屏幕常亮 |
 | 工具执行等待审批或 AI 提问 | 在手机直接查看详情并批准/回复；开启「手机消息通知」后，电脑处理完自动撤回手机通知 |
 | 需要看生成的代码或网页 | 直接下载工作区文件，或在手机浏览器内实时预览 HTML 网页 |
-| 在家 Wi‑Fi 与外出 4G/5G 切换 | 同局域网自动走高速直连，离开局域网自动切公网，单码复用无需重扫 |
-| 管理多台电脑 | 搭配自建服务器（`remote-server`），通过 `/hosts` 在多台电脑之间切换 |
+| 在 Wi‑Fi 与移动网络间切换 | 提前配置外网访问，切网后 Carry 会检测可用线路并尝试重连 |
+| 管理多台电脑 | 在 Android App 中分别添加电脑，或用浏览器访问自建服务器的 `/hosts` 切换主机 |
 
 <p align="center">
   <img src="assets/mobile-control-center.png" width="260" alt="手机端专属远程控制中心：电脑防休眠、线路偏好、通知与屏幕、当前手机管理" />

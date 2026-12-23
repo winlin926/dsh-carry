@@ -11,7 +11,7 @@ import { MANAGE_PATH, REMOTE_MARK } from './gateway.js'
 import { loadHostIdentity } from './host-identity.js'
 import { HostController } from './host/controller.js'
 import { createManageHandler } from './host/manage.js'
-import { hostCookie, lanAddresses, type HostUpstreamAuthentication } from './host/network.js'
+import { hostCookie, lanAddresses, type HostUpstreamAuthentication, readConnectionService } from './host/network.js'
 import type { HostPluginConfig } from './host/types.js'
 import { body, isLoopback, json, sameOrigin } from './http.js'
 import { createOutboundProxy, type OutboundProxy } from './outbound-proxy.js'
@@ -26,18 +26,6 @@ import { LocalizedManageError } from './shared/manage-contract.js'
 import { webServerOrigin } from './upstream-http.js'
 
 export { hostCookie, lanAddresses }
-
-/**
- * Cordis 4 (DSH 0.2.3+) refuses reads of sibling services this fiber did not inject;
- * `ctx.get` is the escape hatch, while older DSH exposes these as plain properties.
- */
-function readService<T>(ctx: Context, target: object, name: string, serviceName = name): T | undefined {
-  try {
-    return (target as Record<string, unknown>)[name] as T | undefined
-  } catch {
-    return ctx.get(serviceName) as T | undefined
-  }
-}
 
 /** Advertised by discovery; read from the installed package so it always matches the running build. */
 const NODE_VERSION = (() => {
@@ -124,12 +112,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
 
   ctx.inject(['webServer'], async (ready) => {
     const upstreamOrigin = webServerOrigin(ready.webServer)
-    const authentication = readService<HostUpstreamAuthentication>(
-      ready,
-      ready.connection,
-      'authentication',
-      'connection.authentication',
-    )
+    const authentication = readConnectionService<HostUpstreamAuthentication>(ready, ready.connection, 'authentication')
 
     let activeController!: HostController
     let cachedPushProxy: { url: string; client: OutboundProxy } | undefined
@@ -188,11 +171,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       res: ServerResponse,
       peer?: { readonly signal?: AbortSignal; readonly principal?: { readonly kind?: string } },
     ) => {
-      const legacyReject = readService<(request: IncomingMessage) => number | undefined>(
+      const legacyReject = readConnectionService<(request: IncomingMessage) => number | undefined>(
         ready,
         ready.connection,
         'requestRejection',
-        'connection.requestRejection',
       )
       const rejection =
         typeof legacyReject === 'function'

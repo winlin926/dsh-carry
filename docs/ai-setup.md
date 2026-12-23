@@ -38,7 +38,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 (lsof -nP -iTCP:43128 -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | grep ':43128' || true)
 ```
 
-> DSH `0.2.x` 从 `0.2.2-rc.1` 起支持，Node.js 需满足 `>=24.9.0`。DSH `0.3.x`（含 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4`）要求 Node.js `^24.22.3 || >=26.13.1`。若存在其他 profile（如 `web`），请对对应 profile 运行 `dsh plugin --profile <profile> list` 确认是否已装 `@winlin926/dsh-carry`。
+> DSH Carry 1.3.0 支持 DSH `0.2.x`（从 `0.2.2-rc.1` 起，Node.js `>=24.9.0`）、`0.3.x`（含 `0.3.0` 各 RC 版）和 `0.4.0-alpha.1`。后两者要求 Node.js `^24.22.3 || >=26.13.1`。若存在其他 profile（如 `web`），请对对应 profile 运行 `dsh plugin --profile <profile> list` 确认是否已装 `@winlin926/dsh-carry`。
 
 ## 第二步：大白话汇报现状并推荐最短路径
 
