@@ -21,7 +21,7 @@ DSH Carry v1.3.0 首次推出 Android 客户端。手机端新增了侧栏滑动
 
 ### 优化与变更
 
-- 重新设计了 DSH Carry 的标志，用蓝色渐变鲸鱼取代原来的电脑、手机和无限符号组合。插件图标、Android 应用图标和手机主屏幕快捷方式统一使用新标志。
+- 重新设计了 DSH Carry 的 Logo，统一了各端的应用图标。
 - 优化了电脑端「连接与设备」和「外网访问」面板，方便查看设备的连接线路、最近活跃时间和各条外网线路的状态。
 - 优化了手机端的资源加载方式，再次打开会话时可复用已缓存的插件文件，减少重复下载。
 - 优化了切换网络后的重连流程，优先恢复当前会话，再恢复其他连接。
@@ -62,7 +62,7 @@ DSH Carry v1.3.0 introduces the Android app. You can now swipe to open sidebars 
 
 ### Improvements and changes
 
-- A blue gradient whale replaces the original computer, phone, and infinity symbol in the DSH Carry logo. The new design appears on the plugin icon, Android app icon, and mobile Home Screen shortcuts.
+- Redesigned the DSH Carry logo and unified app icons across platforms.
 - The desktop Connection & Devices and Remote Access panels make it easier to see each device’s route and last activity, along with the status of each remote connection.
 - Reopening a session now reuses cached plugin files to reduce repeat downloads.
 - After a network change, Carry reconnects the current session before resuming other connections.
