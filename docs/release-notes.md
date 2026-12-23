@@ -2,22 +2,82 @@
 
 ## 中文
 
-DSH Carry v1.3.0 首次推出 Android App。离开电脑后，在手机上打开原来的 DSH 会话，接着看回复、审批工具调用或上传文件。浏览器和主屏幕快捷方式仍可继续使用。
+DSH Carry v1.3.0 首次推出 Android 客户端。手机端新增了侧栏滑动手势和线路记忆功能，优化了切换网络后的重连流程，并适配了 DSH 0.4.0-alpha.1。
 
-- 在 App 里扫码添加多台电脑，设置常用主机自动连接。即使跳过主机列表，也能看到 App 更新提醒。
-- 从屏幕两侧滑动打开侧栏。按系统返回键会逐层收起键盘、菜单和抽屉，保留输入草稿。
-- 在 Wi-Fi 下优先尝试记住的局域网地址。切网或手动重试时重新检测线路。外出使用前，请先在电脑上配置外网访问。
-- 新增对 DSH 0.4.0-alpha.1 的支持，保留原有 0.2 和 0.3 系列兼容范围。
+### Android 客户端
 
-从 v1.2.2 升级时，先更新电脑插件并重启 DSH。Android 8.0 及以上的 arm64-v8a 设备可从电脑面板「获取 Android App」下载安装包。安装后用 App 扫描「连接与设备」中的配对码，在电脑上核对并批准。已有浏览器授权无需删除。
+- 支持扫码或手动输入地址添加多台电脑，启动时可自动连接常用电脑。连接 Wi-Fi 时，优先尝试上次保存的局域网地址。
+- 可在应用内继续电脑上的 DSH 会话。点击输入框旁的「＋」即可拍照、从相册选择图片或上传文件。
+- 支持后台通知，锁屏后也能收到工具审批、AI 提问和任务完成提醒。
+- 按系统返回键可逐层收起键盘、菜单和侧栏，输入草稿会保留。在已加载的对话主界面连按两次返回键，可回到主机列表。
+- 支持在应用内检查和安装更新。开启自动连接后，进入会话也能收到新版本提醒。
+
+### 新增
+
+- 新增了手机端侧栏滑动手势，在对话页面左右滑动即可展开或收起左右侧栏。
+- 新增了线路记忆功能，分别记录 Wi-Fi 和移动网络下最近连接成功的线路，减少下次连接时的等待。
+- 新增了 Android 客户端下载入口。可在电脑端选择 GitHub 直连或局域网下载，也可在Android浏览器的控制中心下载安装包。
+- 新增了手机端插件版本显示和 GitHub 项目入口，打开控制中心即可查看。
+
+### 优化与变更
+
+- 重新设计了 DSH Carry 的标志，用蓝色渐变鲸鱼取代原来的电脑、手机和无限符号组合。插件图标、Android 应用图标和手机主屏幕快捷方式统一使用新标志。
+- 优化了电脑端「连接与设备」和「外网访问」面板，方便查看设备的连接线路、最近活跃时间和各条外网线路的状态。
+- 优化了手机端的资源加载方式，再次打开会话时可复用已缓存的插件文件，减少重复下载。
+- 优化了切换网络后的重连流程，优先恢复当前会话，再恢复其他连接。
+- 优化了自建服务器的配对确认流程。确认结果未送达时，电脑会在重连后重新发送。
+- 加强了工作区文件预览对 Windows 浏览器和云服务凭据目录的保护。
+
+### 修复
+
+- 修复了扫码配对时电脑已收到请求，但手机因等待超时而无法继续配对的问题。
+- 修复了选择「公网优先」后，响应较慢但仍可用的公网线路可能被误判为断线的问题。
+- 修复了切换外网通道失败后，已断开的原通道仍可能显示为已就绪的问题。
+- 修复了通过自建服务器连接时，心跳正常的会话也可能在空闲两分钟后断开的问题。
+
+### 升级与兼容性
+
+- 更新电脑端插件后请重启 DSH。已配对的浏览器和主屏幕快捷方式可继续使用，无需重新扫码。
+- Android 客户端支持 Android 8.0 及以上的 arm64-v8a 设备。首次使用时，请用客户端扫描电脑端「连接与设备」中的配对码，并在电脑上确认。
+- 新增对 DSH 0.4.0-alpha.1 的支持，保留原有 DSH 0.2.x 和 0.3.x 兼容范围。
 
 ## English
 
-DSH Carry v1.3.0 introduces the Android app. Pick up the same DSH conversation on your phone, review replies, approve tools, or upload a file. Your browser and Home Screen shortcut still work.
+DSH Carry v1.3.0 introduces the Android app. You can now swipe to open sidebars on your phone. Carry remembers recent connections, improves recovery after network changes, and adds support for DSH 0.4.0-alpha.1.
 
-- Scan to add multiple computers and auto-connect to your usual one. App update notices also appear when you skip the host list.
-- Swipe from either edge to open a sidebar. Android Back closes the keyboard, menus, and drawers one layer at a time while keeping your draft.
-- On Wi-Fi, the app tries a saved LAN address first. It checks routes again when you change networks or retry. Set up remote access before leaving your LAN.
-- Adds support for DSH 0.4.0-alpha.1 and retains the existing 0.2 and 0.3 compatibility ranges.
+### Android app
 
-Upgrading from v1.2.2? Update the desktop plugin and restart DSH. On Android 8.0 or later (arm64-v8a), use Get the Android App in the desktop panel to download the APK. Then use the app to scan the pairing code under Connection & Devices and approve the request on your computer. Keep your existing browser pairing.
+- Scan a QR code or enter an address to add multiple computers. Choose a computer to connect to automatically at startup. On Wi-Fi, the app tries its saved local address first.
+- Continue the same DSH conversation you started on your computer. Tap “+” beside the message box to take a photo, choose an image, or upload a file.
+- Get approval requests, AI questions, and task completion alerts in the background, even when your phone is locked.
+- Press Back to dismiss the keyboard, menus, and sidebars one at a time without losing your draft. Once the conversation has loaded, press Back twice on the main chat screen to return to My Computers.
+- Check for and install updates in the app. Update notices also appear in the session when you connect automatically.
+
+### New
+
+- Swipe left or right in a conversation to open or close either sidebar.
+- Carry remembers the last working route separately for Wi-Fi and cellular connections to reduce wait times when reconnecting.
+- Download the Android app from GitHub or over your local network using the desktop panel. You can also download the APK from the control center in an Android browser.
+- View the plugin version and open the GitHub project from the mobile control center.
+
+### Improvements and changes
+
+- A blue gradient whale replaces the original computer, phone, and infinity symbol in the DSH Carry logo. The new design appears on the plugin icon, Android app icon, and mobile Home Screen shortcuts.
+- The desktop Connection & Devices and Remote Access panels make it easier to see each device’s route and last activity, along with the status of each remote connection.
+- Reopening a session now reuses cached plugin files to reduce repeat downloads.
+- After a network change, Carry reconnects the current session before resuming other connections.
+- If a self-hosted relay misses a pairing decision, the computer sends it again after reconnecting.
+- File previews now better protect folders containing browser and cloud service credentials on Windows.
+
+### Fixes
+
+- Fixed an issue where the phone could time out during pairing and be unable to continue even though the computer had received the request.
+- Fixed an issue where Carry could treat a slow but working public connection as offline with Prefer Public selected.
+- Fixed an issue where a disconnected tunnel could still appear ready after a failed switch to another provider.
+- Fixed an issue where sessions on a self-hosted relay could disconnect after two idle minutes despite regular heartbeats.
+
+### Upgrading and compatibility
+
+- Restart DSH after updating the desktop plugin. Existing browser pairings and Home Screen shortcuts continue to work without another scan.
+- The app requires Android 8.0 or later on arm64-v8a devices. To pair it for the first time, use the app to scan the code under Connection & Devices on your computer, then approve the request there.
+- This release adds support for DSH 0.4.0-alpha.1 and retains the existing DSH 0.2.x and 0.3.x compatibility ranges.
