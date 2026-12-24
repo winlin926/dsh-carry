@@ -1,25 +1,25 @@
-![DSH Carry](assets/hero-zh.jpg)
-
 <p align="center">
-  简体中文 · <a href="README.en.md">English</a>
+  <img src="assets/hero-zh.webp" alt="DSH Carry" />
 </p>
 
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的开源远程控制插件。离开电脑后，用 Android 客户端或手机浏览器随时继续会话、审批操作、预览文件。
+<p align="center">
+  <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）开源远程控制插件，用 Android 客户端或手机浏览器随时继续会话、审批操作与预览文件。
+</p>
 
 <p align="center">
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
   <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/v/@winlin926/dsh-carry?label=npm" height="20" alt="npm" /></a>
+  <a href="#android-客户端"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" height="20" alt="Android 8.0+" /></a>
   <a href="https://github.com/winlin926/dsh-carry/blob/main/LICENSE"><img src="https://img.shields.io/github/license/winlin926/dsh-carry?label=license" height="20" alt="license" /></a>
 </p>
+
 <p align="center">
-  <strong><a href="#快速开始">快速开始</a> · <a href="#android-客户端">Android 客户端</a> · <a href="#外网访问">外网访问</a> · <a href="docs/architecture.md">技术架构</a></strong>
+  简体中文 · <a href="README.en.md">English</a> &nbsp;|&nbsp; <strong><a href="#快速开始">快速开始</a> · <a href="#android-客户端">Android 客户端</a> · <a href="#外网访问">外网访问</a> · <a href="docs/architecture.md">技术架构</a></strong>
 </p>
 
 ## 界面一览
 
-![](assets/gallery-zh.jpg)
-
-[设置](assets/app-settings.jpg) · [我的电脑](assets/app-hosts.jpg) · [启动](assets/app-launch.jpg) · [回答提问](assets/app-question.jpg) · [选择目录](assets/app-dir-picker.jpg)
+![](assets/gallery-zh.webp)
 
 ## 快速开始
 

@@ -1,25 +1,25 @@
-![DSH Carry](assets/hero-en.jpg)
-
 <p align="center">
-  <a href="README.md">简体中文</a> · English
+  <img src="assets/hero-en.webp" alt="DSH Carry" />
 </p>
 
-An open-source remote control plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH). Step away from your desk and keep going from the Android app or a mobile browser—continue sessions, approve tool calls, and preview files.
+<p align="center">
+  An open-source remote control plugin for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH) — continue sessions, approve tool calls, and preview files from the Android app or a mobile browser.
+</p>
 
 <p align="center">
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
   <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/v/@winlin926/dsh-carry?label=npm" height="20" alt="npm" /></a>
+  <a href="#android-app"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" height="20" alt="Android 8.0+" /></a>
   <a href="https://github.com/winlin926/dsh-carry/blob/main/LICENSE"><img src="https://img.shields.io/github/license/winlin926/dsh-carry?label=license" height="20" alt="license" /></a>
 </p>
+
 <p align="center">
-  <strong><a href="#quick-start">Quick start</a> · <a href="#android-app">Android app</a> · <a href="#remote-access">Remote access</a> · <a href="docs/architecture.en.md">Architecture</a></strong>
+  <a href="README.md">简体中文</a> · English &nbsp;|&nbsp; <strong><a href="#quick-start">Quick start</a> · <a href="#android-app">Android app</a> · <a href="#remote-access">Remote access</a> · <a href="docs/architecture.en.md">Architecture</a></strong>
 </p>
 
 ## App preview
 
-![](assets/gallery-en.jpg)
-
-[Settings](assets/app-settings.jpg) · [Computers](assets/app-hosts.jpg) · [Launch](assets/app-launch.jpg) · [Questions](assets/app-question.jpg) · [Workspaces](assets/app-dir-picker.jpg)
+![](assets/gallery-en.webp)
 
 ## Quick start
 
