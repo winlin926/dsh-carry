@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 320" width="940" height="320" role="img" aria-labelledby="title">
+  <title id="title">Phone ↔ Same network / Remote access ↔ Computer</title>
+  <defs>
+    <linearGradient id="blue" x2=".85" y2="1">
+      <stop stop-color="#07b7ef"/><stop offset="1" stop-color="#2444b5"/>
+    </linearGradient>
+    <g id="paths" stroke-width="3.5" fill="none">
+      <path d="M213 160C261 160 226 93 292 93" stroke="#2779e4"/>
+      <path d="M213 160C261 160 226 227 292 227" stroke="#008987" stroke-dasharray="7 5"/>
+      <circle cx="213" cy="160" r="6" stroke="#f5f9ff" fill="#2357c6"/>
+    </g>
+  </defs>
+  <rect width="940" height="320" rx="26" fill="#f2f7fe"/>
+  <g fill="white" stroke="#d9e5f5" stroke-width="2">
+    <rect x="22" y="42" width="191" height="236" rx="22"/>
+    <rect x="727" y="42" width="191" height="236" rx="22"/>
+  </g>
+  <use href="#paths"/><use href="#paths" transform="translate(940 0) scale(-1 1)"/>
+  <rect x="292" y="37" width="356" height="112" rx="21" fill="#e0eeff" stroke="#bad7ff"/>
+  <rect x="292" y="171" width="356" height="112" rx="21" fill="#dcf6f2" stroke="#a4e7df"/>
+  <g stroke-linejoin="round" stroke-linecap="round" fill="none">
+    <rect x="92" y="78" width="51" height="85" rx="11" stroke="#193b73" stroke-width="5"/>
+    <rect x="98" y="84" width="39" height="73" rx="6" fill="url(#blue)"/>
+    <path d="M111 150h13" stroke="white" stroke-width="3"/>
+    <rect x="774" y="84" width="97" height="64" rx="8" stroke="#193b73" stroke-width="5"/>
+    <rect x="780" y="90" width="85" height="52" rx="4" fill="url(#blue)"/>
+    <path d="M822 151v12m-23 0h46" stroke="#193b73" stroke-width="5"/>
+    <path d="M794 107l9 8-9 8m15 1h14" stroke="white" stroke-width="4"/>
+    <g stroke="#155bc0" stroke-width="4.5">
+      <path d="M328 87q20-18 40 0m-33 8q13-12 26 0m-18 8q5-5 10 0"/>
+      <circle cx="348" cy="111" r="2" fill="#155bc0"/>
+    </g>
+    <g stroke="#00736f" stroke-width="3.5">
+      <circle cx="348" cy="227" r="20"/><ellipse cx="348" cy="227" rx="9" ry="20"/>
+      <path d="M328 227h40"/>
+    </g>
+  </g>
+  <g font-family="Segoe UI,Arial,Microsoft YaHei,sans-serif" text-anchor="middle" fill="#122e56">
+    <g font-weight="700" font-size="28">
+      <text x="118" y="210">Phone</text><text x="822" y="210">Computer</text>
+      <text x="498" y="87" fill="#144ea7">Same network</text><text x="498" y="221" fill="#006761">Remote access</text>
+    </g>
+    <g font-size="21" fill="#385371">
+      <text x="118" y="244">App or browser</text><text x="822" y="244">DSH + Carry</text>
+      <text x="498" y="120">Direct connection</text><text x="498" y="254">Tunnel or relay</text>
+    </g>
+  </g>
+</svg>

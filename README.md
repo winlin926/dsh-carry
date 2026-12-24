@@ -1,174 +1,163 @@
+![DSH Carry · 离开电脑，对话继续。](assets/hero-zh.jpg)
+
 <p align="center">
-  <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
+  简体中文 · <a href="README.en.md">English</a>
 </p>
-<h1 align="center">dsh-carry</h1>
-<p align="center"><strong>用 Android App 或手机浏览器，接着处理电脑上的 DSH 会话。</strong></p>
+
+**DSH Carry** 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的开源远程控制插件。电脑上的任务继续运行，你可以用 App 或手机浏览器打开同一会话，回复提问、审批工具调用、查看生成的文件。
+
 <p align="center">
-  <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
   <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/v/@winlin926/dsh-carry?label=npm" height="20" alt="npm" /></a>
-  <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/dm/@winlin926/dsh-carry?label=downloads" height="20" alt="downloads" /></a>
-  <a href="https://github.com/winlin926/dsh-carry/blob/main/package.json"><img src="https://img.shields.io/node/v/@winlin926/dsh-carry?label=node" height="20" alt="node" /></a>
   <a href="https://github.com/winlin926/dsh-carry/blob/main/LICENSE"><img src="https://img.shields.io/github/license/winlin926/dsh-carry?label=license" height="20" alt="license" /></a>
 </p>
 <p align="center">
-  简体中文 · <a href="https://github.com/winlin926/dsh-carry/blob/main/README.en.md">English</a>
+  <strong><a href="#快速开始">快速开始</a> · <a href="#android-客户端">Android 客户端</a> · <a href="#外网访问">外网访问</a> · <a href="docs/architecture.md">技术架构</a></strong>
 </p>
 
-DSH Carry 让你离开工位后，仍能在手机上打开电脑的 DeepSeek Harness（DSH）官方 Web 界面。可以接着对话、审批工具调用、查看文件或预览 HTML。远程使用时，请保持电脑唤醒并让 DSH 持续运行。
+## 界面一览
 
-- **Android App** · 保存多台电脑，自动连接常用主机，从屏幕两侧滑出侧栏。
-- **手机浏览器** · iPhone、iPad 和 Android 均可直接扫码，也可以把页面添加到主屏幕。
-- **一键开启外网 + 线路测速**：免域名、免服务器一键开通（优先 Tailscale 固定地址，自动兜底 Cloudflare 临时通道）；同时配了多条自定义域名（FRP / ZeroNews / cpolar / Caddy / DDNS）时支持并发测速、一键切到最快线路。
-- **手机专属控制中心 & 双端防休眠**：手机端可随时切换局域网/公网优先、开启电脑防休眠与手机屏幕常亮（两端状态双向同步，不阻止息屏锁屏）、查看实时延迟，并接收待审批与长任务完成提醒。
-- **双端指纹校验与权限隔离**：首次外网配对核对两端指纹；手机端提供防休眠、线路偏好、通知与屏幕等日常开关，只能管理本机设备；开启/关闭连接、改代理、改转发端口、管理域名与撤销其他设备等设置仍锁定在电脑端。
+![DSH Carry 的启动页、主机列表与 AI 提问界面](assets/gallery-zh.jpg)
 
-<p align="center">
-  <img src="assets/desktop-connect.png" width="760" alt="电脑端远程控制面板「连接与设备」页签" />
-</p>
-<p align="center"><em>连接与设备 · 扫码配对与空态三步引导（图中二维码为演示数据）</em></p>
+[启动](assets/app-launch.jpg) · [我的电脑](assets/app-hosts.jpg) · [回答提问](assets/app-question.jpg)
 
-<p align="center">
-  <img src="assets/desktop-public.png" width="760" alt="电脑端远程控制面板「外网访问」页签" />
-</p>
-<p align="center"><em>外网访问 · 检测线路延迟、管理自定义域名和自建服务器</em></p>
+## 快速开始
 
-## 📦 安装与首次连接
+第一次使用，建议让手机和电脑连上同一个 Wi-Fi。**只需在电脑上安装插件**，手机可以直接用浏览器，无需域名或自建服务器。
 
-> DSH Carry 1.3.0 支持 DSH `0.2.x`（从 `0.2.2-rc.1` 起，Node.js `>=24.9.0`）、`0.3.x`（含 `0.3.0` 各 RC 版）和 `0.4.0-alpha.1`。后两者要求 Node.js `^24.22.3 || >=26.13.1`。
+### 1. 在电脑上安装插件
 
-### 方式一：让本地 AI 帮你配（推荐）
+在 DSH 桌面版打开「插件」→「添加插件」，搜索 [`@winlin926/dsh-carry`](https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/) 并安装，然后重启 DSH。
 
-把下面这段话发给你的本地 AI（DSH、Claude Code、Cursor 等），它会先只读检测电脑环境，等你确认后再一步步装好：
+<details>
+<summary>使用 DSH CLI 或 dsh web 安装</summary>
 
-```text
-请先阅读 https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.md
-先只读检测电脑现有的环境和已装工具，告诉我最省事的联网方案，
-等我确认后再安装并配置 dsh-carry。
-```
-
-完整说明见 [AI 快速上手指南](docs/ai-setup.md)。
-
-### 方式二：手动安装
-
-- **DSH 桌面版**：打开「插件 → 添加插件」，搜索 `@winlin926/dsh-carry` 安装。
-- **DSH CLI / `dsh web`**：运行以下命令后重启宿主（将 `default` 替换为你的配置名，如 `default` 或 `web`）：
+在运行 DSH 的电脑上执行以下命令。若使用其他配置，请把 `default` 换成对应名称，例如 `web`。
 
 ```sh
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-### 选择手机端并配对
+安装后重启对应的 DSH 实例。[查看版本要求](#兼容性)
 
-**Android App（Android 8.0 及以上，arm64-v8a）** · 在电脑端「远程控制」面板打开「获取 Android App」，用手机扫描下载码。可选 GitHub 直连，局域网下载可用时也可以从电脑下载。也可在 [GitHub Releases](https://github.com/winlin926/dsh-carry/releases) 下载 APK。安装后，在 App 内扫描下方步骤中的配对码。
+</details>
 
-**手机浏览器** · 直接按下面的步骤操作。原来已配对的浏览器可以继续使用，改用 App 时需要单独配对。
+也可以把 [AI 快速上手指南](docs/ai-setup.md) 交给本地 AI，让它先检查环境，等你确认后再安装。
 
-1. 在电脑端 DSH 侧栏打开「远程控制」，在「连接与设备」点击 **开启连接**（同一 Wi‑Fi 下即可直接扫码；若电脑有多个网卡，可点二维码上方的 **同一 Wi-Fi** 下拉切换网卡地址）。
-2. 如需外出跨网使用，点右侧 **一键开启外网**，或切到「外网访问」配置 Tailscale / Cloudflare / 自定义域名 / 自建服务器。
-3. 用 App 扫描配对码，或用手机扫码后在浏览器打开。电脑端核对设备名，首次外网配对还要核对两端指纹，一致后再批准。
+### 2. 用手机扫描配对码
 
-> 只批准你信任的设备。配对后，手机可以用你在电脑上的权限操作 DSH。手机丢失时，请在电脑端撤销该设备的授权。
+在电脑端 DSH 侧栏打开「远程控制」→「连接与设备」，点击 **开启连接**。看到二维码上方显示「同一 Wi-Fi」后，选择一种方式连接。
 
-点击电脑名称即可改名。「开启连接」和「关闭连接」控制远程连接并记住上次的连接状态（首次安装默认关闭，关闭后仍保留已保存的设备授权）。
-
-点击标题旁版本号可检查更新。发现新版本后，确认更新才会安装，再按提示重启 DSH。
-
-## 📱 手机端体验
-
-| 常见场景 | 手机上可以直接做什么 |
+| 手机端 | 怎么连接 |
 | --- | --- |
-| 离开工位，长任务还在跑 | 实时查看流式回复、随时补充指令，开启「手机屏幕常亮」保持屏幕常亮 |
-| 工具执行等待审批或 AI 提问 | 在手机直接查看详情并批准/回复；开启「手机消息通知」后，电脑处理完自动撤回手机通知 |
-| 需要看生成的代码或网页 | 直接下载工作区文件，或在手机浏览器内实时预览 HTML 网页 |
-| 在 Wi‑Fi 与移动网络间切换 | 提前配置外网访问，切网后 Carry 会检测可用线路并尝试重连 |
-| 管理多台电脑 | 在 Android App 中分别添加电脑，或用浏览器访问自建服务器的 `/hosts` 切换主机 |
+| iPhone、iPad 或 Android 浏览器 | 用系统相机或扫码工具扫描配对码，在浏览器中打开链接。 |
+| [Android 客户端](#android-客户端) | 安装后打开客户端，点击「扫码添加」，扫描电脑上的配对码。 |
 
-<p align="center">
-  <img src="assets/mobile-control-center.png" width="260" alt="手机端专属远程控制中心：电脑防休眠、线路偏好、通知与屏幕、当前手机管理" />
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="assets/demo.gif" width="260" alt="26 秒实机录屏：回答提问卡片、查看工具输出并打开工作区 HTML 预览" />
-</p>
-<p align="center"><em>左：手机端专属控制中心 · 右：26 秒实机录屏（回复提问 · 工具输出 · HTML 预览）</em></p>
+![电脑端显示已连接的手机，手机端显示同一台电脑的线路、延迟和防休眠开关](assets/carry-zh.png)
+
+> 图中为演示数据，请扫描自己电脑上显示的配对码。
+
+### 3. 回到电脑确认
+
+核对手机名称，确认是自己刚发起的请求后点击「允许」或弹窗中的「允许连接」。手机打开 DSH 后，选择电脑上已有的会话。能看到最近的回复和输入框，就可以继续对话了。
+
+> 配对后的手机可以用你的权限操作 DSH。只批准自己信任的设备，不要把配对码或链接发给他人。
+
+## 在手机上可以做什么
+
+- **跟进任务**　查看实时回复和工具执行结果，回答 AI 的提问，决定是否允许下一步操作。
+- **查看成果**　下载工作区文件，直接在手机上预览生成的 HTML 页面。
+- **接收提醒**　开启通知，在等待审批、需要回复或长任务完成时收到提醒。[查看通知条件](#常见问题)
+- **管理连接**　在手机控制中心查看延迟、切换线路偏好，分别控制「电脑防休眠」和「手机屏幕常亮」。
+
+## 工作原理
+
+**DSH 运行在电脑上，手机操作的是同一个会话。** 工具调用和工作区文件访问仍由电脑上的 DSH 处理。使用期间请保持电脑开机、联网且不休眠，并让 DSH 持续运行。
+
+![手机通过同一局域网直连运行 DSH Carry 的电脑，外出时可改用外网通道或自建服务器](assets/connection-zh.svg)
+
+同一局域网内，手机可以直接连接电脑。离开这个网络后，需要先配置[外网访问](#外网访问)。两种方式都可以使用 Android 客户端或浏览器。
+
+## Android 客户端
+
+经常在手机上处理任务，或需要切换多台电脑，可以使用 Android 客户端。它能保存多台主机，启动时可自动连接上次使用的电脑，并提供后台通知和应用内更新。
+
+**安装要求**　Android 8.0 及以上，64 位 ARM 设备（`arm64-v8a`）。
+
+1. 在电脑端「远程控制」面板点击 **获取 App**，选择 GitHub 直连或可用的局域网下载方式。也可以从 [GitHub Releases](https://github.com/winlin926/dsh-carry/releases) 下载发布附件中的 `.apk` 文件。若尚无安装包，可先用浏览器连接。
+2. 如果选择扫码下载，请用系统相机扫描 **下载码**。安装完成后，回到电脑端「连接与设备」，用客户端扫描 **配对码**。
+3. 在电脑端核对设备名并允许连接。即使浏览器已配对，客户端也需要单独授权。原浏览器可以继续使用。
 
 <details>
-<summary><strong>查看更多手机实机截图（7 张）</strong></summary>
+<summary>启动进度、返回手势和切换电脑</summary>
 
-<p align="center">
-  <img src="assets/mobile-tools.jpg" width="31%" alt="手机上的工作区工具与审批入口" />
-  <img src="assets/mobile-html-preview.jpg" width="31%" alt="手机上的工作区 HTML 预览" />
-  <img src="assets/mobile-chat.jpg" width="31%" alt="手机上已有的对话和消息输入框" />
-</p>
-<p align="center"><em>工作区工具 · HTML 预览 · 继续对话</em></p>
-
-<p align="center">
-  <img src="assets/mobile-boot.png" width="23%" alt="启动页预览" />
-  <img src="assets/mobile-session.jpg" width="23%" alt="手机浏览器中的 DSH 新会话" />
-  <img src="assets/mobile-settings.png" width="23%" alt="手机上的 DSH 通用设置" />
-  <img src="assets/relay-hosts.png" width="23%" alt="自建服务器 /hosts 多机切换中心" />
-</p>
-<p align="center"><em>启动页 · 新会话 · 通用设置 · 多机切换（/hosts）</em></p>
+- 启动页的浪花表示加载进度，数字表示已处理的插件数和总数。
+- 左右滑动可展开或收起侧栏。系统返回键会逐层收起键盘、菜单和弹窗，并保留输入草稿。
+- 在已加载的对话主界面，两秒内按两次返回键可回到主机列表。也可以在手机控制中心点击「主机与设置」切换电脑或检查更新。
 
 </details>
 
-## 🌐 离开同一 Wi‑Fi 后怎么连？
+## 外网访问
 
-在「外网访问」中配置线路后，点击 **检测延迟**。只有通过身份核验的网关和自建服务器参与排名。Cloudflare 临时通道未开启时，显示的边缘估算仅供参考。
+**出门前先用移动网络试一次。** 在电脑端「外网访问」点击 **一键开启外网**。插件优先使用可用的 Tailscale Funnel，否则尝试 Cloudflare 临时通道。如果缺少工具，按面板提示安装。
 
-| 方式 | 适合人群 | 说明与教程 |
-| --- | --- | --- |
-| **一键开启外网（推荐）** | 不想买域名和服务器的新手 | 已装 Tailscale 自动开通免费固定 HTTPS 地址（重启不变）；未装时自动降级为 `cloudflared` 免账号临时通道。[Tailscale 3 分钟指南](docs/public-access-tailscale.md#零基础-3-分钟开通-tailscale配合一键开启外网) |
-| **自定义域名（支持多条）** | 已有 FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | 转发至本机 `127.0.0.1:43128`（点击端口可按配置自定义，避免桌面版与 `dsh web` 冲突）；支持保存多条域名、并发测速与自动 ACME 证书续期。[Cloudflare](docs/public-access-cloudflare.md) · [Caddy](docs/public-access-caddy.md) · [SakuraFrp](docs/public-access-sakura.md) |
-| **自建服务器（`remote-server`）** | 有云服务器，或需要手机切换多台电脑 | Docker 一键部署自己的中转服务器，提供 `/hosts` 多机切换中心。[自建服务器部署指南](docs/self-host.md) |
+回到「连接与设备」，等二维码上方显示「外网入口」。关闭手机 Wi-Fi，用移动网络扫码。首次外网配对时，在手机和电脑上核对主机指纹，完全一致后再批准。
 
-<details>
-<summary><strong>自建服务器快速部署（Docker Compose）</strong></summary>
+| 你的需求 | 选择与准备 |
+| --- | --- |
+| 临时外出，不想注册账号 | [Cloudflare 临时通道](docs/public-access-cloudflare.md)，需要 `cloudflared`，每次启动地址都会变化，关闭通道后需重新配对。 |
+| 长期使用固定地址 | [Tailscale Funnel](docs/public-access-tailscale.md)，需要在电脑上安装并登录 Tailscale，启用 Funnel。 |
+| 已有域名或转发服务 | 配置[自定义域名](docs/public-access-caddy.md)，也可使用 [SakuraFrp](docs/public-access-sakura.md) 或 [Cloudflare Tunnel](docs/public-access-cloudflare.md)。 |
+| 自己管理转发服务 | 在可从公网访问的服务器上[部署自建服务器](docs/self-host.md)，配合 `/hosts` 在浏览器中切换多台电脑。 |
 
-需要 Docker Engine 24+ 与 Compose v2，放行 TCP `80`/`443`：
+配置多条线路后，可在「外网访问」点击「检测延迟」比较线路。自建服务器用户请将插件和 `remote-server` 都升级到 1.1.0 或更高版本，以使用隧道协议 v2。
 
-```sh
-git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
-cp .env.example .env   # 填写 SITE_ADDRESS、PUBLIC_ORIGIN (https://...) 与 ACME_EMAIL
-docker compose up -d --build
-```
+## 安全与隐私
 
-> 自 1.1.0 起自建服务器隧道协议升级为 v2，且配对认领要求设备持有证明；请将电脑插件与 `remote-server` 同步升级到 `1.1.0` 或更高版本。升级与备份说明见[自建服务器部署指南](docs/self-host.md#6-升级)。
+- **使用统计**　默认仅在本机内存中统计。开启「允许共享」后，加载主页时仅发送日期、客户端类型和每日随机码用于按天去重，不保存 IP、配对信息或会话内容，随时可切回「仅本机」。
 
-</details>
+- **授权范围**　手机可以访问 DSH 会话、操作工具和查看文件。修改代理、管理外网域名和撤销其他设备授权等操作仅限电脑端。
+- **撤销授权**　手机丢失或不再使用时，在电脑端「连接与设备」撤销对应设备。「关闭连接」会保留长期授权，临时通道的授权除外。
+- **外网信任**　自建服务器或隧道运营者可能看到转发的请求和内容。DSH Carry 不提供端到端加密，也不运营公共转发节点。请只使用自己部署或信任的服务。
 
-<details>
-<summary><strong>常见问题：手机消息推送、SSH 隧道与远端 Linux</strong></summary>
+## 兼容性
 
-- **手机锁屏消息推送支持哪些设备？**
-  - **iPhone / iPad**：用 Safari 打开外网 HTTPS 地址后「添加到主屏幕」，即可原生支持锁屏推送（走苹果 APNs，国内直连可用）。
-  - **Android**：带谷歌服务框架（GMS）且可访问 FCM 的浏览器支持离线锁屏推送；无谷歌服务的国产安卓手机会自动降级为浏览器前台直连通知。
-- **旧系统 WebView 机型（如华为/荣耀 Chrome 99）渲染错位或卡顿怎么办？**
-  - Android 客户端统一内置 **GeckoView 150**（`arm64-v8a`，包名 `com.winlin926.dshcarry`），原生支持 CSS Anchor Positioning 等现代特性，不依赖升级系统 WebView，也无需兼容补丁。可通过 `./gradlew assembleDebug` 自行构建。
-  - 主会话通过原生 SurfaceView 显示 DSH 官方网页和插件。应用进程仍在运行时，切回前台会重接显示表面，保留当前页面。文件预览继续使用独立的浏览会话，不接入主会话的原生桥接。
-- **Android 启动页的浪花和数字表示什么？**
-  - 浪花随加载进度推进，等待时会回落。初始化插件时，右侧显示已处理数量和插件总数。标语和提示跟随系统语言，中文环境显示中文，其他语言环境显示英文。
-- **Android 系统返回键怎么用？**
-  - 返回键先取消文本选择，或逐层收起键盘、搜索、子菜单、弹窗、抽屉和详情页。收起键盘时会取消对话输入框的选区，保留草稿。从轨迹、上下文或编队等会话视图直接回到当前「对话」。
-  - 在同一个已就绪的对话主界面（包括已绑定工作区的新会话）内，2 秒内按两次返回才会回到主机列表。在主机列表再按两次返回可退到后台。两处提示都只在当前页面显示。
-  - 页面加载中、插件界面无法识别或连接暂时中断时，不会根据连续返回退出。需要切换电脑时可在远程控制面板主动返回主机列表。配对页和连接失败页仍可直接返回。
-  - 使用 Better Sidebar 时，返回键先关闭底部工作台的「＋」菜单，再折叠工作台。已打开的文件和侧边对话标签会保留。
-  - 展开多条消息的「更多操作」后，返回键每次收起屏幕上最近展开的一条。正在执行的操作不会被中断。
-- **支持 SSH 反向隧道或远端 Linux 服务器吗？**
-  - 有 VPS 时可直接用 `ssh -R 127.0.0.1:43128:127.0.0.1:43128` 搭配 Caddy 接入（见 [Caddy 教程](docs/public-access-caddy.md)）；在远端 Linux 上运行 DSH 时，直接在该服务器安装本插件扫码即可。
+DSH Carry 1.3.0 支持以下宿主版本。使用 CLI 时，请在运行 DSH 的电脑上检查 Node.js 版本。
 
-</details>
+| DeepSeek Harness | Node.js |
+| --- | --- |
+| 0.2.x（从 0.2.2-rc.1 起） | `>=24.9.0` |
+| 0.3.x（含 0.3.0 的 RC 版本） | `^24.22.3` 或 `>=26.13.1` |
+| 0.4.0-alpha.1 | `^24.22.3` 或 `>=26.13.1` |
 
-> **🔒 安全与信任边界：只批准你信任的设备**
->
-> - 已配对手机拥有接近本机操作 DSH 的权限；电脑端可随时重命名或一键撤销任意设备。
-> - 公网转发或内网穿透服务会终止 TLS 并转发请求，节点运营者可能看到传输内容；本项目不托管任何公共节点，请只使用自己部署或明确信任的通道。
+## 常见问题
 
-进一步阅读：[AI 快速上手指南](docs/ai-setup.md) · [自建服务器部署指南](docs/self-host.md) · [公网节点协议](docs/public-node.md) · [插件能力与宿主接口](docs/features.md) · [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md)
+**扫码后打不开，先检查什么？**
 
-## 相关工具
+确认电脑端已开启连接，手机和电脑在同一局域网，且网络允许设备互访。电脑有多个网卡时，点击二维码上方的「同一 Wi-Fi」，切换到手机能访问的网卡地址，再重新扫码。
 
-[mobile-review](https://github.com/winlin926/mobile-review)：手机真机预览本地开发页面，并通过 MCP 把点选批注交给编码 Agent。
+**电脑锁屏后还能用吗？**
 
-## 📄 致谢与许可
+电脑锁屏时，只要 DSH 仍在运行且网络可用，就可以继续连接。开启「电脑防休眠」可以防止空闲休眠，但无法保证合盖后仍在线。电脑关机或 DSH 退出后无法连接。
 
-感谢 [copylee711/dsh-remote-control](https://github.com/copylee711/dsh-remote-control) 的早期实现。本项目以 MIT 协议开源，版权声明见 [LICENSE](LICENSE)。
+**手机锁屏后如何收到提醒？**
+
+Android 客户端需要授予通知权限并开启「后台消息通知」。iPhone 和 iPad 请用 Safari 打开 HTTPS 入口，添加到主屏幕，从主屏幕启动后开启通知。Android 浏览器的后台推送取决于浏览器和系统推送服务。不支持时可使用前台提醒。
+
+**如何更新？**
+
+点击电脑端「远程控制」标题旁的版本号检查插件更新，安装后重启 DSH。Android 客户端可在主机列表中检查更新。两者分别更新。
+
+## 文档与反馈
+
+- [技术架构](docs/architecture.md) · [插件能力与宿主接口](docs/features.md) · [节点协议](docs/public-node.md)
+- [AI 快速上手](docs/ai-setup.md) · [自建服务器部署与升级](docs/self-host.md)
+- [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md) · [提交问题或建议](https://github.com/winlin926/dsh-carry/issues)
+
+反馈连接问题时，请附上 DSH 和插件版本、手机系统、连接方式及复现步骤。截图请遮住二维码、配对链接和令牌。
+
+相关工具 · [mobile-review](https://github.com/winlin926/mobile-review) 可在手机上预览本地开发页面，并将点选批注交给编码助手。
+
+## 致谢与许可
+
+感谢 [copylee711/dsh-remote-control](https://github.com/copylee711/dsh-remote-control) 的早期实现。DSH Carry 采用 [MIT 许可证](LICENSE)。

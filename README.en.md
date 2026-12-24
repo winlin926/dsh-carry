@@ -1,174 +1,163 @@
+![DSH Carry — Leave your desk. Stay connected.](assets/hero-en.jpg)
+
 <p align="center">
-  <img src="assets/logo.png" width="96" height="96" alt="dsh-carry" />
+  <a href="README.md">简体中文</a> · English
 </p>
-<h1 align="center">dsh-carry</h1>
-<p align="center"><strong>Continue your DSH session from the Android app or a mobile browser.</strong></p>
+
+**DSH Carry** is an open-source plugin that connects your phone to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) running on your computer. Use the Android app or a mobile browser to continue a conversation, approve tool calls, and review files in the official DSH web interface.
+
 <p align="center">
-  <a href="https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/"><img src="https://img.shields.io/static/v1?label=DSH&message=Market&color=8B4A38" height="20" alt="DSH | Market" /></a>
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
   <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/v/@winlin926/dsh-carry?label=npm" height="20" alt="npm" /></a>
-  <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/dm/@winlin926/dsh-carry?label=downloads" height="20" alt="downloads" /></a>
-  <a href="https://github.com/winlin926/dsh-carry/blob/main/package.json"><img src="https://img.shields.io/node/v/@winlin926/dsh-carry?label=node" height="20" alt="node" /></a>
   <a href="https://github.com/winlin926/dsh-carry/blob/main/LICENSE"><img src="https://img.shields.io/github/license/winlin926/dsh-carry?label=license" height="20" alt="license" /></a>
 </p>
 <p align="center">
-  <a href="https://github.com/winlin926/dsh-carry/blob/main/README.md">简体中文</a> · English
+  <strong><a href="#quick-start">Quick start</a> · <a href="#android-app">Android app</a> · <a href="#remote-access">Remote access</a> · <a href="docs/architecture.en.md">Architecture</a></strong>
 </p>
 
-DSH Carry connects your phone to DeepSeek Harness (DSH) running on your computer. Open the official DSH Web UI to continue a chat, approve a tool call, or preview a file. Keep DSH running and your computer awake while you work remotely.
+## App preview
 
-- **Android app** · Save multiple computers, auto-connect to your usual one, and swipe from either edge to open a sidebar.
-- **Mobile browser** · Scan to connect on iPhone, iPad, or Android. Add the page to your Home Screen for quicker access.
-- **One-click remote access & route latency probing**: Start free remote access via Tailscale Funnel (persistent HTTPS) or `cloudflared` (zero-account temporary tunnel), or save multiple custom domains (FRP / ZeroNews / cpolar / Caddy / DDNS), test latency in parallel, and switch to the fastest route in one click.
-- **Dedicated mobile control center & dual-device keep-awake**: Switch LAN/public route preference, toggle **Keep computer awake** and **Keep phone screen awake** (synced both ways, allows screen dimming and locking), rename or unpair only the current phone, and receive alerts for approvals and completed tasks.
-- **Strict host/phone security boundary**: Match host fingerprints on both screens during first public pairing; sensitive settings (proxy, forwarding port, custom domains, revoking other devices, or turning off remote control) stay locked to the computer.
+![Three Android screens showing launch progress, saved computers, and answering a question from DSH](assets/gallery-en.jpg)
 
-<p align="center">
-  <img src="assets/desktop-connect.png" width="760" alt="Desktop Remote Control panel Connection & Devices tab" />
-</p>
-<p align="center"><em>Connection &amp; Devices · QR pairing and 3-step onboarding guide (QR code is an example).</em></p>
+[Launch](assets/app-launch.jpg) · [Computers](assets/app-hosts.jpg) · [Questions](assets/app-question.jpg)
 
-<p align="center">
-  <img src="assets/desktop-public.png" width="760" alt="Desktop Remote Control panel Remote Access tab" />
-</p>
-<p align="center"><em>Remote Access · Test latency, manage domains, and choose a relay.</em></p>
+## Quick start
 
-## 📦 Install and pair your phone
+For your first connection, put your phone and computer on the same Wi-Fi network. **Only the computer needs the plugin.** You can use your phone’s browser without setting up a domain or a server.
 
-> DSH Carry 1.3.0 supports DSH `0.2.x` from `0.2.2-rc.1` (Node.js `>=24.9.0`), DSH `0.3.x` including the `0.3.0` release candidates, and DSH `0.4.0-alpha.1`. For the latter two, use Node.js `^24.22.3 || >=26.13.1`.
+### 1. Install the plugin on your computer
 
-### Option 1: Let your local AI set it up (recommended)
+In the DSH desktop app, open **Plugins → Add Plugin**, search for [`@winlin926/dsh-carry`](https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/), and install it. Restart DSH.
 
-Send this prompt to your local AI assistant (DSH, Claude Code, Cursor, etc.)—it checks your environment first and installs only after you confirm:
+<details>
+<summary>Install with the DSH CLI or dsh web</summary>
 
-```text
-Read https://raw.githubusercontent.com/winlin926/dsh-carry/main/docs/ai-setup.en.md
-Run a read-only check on my machine and tell me the simplest connection option.
-Wait for my confirmation before installing and configuring dsh-carry.
-```
-
-See the full [AI Setup Guide](docs/ai-setup.en.md).
-
-### Option 2: Manual install
-
-- **DSH Desktop**: Open **Plugins → Add plugin** and search for `@winlin926/dsh-carry`.
-- **DSH CLI / `dsh web`**: Run the command below (replace `default` with your profile name such as `default` or `web`), then restart DSH:
+Run this command on the computer running DSH. Replace `default` with your profile name, such as `web`, if needed.
 
 ```sh
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-### Pair your phone
+Restart the corresponding DSH instance. [Check version requirements](#compatibility)
 
-**Android app (Android 8.0+, arm64-v8a)** · Open **Get the Android App** in the desktop panel and scan the download code. Choose GitHub or a LAN download when available. You can also get the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases). Install it, then use the scanner inside the app for the pairing code below.
+</details>
 
-**Mobile browser** · Go straight to the steps below. Existing browser users can keep their pairing. Pair separately if you switch to the app.
+You can also give the [AI setup guide](docs/ai-setup.en.md) to your local AI assistant. It will check your environment and ask before installing anything.
 
-1. Open **Remote Control** in the DSH sidebar and click **Enable** under **Connection & Devices** (same Wi‑Fi works immediately; if your computer has multiple network interfaces, click the **Same Wi-Fi** dropdown above the QR code to switch addresses).
-2. For access outside your Wi‑Fi, click **Enable remote** or open **Remote Access** to configure Tailscale, Cloudflare, custom domains, or a self-hosted relay.
-3. Scan the pairing code in the app or open the pairing link in your browser. Check the device name on the computer. For public access, also compare the fingerprints on both screens before approving.
+### 2. Scan the pairing code with your phone
 
-> Only approve devices you trust. A paired device can operate DSH with your desktop permissions. Revoke lost devices from the desktop panel.
+In the DSH sidebar on your computer, open **Remote Control → Connection & Devices** and click **Enable**. When **Same Wi-Fi** appears above the QR code, choose how to connect.
 
-Click the computer name to rename it. **Enable** and **Turn off** control Remote Control and remember your last connection state across DSH restarts (off by default on first install; turning it off keeps your saved device authorizations).
-
-Click the version next to the title to check for updates. Confirm an update to install it, then restart DSH when prompted.
-
-## 📱 What you can do from your phone
-
-| Scenario | On your phone |
+| On your phone | How to connect |
 | --- | --- |
-| A long task runs after you step away | Follow streaming output, send follow-ups, and toggle **Keep phone screen awake** |
-| Tool approval or AI question is waiting | Review and approve directly; away notifications auto-dismiss once handled on desktop |
-| Reviewing generated files or pages | Download workspace files or preview HTML pages directly in the browser |
-| Moving between Wi‑Fi and cellular | Configure public access first. Carry checks available routes and tries to reconnect after a network change. |
-| Multiple computers | Save each computer in the Android app, or use `/hosts` on a self-hosted relay in your browser. |
+| Browser on iPhone, iPad, or Android | Scan the pairing code with your camera or QR scanner and open the link in your browser. |
+| [Android app](#android-app) | Open the installed app, tap **Scan to add**, and scan the pairing code on your computer. |
 
-<p align="center">
-  <img src="assets/mobile-control-center.png" width="260" alt="Dedicated mobile control center: keep computer awake, route preference, notifications & screen, and this phone management" />
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <img src="assets/demo.gif" width="260" alt="26-second screen recording: answering a question card, watching tool output, and opening HTML preview" />
-</p>
-<p align="center"><em>Left: Mobile Control Center · Right: 26s recording (question card · tool output · HTML preview)</em></p>
+![The desktop panel shows a connected phone. The mobile control center shows the same computer, connection latency, and keep-awake settings.](assets/carry-en.png)
+
+> Demo data. The code in the illustration cannot be scanned.
+
+### 3. Approve the request on your computer
+
+Check the phone’s name and click **Allow** (or **Allow connection** in the dialog) only if you just requested the connection. On your phone, open an existing DSH conversation. Once you see the latest reply and the message box, you can continue where you left off.
+
+> A paired phone can use DSH with your permissions. Only approve devices you trust. Keep pairing codes and links private.
+
+## What you can do on your phone
+
+- **Follow a task.** Read streaming responses and tool results, answer questions, and approve or decline the next action.
+- **Review the output.** Download workspace files or preview a generated HTML page directly on your phone.
+- **Get alerts.** Turn on notifications for approvals, questions, and completed tasks. [Check notification requirements](#common-questions)
+- **Manage the connection.** Check latency, switch route preferences, and control computer sleep and phone screen timeout separately from the mobile control center.
+
+## How it works
+
+**DSH runs on your computer. Your phone opens the same session.** DSH handles tool calls and workspace files on the computer, so keep it awake, connected to the network, and running DSH.
+
+![The app or browser connects directly to DSH Carry on the same network. From another network it uses a tunnel or a self-hosted relay.](assets/connection-en.svg)
+
+On the same local network, your phone can connect directly. To use cellular data or another Wi-Fi network, set up [remote access](#remote-access) first. Both routes work with the Android app and the browser.
+
+## Android app
+
+Use the app if you often switch computers or follow tasks on the go. It saves multiple computers, can automatically reconnect to the last one you used, and supports background alerts and in-app updates.
+
+**Requirements** — Android 8.0 or later on a 64-bit ARM device (`arm64-v8a`).
+
+1. Click **Get the App** in the desktop **Remote Control** panel. Choose GitHub or a local download when available. You can also download the `.apk` attached to a [GitHub Release](https://github.com/winlin926/dsh-carry/releases). If no APK is available yet, use the browser.
+2. If downloading by QR code, scan the **download code** with your camera. Install the APK. Then return to **Connection & Devices** on the computer and scan the **pairing code** from inside the app.
+3. Check the device name on your computer and approve the app separately even if you’ve already paired the browser on that phone. Your browser pairing stays valid.
 
 <details>
-<summary><strong>Show more phone screenshots (7 images)</strong></summary>
+<summary>Startup progress, Back gestures, and switching computers</summary>
 
-<p align="center">
-  <img src="assets/mobile-tools.jpg" width="31%" alt="Workspace tools on the phone" />
-  <img src="assets/mobile-html-preview.jpg" width="31%" alt="Workspace HTML preview on the phone" />
-  <img src="assets/mobile-chat.jpg" width="31%" alt="Ongoing conversation on the phone" />
-</p>
-<p align="center"><em>Workspace tools · HTML preview · Ongoing conversation</em></p>
-
-<p align="center">
-  <img src="assets/mobile-boot.png" width="23%" alt="Boot screen preview" />
-  <img src="assets/mobile-session.jpg" width="23%" alt="New DSH session on phone" />
-  <img src="assets/mobile-settings.png" width="23%" alt="DSH settings on phone" />
-  <img src="assets/relay-hosts.png" width="23%" alt="Self-hosted /hosts multi-host switcher" />
-</p>
-<p align="center"><em>Boot screen · New session · Settings · Multi-host switcher (/hosts)</em></p>
+- The wave shows loading progress. The numbers show how many plugins have initialized out of the total.
+- Swipe left or right to move the sidebars. Back dismisses the keyboard, menus, and dialogs one layer at a time without losing your draft.
+- Once a conversation has loaded, press Back twice within two seconds on the main chat screen to return to the computer list. You can also open **Hosts & Settings** in the mobile control center to switch computers or check for updates.
 
 </details>
 
-## 🌐 Connecting from another network
+## Remote access
 
-Choose a connection under **Remote Access** and click **Test latency**. Only verified gateways and relays are ranked. When the Cloudflare tunnel is off, its edge estimate is shown for reference only.
+**Test over cellular data before leaving your desk.** On your computer, open **Remote Access** and click **Enable remote access**. Carry tries Tailscale Funnel first, then a temporary Cloudflare tunnel. Follow the panel’s instructions if a tool is missing.
 
-| Option | Best for | Details & Guides |
-| --- | --- | --- |
-| **One-click remote access (Recommended)** | Zero domain or VPS setup | Uses Tailscale Funnel for a persistent free HTTPS URL when signed in, or falls back to a zero-account `cloudflared` temporary tunnel. [Tailscale 3-minute guide](docs/public-access-tailscale.en.md#3-minute-tailscale-setup-for-beginners-with-one-click-public-access) |
-| **Custom domains (Multi-domain)** | FRP / ZeroNews / cpolar / Cloudflare Tunnel / Caddy / DDNS | Forward to `127.0.0.1:43128` (click the port to customize per DSH profile and avoid multi-instance conflicts); save multiple domains, probe latency in parallel, and auto-renew ACME certificates. [Cloudflare](docs/public-access-cloudflare.en.md) · [Caddy](docs/public-access-caddy.en.md) · [SakuraFrp](docs/public-access-sakura.en.md) |
-| **Self-hosted server (`remote-server`)** | Your own VPS or switching across multiple computers | One-command Docker Compose setup on your own VPS or server with `/hosts` multi-host switching. [Self-hosted server guide](docs/self-host.en.md) |
+Return to **Connection & Devices** and wait for **Public** to appear above the code. Turn off Wi-Fi on your phone and scan the code over cellular data. For the first remote pairing, compare the host fingerprints on both screens. Approve only if they match.
 
-<details>
-<summary><strong>Self-hosted server quick start (Docker Compose)</strong></summary>
+| What you need | Which option to use |
+| --- | --- |
+| Temporary access without an account | [Cloudflare Quick Tunnel](docs/public-access-cloudflare.en.md) requires `cloudflared`. The address changes on restart. Pair again after closing the tunnel. |
+| A stable address for regular use | [Tailscale Funnel](docs/public-access-tailscale.en.md). Install Tailscale on your computer, sign in, and enable Funnel. |
+| Your own domain or forwarding service | Set up a [custom domain with Caddy](docs/public-access-caddy.en.md), [SakuraFrp](docs/public-access-sakura.en.md), or [Cloudflare Tunnel](docs/public-access-cloudflare.en.md). |
+| Control over your relay | [Deploy your own relay](docs/self-host.en.md) on a publicly reachable server. Use `/hosts` to switch between computers in a browser. |
 
-Requires Docker Engine 24+ and Compose v2 with TCP `80`/`443` open:
+If you configure several routes, compare their latency in **Remote Access**. For a self-hosted setup, use version 1.1.0 or later of both the plugin and `remote-server` for tunnel protocol v2.
 
-```sh
-git clone https://github.com/winlin926/dsh-carry.git && cd dsh-carry/remote-server
-cp .env.example .env   # set SITE_ADDRESS, PUBLIC_ORIGIN (https://...), and ACME_EMAIL
-docker compose up -d --build
-```
+## Security and privacy
 
-> Starting with 1.1.0, the relay tunnel protocol is v2 and pairing claims require a device possession proof; upgrade the desktop plugin and `remote-server` to `1.1.0` or later together. See [Self-Hosted Server guide](docs/self-host.en.md#6-upgrade) for upgrade and backup notes.
+- **Usage statistics.** Kept in local memory by default. If you opt in to **Allow sharing**, home page loads only send the date, client type, and a daily random code for deduplication; no IPs, pairing data, or conversations are stored, and you can switch back to **Local only** anytime.
 
-</details>
+- **Permissions.** A paired phone can access DSH conversations, run tools, and view files. Only the computer can change proxy settings, manage public domains, or revoke other devices.
+- **Lost phone.** Revoke the device under **Connection & Devices** on your computer. Turning off the connection preserves saved authorizations, except those for temporary tunnels.
+- **Trusting a relay.** A relay or tunnel operator may see forwarded requests and content. DSH Carry does not provide end-to-end encryption or operate public relays. Use services you run yourself or trust.
 
-<details>
-<summary><strong>FAQ: Mobile push notifications, SSH tunnels &amp; remote Linux hosts</strong></summary>
+## Compatibility
 
-- **Which phones support lock-screen push notifications?**
-  - **iOS / iPadOS**: Open the HTTPS remote URL in Safari and choose **Add to Home Screen** (native APNs push).
-  - **Android**: Browsers with Google Play Services / FCM reachability support background Web Push; devices without GMS automatically fall back to direct foreground notifications.
-- **What if a device ships a locked old System WebView (e.g. Huawei/Honor Chromium 99)?**
-  - The Android app bundles **GeckoView 150** (`arm64-v8a`, package `com.winlin926.dshcarry`) directly, with native CSS Anchor Positioning and modern rendering—no System WebView updates or compatibility polyfills required. Build it locally with `./gradlew assembleDebug`.
-  - The main session displays the official DSH web UI and plugins on a native SurfaceView. While the app process stays alive, returning to the foreground reconnects the display and keeps the current page. File previews use a separate browser session without the main session’s native bridge.
-- **What do the wave and numbers on the Android launch screen mean?**
-  - The wave follows loading progress and settles while the app waits. During plugin initialization, the counter shows how many plugins have been processed out of the total. The tagline and status messages follow the system language, with Chinese for Chinese locales and English for all others.
-- **How does Android Back work?**
-  - Back clears a text selection or dismisses the keyboard, search, submenus, dialogs, drawers, and detail pages one layer at a time. Hiding the keyboard clears the selection in the chat input and keeps the draft. From Trajectory, Context, Team, or another session view, Back goes straight to Chat.
-  - To return to the host list, press Back twice within two seconds on the same fully loaded chat screen. This also works for a new chat connected to a workspace. Press Back twice again on the host list to put the app in the background. Both hints disappear when you leave their screen.
-  - Repeated Back presses do not exit while the page is loading, a plugin view is unrecognized, or the native bridge is unavailable. You can also switch computers from the remote control panel. Pairing and connection error pages retain their own Back behavior.
-  - With Better Sidebar, Back closes the “+” menu before folding the bottom workbench. Open files and side chat tabs stay in place.
-  - If several messages have “More actions” open, Back collapses the most recently opened visible row first. Actions in progress continue running.
-- **SSH tunnels or remote Linux servers?**
-  - Forward with `ssh -R 127.0.0.1:43128:127.0.0.1:43128` behind Caddy ([Caddy guide](docs/public-access-caddy.en.md)), or install `dsh-carry` directly on the remote Linux host running DSH.
+DSH Carry 1.3.0 supports the versions below. If you use the CLI, check Node.js on the computer running DSH.
 
-</details>
+| DeepSeek Harness | Node.js |
+| --- | --- |
+| 0.2.x starting with 0.2.2-rc.1 | `>=24.9.0` |
+| 0.3.x including the 0.3.0 release candidates | `^24.22.3` or `>=26.13.1` |
+| 0.4.0-alpha.1 | `^24.22.3` or `>=26.13.1` |
 
-> **🔒 Security boundary: approve only devices you trust**
->
-> - A paired phone has privileges close to local DSH access; you can rename or revoke any device from your computer at any time.
-> - Public relays and tunnel providers terminate TLS and can inspect forwarded traffic. This project operates no public servers—only use relays or tunnels you host or explicitly trust.
+## Common questions
 
-More guides: [AI Setup Guide](docs/ai-setup.en.md) · [Self-hosting guide](docs/self-host.en.md) · [Public node protocol (Chinese)](docs/public-node.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Release notes (Chinese)](docs/release-notes.md) · [Changelog](CHANGELOG.md)
+**What if the pairing link won’t open?**
 
-## Related tools
+Check that the computer has connections enabled and both devices are on the same local network. The network must allow devices to reach one another. If the computer has several network adapters, click **Same Wi-Fi** above the code, choose an address reachable from the phone, and scan again.
 
-[mobile-review](https://github.com/winlin926/mobile-review): preview a local dev server on a real phone and hand element-level notes to a coding agent over MCP.
+**Can I lock my computer?**
 
-## 📄 Credits and license
+Yes, as long as DSH keeps running and the computer stays online. **Keep computer awake** prevents idle sleep, but closing the lid may still put the computer to sleep. Shutting down or quitting DSH ends access.
 
-Thanks to [copylee711/dsh-remote-control](https://github.com/copylee711/dsh-remote-control) for the early implementation. MIT license; copyright notice in [LICENSE](LICENSE).
+**How can I get alerts with my phone locked?**
+
+On Android, allow notifications and enable **Background alerts** in the app. On iPhone or iPad, open an HTTPS address in Safari, add it to the Home Screen, launch it there, and enable notifications. Background push in Android browsers depends on the browser and system push service. Foreground alerts remain available without background push.
+
+**How do I update?**
+
+Click the version beside **Remote Control** on the computer to check for plugin updates. Restart DSH after installation. Check for Android app updates separately from the computer list in the app.
+
+## Documentation and feedback
+
+- [Developer architecture](docs/architecture.en.md) · [Plugin capabilities (Chinese)](docs/features.md) · [Node protocol (Chinese)](docs/public-node.md)
+- [AI setup](docs/ai-setup.en.md) · [Self-hosting and upgrades](docs/self-host.en.md)
+- [Release notes](docs/release-notes.md) · [Changelog (Chinese)](CHANGELOG.md) · [Report an issue or suggest a feature](https://github.com/winlin926/dsh-carry/issues)
+
+For connection issues, include the DSH and plugin versions, your mobile OS, the connection method, and steps to reproduce. Redact QR codes, pairing links, and tokens from screenshots.
+
+Related tool · [mobile-review](https://github.com/winlin926/mobile-review) lets you preview a local development site on your phone and send annotated feedback to a coding assistant.
+
+## Credits and license
+
+Thanks to [copylee711/dsh-remote-control](https://github.com/copylee711/dsh-remote-control) for the early implementation. DSH Carry is available under the [MIT license](LICENSE).
