@@ -35,6 +35,7 @@ export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
 type SessionRoute = 'lan' | 'public' | 'direct'
 
 export interface GatewayOptions {
+  onUsage?: (channel: 'browser' | 'app') => void
   pairing: PairingService
   upstreamOrigin: URL
   upstreamCookie: () => string
@@ -494,6 +495,10 @@ export class Gateway {
       return
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      const channel = /\bDshCarry\//.test(req.headers['user-agent'] ?? '') ? 'app' : 'browser'
+      res.once('finish', () => {
+        if (res.statusCode === 200) this.options.onUsage?.(channel)
+      })
       return this.localRoutes.index(req, res, url)
     }
     this.proxy.http(req, res, device.id)

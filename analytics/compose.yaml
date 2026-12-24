@@ -1,0 +1,25 @@
+services:
+  stats:
+    image: node:24-alpine
+    user: "1000:1000"
+    command: ["node", "/app/server.mjs"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 48
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8092/').then(r=>process.exit(r.status===401?0:1))"]
+      interval: 60s
+      start_period: 10s
+      timeout: 8s
+      retries: 3
+    ports:
+      - "127.0.0.1:8092:8092"
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./view.mjs:/app/view.mjs:ro
+      - ./data:/data
+      - ./dashboard.secret:/run/secrets/dashboard:ro

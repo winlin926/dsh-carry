@@ -39,6 +39,8 @@ jobs:
       - run: npm ci --prefix remote-server --ignore-scripts --no-audit --no-fund
       - run: pnpm typecheck && npm --prefix remote-server run typecheck
       - run: pnpm test && npm --prefix remote-server test && pnpm build
+        env:
+          DSH_CARRY_STATS_ORIGIN: ${{ vars.DSH_CARRY_STATS_ORIGIN }}
       - name: Validate tag and package
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}

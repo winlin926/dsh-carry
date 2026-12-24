@@ -304,6 +304,7 @@ export interface Status {
   currentDeviceId?: string
   /** User-friendly computer display name (defaults to system hostname). */
   hostAlias?: string
+  usage?: { origin: string; choice?: boolean; browser: boolean; app: boolean }
   /** Whether desktop idle sleep prevention is enabled (active while connected, armed when off). */
   keepAwake?: boolean
   /** Runtime support and active lock status of the host keep-awake inhibitor. */
@@ -396,6 +397,7 @@ export type ManageActionInput =
   | { action: 'pushUnsubscribe' }
   | { action: 'pushPreferences'; enabled?: boolean; approvals?: boolean; taskComplete?: boolean }
   | { action: 'pushHeartbeat'; visible?: boolean }
+  | { action: 'usage'; enabled: boolean }
   | { action: 'keepAwake'; enabled: boolean }
   | { action: 'androidAppInfo' }
   | { action: 'androidAppPrepareLan' }

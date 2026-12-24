@@ -241,6 +241,15 @@ const ACTIONS = {
       return pendingAttention && typeof pendingAttention === 'object' ? { ok: true, pendingAttention } : { ok: true }
     },
   },
+  usage: {
+    localOnly: true,
+    run: (controller, input, local) => {
+      if (typeof input.enabled !== 'boolean')
+        throw new LocalizedManageError('INVALID_INPUT', '统计设置无效。', 'Invalid usage preference.', 400)
+      controller.usage.choose(input.enabled)
+      return controller.status(local)
+    },
+  },
   keepAwake: {
     localOnly: false,
     run: async (controller, input, local, callerDeviceId) => {

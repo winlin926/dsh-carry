@@ -25,6 +25,7 @@ jobs:
       - run: pnpm typecheck
       - run: npm --prefix remote-server run typecheck
       - run: pnpm test
+      - run: node --test analytics/server.test.mjs
       - run: npm --prefix remote-server test
       - run: pnpm build
       - run: npm pack --dry-run --ignore-scripts --json > package-manifest.json

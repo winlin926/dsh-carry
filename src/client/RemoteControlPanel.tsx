@@ -277,6 +277,40 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
             />
           </div>
         )}
+        {state?.local && state.usage && (
+          <section style={{ fontSize: 13, lineHeight: 1.6, padding: '12px 4px', overflowWrap: 'anywhere' }}>
+            <strong>{text('今日使用 · 本机', 'Today on this host')}</strong>
+            {' · '}
+            {text('浏览器', 'Browser')} {state.usage.browser ? '✓' : '—'} · Android App {state.usage.app ? '✓' : '—'}
+            {state.usage.origin ? (
+              <div>
+                <p style={{ margin: '4px 0 8px' }}>
+                  {text(
+                    `帮助改进 Carry？允许后，今后打开手机主页时向 ${state.usage.origin} 发送日期、客户端类型和每日更换的随机码，用于统计活跃主机。服务器可见连接 IP。不发送对话或文件。可随时关闭。`,
+                    `Help improve Carry? Future mobile page loads send the date, client type and a daily random code to ${state.usage.origin} to count active hosts. The server sees your IP. No chats or files. Turn off anytime.`,
+                  )}
+                </p>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {[true, false].map((enabled) => (
+                    <button
+                      key={String(enabled)}
+                      type="button"
+                      className="dsrc-button"
+                      aria-pressed={state.usage?.choice === enabled}
+                      disabled={disabled || state.usage?.choice === enabled}
+                      onClick={() => void act('usage', { enabled })}
+                    >
+                      {state.usage?.choice === enabled ? '✓ ' : ''}
+                      {enabled ? text('允许共享', 'Allow sharing') : text('仅本机', 'Local only')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <span> · {text('仅本机', 'Local only')}</span>
+            )}
+          </section>
+        )}
       </div>
     </div>
   )

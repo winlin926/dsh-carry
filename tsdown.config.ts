@@ -19,6 +19,7 @@ const host: UserConfig = {
   outDir: 'lib',
   format: 'esm',
   platform: 'node',
+  define: { 'process.env.DSH_CARRY_STATS_ORIGIN': JSON.stringify(process.env.DSH_CARRY_STATS_ORIGIN || '') },
   target: 'es2024',
   clean: false,
   dts: false,

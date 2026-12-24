@@ -1,3 +1,4 @@
+import { Usage } from './usage.js'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { bootScript } from '../boot.js'
@@ -105,6 +106,7 @@ export interface HostControllerOptions {
 }
 
 export class HostController {
+  readonly usage: Usage
   private readonly prefsFile: string
   private readonly pairing: PairingService
   private readonly access: PublicAccess
@@ -143,6 +145,7 @@ export class HostController {
   private pushCleanupTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly options: HostControllerOptions) {
+    this.usage = new Usage(join(options.storage, 'usage.json'))
     this.pushBridge = options.pushBridge
     this.keepAwake = options.keepAwake ?? new KeepAwakeController({ log: options.logWarn })
     this.androidApk =
@@ -331,6 +334,7 @@ export class HostController {
     if (this.pushCleanupTimer) clearTimeout(this.pushCleanupTimer)
     this.pushCleanupTimer = undefined
     clearInterval(this.credentialTimer)
+    this.usage.dispose()
     this.upstreamAuth.dispose()
     void this.keepAwake.dispose()
     this.androidApk.dispose()
@@ -693,6 +697,7 @@ export class HostController {
             upstreamOrigin: this.options.upstreamOrigin,
             upstreamCookie: () => this.upstreamAuth.cookie(),
             manage: this.options.onManage,
+            onUsage: (channel) => this.usage.record(channel),
             index: () => this.renderIndex(),
             boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
             discovery: () => this.discoveryDocument(),
@@ -1288,6 +1293,7 @@ export class HostController {
       activeMode: this.activeMode,
       activePublicChannel,
       hostAlias: this.hostDisplayName(),
+      usage: local ? this.usage.status() : undefined,
       keepAwake: this.preferences.keepAwake,
       keepAwakeState: this.keepAwake.status(),
       currentDeviceId: local ? undefined : callerDeviceId,
