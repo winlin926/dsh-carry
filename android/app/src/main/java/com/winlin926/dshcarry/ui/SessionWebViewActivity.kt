@@ -79,6 +79,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.data.AppThemePolicy
+import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BootStage
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
@@ -217,9 +219,21 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         onNotificationPermissionResult(granted)
     }
+    private val settingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        syncSystemBarAppearance()
+        refreshBackgroundNotifyUi()
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        when (result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_ACTION)) {
+            SettingsActivity.ACTION_OPEN_HOST_LIST -> returnToHostList(clearTask = false)
+            SettingsActivity.ACTION_SWITCH_ROUTE -> {
+                switchActiveRoute(result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_ROUTE_ORIGIN))
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppThemeState.init(this)
         enableEdgeToEdge()
         syncSystemBarAppearance()
         store = HostStore(applicationContext)
@@ -422,10 +436,18 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                 if (origin == null) {
                     invalidLaunchMessage = getString(R.string.session_error_invalid_origin)
                 } else {
-                    expectedOrigin = origin
+                    val existing = store.findByOrigin(origin)
+                    val preferredNonLan = existing?.preferredRouteOrigin
+                        ?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+                        ?.takeIf { pref ->
+                            pref != origin &&
+                                existing.effectiveRoutes().any { it.origin == pref } &&
+                                !HostUrlPolicy.isPrivateOrLoopbackHost(Uri.parse(pref).host.orEmpty())
+                        }
                     hostOrigin = origin
-                    initialUrlValue = "$origin/"
-                    isNewHostLaunch = intent?.getBooleanExtra(EXTRA_NEW_HOST, false) == true || store.findByOrigin(origin) == null
+                    expectedOrigin = preferredNonLan ?: origin
+                    initialUrlValue = "$expectedOrigin/"
+                    isNewHostLaunch = intent?.getBooleanExtra(EXTRA_NEW_HOST, false) == true || existing == null
                     registerHost(origin)
                 }
             }
@@ -880,6 +902,48 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
+    override fun openAppSettings(): Boolean {
+        if (isFinishing || isDestroyed) return false
+        return try {
+            settingsLauncher.launch(
+                Intent(this, SettingsActivity::class.java)
+                    .putExtra(SettingsActivity.EXTRA_FROM_SESSION, true)
+                    .putExtra(SettingsActivity.EXTRA_HOST_ORIGIN, hostOrigin.ifEmpty { expectedOrigin })
+                    .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, expectedOrigin.ifEmpty { hostOrigin }),
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun switchActiveRoute(rawOrigin: String?) {
+        val target = rawOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return
+        if (target == expectedOrigin) return
+        val fromOrigin = expectedOrigin.ifEmpty { hostOrigin }
+        pageError = null
+        pageLoaded = false
+        bootState = null
+        launchStalled = false
+        launchSlow = false
+        lastTimedBootStage = null
+        beginLoading(true)
+        Thread({
+            if (fromOrigin.isNotEmpty()) {
+                runCatching { GeckoRuntimeHolder.mirrorCookie(fromOrigin, target, 1_800L) }
+            }
+            mainHandler.post {
+                if (isDestroyed || isFinishing) return@post
+                expectedOrigin = target
+                initialUrlValue = "$target/"
+                currentPageUrl = "$target/"
+                GeckoRuntimeHolder.trackOriginCookies(target)
+                LaunchTiming.mark("route_switched", mapOf("origin" to target, "hostOrigin" to hostOrigin))
+                engine?.loadUrl("$target/")
+            }
+        }, "dsh-route-switch").apply { isDaemon = true }.start()
+    }
+
     override fun openAppUpdate(): Boolean {
         openHostListForUpdate()
         return true
@@ -1198,7 +1262,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private fun chineseLocale(): Boolean =
         SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
 
-    private fun syncSystemBarAppearance(night: Boolean = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES) {
+    private fun syncSystemBarAppearance(night: Boolean = isNightMode(resources)) {
         val color = pageBackground(night).toArgb()
         window.setBackgroundDrawable(ColorDrawable(color))
         engine?.setBackgroundColor(color)
@@ -1213,8 +1277,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val night = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        syncSystemBarAppearance(night)
+        val systemDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        syncSystemBarAppearance(AppThemePolicy.resolveDarkTheme(AppThemeState.mode, systemDark))
     }
 
     private fun handleLanding(url: String?) {

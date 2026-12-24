@@ -564,6 +564,19 @@ export const responsive = `
   color: var(--rc-muted);
 }
 
+.dsrc-m-sec-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dsrc-m-sec-sep {
+  color: var(--rc-muted);
+  opacity: .55;
+  user-select: none;
+}
+
 .dsrc-m-sec-link {
   display: inline-flex;
   align-items: center;

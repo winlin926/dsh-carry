@@ -118,6 +118,12 @@ it('exposes device name and boot reporting, and forwards native network events t
   expect(bridge.reportBootState(42)).toBe(false)
   expect(content.posted).toHaveLength(1)
 
+  expect(bridge.openAppSettings()).toBe(true)
+  expect(content.posted.at(-1)).toEqual({ type: 'openAppSettings' })
+  content.window.location.origin = 'https://evil.example'
+  expect(bridge.openAppSettings()).toBe(false)
+  content.window.location.origin = 'https://rc.example'
+
   expect(bridge.openAppUpdate()).toBe(true)
   expect(content.posted.at(-1)).toEqual({ type: 'openAppUpdate' })
   content.window.location.origin = 'https://evil.example'

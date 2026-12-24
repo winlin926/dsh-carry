@@ -124,6 +124,9 @@ internal class GeckoSessionEngine(
                 "openHostList" -> {
                     host.returnToHostList(clearTask = true)
                 }
+                "openAppSettings" -> {
+                    host.openAppSettings()
+                }
                 "openAppUpdate" -> {
                     host.openAppUpdate()
                 }

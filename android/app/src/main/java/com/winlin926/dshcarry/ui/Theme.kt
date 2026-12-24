@@ -15,6 +15,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
+import com.winlin926.dshcarry.data.AppThemePolicy
+import com.winlin926.dshcarry.data.AppThemeState
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFFD97757),
@@ -90,7 +92,11 @@ private val DarkColors = darkColorScheme(
 )
 
 @Composable
-fun DshCarryTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun rememberAppDarkTheme(): Boolean =
+    AppThemePolicy.resolveDarkTheme(AppThemeState.mode, isSystemInDarkTheme())
+
+@Composable
+fun DshCarryTheme(darkTheme: Boolean = rememberAppDarkTheme(), content: @Composable () -> Unit) {
     DshOverlayTheme(darkTheme) {
         // Paint the themed canvas from the very first Compose frame to match the cold-start window.
         Surface(
@@ -103,15 +109,17 @@ fun DshCarryTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composab
 
 /** No full-screen Surface: the browser below must stay visible and receive touches. */
 @Composable
-internal fun DshOverlayTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+internal fun DshOverlayTheme(darkTheme: Boolean = rememberAppDarkTheme(), content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = if (darkTheme) DarkColors else LightColors, content = content)
 }
 
-/** True when the current resource configuration uses the dark theme. */
-internal fun isNightMode(resources: Resources): Boolean =
-    (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+/** True when the effective app appearance (explicit override or system) is dark. */
+internal fun isNightMode(resources: Resources): Boolean {
+    val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    return AppThemePolicy.resolveDarkTheme(AppThemeState.mode, systemDark)
+}
 
-/** Keeps status/navigation bar icon contrast in sync with the canvas, including live uiMode changes. */
+/** Keeps status/navigation bar icon contrast in sync with the canvas, including live theme changes. */
 internal fun Activity.syncSystemBarIcons(darkTheme: Boolean = isNightMode(resources)) {
     WindowCompat.getInsetsController(window, window.decorView).apply {
         isAppearanceLightStatusBars = !darkTheme
@@ -132,13 +140,13 @@ fun dshSwitchColors(): SwitchColors = SwitchDefaults.colors(
 
 /** Self-hosted route badge colors from the host-list design tokens. */
 @Composable
-fun dshSelfHostContainer(): Color = if (isSystemInDarkTheme()) Color(0xFF1B324A) else Color(0xFFE6F1FB)
+fun dshSelfHostContainer(): Color = if (rememberAppDarkTheme()) Color(0xFF1B324A) else Color(0xFFE6F1FB)
 
 @Composable
-fun dshOnSelfHostContainer(): Color = if (isSystemInDarkTheme()) Color(0xFF93C5FD) else Color(0xFF1D5C96)
+fun dshOnSelfHostContainer(): Color = if (rememberAppDarkTheme()) Color(0xFF93C5FD) else Color(0xFF1D5C96)
 
 /** DSH page canvas behind the edge-to-edge WebView: white in light, matching the pairing page in dark. */
 @Composable
-fun dshPageBackground(): Color = pageBackground(isSystemInDarkTheme())
+fun dshPageBackground(): Color = pageBackground(rememberAppDarkTheme())
 
 internal fun pageBackground(dark: Boolean): Color = if (dark) Color(0xFF151517) else Color(0xFFFFFFFF)

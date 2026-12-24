@@ -20,6 +20,9 @@ internal object LanEntryPolicy {
         if (routes.none { it.origin == current }) return null
         val route = routes.firstOrNull { it.type == HostRouteType.LAN } ?: return null
         val lan = HostUrlPolicy.normalizeHostOrigin(route.origin) ?: return null
+        // Respect an explicit manual preference for a non-LAN route.
+        val preferred = host.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+        if (preferred != null && preferred != lan) return null
         return lan.takeIf { it != current }
     }
 }

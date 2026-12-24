@@ -708,6 +708,36 @@ describe('MobileControlCenter interactions & smart states', () => {
     expect(textOf(enTree)).not.toMatch(/[\u4e00-\u9fff]/)
     const enSwitch = walk(enTree).find((el) => el.props['data-action'] === 'switch-host')!
     expect(textOf(enSwitch)).toBe('Hosts & Settings →')
+
+    // Newer APKs exposing openAppSettings split the header into App Settings + Switch computer.
+    const openAppSettings = vi.fn(() => true)
+    const modernNative = { ...native, openAppSettings }
+    reactHookState.reset()
+    stubBrowserEnv({ native: modernNative, wakeLock: false })
+    reactHookState.beginRender()
+    const modernNodes = walk(MobileControlCenter(props))
+    const settingsBtn = modernNodes.find((el) => el.props['data-action'] === 'open-app-settings')!
+    const modernSwitchBtn = modernNodes.find((el) => el.props['data-action'] === 'switch-host')!
+    expect(textOf(settingsBtn)).toBe('App 设置')
+    expect(textOf(modernSwitchBtn)).toBe('切换电脑')
+    settingsBtn.props.onClick?.()
+    expect(openAppSettings).toHaveBeenCalledTimes(1)
+    modernSwitchBtn.props.onClick?.()
+    expect(openHostList).toHaveBeenCalledTimes(2)
+
+    reactHookState.reset()
+    stubBrowserEnv({ native: modernNative, wakeLock: false })
+    reactHookState.beginRender()
+    const modernEnNodes = walk(
+      MobileControlCenter({
+        ...props,
+        state: makeMobileStatus({ hostAlias: 'Workstation', devices: [], currentDeviceId: undefined }),
+        connectionLabel: 'Connected',
+        locale: enLocale,
+      }),
+    )
+    expect(textOf(modernEnNodes.find((el) => el.props['data-action'] === 'open-app-settings')!)).toBe('App settings')
+    expect(textOf(modernEnNodes.find((el) => el.props['data-action'] === 'switch-host')!)).toBe('Switch')
   })
 
   it('re-reads the native bridge on each render instead of caching it at module level', () => {

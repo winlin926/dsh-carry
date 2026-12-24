@@ -1,11 +1,8 @@
 package com.winlin926.dshcarry.ui
 
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -13,7 +10,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -36,7 +31,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -51,7 +45,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -90,9 +83,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.winlin926.dshcarry.R
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
-import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteState
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.HostRouteView
@@ -107,7 +98,6 @@ import java.util.Locale
 private const val MINUTE_MS = 60_000L
 private const val HOUR_MS = 60L * MINUTE_MS
 private const val DAY_MS = 24L * HOUR_MS
-private const val REPOSITORY_URL = "https://github.com/winlin926/dsh-carry"
 
 /** Native rendering of the host-list prototype: every reachable route gets its own colored pill. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -115,45 +105,35 @@ private const val REPOSITORY_URL = "https://github.com/winlin926/dsh-carry"
 internal fun HostListRedesigned(
     hosts: List<HostRecord>,
     probeStates: Map<String, RouteProbe>,
-    autoConnectLastHost: Boolean,
-    backgroundKeepAlive: Boolean,
-    batteryOptimizationIgnored: Boolean,
     updateState: UpdateUiState,
     showUpdateDialog: Boolean,
     isRefreshing: Boolean,
     openManualSignal: Int = 0,
     onRefresh: () -> Unit,
-    onAutoConnectChange: (Boolean) -> Unit,
-    onBackgroundKeepAliveChange: (Boolean) -> Unit,
-    onBatteryOptimizationClick: () -> Unit,
+    onOpenSettings: () -> Unit,
     onScan: () -> Unit,
     onOpenHost: (HostRecord) -> Unit,
     onRename: (String, String) -> Boolean,
     onDelete: (String) -> Boolean,
     onOpenOrigin: (String) -> Unit,
     onOpenPairing: (String) -> Unit,
-    onCheckUpdates: () -> Unit,
     onDismissUpdateDialog: () -> Unit,
     onRetryUpdateCheck: () -> Unit,
     onInstallUpdate: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
     onRootBack: () -> Unit,
 ) {
-    val context = LocalContext.current
     var page by rememberSaveable { mutableStateOf("list") }
     var manualParentPage by rememberSaveable { mutableStateOf("list") }
-    var drawerOpen by rememberSaveable { mutableStateOf(false) }
     var detailHostId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<HostRecord?>(null) }
     var deleteTarget by remember { mutableStateOf<HostRecord?>(null) }
-    var showGuide by rememberSaveable { mutableStateOf(false) }
     val detailHost = hosts.firstOrNull { it.id == detailHostId }
     val views = hosts.associate { host -> host.id to host.routeView(probeStates) }
-    val scrim = if (isSystemInDarkTheme()) Color(0x99000000) else Color(0x6B0F1115)
+    val scrim = if (rememberAppDarkTheme()) Color(0x99000000) else Color(0x6B0F1115)
 
     BackHandler(enabled = true) {
         when {
-            drawerOpen -> drawerOpen = false
             detailHostId != null -> detailHostId = null
             page != "list" -> page = if (page == "manual") manualParentPage else "list"
             else -> onRootBack()
@@ -192,7 +172,7 @@ internal fun HostListRedesigned(
                 HostListTopBar(
                     hasHosts = hosts.isNotEmpty(),
                     onScan = onScan,
-                    onMenu = { drawerOpen = true },
+                    onMenu = onOpenSettings,
                 )
                 if (hosts.isEmpty()) {
                     Box(
@@ -225,7 +205,6 @@ internal fun HostListRedesigned(
                                     view = views[host.id] ?: host.routeView(probeStates),
                                     onClick = { onOpenHost(host) },
                                     onMore = {
-                                        drawerOpen = false
                                         detailHostId = host.id
                                     },
                                 )
@@ -234,42 +213,6 @@ internal fun HostListRedesigned(
                     }
                 }
             }
-        }
-
-        if (drawerOpen) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { drawerOpen = false },
-                    ),
-            )
-            DrawerSheet(
-                hosts = hosts,
-                views = views,
-                autoConnectLastHost = autoConnectLastHost,
-                backgroundKeepAlive = backgroundKeepAlive,
-                batteryOptimizationIgnored = batteryOptimizationIgnored,
-                onAutoConnectChange = onAutoConnectChange,
-                onBackgroundKeepAliveChange = onBackgroundKeepAliveChange,
-                onBatteryOptimizationClick = onBatteryOptimizationClick,
-                onGuide = {
-                    drawerOpen = false
-                    showGuide = true
-                },
-                onCheckUpdates = {
-                    drawerOpen = false
-                    onCheckUpdates()
-                },
-                onGithub = {
-                    drawerOpen = false
-                    openRepository(context)
-                },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
         }
 
         if (detailHost != null) {
@@ -315,10 +258,6 @@ internal fun HostListRedesigned(
                 if (detailHostId == id) detailHostId = null
             },
         )
-    }
-
-    if (showGuide) {
-        GuideDialog(onDismiss = { showGuide = false })
     }
 
     if (showUpdateDialog) {
@@ -766,168 +705,6 @@ private fun displayHostAddress(origin: String): String {
 }
 
 @Composable
-private fun DrawerSheet(
-    hosts: List<HostRecord>,
-    views: Map<String, HostRouteView>,
-    autoConnectLastHost: Boolean,
-    backgroundKeepAlive: Boolean,
-    batteryOptimizationIgnored: Boolean,
-    onAutoConnectChange: (Boolean) -> Unit,
-    onBackgroundKeepAliveChange: (Boolean) -> Unit,
-    onBatteryOptimizationClick: () -> Unit,
-    onGuide: () -> Unit,
-    onCheckUpdates: () -> Unit,
-    onGithub: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
-    val onlineCount = views.values.count { it.overall == RouteHealth.ONLINE }
-    val totalCount = hosts.size
-    val statusText = if (totalCount > 0) {
-        stringResource(R.string.hostlist_drawer_status, onlineCount, totalCount)
-    } else {
-        stringResource(R.string.hostlist_drawer_unpaired)
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(max = maxHeight)
-            .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            )
-            .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .padding(bottom = 2.dp)
-                .size(width = 36.dp, height = 4.dp)
-                .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.outline),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 0.dp,
-                modifier = Modifier.size(32.dp),
-            ) {
-                Box(modifier = Modifier.fillMaxSize().padding(2.dp)) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_dsh_logo_clean),
-                        contentDescription = stringResource(R.string.hostlist_logo_content_description),
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
-            Text(
-                stringResource(R.string.app_name),
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(Modifier.weight(1f))
-            val online = onlineCount > 0
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = if (online) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                tonalElevation = 0.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (online) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary))
-                        Spacer(Modifier.width(5.dp))
-                    }
-                    Text(
-                        statusText,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (online) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        DrawerCard {
-            DrawerSwitchRow(
-                iconRes = R.drawable.ic_auto_connect,
-                title = stringResource(R.string.hostlist_auto_connect_title),
-                subtitle = stringResource(R.string.hostlist_auto_connect_sub),
-                checked = autoConnectLastHost,
-                onCheckedChange = onAutoConnectChange,
-            )
-            DrawerDivider()
-            DrawerSwitchRow(
-                iconRes = R.drawable.ic_link,
-                title = stringResource(R.string.hostlist_background_keepalive_title),
-                subtitle = stringResource(R.string.hostlist_background_keepalive_sub),
-                checked = backgroundKeepAlive,
-                onCheckedChange = onBackgroundKeepAliveChange,
-            )
-        }
-        DrawerCard {
-            DrawerActionRow(
-                iconRes = R.drawable.ic_shield_alert,
-                label = stringResource(R.string.hostlist_battery_optimization_title),
-                subtitle = stringResource(
-                    if (batteryOptimizationIgnored) {
-                        R.string.hostlist_battery_optimization_allowed
-                    } else {
-                        R.string.hostlist_battery_optimization_restricted
-                    },
-                ),
-                subtitleColor = if (batteryOptimizationIgnored) {
-                    MaterialTheme.colorScheme.secondary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                onClick = onBatteryOptimizationClick,
-            )
-        }
-        DrawerCard {
-            DrawerActionRow(
-                iconRes = R.drawable.ic_guide,
-                label = stringResource(R.string.hostlist_pairing_guide),
-                onClick = onGuide,
-            )
-            DrawerDivider()
-            DrawerActionRow(
-                iconRes = R.drawable.ic_update,
-                label = stringResource(R.string.hostlist_check_updates),
-                onClick = onCheckUpdates,
-            )
-            DrawerDivider()
-            DrawerActionRow(
-                iconRes = R.drawable.ic_github,
-                label = stringResource(R.string.hostlist_github_repo),
-                onClick = onGithub,
-            )
-        }
-        Text(
-            stringResource(R.string.hostlist_footer_engine, BrowserEngineFactory.ENGINE_LABEL),
-            modifier = Modifier.fillMaxWidth().padding(top = 2.dp).alpha(0.75f),
-            fontSize = 11.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
 private fun DrawerCard(content: @Composable () -> Unit) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -939,125 +716,6 @@ private fun DrawerCard(content: @Composable () -> Unit) {
     ) {
         Column(modifier = Modifier.fillMaxWidth()) { content() }
     }
-}
-
-@Composable
-private fun DrawerSwitchRow(
-    iconRes: Int,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        DrawerIconBox(iconRes)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                title,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                subtitle,
-                fontSize = 11.5.sp,
-                lineHeight = 15.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(checked = checked, onCheckedChange = null, colors = dshSwitchColors())
-    }
-}
-
-@Composable
-private fun DrawerIconBox(iconRes: Int, highlighted: Boolean = false) {
-    Box(
-        modifier = Modifier
-            .size(28.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun DrawerActionRow(
-    iconRes: Int,
-    label: String,
-    meta: String? = null,
-    subtitle: String? = null,
-    subtitleColor: Color? = null,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        DrawerIconBox(iconRes)
-        if (subtitle != null) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    label,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    subtitle,
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
-                    color = subtitleColor ?: MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            Text(
-                label,
-                modifier = Modifier.weight(1f),
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        if (meta != null) {
-            Text(meta, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.width(4.dp))
-        }
-        Icon(
-            painter = painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun DrawerDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 52.dp),
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
 }
 
 @Composable
@@ -1346,7 +1004,7 @@ private fun RenameHostDialog(host: HostRecord, onDismiss: () -> Unit, onRename: 
 }
 
 @Composable
-private fun GuideDialog(onDismiss: () -> Unit) {
+internal fun GuideDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -1362,14 +1020,4 @@ private fun GuideDialog(onDismiss: () -> Unit) {
             ) { Text(stringResource(R.string.action_ok)) }
         },
     )
-}
-
-private fun openRepository(context: Context) {
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY_URL)))
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, context.getString(R.string.toast_no_browser), Toast.LENGTH_SHORT).show()
-    } catch (_: Exception) {
-        Toast.makeText(context, context.getString(R.string.toast_no_browser), Toast.LENGTH_SHORT).show()
-    }
 }

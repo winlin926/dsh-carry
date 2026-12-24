@@ -158,6 +158,19 @@ class HostStore(context: Context) {
         }
     }
 
+    /** Saves a manual route preference for a host, or clears it back to automatic routing when null. */
+    fun setPreferredRouteOrigin(id: String, rawOrigin: String?): Boolean {
+        val normalized = if (rawOrigin.isNullOrBlank()) null else HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return false
+        return synchronized(lock) {
+            val records = load().toMutableList()
+            val index = records.indexOfFirst { it.id == id }
+            if (index < 0) return@synchronized false
+            records[index] = records[index].copy(preferredRouteOrigin = normalized)
+            save(records)
+            true
+        }
+    }
+
     /** Remove metadata and expire all cookies observed for this origin/domain, then flush. */
     fun delete(id: String): Boolean {
         val origin = synchronized(lock) {
@@ -207,6 +220,11 @@ class HostStore(context: Context) {
                 }
                 val minAppVersion = if (obj.isNull("minAppVersion")) null else cleanVersion(obj.optString("minAppVersion", ""))
                 val recommendedAppVersion = if (obj.isNull("recommendedAppVersion")) null else cleanVersion(obj.optString("recommendedAppVersion", ""))
+                val preferredRouteOrigin = if (obj.isNull("preferredRouteOrigin")) {
+                    null
+                } else {
+                    HostUrlPolicy.normalizeHostOrigin(obj.optString("preferredRouteOrigin", ""))
+                }
                 out.add(
                     HostRecord(
                         id = id,
@@ -219,6 +237,7 @@ class HostStore(context: Context) {
                         customName = customName,
                         minAppVersion = minAppVersion,
                         recommendedAppVersion = recommendedAppVersion,
+                        preferredRouteOrigin = preferredRouteOrigin,
                     ),
                 )
             }
@@ -240,6 +259,7 @@ class HostStore(context: Context) {
             if (record.fingerprint != null) obj.put("fingerprint", record.fingerprint)
             if (record.minAppVersion != null) obj.put("minAppVersion", record.minAppVersion)
             if (record.recommendedAppVersion != null) obj.put("recommendedAppVersion", record.recommendedAppVersion)
+            if (record.preferredRouteOrigin != null) obj.put("preferredRouteOrigin", record.preferredRouteOrigin)
             obj.put("lastUsedAt", record.lastUsedAt)
             val routes = JSONArray()
             for (route in sanitizeRoutes(record.routes)) {

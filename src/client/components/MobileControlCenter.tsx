@@ -150,6 +150,8 @@ export function MobileControlCenter({
         'function')
 
   const hostsAvailable = canOpenHostsPage(state)
+  const nativeOpenAppSettings = nativeBridge?.openAppSettings
+  const canOpenAppSettings = typeof nativeOpenAppSettings === 'function'
   const nativeOpenHostList = nativeBridge?.openHostList
   const canOpenHostList = typeof nativeOpenHostList === 'function'
   const isHostOnline = Boolean(state.enabled && !statusError && (remote === null || remote.phase === 'connected'))
@@ -311,7 +313,33 @@ export function MobileControlCenter({
       >
         <div className="dsrc-m-sec-head">
           <span>{text('电脑连接', 'Computer')}</span>
-          {canOpenHostList ? (
+          {canOpenAppSettings ? (
+            <div className="dsrc-m-sec-actions">
+              <button
+                type="button"
+                className="dsrc-m-sec-link"
+                data-action="open-app-settings"
+                onClick={() => nativeBridge?.openAppSettings?.()}
+              >
+                {text('App 设置', 'App settings')}
+              </button>
+              {canOpenHostList ? (
+                <>
+                  <span className="dsrc-m-sec-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    className="dsrc-m-sec-link"
+                    data-action="switch-host"
+                    onClick={() => nativeBridge?.openHostList?.()}
+                  >
+                    {text('切换电脑', 'Switch')}
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : canOpenHostList ? (
             <button
               type="button"
               className="dsrc-m-sec-link"

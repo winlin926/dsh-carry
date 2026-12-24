@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.winlin926.dshcarry.BuildConfig
+import com.winlin926.dshcarry.data.AppThemeMode
+import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.util.MainProcessGuard
 import org.json.JSONObject
@@ -13,6 +15,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -150,8 +153,12 @@ internal object GeckoRuntimeHolder {
                 .remoteDebuggingEnabled(BuildConfig.DEBUG)
                 .consoleOutput(BuildConfig.DEBUG)
                 .automaticFontSizeAdjustment(true)
+                .preferredColorScheme(toGeckoColorScheme(AppThemeState.mode))
                 .build()
             val created = GeckoRuntime.create(ctx, settings)
+            // GeckoView's settings copy constructor leaves mPreferredColorScheme at SYSTEM;
+            // apply the persisted preference directly on the created runtime settings so cold starts match.
+            created.settings.setPreferredColorScheme(toGeckoColorScheme(AppThemeState.mode))
             runtime = created
             LaunchTiming.mark("runtime_create_ready")
             // Kick off built-in extension install eagerly so the first page load sees it promptly.
@@ -368,5 +375,105 @@ internal object GeckoRuntimeHolder {
             .put("origin", origin)
         if (requestId != null) msg.put("id", requestId)
         return postCookieMessage(msg)
+    }
+
+    private fun toGeckoColorScheme(mode: AppThemeMode): Int = when (mode) {
+        AppThemeMode.SYSTEM -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+        AppThemeMode.LIGHT -> GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+        AppThemeMode.DARK -> GeckoRuntimeSettings.COLOR_SCHEME_DARK
+    }
+
+    /** Applies the selected color scheme to an active GeckoRuntime without restarting sessions. */
+    fun applyPreferredColorScheme(mode: AppThemeMode) {
+        val active = runtime ?: return
+        val scheme = toGeckoColorScheme(mode)
+        val applyAction = Runnable {
+            runCatching { active.settings.setPreferredColorScheme(scheme) }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) applyAction.run()
+        else mainHandler.post(applyAction)
+    }
+
+    private val PRESERVED_CACHE_DIRS = setOf("apk_updates", "picked_files")
+
+    /**
+     * Estimates web/HTTP cache disk usage (excluding in-progress update APKs and staged upload files).
+     * Safe to call from a background thread.
+     */
+    fun calculateWebCacheBytes(context: Context): Long {
+        val ctx = context.applicationContext ?: context
+        var total = 0L
+        ctx.cacheDir?.listFiles()?.forEach { child ->
+            if (child.name !in PRESERVED_CACHE_DIRS) {
+                total += directoryBytes(child)
+            }
+        }
+        findGeckoCacheDirs(ctx).forEach { dir ->
+            total += directoryBytes(dir)
+        }
+        return total
+    }
+
+    /**
+     * Clears only network and image caches while preserving cookies, localStorage, and paired hosts.
+     * Invokes [onComplete] on the main thread when finished.
+     */
+    fun clearWebCaches(context: Context, onComplete: (Boolean) -> Unit) {
+        val ctx = context.applicationContext ?: context
+        val clearDiskCaches = {
+            Thread({
+                ctx.cacheDir?.listFiles()?.forEach { child ->
+                    if (child.name !in PRESERVED_CACHE_DIRS) {
+                        runCatching { child.deleteRecursively() }
+                    }
+                }
+                findGeckoCacheDirs(ctx).forEach { dir ->
+                    dir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
+                }
+                mainHandler.post { onComplete(true) }
+            }, "dsh-clear-cache").apply { isDaemon = true }.start()
+        }
+        val active = runtime
+        if (active == null) {
+            clearDiskCaches()
+            return
+        }
+        val runClear = Runnable {
+            try {
+                active.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept(
+                    { clearDiskCaches() },
+                    { clearDiskCaches() },
+                )
+            } catch (_: Throwable) {
+                clearDiskCaches()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) runClear.run()
+        else mainHandler.post(runClear)
+    }
+
+    private fun findGeckoCacheDirs(context: Context): List<File> {
+        val mozillaDir = File(context.filesDir, "mozilla")
+        if (!mozillaDir.isDirectory) return emptyList()
+        val found = ArrayList<File>()
+        mozillaDir.listFiles()?.forEach { profile ->
+            if (!profile.isDirectory) return@forEach
+            for (name in listOf("cache2", "startupCache", "shader-cache")) {
+                val candidate = File(profile, name)
+                if (candidate.isDirectory) found.add(candidate)
+            }
+        }
+        return found
+    }
+
+    private fun directoryBytes(file: File): Long {
+        if (!file.exists()) return 0L
+        if (file.isFile) return file.length().coerceAtLeast(0L)
+        var sum = 0L
+        val children = file.listFiles() ?: return 0L
+        for (child in children) {
+            sum += directoryBytes(child)
+        }
+        return sum
     }
 }

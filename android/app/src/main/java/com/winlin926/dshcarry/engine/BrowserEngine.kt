@@ -29,6 +29,7 @@ interface SessionEngineHost {
     fun getBackgroundNotifyStateJson(): String
     fun setBackgroundNotifyEnabled(enabled: Boolean): Boolean
     fun returnToHostList(clearTask: Boolean)
+    fun openAppSettings(): Boolean = false
     fun openAppUpdate(): Boolean = false
 
     /** Startup progress reported by the web boot script over the native bridge. */

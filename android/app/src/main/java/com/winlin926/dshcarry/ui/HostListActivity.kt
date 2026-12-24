@@ -1,63 +1,37 @@
 package com.winlin926.dshcarry.ui
 
-import android.Manifest
-import android.content.ActivityNotFoundException
-import android.content.ClipData
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.app.Activity
-import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.Settings
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -66,22 +40,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,28 +55,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.LaunchTiming
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
@@ -118,12 +76,9 @@ import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
-import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.HostUrlPolicy
-import com.winlin926.dshcarry.notify.NotificationMonitorService
-import com.winlin926.dshcarry.notify.NotificationPrefs
+import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.update.ApkUpdateInstaller
-import com.winlin926.dshcarry.update.HostUpdateRelay
 import com.winlin926.dshcarry.update.InstallError
 import com.winlin926.dshcarry.update.InstallResult
 import com.winlin926.dshcarry.update.UpdateCheckError
@@ -173,14 +128,10 @@ class HostListActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
     private var probeStates by mutableStateOf<Map<String, RouteProbe>>(emptyMap())
-    private var autoConnectLastHost by mutableStateOf(false)
-    private var backgroundKeepAlive by mutableStateOf(false)
-    private var batteryOptimizationIgnored by mutableStateOf(false)
     private var activeBatch: ProbeBatch? = null
     private var probeGeneration = 0L
     private var contentRendered = false
     private var awaitingSessionReturn = false
-    private var pendingKeepAliveEnable = false
     private var autoUpdateChecked = false
     private var openUpdateCheckRequested = false
     private var preferredUpdateHostOrigin: String? = null
@@ -202,21 +153,9 @@ class HostListActivity : ComponentActivity() {
         }
     }
 
-    private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val shouldEnable = pendingKeepAliveEnable
-        pendingKeepAliveEnable = false
-        if (shouldEnable) {
-            if (granted) {
-                enableBackgroundKeepAlive()
-            } else {
-                backgroundKeepAlive = false
-                Toast.makeText(this, getString(R.string.notify_permission_denied), Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppThemeState.init(this)
         LaunchTiming.mark("host_list_create")
         enableEdgeToEdge()
         // Re-tapping the desktop icon while a session is already above us must reveal that task
@@ -236,9 +175,6 @@ class HostListActivity : ComponentActivity() {
         store = HostStore(applicationContext)
         probeClient = HostProbeClient()
         hosts = store.getAll()
-        autoConnectLastHost = store.isAutoConnectLastHost()
-        refreshBackgroundKeepAliveState()
-        refreshBatteryOptimizationState()
         openUpdateCheckRequested = intent?.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false) == true
         preferredUpdateHostOrigin = intent?.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }
         // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
@@ -258,21 +194,14 @@ class HostListActivity : ComponentActivity() {
                 HostListRedesigned(
                     hosts = hosts,
                     probeStates = probeStates,
-                    autoConnectLastHost = autoConnectLastHost,
-                    backgroundKeepAlive = backgroundKeepAlive,
-                    batteryOptimizationIgnored = batteryOptimizationIgnored,
                     updateState = updateUiState,
                     showUpdateDialog = showUpdateDialog,
                     isRefreshing = isRefreshing,
                     openManualSignal = openManualSignal,
                     onRefresh = { refresh(userInitiated = true) },
-                    onAutoConnectChange = { enabled ->
-                        store.setAutoConnectLastHost(enabled)
-                        if (enabled) store.setStayOnHostList(false)
-                        autoConnectLastHost = enabled
+                    onOpenSettings = {
+                        startActivity(Intent(this@HostListActivity, SettingsActivity::class.java))
                     },
-                    onBackgroundKeepAliveChange = { enabled -> updateBackgroundKeepAlive(enabled) },
-                    onBatteryOptimizationClick = { openBatteryOptimizationSettings() },
                     onScan = { qrScanLauncher.launch(Intent(this@HostListActivity, QrScanActivity::class.java)) },
                     onOpenHost = { host -> openOrigin(host.origin) },
                     onRename = { id, name ->
@@ -292,7 +221,6 @@ class HostListActivity : ComponentActivity() {
                                 .putExtra(SessionWebViewActivity.EXTRA_PAIRING_URL, url),
                         )
                     },
-                    onCheckUpdates = { checkForUpdates(manual = true) },
                     onDismissUpdateDialog = {
                         if (updateUiState !is UpdateUiState.Checking && updateUiState !is UpdateUiState.Installing) {
                             showUpdateDialog = false
@@ -300,7 +228,7 @@ class HostListActivity : ComponentActivity() {
                     },
                     onRetryUpdateCheck = { checkForUpdates(manual = true) },
                     onInstallUpdate = { manifest -> startInstall(manifest) },
-                    onOpenReleases = { openReleasesPage() },
+                    onOpenReleases = { AppUpdateHelper.openExternalUrl(this@HostListActivity, AppUpdateHelper.RELEASES_URL) },
                     onRootBack = { handleHostListBackPressed() },
                 )
             }
@@ -312,8 +240,6 @@ class HostListActivity : ComponentActivity() {
         super.onResume()
         if (!::store.isInitialized) return
         syncSystemBarIcons()
-        refreshBatteryOptimizationState()
-        refreshBackgroundKeepAliveState()
         // The session we just launched is still in front on the first pass; onPause clears this flag.
         if (awaitingSessionReturn) return
         renderHostListContent()
@@ -329,6 +255,11 @@ class HostListActivity : ComponentActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncSystemBarIcons()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -341,8 +272,6 @@ class HostListActivity : ComponentActivity() {
         intent.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }?.let {
             preferredUpdateHostOrigin = it
         }
-        refreshBatteryOptimizationState()
-        refreshBackgroundKeepAliveState()
         renderHostListContent()
     }
 
@@ -403,8 +332,6 @@ class HostListActivity : ComponentActivity() {
 
     private fun reloadHosts() {
         hosts = store.getAll()
-        autoConnectLastHost = store.isAutoConnectLastHost()
-        refreshBackgroundKeepAliveState()
     }
 
     private fun startProbes() {
@@ -452,86 +379,6 @@ class HostListActivity : ComponentActivity() {
                 .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized)
                 .putExtra(SessionWebViewActivity.EXTRA_NEW_HOST, isNewHost),
         )
-    }
-
-    private fun refreshBackgroundKeepAliveState() {
-        val prefs = NotificationPrefs(applicationContext)
-        backgroundKeepAlive = prefs.getEnabled() && NotificationMonitorService.hasNotificationPermission(applicationContext)
-    }
-
-    private fun refreshBatteryOptimizationState() {
-        batteryOptimizationIgnored = try {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            powerManager?.isIgnoringBatteryOptimizations(packageName) == true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun updateBackgroundKeepAlive(enabled: Boolean) {
-        if (!enabled) {
-            pendingKeepAliveEnable = false
-            NotificationMonitorService.stop(applicationContext)
-            backgroundKeepAlive = false
-            return
-        }
-        val runtimePermissionNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        if (runtimePermissionNeeded) {
-            pendingKeepAliveEnable = true
-            try {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } catch (_: Exception) {
-                pendingKeepAliveEnable = false
-                backgroundKeepAlive = false
-                Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
-            }
-            return
-        }
-        enableBackgroundKeepAlive()
-    }
-
-    private fun enableBackgroundKeepAlive() {
-        val target = resolveKeepAliveTarget()
-        if (target == null) {
-            backgroundKeepAlive = false
-            Toast.makeText(this, getString(R.string.hostlist_background_keepalive_no_host), Toast.LENGTH_SHORT).show()
-            return
-        }
-        val enabled = NotificationMonitorService.enable(applicationContext, target.first, target.second)
-        backgroundKeepAlive = enabled
-        if (!enabled) {
-            Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun resolveKeepAliveTarget(): Pair<String, String>? {
-        val records = store.getAll()
-        val storedOrigin = NotificationPrefs(applicationContext).getHostOrigin()
-        val record = storedOrigin?.let { origin -> records.firstOrNull { it.origin == origin } }
-            ?: records.firstOrNull()
-            ?: return null
-        val name = record.name.trim().takeIf { it.isNotEmpty() }
-            ?: Uri.parse(record.origin).host
-            ?: record.origin
-        return record.origin to name
-    }
-
-    private fun openBatteryOptimizationSettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            return
-        } catch (_: Exception) {
-            // Some ROMs do not expose this screen; fall back to the app details page.
-        }
-        try {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(Uri.fromParts("package", packageName, null)),
-            )
-        } catch (_: Exception) {
-            Toast.makeText(this, getString(R.string.hostlist_battery_settings_unavailable), Toast.LENGTH_SHORT).show()
-        }
     }
 
     /** Refreshes optional route hints without delaying the live latency probes. */
@@ -595,7 +442,7 @@ class HostListActivity : ComponentActivity() {
             val result: UpdateCheckResult = try {
                 UpdateChecker(appContext).checkBlocking(
                     force = manual,
-                    hostFallback = { fetchManifestFromPairedHosts(appContext, preferredOrigin) },
+                    hostFallback = { AppUpdateHelper.fetchManifestFromPairedHosts(appContext, preferredOrigin) },
                 )
             } catch (_: Throwable) {
                 UpdateCheckResult.Error(UpdateCheckError.NETWORK)
@@ -613,34 +460,12 @@ class HostListActivity : ComponentActivity() {
                     is UpdateCheckResult.UpToDate -> if (reportResult) updateUiState = UpdateUiState.UpToDate
                     UpdateCheckResult.NoPublishedRelease -> if (reportResult) updateUiState = UpdateUiState.NoRelease
                     is UpdateCheckResult.Error -> if (reportResult) {
-                        updateUiState = UpdateUiState.Failed(updateCheckErrorMessage(result.code))
+                        updateUiState = UpdateUiState.Failed(AppUpdateHelper.updateCheckErrorMessage(this, result.code))
                     }
                     is UpdateCheckResult.Throttled -> if (reportResult) updateUiState = UpdateUiState.UpToDate
                 }
             }
         }, "dsh-update-check").start()
-    }
-
-    private fun updateCheckErrorMessage(code: UpdateCheckError): String = when (code) {
-        UpdateCheckError.TIMEOUT -> getString(R.string.update_check_error_timeout)
-        UpdateCheckError.NETWORK -> getString(R.string.update_check_error_network)
-        UpdateCheckError.HTTP -> getString(R.string.update_check_error_http)
-        UpdateCheckError.BLOCKED_URL, UpdateCheckError.TOO_MANY_REDIRECTS -> getString(R.string.update_check_error_blocked)
-        UpdateCheckError.INVALID_MANIFEST, UpdateCheckError.RESPONSE_TOO_LARGE -> getString(R.string.update_check_error_invalid)
-    }
-
-    private fun installErrorMessage(code: InstallError): String = when (code) {
-        InstallError.HASH_MISMATCH -> getString(R.string.update_install_error_checksum)
-        InstallError.SIGNER_MISMATCH, InstallError.INSTALLED_SIGNER_UNAVAILABLE,
-        InstallError.ARCHIVE_SIGNER_UNAVAILABLE -> getString(R.string.update_install_error_signer)
-        InstallError.TOO_LARGE -> getString(R.string.update_install_error_too_large)
-        InstallError.SIZE_MISMATCH -> getString(R.string.update_install_error_size)
-        InstallError.NETWORK -> getString(R.string.update_install_error_network)
-        InstallError.TIMEOUT -> getString(R.string.update_install_error_timeout)
-        InstallError.HTTP -> getString(R.string.update_install_error_http)
-        InstallError.BLOCKED_URL, InstallError.TOO_MANY_REDIRECTS -> getString(R.string.update_install_error_blocked)
-        InstallError.PROVIDER_UNAVAILABLE, InstallError.INSTALLER_UNAVAILABLE -> getString(R.string.update_install_error_installer)
-        InstallError.STORAGE -> getString(R.string.update_install_error_storage)
     }
 
     private fun startInstall(manifest: UpdateManifest) {
@@ -659,7 +484,7 @@ class HostListActivity : ComponentActivity() {
             val result: InstallResult = try {
                 ApkUpdateInstaller(appContext).installBlocking(
                     manifest = manifest,
-                    lanDownloadProvider = { prepareLanApkDownload(appContext, preferredOrigin, manifest) },
+                    lanDownloadProvider = { AppUpdateHelper.prepareLanApkDownload(appContext, preferredOrigin, manifest) },
                 ) { progress ->
                     mainHandler.post {
                         if (!isDestroyed && updateUiState is UpdateUiState.Installing) {
@@ -689,64 +514,14 @@ class HostListActivity : ComponentActivity() {
                         }
                     }
                     is InstallResult.Failed -> {
-                        updateUiState = UpdateUiState.InstallFailed(manifest, installErrorMessage(result.code))
+                        updateUiState = UpdateUiState.InstallFailed(
+                            manifest,
+                            AppUpdateHelper.installErrorMessage(this, result.code),
+                        )
                     }
                 }
             }
         }, "dsh-update-install").start()
-    }
-
-    private fun candidateUpdateOrigins(appContext: Context, preferredOrigin: String?): List<String> {
-        val ordered = LinkedHashSet<String>()
-        val records = HostStore(appContext).getAll()
-        preferredOrigin?.let { raw ->
-            HostUrlPolicy.normalizeHostOrigin(raw)?.let { normalized ->
-                ordered.add(normalized)
-                records.firstOrNull { it.origin == normalized || it.effectiveRoutes().any { r -> r.origin == normalized } }
-                    ?.effectiveRoutes()
-                    ?.forEach { ordered.add(it.origin) }
-            }
-        }
-        for (record in records) {
-            record.effectiveRoutes().forEach { ordered.add(it.origin) }
-        }
-        return ordered.toList()
-    }
-
-    private fun fetchManifestFromPairedHosts(appContext: Context, preferredOrigin: String?): UpdateManifest? {
-        val cookieStore = BrowserEngineFactory.cookieStore(appContext)
-        for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
-            val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
-            if (cookie.isBlank()) continue
-            val manifest = HostUpdateRelay.fetchManifestFromHost(origin, cookie)
-            if (manifest != null) return manifest
-        }
-        return null
-    }
-
-    private fun prepareLanApkDownload(
-        appContext: Context,
-        preferredOrigin: String?,
-        manifest: UpdateManifest,
-    ): Pair<String, String>? {
-        val cookieStore = BrowserEngineFactory.cookieStore(appContext)
-        for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
-            val host = runCatching { URI(origin).host }.getOrNull() ?: continue
-            if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) continue
-            val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
-            if (cookie.isBlank()) continue
-            val lanUrl = HostUpdateRelay.prepareLanApkUrl(origin, cookie, manifest)
-            if (lanUrl != null) return origin to lanUrl
-        }
-        return null
-    }
-
-    private fun openReleasesPage() {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, getString(R.string.toast_no_browser), Toast.LENGTH_SHORT).show()
-        }
     }
 
     override fun onDestroy() {
@@ -763,7 +538,6 @@ class HostListActivity : ComponentActivity() {
         const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
         const val EXTRA_OPEN_UPDATE_CHECK = "open_update_check"
         const val EXTRA_UPDATE_HOST_ORIGIN = "update_host_origin"
-        private const val RELEASES_URL = "https://github.com/winlin926/dsh-carry/releases"
     }
 }
 

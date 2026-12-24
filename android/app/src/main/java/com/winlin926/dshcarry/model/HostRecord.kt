@@ -16,6 +16,8 @@ data class HostRecord(
     val minAppVersion: String? = null,
     /** Optional recommended Android App version advertised by this host's plugin. */
     val recommendedAppVersion: String? = null,
+    /** Optional user-selected route origin; null means automatic fastest-route selection. */
+    val preferredRouteOrigin: String? = null,
 ) {
     companion object {
         const val KIND_GATEWAY = "gateway"

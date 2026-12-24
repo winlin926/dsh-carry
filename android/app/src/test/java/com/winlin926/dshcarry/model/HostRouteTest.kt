@@ -1,12 +1,26 @@
 package com.winlin926.dshcarry.model
 
+import com.winlin926.dshcarry.ui.LanEntryPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HostRouteTest {
-    private fun host(origin: String, kind: String, routes: List<HostRoute> = emptyList()) =
-        HostRecord(id = "h", name = "PC", origin = origin, kind = kind, fingerprint = "fp", lastUsedAt = 1L, routes = routes)
+    private fun host(
+        origin: String,
+        kind: String,
+        routes: List<HostRoute> = emptyList(),
+        preferredRouteOrigin: String? = null,
+    ) = HostRecord(
+        id = "h",
+        name = "PC",
+        origin = origin,
+        kind = kind,
+        fingerprint = "fp",
+        lastUsedAt = 1L,
+        routes = routes,
+        preferredRouteOrigin = preferredRouteOrigin,
+    )
 
     @Test
     fun fallsBackToPrimaryOriginWhenNoRoutesWereAdvertised() {
@@ -29,6 +43,33 @@ class HostRouteTest {
         assertEquals(lan.origin, view.fastest?.route?.origin)
         assertEquals(listOf(lan.origin, pub.origin), view.routes.map { it.route.origin })
         assertEquals(lan.origin, view.activeOrigin)
+    }
+
+    @Test
+    fun honorsPreferredRouteOriginWhenReachableAndFallsBackWhenOffline() {
+        val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
+        val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.winlin.dev")
+        val preferredPublic = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = pub.origin)
+
+        val bothOnline = preferredPublic.routeView(
+            mapOf(
+                pub.origin to RouteProbe(RouteHealth.ONLINE, 42L),
+                lan.origin to RouteProbe(RouteHealth.ONLINE, 11L),
+            ),
+        )
+        assertEquals(pub.origin, bothOnline.activeOrigin)
+        assertNull(LanEntryPolicy.select(preferredPublic, pub.origin, networkType = "wifi"))
+
+        val preferredOffline = preferredPublic.routeView(
+            mapOf(
+                pub.origin to RouteProbe(RouteHealth.OFFLINE),
+                lan.origin to RouteProbe(RouteHealth.ONLINE, 11L),
+            ),
+        )
+        assertEquals(lan.origin, preferredOffline.activeOrigin)
+
+        val preferredLan = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = lan.origin)
+        assertEquals(lan.origin, LanEntryPolicy.select(preferredLan, pub.origin, networkType = "wifi"))
     }
 
     @Test

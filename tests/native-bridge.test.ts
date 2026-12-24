@@ -115,14 +115,17 @@ it('passes optional v1 background-alert methods through unchanged', () => {
   expect(setBackgroundNotifyEnabled.mock.calls).toEqual([[true], [false]])
 })
 
-it('passes optional v1 device-name and boot-state extensions through unchanged', () => {
+it('passes optional v1 device-name, app-settings and boot-state extensions through unchanged', () => {
   const getDeviceName = vi.fn(() => 'Pixel 9 Pro')
+  const openAppSettings = vi.fn(() => true)
   const reportBootState = vi.fn()
-  const native = bridge({ getDeviceName, reportBootState })
+  const native = bridge({ getDeviceName, openAppSettings, reportBootState })
   withWindow({ dshCarryNative: native })
   const resolved = getNativeBridge()
   expect(resolved).toBe(native)
   expect(resolved?.getDeviceName?.()).toBe('Pixel 9 Pro')
+  expect(resolved?.openAppSettings?.()).toBe(true)
+  expect(openAppSettings).toHaveBeenCalledOnce()
   resolved?.reportBootState?.('{"stage":"connecting","progress":null,"label":"x"}')
   expect(reportBootState).toHaveBeenCalledWith('{"stage":"connecting","progress":null,"label":"x"}')
 })
