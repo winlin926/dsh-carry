@@ -10,6 +10,7 @@ const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10
 export class Usage {
   private choice?: boolean
   private remindAfter?: number
+  private declinedVersion?: string
   private daily?: Daily
   private local = { day: today(), browser: false, app: false }
   private pending = new Set<AbortController>()
@@ -19,6 +20,7 @@ export class Usage {
   constructor(
     private file: string,
     private origin = process.env.DSH_CARRY_STATS_ORIGIN || '',
+    private version = '',
   ) {
     if (!origin || !/^https:\/\/[a-z0-9.-]+$/i.test(origin)) {
       this.origin = ''
@@ -28,8 +30,13 @@ export class Usage {
       const data = JSON.parse(readFileSync(file, 'utf8'))
       if (data.origin !== origin || typeof data.choice !== 'boolean') return
       this.choice = data.choice
-      if (!this.choice && typeof data.remindAfter === 'number' && Number.isFinite(data.remindAfter)) {
-        this.remindAfter = data.remindAfter
+      if (!this.choice) {
+        if (typeof data.remindAfter === 'number' && Number.isFinite(data.remindAfter)) {
+          this.remindAfter = data.remindAfter
+        }
+        if (typeof data.version === 'string' && data.version) {
+          this.declinedVersion = data.version
+        }
       }
       const row = data.daily
       if (this.choice && row?.day === today() && typeof row.nonce === 'string' && /^[a-f0-9-]{36}$/.test(row.nonce))
@@ -42,6 +49,7 @@ export class Usage {
   shouldPrompt(): boolean {
     if (!this.origin || this.choice === true) return false
     if (this.choice === undefined) return true
+    if (this.version && this.declinedVersion && this.declinedVersion !== this.version) return true
     return this.remindAfter !== undefined && Date.now() >= this.remindAfter
   }
 
@@ -61,20 +69,28 @@ export class Usage {
     this.dispose()
     this.choice = undefined
     this.remindAfter = undefined
+    this.declinedVersion = undefined
     this.daily = undefined
     this.sent.clear()
     this.retryAfter = 0
     const remindAfter = enabled ? undefined : Date.now() + USAGE_REMIND_AFTER_MS
+    const declinedVersion = enabled ? undefined : this.version || undefined
     writeFileAtomicSync(
       this.file,
       JSON.stringify(
-        remindAfter === undefined
-          ? { origin: this.origin, choice: enabled }
-          : { origin: this.origin, choice: enabled, remindAfter },
+        enabled
+          ? { origin: this.origin, choice: true }
+          : {
+              origin: this.origin,
+              choice: false,
+              remindAfter,
+              ...(declinedVersion ? { version: declinedVersion } : {}),
+            },
       ),
     )
     this.choice = enabled
     this.remindAfter = remindAfter
+    this.declinedVersion = declinedVersion
   }
 
   dispose() {

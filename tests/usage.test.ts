@@ -31,43 +31,63 @@ it('keeps counts local until a choice and restricts changes to desktop', async (
     })({ action: 'usage', enabled: true }, false),
   ).rejects.toMatchObject({ code: 'LOCAL_ONLY' })
 })
-it('never prompts again after opting in, and snoozes for 7 days when declining', () => {
+it('never prompts again after opting in (including upgrades), and re-prompts on version update or after 7 days when declining', () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-06-01T00:00:00Z'))
   const send = vi.fn().mockResolvedValue({ status: 204 })
   vi.stubGlobal('fetch', send)
 
-  // Opt-in hides the prompt permanently across restarts and long periods.
+  // Opt-in hides the prompt permanently across restarts, long periods, and version upgrades.
   const optedInPath = file()
-  const optedIn = new Usage(optedInPath, origin)
+  const optedIn = new Usage(optedInPath, origin, '1.3.1')
   expect(optedIn.status().prompt).toBe(true)
   optedIn.choose(true)
   expect(optedIn.status().prompt).toBe(false)
   vi.advanceTimersByTime(30 * 24 * 60 * 60 * 1000)
-  expect(new Usage(optedInPath, origin).status().prompt).toBe(false)
+  expect(new Usage(optedInPath, origin, '1.3.1').status().prompt).toBe(false)
+  expect(new Usage(optedInPath, origin, '1.4.0').status().prompt).toBe(false)
 
-  // "Not now" snoozes for 7 days without sending telemetry, then prompts again and can be snoozed again.
+  // "Not now" snoozes for 7 days without sending telemetry on the same version, then prompts again and re-snoozes.
   const snoozedPath = file()
-  const snoozed = new Usage(snoozedPath, origin)
+  const snoozed = new Usage(snoozedPath, origin, '1.3.1')
   snoozed.choose(false)
   expect(snoozed.status().prompt).toBe(false)
   vi.advanceTimersByTime(USAGE_REMIND_AFTER_MS - 1000)
-  expect(new Usage(snoozedPath, origin).status().prompt).toBe(false)
+  expect(new Usage(snoozedPath, origin, '1.3.1').status().prompt).toBe(false)
   vi.advanceTimersByTime(1000)
-  const reminded = new Usage(snoozedPath, origin)
+  const reminded = new Usage(snoozedPath, origin, '1.3.1')
   expect(reminded.status().prompt).toBe(true)
   reminded.record('app')
   expect(send).not.toHaveBeenCalled()
   reminded.choose(false)
   expect(reminded.status().prompt).toBe(false)
-  expect(new Usage(snoozedPath, origin).status().prompt).toBe(false)
+  expect(new Usage(snoozedPath, origin, '1.3.1').status().prompt).toBe(false)
   vi.advanceTimersByTime(USAGE_REMIND_AFTER_MS)
-  expect(new Usage(snoozedPath, origin).status().prompt).toBe(true)
+  expect(new Usage(snoozedPath, origin, '1.3.1').status().prompt).toBe(true)
 
-  // Legacy usage.json with choice:false and no remindAfter stays quiet.
+  // Upgrading to a new version within 7 days re-prompts immediately; declining again restarts the cycle for the new version.
+  const upgradePath = file()
+  const v1 = new Usage(upgradePath, origin, '1.3.1')
+  v1.choose(false)
+  expect(v1.status().prompt).toBe(false)
+  vi.advanceTimersByTime(24 * 60 * 60 * 1000)
+  expect(new Usage(upgradePath, origin, '1.3.1').status().prompt).toBe(false)
+  const v2 = new Usage(upgradePath, origin, '1.3.2')
+  expect(v2.status().prompt).toBe(true)
+  v2.record('browser')
+  expect(send).not.toHaveBeenCalled()
+  v2.choose(false)
+  expect(v2.status().prompt).toBe(false)
+  expect(new Usage(upgradePath, origin, '1.3.2').status().prompt).toBe(false)
+  vi.advanceTimersByTime(USAGE_REMIND_AFTER_MS - 1000)
+  expect(new Usage(upgradePath, origin, '1.3.2').status().prompt).toBe(false)
+  vi.advanceTimersByTime(1000)
+  expect(new Usage(upgradePath, origin, '1.3.2').status().prompt).toBe(true)
+
+  // Legacy usage.json with choice:false and no remindAfter/version stays quiet.
   const legacyPath = file()
   writeFileSync(legacyPath, JSON.stringify({ origin, choice: false }))
-  expect(new Usage(legacyPath, origin).status().prompt).toBe(false)
+  expect(new Usage(legacyPath, origin, '1.3.1').status().prompt).toBe(false)
 })
 it('deduplicates by channel, rotates at UTC+8 midnight and respects withdrawal and endpoint changes', () => {
   vi.useFakeTimers()

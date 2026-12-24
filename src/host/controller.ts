@@ -145,7 +145,7 @@ export class HostController {
   private pushCleanupTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly options: HostControllerOptions) {
-    this.usage = new Usage(join(options.storage, 'usage.json'))
+    this.usage = new Usage(join(options.storage, 'usage.json'), undefined, options.nodeVersion)
     this.pushBridge = options.pushBridge
     this.keepAwake = options.keepAwake ?? new KeepAwakeController({ log: options.logWarn })
     this.androidApk =
