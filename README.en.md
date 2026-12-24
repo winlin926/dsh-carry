@@ -19,7 +19,7 @@ An open-source remote control plugin for [DeepSeek Harness](https://github.com/d
 
 ![](assets/gallery-en.jpg)
 
-[Launch](assets/app-launch.jpg) · [Computers](assets/app-hosts.jpg) · [Questions](assets/app-question.jpg)
+[Settings](assets/app-settings.jpg) · [Computers](assets/app-hosts.jpg) · [Launch](assets/app-launch.jpg) · [Questions](assets/app-question.jpg) · [Workspaces](assets/app-dir-picker.jpg)
 
 ## Quick start
 
@@ -86,7 +86,7 @@ Built for regular use and switching between multiple computers: saved hosts, aut
 
 - The launch wave and counter show live plugin initialization progress.
 - Swipe from either edge to open or close sidebars; Back dismisses keyboards, menus, and dialogs one layer at a time while preserving drafts.
-- Press Back twice within two seconds on a loaded chat, or tap **Hosts & Settings** in the control center, to switch computers or check for updates.
+- Press Back twice within two seconds on a loaded chat, or tap **App settings** / **Switch** in the control center, to adjust appearance, routes, cache, or switch computers.
 
 </details>
 

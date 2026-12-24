@@ -19,7 +19,7 @@
 
 ![](assets/gallery-zh.jpg)
 
-[启动](assets/app-launch.jpg) · [我的电脑](assets/app-hosts.jpg) · [回答提问](assets/app-question.jpg)
+[设置](assets/app-settings.jpg) · [我的电脑](assets/app-hosts.jpg) · [启动](assets/app-launch.jpg) · [回答提问](assets/app-question.jpg) · [选择目录](assets/app-dir-picker.jpg)
 
 ## 快速开始
 
@@ -86,7 +86,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 - 启动页水波与数字实时显示插件加载进度。
 - 对话页左右滑动可展开或收起两侧栏；系统返回键逐层收起键盘、菜单与弹窗并保留草稿。
-- 对话主页两秒内连按两次返回，或在控制中心点「主机与设置」，可切换电脑与检查更新。
+- 对话主页两秒内连按两次返回，或在控制中心点「App 设置 / 切换电脑」，可随时切换外观与线路、清理缓存或切换电脑。
 
 </details>
 

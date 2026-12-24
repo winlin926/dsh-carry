@@ -103,9 +103,9 @@ Both panels use `POST /api/dsh-remote-connect/manage`. The entry point determine
 | Entry point | Identity check | Examples |
 | --- | --- | --- |
 | Local HTTP or desktop IPC | [Host handlers](../src/index.ts) use trusted host access and reject remote markers. HTTP also checks loopback, same origin, and internal gateway credentials. | Start or stop access, approve pairing, configure domains, revoke other devices |
-| Phone gateway | [Gateway](../src/gateway.ts) checks authorization and passes `local=false` with the device ID. | Read status, rename or unpair this device, set route preference, control computer sleep |
+| Phone gateway | [Gateway](../src/gateway.ts) checks authorization and passes `local=false` with the device ID. | Read status, rename or unpair this device, set route preference, control computer sleep, browse and create workspace folders |
 
-[manage.ts](../src/host/manage.ts) enforces `localOnly`, `requireCallerDevice`, and per-action validation. The [management contract](../src/shared/manage-contract.ts) defines shared messages. When adding actions, check both writable fields and the remote response. Hiding a button is insufficient. A paired phone still has powerful access to DSH tools and workspace files.
+[manage.ts](../src/host/manage.ts) enforces `localOnly`, `requireCallerDevice`, and per-action validation, while [directory-browser.ts](../src/host/directory-browser.ts) validates paths for remote directory listing and creation. The [management contract](../src/shared/manage-contract.ts) defines shared messages. When adding actions, check both writable fields and the remote response. Hiding a button is insufficient. A paired phone still has powerful access to DSH tools and workspace files.
 
 ### Page and data flow
 

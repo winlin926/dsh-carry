@@ -103,9 +103,9 @@ sequenceDiagram
 | 入口 | 身份判断 | 可执行的操作举例 |
 | --- | --- | --- |
 | 本机 HTTP 或桌面 IPC | [宿主入口](../src/index.ts)校验宿主身份。HTTP 还检查回环来源和同源，拒绝远程标记及网关内部凭据 | 启停连接、批准配对、管理域名和撤销其他设备 |
-| 手机网关 | [Gateway](../src/gateway.ts) 校验设备，传入 `local=false` 和调用设备 ID | 查看状态、修改本机名称、解除自身配对、调整线路偏好和电脑防休眠 |
+| 手机网关 | [Gateway](../src/gateway.ts) 校验设备，传入 `local=false` 和调用设备 ID | 查看状态、修改本机名称、解除自身配对、调整线路偏好、控制电脑防休眠，以及浏览和新建工作区目录 |
 
-[manage.ts](../src/host/manage.ts) 用 `localOnly`、`requireCallerDevice` 和各操作的参数检查执行授权。[管理契约](../src/shared/manage-contract.ts)定义双方共用的消息。增加操作时应同时检查远程返回字段和写入范围，不能只隐藏按钮。已授权手机仍能通过 DSH 界面操作工作区和工具，管理面板的限制不等于只读会话。
+[manage.ts](../src/host/manage.ts) 用 `localOnly`、`requireCallerDevice` 和各操作的参数检查执行授权，远程目录浏览与新建由 [directory-browser.ts](../src/host/directory-browser.ts) 校验路径边界。[管理契约](../src/shared/manage-contract.ts)定义双方共用的消息。增加操作时应同时检查远程返回字段和写入范围，不能只隐藏按钮。已授权手机仍能通过 DSH 界面操作工作区和工具，管理面板的限制不等于只读会话。
 
 ### 页面与数据
 

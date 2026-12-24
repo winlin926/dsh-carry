@@ -11,10 +11,12 @@ DSH Carry v1.3.0 首次推出 Android 客户端。手机端新增了侧栏滑动
 - 支持后台通知，锁屏后也能收到工具审批、AI 提问和任务完成提醒。
 - 按系统返回键可逐层收起键盘、菜单和侧栏，输入草稿会保留。在已加载的对话主界面连按两次返回键，可回到主机列表。
 - 支持在应用内检查和原地安装更新。电脑端插件升级时自动联动提醒，局域网下优先通过电脑中转加速下载并校验签名，失败自动回退 GitHub。
+- 新增了设置页面，支持切换外观模式、清理网页缓存、测试和切换连接线路。
 
 ### 新增
 
 - 新增了手机端侧栏滑动手势，在对话页面左右滑动即可展开或收起左右侧栏。
+- 新增了手机端工作区目录选择器，可直接浏览电脑目录、切换盘符、输入路径或新建文件夹。
 - 新增了线路记忆功能，分别记录 Wi-Fi 和移动网络下最近连接成功的线路，减少下次连接时的等待。
 - 新增了 Android 客户端下载入口。可在电脑端选择 GitHub 直连或局域网下载，也可在Android浏览器的控制中心下载安装包。
 - 新增了手机端插件版本显示和 GitHub 项目入口，打开控制中心即可查看。
@@ -52,10 +54,12 @@ DSH Carry v1.3.0 introduces the Android app. You can now swipe to open sidebars 
 - Get approval requests, AI questions, and task completion alerts in the background, even when your phone is locked.
 - Press Back to dismiss the keyboard, menus, and sidebars one at a time without losing your draft. Once the conversation has loaded, press Back twice on the main chat screen to return to My Computers.
 - Check for and install updates in place. Host plugin upgrades automatically prompt compatible updates, using your paired computer over LAN to accelerate downloads with signature verification and automatic GitHub fallback.
+- Added a Settings page to switch appearance modes, clear web cache, and test or switch connection routes.
 
 ### New
 
 - Swipe left or right in a conversation to open or close either sidebar.
+- Added a mobile workspace directory picker to browse computer folders, switch drives, enter a path, or create new folders.
 - Carry remembers the last working route separately for Wi-Fi and cellular connections to reduce wait times when reconnecting.
 - Download the Android app from GitHub or over your local network using the desktop panel. You can also download the APK from the control center in an Android browser.
 - View the plugin version and open the GitHub project from the mobile control center.
