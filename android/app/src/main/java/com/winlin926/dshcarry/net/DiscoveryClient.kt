@@ -39,8 +39,17 @@ class DiscoveryClient(private val store: HostStore) {
             val fingerprint = (nodeFingerprint ?: flatFingerprint)
                 ?.takeIf { it.length <= 128 && it.none { c -> c.isISOControl() } }
             val routes = parseRoutes(json)
-            if (name == null && kind == null && fingerprint == null && routes == null) return false
-            store.applyDiscovery(origin, name, kind, fingerprint, routes) != null
+            val appCompat = json.optJSONObject("appCompatibility")
+            val minAppVersion = appCompat?.optString("minAppVersion", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it.length <= 64 && it.none { c -> c.isISOControl() } }
+            val recommendedAppVersion = appCompat?.optString("recommendedAppVersion", "")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && it.length <= 64 && it.none { c -> c.isISOControl() } }
+            if (name == null && kind == null && fingerprint == null && routes == null && minAppVersion == null && recommendedAppVersion == null) {
+                return false
+            }
+            store.applyDiscovery(origin, name, kind, fingerprint, routes, minAppVersion, recommendedAppVersion) != null
         } catch (e: Exception) {
             // Silent degradation for the UI; only the exception type is logged (never the URL).
             Log.w(TAG, "Discovery unavailable (${e.javaClass.simpleName})")

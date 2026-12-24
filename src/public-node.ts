@@ -35,6 +35,13 @@ export interface DiscoveryRouteHint {
   type: DiscoveryRouteType
   origin: string
 }
+/** Optional Android App compatibility policy advertised by a gateway host; older clients ignore it. */
+export interface AppCompatibilityPolicy {
+  /** Minimum Android App semver required by this host; bumped only on breaking bridge/shell changes. */
+  minAppVersion: string
+  /** Recommended Android App semver that pairs cleanly with this host plugin. */
+  recommendedAppVersion: string
+}
 /** Discovery doubles as a reachability check; a node slower than this is unusable for the check. */
 export const PUBLIC_NODE_TIMEOUT = 5000
 /** `name` as a person reads it, counted in Unicode code points. */
@@ -104,6 +111,8 @@ export interface PublicNodeDiscovery {
   fingerprint: string | null
   /** Optional candidate origins for this same host; older clients ignore this extension. */
   routes?: DiscoveryRouteHint[]
+  /** Optional Android App version compatibility hints; older clients ignore this extension. */
+  appCompatibility?: AppCompatibilityPolicy
 }
 
 /** A discovery document whose address was validated; `url` is the normalized origin. */
@@ -263,6 +272,22 @@ function transportFailure(error: unknown): PublicNodeFailure {
     : failure('unreachable', '无法连接自建服务器：网络不可达，或域名没有指向正在运行的服务器。')
 }
 
+function parseAppCompatibility(value: unknown): AppCompatibilityPolicy | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const row = value as Record<string, unknown>
+  if (
+    typeof row.minAppVersion !== 'string' ||
+    !NODE_VERSION_PATTERN.test(row.minAppVersion) ||
+    typeof row.recommendedAppVersion !== 'string' ||
+    !NODE_VERSION_PATTERN.test(row.recommendedAppVersion)
+  )
+    return undefined
+  return {
+    minAppVersion: row.minAppVersion,
+    recommendedAppVersion: row.recommendedAppVersion,
+  }
+}
+
 function validateDiscovery(origin: string, input: unknown): PublicNodeDetection {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     return failure('bad-response', '节点发现接口的响应不是 JSON 对象。')
@@ -280,12 +305,14 @@ function validateDiscovery(origin: string, input: unknown): PublicNodeDetection 
     capabilities.push(item)
   }
   if (!capabilities.includes('pairing')) return failure('bad-capability', '节点能力列表缺少必需的 pairing。')
+  const appCompatibility = parseAppCompatibility(body.appCompatibility)
   const shared = {
     protocol: body.protocol,
     kind: body.kind,
     name: body.name,
     version: body.version,
     capabilities: [...new Set(capabilities)],
+    ...(appCompatibility ? { appCompatibility } : {}),
   }
   if (body.protocol === PUBLIC_NODE_PROTOCOL_V1) {
     if (typeof body.hostId !== 'string' || !HOST_ID_PATTERN.test(body.hostId))

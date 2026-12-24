@@ -650,6 +650,14 @@
       { defineAs: 'openHostList' },
     );
     exportFunction(
+      function openAppUpdate() {
+        if (!isAuthorizedOrigin()) return false;
+        return postAction({ type: 'openAppUpdate' });
+      },
+      bridge,
+      { defineAs: 'openAppUpdate' },
+    );
+    exportFunction(
       function getBackgroundNotifyState() {
         return isAuthorizedOrigin() ? state.bgNotifyState : DEFAULT_NOTIFY_STATE;
       },

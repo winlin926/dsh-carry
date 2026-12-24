@@ -124,6 +124,9 @@ internal class GeckoSessionEngine(
                 "openHostList" -> {
                     host.returnToHostList(clearTask = true)
                 }
+                "openAppUpdate" -> {
+                    host.openAppUpdate()
+                }
                 "setBackgroundNotifyEnabled" -> {
                     host.setBackgroundNotifyEnabled(payload.optBoolean("enabled", false))
                     pushBridgeState(port)

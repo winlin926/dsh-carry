@@ -224,4 +224,8 @@
     <string name="public_entry_title">Switch to the public connection?</string>
     <string name="public_entry_notice">This reloads the workspace. Save unsent text first. You may need to select attachments again.</string>
     <string name="public_entry_action">Switch</string>
+    <string name="update_required_title">App update required</string>
+    <string name="update_required_message">The computer plugin requires DSH Carry v%2$s or newer (installed: v%1$s). Update in place to keep your paired hosts and continue.</string>
+    <string name="update_required_action">Update now</string>
+    <string name="update_switch_host_action">Switch computer</string>
 </resources>

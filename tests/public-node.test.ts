@@ -970,4 +970,25 @@ describe('gateway discovery endpoint', () => {
     const base = await gatewayWith(undefined)
     expect((await fetch(`${base}${PUBLIC_NODE_PATH}`)).status).toBe(404)
   })
+  it('preserves valid optional appCompatibility and ignores malformed values', async () => {
+    const withCompat = {
+      ...GATEWAY_DOC,
+      appCompatibility: { minAppVersion: '1.3.0', recommendedAppVersion: '1.4.0' },
+    }
+    const ok = await detectPublicNode('https://node.example', {
+      fetch: async () => new Response(JSON.stringify(withCompat), { status: 200 }),
+    })
+    expect(ok.ok).toBe(true)
+    if (ok.ok) expect(ok.node.appCompatibility).toEqual({ minAppVersion: '1.3.0', recommendedAppVersion: '1.4.0' })
+
+    const withBadCompat = {
+      ...GATEWAY_DOC,
+      appCompatibility: { minAppVersion: 'bad version!', recommendedAppVersion: 123 },
+    }
+    const ignored = await detectPublicNode('https://node.example', {
+      fetch: async () => new Response(JSON.stringify(withBadCompat), { status: 200 }),
+    })
+    expect(ignored.ok).toBe(true)
+    if (ignored.ok) expect(ignored.node.appCompatibility).toBeUndefined()
+  })
 })

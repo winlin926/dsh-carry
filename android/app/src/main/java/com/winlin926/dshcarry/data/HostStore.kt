@@ -96,6 +96,8 @@ class HostStore(context: Context) {
         kind: String?,
         fingerprint: String?,
         routes: List<HostRoute>? = null,
+        minAppVersion: String? = null,
+        recommendedAppVersion: String? = null,
         now: Long = System.currentTimeMillis(),
     ): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
@@ -105,7 +107,11 @@ class HostStore(context: Context) {
             ?.trim()
             ?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none { c -> c.isISOControl() } }
         val cleanRoutes = sanitizeRoutes(routes).takeIf { it.isNotEmpty() }
-        if (cleanName == null && cleanKind == null && cleanFingerprint == null && cleanRoutes == null) return null
+        val cleanMinApp = cleanVersion(minAppVersion)
+        val cleanRecApp = cleanVersion(recommendedAppVersion)
+        if (cleanName == null && cleanKind == null && cleanFingerprint == null && cleanRoutes == null && cleanMinApp == null && cleanRecApp == null) {
+            return null
+        }
         return synchronized(lock) {
             val records = load().toMutableList()
             val index = records.indexOfFirst { it.origin == origin }
@@ -118,6 +124,8 @@ class HostStore(context: Context) {
                     kind = cleanKind ?: existing.kind,
                     fingerprint = cleanFingerprint ?: existing.fingerprint,
                     routes = cleanRoutes ?: existing.routes,
+                    minAppVersion = cleanMinApp ?: existing.minAppVersion,
+                    recommendedAppVersion = cleanRecApp ?: existing.recommendedAppVersion,
                 )
             } else {
                 HostRecord(
@@ -128,6 +136,8 @@ class HostStore(context: Context) {
                     fingerprint = cleanFingerprint,
                     lastUsedAt = now,
                     routes = cleanRoutes ?: emptyList(),
+                    minAppVersion = cleanMinApp,
+                    recommendedAppVersion = cleanRecApp,
                 )
             }
             if (index >= 0) records[index] = record else records.add(record)
@@ -195,6 +205,8 @@ class HostStore(context: Context) {
                         routes.add(HostRoute(type, routeOrigin))
                     }
                 }
+                val minAppVersion = if (obj.isNull("minAppVersion")) null else cleanVersion(obj.optString("minAppVersion", ""))
+                val recommendedAppVersion = if (obj.isNull("recommendedAppVersion")) null else cleanVersion(obj.optString("recommendedAppVersion", ""))
                 out.add(
                     HostRecord(
                         id = id,
@@ -205,6 +217,8 @@ class HostStore(context: Context) {
                         lastUsedAt = lastUsedAt,
                         routes = sanitizeRoutes(routes),
                         customName = customName,
+                        minAppVersion = minAppVersion,
+                        recommendedAppVersion = recommendedAppVersion,
                     ),
                 )
             }
@@ -224,6 +238,8 @@ class HostStore(context: Context) {
             obj.put("kind", record.kind)
             obj.put("customName", record.customName)
             if (record.fingerprint != null) obj.put("fingerprint", record.fingerprint)
+            if (record.minAppVersion != null) obj.put("minAppVersion", record.minAppVersion)
+            if (record.recommendedAppVersion != null) obj.put("recommendedAppVersion", record.recommendedAppVersion)
             obj.put("lastUsedAt", record.lastUsedAt)
             val routes = JSONArray()
             for (route in sanitizeRoutes(record.routes)) {
@@ -237,6 +253,9 @@ class HostStore(context: Context) {
 
     private fun cleanName(raw: String?): String? =
         raw?.filterNot { it.isISOControl() }?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+
+    private fun cleanVersion(raw: String?): String? =
+        raw?.filterNot { it.isISOControl() }?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
 
     private fun normalizeKind(raw: String?): String? =
         raw?.trim()?.lowercase()?.takeIf { it in HostRecord.KINDS }

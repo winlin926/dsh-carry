@@ -126,7 +126,10 @@ class UpdateChecker(
 
     /** Blocking check; call from a background thread or use [check]. Synchronized for timestamp consistency. */
     @Synchronized
-    fun checkBlocking(force: Boolean = false): UpdateCheckResult {
+    fun checkBlocking(
+        force: Boolean = false,
+        hostFallback: (() -> UpdateManifest?)? = null,
+    ): UpdateCheckResult {
         val now = clock()
         val last = readLastCheckAt()
         if (!force && last > 0L && now >= last && now - last < minCheckIntervalMs) {
@@ -134,11 +137,14 @@ class UpdateChecker(
             return UpdateCheckResult.Throttled(lastCheckedAtMillis = last, nextCheckAtMillis = next)
         }
         writeLastCheckAt(now)
-        return performCheck()
+        return performCheck(hostFallback)
     }
 
     /** Suspending check; performs network I/O on [Dispatchers.IO]. */
-    suspend fun check(force: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) { checkBlocking(force) }
+    suspend fun check(
+        force: Boolean = false,
+        hostFallback: (() -> UpdateManifest?)? = null,
+    ): UpdateCheckResult = withContext(Dispatchers.IO) { checkBlocking(force, hostFallback) }
 
     private fun readLastCheckAt(): Long {
         val stored = preferences ?: return memoryLastCheckAt
@@ -158,7 +164,7 @@ class UpdateChecker(
         }
     }
 
-    private fun performCheck(): UpdateCheckResult {
+    private fun performCheck(hostFallback: (() -> UpdateManifest?)?): UpdateCheckResult {
         var lastFailure: UpdateCheckResult.Error? = null
         var anyNoRelease = false
         var apiNoRelease = false
@@ -199,6 +205,15 @@ class UpdateChecker(
                     else -> lastFailure = UpdateCheckResult.Error(UpdateCheckError.HTTP, "Releases API HTTP $status")
                 }
             }
+        }
+
+        if (hostFallback != null) {
+            val fallbackManifest = try {
+                hostFallback()
+            } catch (_: Throwable) {
+                null
+            }
+            if (fallbackManifest != null) return toResult(fallbackManifest)
         }
 
         if (apiNoRelease || (lastFailure == null && anyNoRelease)) return UpdateCheckResult.NoPublishedRelease

@@ -2398,14 +2398,16 @@ describe('Android browser control center APK card', () => {
     reactHookState.beginRender()
     expect(textOf(MobileControlCenter(props))).not.toContain('发现新版 App')
 
+    const openAppUpdate = vi.fn(() => true)
     const outdatedBridge = {
       getBridgeVersion: () => 1,
       getPlatform: () => 'android',
       getAppVersion: () => '1.0.0',
       setKeepScreenOn: () => true,
+      openAppUpdate,
     }
     const env = stubBrowserEnv({ userAgent: androidUa, native: outdatedBridge })
-    stubAnchorDocument()
+    const { anchors } = stubAnchorDocument()
     const outdatedFetch = vi.fn(async () => jsonResponse(availableInfo))
     transportHolder.__DSH_TRANSPORT__ = { fetch: outdatedFetch }
     reactHookState.reset()
@@ -2417,6 +2419,12 @@ describe('Android browser control center APK card', () => {
       reactHookState.beginRender()
       expect(textOf(MobileControlCenter(props))).toContain(`发现新版 App (v${latestVersion})`)
     })
+    reactHookState.beginRender()
+    const updateBtn = walk(MobileControlCenter(props)).find((el) => el.props['data-action'] === 'download-android-app')!
+    await updateBtn.props.onClick?.()
+    expect(openAppUpdate).toHaveBeenCalledOnce()
+    expect(anchors).toHaveLength(0)
+
     reactHookState.beginRender()
     const close = walk(MobileControlCenter(props)).find((el) => el.props['data-action'] === 'dismiss-android-app')!
     close.props.onClick?.()

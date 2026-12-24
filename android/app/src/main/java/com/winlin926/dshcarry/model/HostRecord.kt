@@ -12,6 +12,10 @@ data class HostRecord(
     val routes: List<HostRoute> = emptyList(),
     /** True once renamed on this phone; advertised names then leave [name] untouched. */
     val customName: Boolean = false,
+    /** Optional minimum Android App version required by this host's plugin. */
+    val minAppVersion: String? = null,
+    /** Optional recommended Android App version advertised by this host's plugin. */
+    val recommendedAppVersion: String? = null,
 ) {
     companion object {
         const val KIND_GATEWAY = "gateway"

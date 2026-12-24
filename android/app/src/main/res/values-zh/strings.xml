@@ -220,4 +220,8 @@
     <string name="public_entry_title">切换到公网连接？</string>
     <string name="public_entry_notice">切换会重新打开工作区。请先保存未发送的文字，附件可能需要重新选择。</string>
     <string name="public_entry_action">切换</string>
+    <string name="update_required_title">需要更新客户端</string>
+    <string name="update_required_message">电脑端插件需要 DSH Carry v%2$s 或更高版本（当前 v%1$s）。直接原地更新即可保留已配对主机并继续使用。</string>
+    <string name="update_required_action">立即更新</string>
+    <string name="update_switch_host_action">切换电脑</string>
 </resources>

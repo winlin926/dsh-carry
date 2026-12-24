@@ -123,6 +123,7 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
 import com.winlin926.dshcarry.update.ApkUpdateInstaller
+import com.winlin926.dshcarry.update.HostUpdateRelay
 import com.winlin926.dshcarry.update.InstallError
 import com.winlin926.dshcarry.update.InstallResult
 import com.winlin926.dshcarry.update.UpdateCheckError
@@ -182,6 +183,7 @@ class HostListActivity : ComponentActivity() {
     private var pendingKeepAliveEnable = false
     private var autoUpdateChecked = false
     private var openUpdateCheckRequested = false
+    private var preferredUpdateHostOrigin: String? = null
     private var updateCheckRunning = false
     private var pendingManualUpdateResult = false
     private var installRunning = false
@@ -238,6 +240,7 @@ class HostListActivity : ComponentActivity() {
         refreshBackgroundKeepAliveState()
         refreshBatteryOptimizationState()
         openUpdateCheckRequested = intent?.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false) == true
+        preferredUpdateHostOrigin = intent?.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }
         // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
         if (savedInstanceState == null && tryAutoConnect()) {
             awaitingSessionReturn = true
@@ -334,6 +337,9 @@ class HostListActivity : ComponentActivity() {
         resetHostBack()
         if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false)) {
             openUpdateCheckRequested = true
+        }
+        intent.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            preferredUpdateHostOrigin = it
         }
         refreshBatteryOptimizationState()
         refreshBackgroundKeepAliveState()
@@ -584,9 +590,13 @@ class HostListActivity : ComponentActivity() {
             showUpdateDialog = true
         }
         val appContext = applicationContext
+        val preferredOrigin = preferredUpdateHostOrigin
         Thread({
             val result: UpdateCheckResult = try {
-                UpdateChecker(appContext).checkBlocking(force = manual)
+                UpdateChecker(appContext).checkBlocking(
+                    force = manual,
+                    hostFallback = { fetchManifestFromPairedHosts(appContext, preferredOrigin) },
+                )
             } catch (_: Throwable) {
                 UpdateCheckResult.Error(UpdateCheckError.NETWORK)
             }
@@ -644,9 +654,13 @@ class HostListActivity : ComponentActivity() {
         showUpdateDialog = true
         updateUiState = UpdateUiState.Installing(manifest, 0)
         val appContext = applicationContext
+        val preferredOrigin = preferredUpdateHostOrigin
         Thread({
             val result: InstallResult = try {
-                ApkUpdateInstaller(appContext).installBlocking(manifest) { progress ->
+                ApkUpdateInstaller(appContext).installBlocking(
+                    manifest = manifest,
+                    lanDownloadProvider = { prepareLanApkDownload(appContext, preferredOrigin, manifest) },
+                ) { progress ->
                     mainHandler.post {
                         if (!isDestroyed && updateUiState is UpdateUiState.Installing) {
                             updateUiState = UpdateUiState.Installing(manifest, progress)
@@ -682,6 +696,51 @@ class HostListActivity : ComponentActivity() {
         }, "dsh-update-install").start()
     }
 
+    private fun candidateUpdateOrigins(appContext: Context, preferredOrigin: String?): List<String> {
+        val ordered = LinkedHashSet<String>()
+        val records = HostStore(appContext).getAll()
+        preferredOrigin?.let { raw ->
+            HostUrlPolicy.normalizeHostOrigin(raw)?.let { normalized ->
+                ordered.add(normalized)
+                records.firstOrNull { it.origin == normalized || it.effectiveRoutes().any { r -> r.origin == normalized } }
+                    ?.effectiveRoutes()
+                    ?.forEach { ordered.add(it.origin) }
+            }
+        }
+        for (record in records) {
+            record.effectiveRoutes().forEach { ordered.add(it.origin) }
+        }
+        return ordered.toList()
+    }
+
+    private fun fetchManifestFromPairedHosts(appContext: Context, preferredOrigin: String?): UpdateManifest? {
+        val cookieStore = BrowserEngineFactory.cookieStore(appContext)
+        for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
+            val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
+            if (cookie.isBlank()) continue
+            val manifest = HostUpdateRelay.fetchManifestFromHost(origin, cookie)
+            if (manifest != null) return manifest
+        }
+        return null
+    }
+
+    private fun prepareLanApkDownload(
+        appContext: Context,
+        preferredOrigin: String?,
+        manifest: UpdateManifest,
+    ): Pair<String, String>? {
+        val cookieStore = BrowserEngineFactory.cookieStore(appContext)
+        for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
+            val host = runCatching { URI(origin).host }.getOrNull() ?: continue
+            if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) continue
+            val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
+            if (cookie.isBlank()) continue
+            val lanUrl = HostUpdateRelay.prepareLanApkUrl(origin, cookie, manifest)
+            if (lanUrl != null) return origin to lanUrl
+        }
+        return null
+    }
+
     private fun openReleasesPage() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
@@ -703,6 +762,7 @@ class HostListActivity : ComponentActivity() {
         /** Pass as true when returning to the list from a session so it never auto-opens the host again. */
         const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
         const val EXTRA_OPEN_UPDATE_CHECK = "open_update_check"
+        const val EXTRA_UPDATE_HOST_ORIGIN = "update_host_origin"
         private const val RELEASES_URL = "https://github.com/winlin926/dsh-carry/releases"
     }
 }

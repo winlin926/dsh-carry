@@ -212,6 +212,13 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
     const session = androidDownloadSession.current
     setAndroidAppNotice(null)
     setAndroidAppFallback(false)
+    if (isNativeAndroid && typeof nativeBridge?.openAppUpdate === 'function') {
+      try {
+        if (nativeBridge.openAppUpdate() === true) return
+      } catch {
+        /* fall through to legacy browser/LAN download */
+      }
+    }
     if (weChatBrowser) {
       setAndroidAppNotice({
         tone: 'warn',

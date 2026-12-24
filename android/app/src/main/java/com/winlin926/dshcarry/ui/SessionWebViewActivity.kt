@@ -97,6 +97,8 @@ import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
+import com.winlin926.dshcarry.update.AppCompatibilityPolicy
+import com.winlin926.dshcarry.update.HostUpdateRelay
 import com.winlin926.dshcarry.update.UpdateCheckResult
 import com.winlin926.dshcarry.update.UpdateChecker
 import com.winlin926.dshcarry.update.UpdateManifest
@@ -160,7 +162,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private val landingLock = Any()
     private var pendingBackgroundNotifyEnable = false
     private var autoUpdateChecked = false
+    private var hostLinkedUpdateChecked = false
     private var availableUpdate by mutableStateOf<UpdateManifest?>(null)
+    private var updateSuggestedByHost by mutableStateOf(false)
+    private var requiredUpdateVersion by mutableStateOf<String?>(null)
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
@@ -277,8 +282,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private fun SessionOverlays(overlays: ComposeView) {
         val validLaunch = engine != null
         val launch = validLaunch && loadingShown && loadingHomeTarget
-        val blocking = !validLaunch || pageError != null || launch
-        val update = availableUpdate?.takeIf { validLaunch && !loadingShown && pageError == null }
+        val requiredVersion = requiredUpdateVersion?.takeIf { validLaunch && !loadingShown && pageError == null }
+        val blocking = !validLaunch || pageError != null || launch || requiredVersion != null
+        val update = availableUpdate?.takeIf { validLaunch && !loadingShown && pageError == null && requiredVersion == null }
         val visible = blocking || update != null || showPublicEntryConfirmation
         SideEffect {
             overlays.visibility = if (visible) View.VISIBLE else View.GONE
@@ -340,9 +346,22 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                     },
                 )
             }
+            if (requiredVersion != null) {
+                ErrorOverlay(
+                    title = stringResource(R.string.update_required_title),
+                    message = stringResource(R.string.update_required_message, BuildConfig.VERSION_NAME, requiredVersion),
+                    retryLabel = stringResource(R.string.update_required_action),
+                    backLabel = stringResource(R.string.update_switch_host_action),
+                    iconRes = R.drawable.ic_update,
+                    tone = ErrorOverlayTone.WARN,
+                    onRetry = { openHostListForUpdate() },
+                    onBack = { returnToHostList(clearTask = false) },
+                )
+            }
             update?.let { manifest ->
                 SessionUpdateBanner(
                     versionName = manifest.versionName,
+                    hostTriggered = updateSuggestedByHost,
                     chinese = chinese,
                     onUpdate = {
                         availableUpdate = null
@@ -861,12 +880,21 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         }
     }
 
+    override fun openAppUpdate(): Boolean {
+        openHostListForUpdate()
+        return true
+    }
+
     /** Called by the bridge (main thread) or local back/error UI. */
     private fun openHostListForUpdate() {
         store.setStayOnHostList(true)
+        val activeOrigin = expectedOrigin.ifEmpty { hostOrigin }
         val intent = Intent(this, HostListActivity::class.java)
             .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
             .putExtra(HostListActivity.EXTRA_OPEN_UPDATE_CHECK, true)
+            .apply {
+                if (activeOrigin.isNotEmpty()) putExtra(HostListActivity.EXTRA_UPDATE_HOST_ORIGIN, activeOrigin)
+            }
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         try {
             startActivity(intent)
@@ -1205,7 +1233,15 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         val appContext = applicationContext
         Thread({
             try {
-                DiscoveryClient(HostStore(appContext)).discover(origin)
+                val hostStore = HostStore(appContext)
+                DiscoveryClient(hostStore).discover(origin)
+                val updated = hostStore.findByOrigin(origin)
+                    ?: hostOrigin.takeIf { it.isNotEmpty() }?.let { hostStore.findByOrigin(it) }
+                if (updated != null) {
+                    mainHandler.post {
+                        if (!isDestroyed && !isFinishing) evaluateHostCompatibility(updated)
+                    }
+                }
             } catch (_: Exception) {
                 // Discovery is best-effort and silently degrades.
             }
@@ -1232,16 +1268,63 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             }
         }
         refreshBackgroundNotifyUi()
-        checkForUpdatesSilently()
+        if (::store.isInitialized) {
+            val activeRecord = store.findByOrigin(expectedOrigin.ifEmpty { hostOrigin })
+                ?: hostOrigin.takeIf { it.isNotEmpty() }?.let { store.findByOrigin(it) }
+            evaluateHostCompatibility(activeRecord)
+        }
+        checkForUpdatesSilently(force = false)
     }
 
-    private fun checkForUpdatesSilently() {
-        if (autoUpdateChecked || BuildConfig.DEBUG) return
+    private fun evaluateHostCompatibility(record: HostRecord?) {
+        val eval = AppCompatibilityPolicy.evaluate(
+            installedVersion = BuildConfig.VERSION_NAME,
+            minAppVersion = record?.minAppVersion,
+            recommendedAppVersion = record?.recommendedAppVersion,
+        )
+        when (eval.level) {
+            AppCompatibilityPolicy.CompatibilityLevel.UPDATE_REQUIRED -> {
+                requiredUpdateVersion = eval.minAppVersion
+                updateSuggestedByHost = true
+                if (!hostLinkedUpdateChecked) {
+                    hostLinkedUpdateChecked = true
+                    checkForUpdatesSilently(force = true)
+                }
+            }
+            AppCompatibilityPolicy.CompatibilityLevel.UPDATE_RECOMMENDED -> {
+                requiredUpdateVersion = null
+                updateSuggestedByHost = true
+                if (!hostLinkedUpdateChecked) {
+                    hostLinkedUpdateChecked = true
+                    checkForUpdatesSilently(force = true)
+                }
+            }
+            AppCompatibilityPolicy.CompatibilityLevel.COMPATIBLE -> {
+                requiredUpdateVersion = null
+            }
+        }
+    }
+
+    private fun checkForUpdatesSilently(force: Boolean = false) {
+        if ((!force && autoUpdateChecked) || BuildConfig.DEBUG) return
         autoUpdateChecked = true
         val appContext = applicationContext
+        val originForFallback = expectedOrigin.ifEmpty { hostOrigin }
         Thread({
             val result = try {
-                UpdateChecker(appContext).checkBlocking(force = false)
+                UpdateChecker(appContext).checkBlocking(
+                    force = force,
+                    hostFallback = {
+                        if (originForFallback.isEmpty()) null else {
+                            val cookie = runCatching {
+                                BrowserEngineFactory.cookieStore(appContext).getCookieHeader(originForFallback)
+                            }.getOrNull()
+                            if (cookie.isNullOrBlank()) null else {
+                                HostUpdateRelay.fetchManifestFromHost(originForFallback, cookie)
+                            }
+                        }
+                    },
+                )
             } catch (_: Throwable) {
                 return@Thread
             }
@@ -1279,11 +1362,18 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 @Composable
 private fun SessionUpdateBanner(
     versionName: String,
+    hostTriggered: Boolean = false,
     chinese: Boolean,
     onUpdate: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val label = when {
+        hostTriggered && chinese -> "电脑插件已升级 · v$versionName"
+        hostTriggered -> "Host updated · v$versionName"
+        chinese -> "发现新版本 v$versionName"
+        else -> "Update v$versionName available"
+    }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -1298,7 +1388,7 @@ private fun SessionUpdateBanner(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = if (chinese) "发现新版本 v$versionName" else "Update v$versionName available",
+                text = label,
                 modifier = Modifier.weight(1f),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,

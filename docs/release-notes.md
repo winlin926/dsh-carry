@@ -10,7 +10,7 @@ DSH Carry v1.3.0 首次推出 Android 客户端。手机端新增了侧栏滑动
 - 可在应用内继续电脑上的 DSH 会话。点击输入框旁的「＋」即可拍照、从相册选择图片或上传文件。
 - 支持后台通知，锁屏后也能收到工具审批、AI 提问和任务完成提醒。
 - 按系统返回键可逐层收起键盘、菜单和侧栏，输入草稿会保留。在已加载的对话主界面连按两次返回键，可回到主机列表。
-- 支持在应用内检查和安装更新。开启自动连接后，进入会话也能收到新版本提醒。
+- 支持在应用内检查和原地安装更新。电脑端插件升级时自动联动提醒，局域网下优先通过电脑中转加速下载并校验签名，失败自动回退 GitHub。
 
 ### 新增
 
@@ -51,7 +51,7 @@ DSH Carry v1.3.0 introduces the Android app. You can now swipe to open sidebars 
 - Continue the same DSH conversation you started on your computer. Tap “+” beside the message box to take a photo, choose an image, or upload a file.
 - Get approval requests, AI questions, and task completion alerts in the background, even when your phone is locked.
 - Press Back to dismiss the keyboard, menus, and sidebars one at a time without losing your draft. Once the conversation has loaded, press Back twice on the main chat screen to return to My Computers.
-- Check for and install updates in the app. Update notices also appear in the session when you connect automatically.
+- Check for and install updates in place. Host plugin upgrades automatically prompt compatible updates, using your paired computer over LAN to accelerate downloads with signature verification and automatic GitHub fallback.
 
 ### New
 

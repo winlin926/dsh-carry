@@ -118,6 +118,12 @@ it('exposes device name and boot reporting, and forwards native network events t
   expect(bridge.reportBootState(42)).toBe(false)
   expect(content.posted).toHaveLength(1)
 
+  expect(bridge.openAppUpdate()).toBe(true)
+  expect(content.posted.at(-1)).toEqual({ type: 'openAppUpdate' })
+  content.window.location.origin = 'https://evil.example'
+  expect(bridge.openAppUpdate()).toBe(false)
+  content.window.location.origin = 'https://rc.example'
+
   content.message({ type: 'networkChanged' })
   expect(content.events.at(-1)).toBe('dsh-rc-network-changed')
   content.window.location.origin = 'https://evil.example'

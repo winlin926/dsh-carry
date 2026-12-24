@@ -27,6 +27,9 @@ import { webServerOrigin } from './upstream-http.js'
 
 export { hostCookie, lanAddresses }
 
+/** Minimum Android App version required by this host plugin; bump only on breaking bridge/shell changes. */
+export const MIN_ANDROID_APP_VERSION = '1.3.0'
+
 /** Advertised by discovery; read from the installed package so it always matches the running build. */
 const NODE_VERSION = (() => {
   try {
@@ -94,6 +97,10 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     node: { id: hostIdentity.hostId, fingerprint: hostIdentity.fingerprint, publicKey: hostIdentity.publicKey },
     hostId: hostIdentity.hostId,
     fingerprint: hostIdentity.fingerprint,
+    appCompatibility: {
+      minAppVersion: MIN_ANDROID_APP_VERSION,
+      recommendedAppVersion: NODE_VERSION,
+    },
   }
 
   const ownedServer = !ctx.get('webServer')
