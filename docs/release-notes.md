@@ -1,9 +1,9 @@
-# v1.3.2
+# v1.3.3
 
 ## 中文
 
-优化了 Linux 下的外网访问提示和部分交互细节，补充了远程服务器接入指南。
+优化了 Android App 的更新体验，支持后台下载和断点续传，修复了部分机型更新失败的问题。
 
 ## English
 
-Improved external access guidance on Linux, refined UI interactions, and expanded the remote server setup guide.
+Improved the Android app update experience with resumable background downloads and fixed update failures on some devices.
