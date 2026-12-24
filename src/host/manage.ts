@@ -6,6 +6,7 @@ import {
   type PushSubscriptionPayload,
 } from '../shared/manage-contract.js'
 import type { HostController } from './controller.js'
+import { createHostDirectory, listHostDirectories } from './directory-browser.js'
 import {
   handleAddPublicNode,
   handleCheckPublicNode,
@@ -291,6 +292,31 @@ const ACTIONS = {
         )
       }
       return controller.androidAppPrepareLan(local ? undefined : context?.origin)
+    },
+  },
+  listHostDirectories: {
+    localOnly: false,
+    run: (_controller, input, local, callerDeviceId) => {
+      requirePairedCaller(local, callerDeviceId)
+      if (input.path !== undefined && typeof input.path !== 'string') {
+        throw new LocalizedManageError('INVALID_INPUT', '目录路径参数无效。', 'Invalid directory path.', 400)
+      }
+      return listHostDirectories(input.path)
+    },
+  },
+  createHostDirectory: {
+    localOnly: false,
+    run: (_controller, input, local, callerDeviceId) => {
+      requirePairedCaller(local, callerDeviceId)
+      if (typeof input.path !== 'string' || typeof input.name !== 'string') {
+        throw new LocalizedManageError(
+          'INVALID_INPUT',
+          '缺少上级目录或文件夹名称。',
+          'Parent path and folder name are required.',
+          400,
+        )
+      }
+      return createHostDirectory(input.path, input.name)
     },
   },
   preferences: {

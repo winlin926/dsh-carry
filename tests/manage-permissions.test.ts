@@ -500,4 +500,47 @@ describe('manage action permission matrix (local vs remote)', () => {
     expect(snapshot.bestDomain).toBe('https://fast.example.com')
     expect(snapshot.bestId).toBe('domain')
   })
+
+  it('allows paired devices and local callers to browse and create host directories while rejecting unpaired callers', async () => {
+    const { manage, pairPhone } = await createTestHarness()
+    const tempDir = mkdtempSync(join(tmpdir(), 'dsh-rc-dir-perm-'))
+    cleanups.push(() => rmSync(tempDir, { recursive: true, force: true }))
+    mkdirSync(join(tempDir, 'existing-sub'))
+
+    // Unpaired remote call (no callerDeviceId) must be refused with CALLER_DEVICE_REQUIRED.
+    await expect(manage({ action: 'listHostDirectories', path: tempDir }, false, undefined)).rejects.toMatchObject({
+      code: 'CALLER_DEVICE_REQUIRED',
+      status: 403,
+    })
+    await expect(
+      manage({ action: 'createHostDirectory', path: tempDir, name: 'new-sub' }, false, undefined),
+    ).rejects.toMatchObject({
+      code: 'CALLER_DEVICE_REQUIRED',
+      status: 403,
+    })
+
+    // Local call succeeds.
+    const localList = (await manage({ action: 'listHostDirectories', path: tempDir }, true)) as {
+      path: string
+      entries: Array<{ name: string }>
+    }
+    expect(localList.path).toBe(tempDir)
+    expect(localList.entries.map((entry) => entry.name)).toEqual(['existing-sub'])
+
+    // Paired remote device call succeeds through the real gateway.
+    const phone = await pairPhone('Phone Picker')
+    const listed = await phone.call({ action: 'listHostDirectories', path: tempDir })
+    expect(listed.status).toBe(200)
+    expect((listed.body as { entries: Array<{ name: string }> }).entries.map((e) => e.name)).toEqual(['existing-sub'])
+
+    const created = await phone.call({ action: 'createHostDirectory', path: tempDir, name: 'from-phone' })
+    expect(created.status).toBe(200)
+    expect((created.body as { name: string; path: string }).name).toBe('from-phone')
+
+    // Invalid payload types are rejected with 400.
+    const badList = await phone.call({ action: 'listHostDirectories', path: 123 })
+    expect(badList.status).toBe(400)
+    const badCreate = await phone.call({ action: 'createHostDirectory', path: tempDir })
+    expect(badCreate.status).toBe(400)
+  })
 })

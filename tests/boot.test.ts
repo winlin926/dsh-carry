@@ -1958,3 +1958,12 @@ it('keeps direct HTML previews on the direct link even when a native bridge exis
   await settle()
   expect(body.children[0]?.textContent).toContain('文件不存在')
 })
+
+it('installs the remote directory picker bridge and locks host backend advertisement to native', () => {
+  const f = bootPage(undefined, {})
+  expect(typeof f.window.__DSH_DIRECTORY_PICKER__?.pick).toBe('function')
+  expect(f.window.__DSH_DIRECTORY_PICKER_BACKEND__).toEqual({ kind: 'native' })
+  // Host index injection attempting to switch the remote page to browse keeps Carry's picker active.
+  f.window.__DSH_DIRECTORY_PICKER_BACKEND__ = { kind: 'browse' }
+  expect(f.window.__DSH_DIRECTORY_PICKER_BACKEND__).toEqual({ kind: 'native' })
+})

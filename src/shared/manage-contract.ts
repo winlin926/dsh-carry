@@ -313,6 +313,39 @@ export interface Status {
   push?: PushStatus
 }
 
+export interface HostDirectoryEntry {
+  name: string
+  path: string
+  hidden: boolean
+}
+
+export interface HostDirectoryQuickLink {
+  kind: 'home' | 'desktop' | 'documents' | 'root'
+  path: string
+}
+
+export interface HostDirectoryDrive {
+  label: string
+  path: string
+}
+
+export interface HostDirectoryListing {
+  path: string
+  parentPath: string | null
+  home: string
+  separator: '\\' | '/'
+  crumbs: HostDirectoryEntry[]
+  quickLinks: HostDirectoryQuickLink[]
+  drives: HostDirectoryDrive[]
+  entries: HostDirectoryEntry[]
+  truncated: boolean
+}
+
+export interface HostDirectoryCreateResult {
+  path: string
+  name: string
+}
+
 export type ManageErrorCode =
   | 'UNKNOWN_ACTION'
   | 'LOCAL_ONLY'
@@ -326,6 +359,10 @@ export type ManageErrorCode =
   | 'ANDROID_UPDATE_UNAVAILABLE'
   | 'ANDROID_INTEGRITY_FAILED'
   | 'ANDROID_DOWNLOAD_FAILED'
+  | 'DIRECTORY_NOT_FOUND'
+  | 'DIRECTORY_UNREADABLE'
+  | 'DIRECTORY_EXISTS'
+  | 'DIRECTORY_CREATE_FAILED'
   | 'INTERNAL_ERROR'
 
 /**
@@ -401,5 +438,7 @@ export type ManageActionInput =
   | { action: 'keepAwake'; enabled: boolean }
   | { action: 'androidAppInfo' }
   | { action: 'androidAppPrepareLan' }
+  | { action: 'listHostDirectories'; path?: string }
+  | { action: 'createHostDirectory'; path: string; name: string }
 
 export type ManageActionName = ManageActionInput['action']

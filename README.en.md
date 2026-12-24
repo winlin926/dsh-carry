@@ -62,6 +62,7 @@ Verify the device name and click **Allow** on your computer. Your phone immediat
 ## Highlights
 
 - **Follow tasks live:** Read streaming replies and tool output, answer questions, and approve next steps.
+- **Remote workspaces:** Browse computer folders, switch drives, create folders, and add workspaces directly on your phone without desktop chooser dialogs.
 - **Preview outputs:** Download workspace files or render generated HTML directly on your phone.
 - **Stay notified:** Receive alerts for approvals, questions, and finished runs. [Requirements](#common-questions)
 - **Dual-device controls:** Measure latency, pick route preferences, and toggle computer keep-awake and phone screen awake independently.

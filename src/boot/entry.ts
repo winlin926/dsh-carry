@@ -4,6 +4,7 @@ import { getNativeBridge } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
+import { installDirectoryPicker } from './directory-picker.js'
 import { installFileLinkInterceptor } from './file-links.js'
 import { createLaunchTiming } from './launch-timing.js'
 import { installMobileComposer } from './mobile-composer.js'
@@ -443,6 +444,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     syncWakeLock()
   }
 
+  installDirectoryPicker({ globals, routedFetch, language, say })
   installFileLinkInterceptor({ link, language, say })
   installMobileGestures()
   installMobileComposer(say)

@@ -98,6 +98,172 @@ async function checkComposer(browser) {
   }
 }
 
+async function checkDirectoryPicker(browser) {
+  const tree = {
+    'C:\\Users\\admin': ['.cache', 'Desktop', 'Projects'],
+    'C:\\Users\\admin\\Projects': ['dsh-carry'],
+    'D:\\': ['Work', '$RECYCLE.BIN'],
+    'D:\\Work': [],
+  }
+  const listingFor = (path) => {
+    const target = path || 'C:\\Users\\admin'
+    const children = tree[target]
+    if (!children) return null
+    const root = target.slice(0, 3)
+    const rest = target.slice(3).split('\\').filter(Boolean)
+    const crumbs = [{ name: root.slice(0, 2), path: root, hidden: false }]
+    let acc = root
+    for (const seg of rest) {
+      acc = acc.endsWith('\\') ? `${acc}${seg}` : `${acc}\\${seg}`
+      crumbs.push({ name: seg, path: acc, hidden: false })
+    }
+    const parentPath = target.length <= 3 ? null : (crumbs.at(-2)?.path ?? null)
+    return {
+      path: target,
+      parentPath,
+      home: 'C:\\Users\\admin',
+      separator: '\\',
+      crumbs,
+      quickLinks: [
+        { kind: 'home', path: 'C:\\Users\\admin' },
+        { kind: 'desktop', path: 'C:\\Users\\admin\\Desktop' },
+      ],
+      drives: [
+        { label: 'C:', path: 'C:\\' },
+        { label: 'D:', path: 'D:\\' },
+      ],
+      entries: children.map((name) => ({
+        name,
+        path: target.endsWith('\\') ? `${target}${name}` : `${target}\\${name}`,
+        hidden: name.startsWith('.') || name.startsWith('$'),
+      })),
+      truncated: false,
+    }
+  }
+
+  for (const [width, height, colorScheme] of [
+    [390, 844, 'light'],
+    [320, 680, 'dark'],
+  ]) {
+    const page = await browser.newPage({
+      viewport: { width, height },
+      locale: 'zh-CN',
+      hasTouch: true,
+      isMobile: true,
+      userAgent: 'Android DshCarry/1.3',
+      colorScheme,
+    })
+    try {
+      page.setDefaultTimeout(5000)
+      await page.route('**/*', (route) => route.fulfill({ status: 204 }))
+      await page.route('http://carry.test/', (route) =>
+        route.fulfill({
+          contentType: 'text/html',
+          body: '<meta name="viewport" content="width=device-width,initial-scale=1"><main>ok</main>',
+        }),
+      )
+      await page.route('http://carry.test/api/dsh-remote-connect/manage', async (route) => {
+        const body = route.request().postDataJSON()
+        if (body?.action === 'listHostDirectories') {
+          const data = listingFor(body.path)
+          if (!data) {
+            await route.fulfill({
+              status: 404,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: '找不到该路径', code: 'DIRECTORY_NOT_FOUND' }),
+            })
+            return
+          }
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) })
+          return
+        }
+        if (body?.action === 'createHostDirectory') {
+          const parent = body.path
+          const name = String(body.name ?? '').trim()
+          const next = parent.endsWith('\\') ? `${parent}${name}` : `${parent}\\${name}`
+          tree[parent] = [...(tree[parent] ?? []), name]
+          tree[next] = []
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ path: next, name }),
+          })
+          return
+        }
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) })
+      })
+
+      await page.goto('http://carry.test/')
+      await page.addScriptTag({ path: join(root, 'lib/boot.js') })
+      const backendKind = await page.evaluate(() => {
+        window.__dshBootBundle.runRemoteBoot({ entry: 'lan' })
+        window.__DSH_DIRECTORY_PICKER_BACKEND__ = { kind: 'browse' }
+        return window.__DSH_DIRECTORY_PICKER_BACKEND__?.kind
+      })
+      assert.equal(backendKind, 'native')
+
+      await page.evaluate(() => {
+        window.__pickedPromise = window.__DSH_DIRECTORY_PICKER__.pick()
+      })
+      const dialog = page.locator('#dsh-rc-dir-picker')
+      await dialog.waitFor({ state: 'visible' })
+      await dialog.getByRole('button', { name: 'Projects', exact: true }).waitFor({ state: 'visible' })
+      await page.waitForTimeout(260)
+
+      // Layout integrity: no horizontal overflow and touch buttons meet 44px minimum.
+      const layout = await dialog.evaluate((el) => {
+        const card = el.querySelector('.dsh-rc-dp-card')
+        const select = el.querySelector('[data-action="select"]')
+        const cancel = el.querySelector('[data-action="cancel"]')
+        const close = el.querySelector('[data-action="close"]')
+        return {
+          overflow: card.scrollWidth - card.clientWidth,
+          right: card.getBoundingClientRect().right,
+          innerWidth: window.innerWidth,
+          selectH: select.getBoundingClientRect().height,
+          cancelH: cancel.getBoundingClientRect().height,
+          closeW: close.getBoundingClientRect().width,
+          closeH: close.getBoundingClientRect().height,
+        }
+      })
+      assert.ok(layout.overflow <= 1 && layout.right <= layout.innerWidth + 1, `picker overflow at ${width}px`)
+      assert.ok(layout.selectH >= 44 && layout.cancelH >= 44 && layout.closeW >= 44 && layout.closeH >= 44)
+
+      // Hidden entries are hidden by default and revealed on toggle.
+      assert.equal(await dialog.getByRole('button', { name: '.cache', exact: true }).count(), 0)
+      await dialog.locator('[data-action="toggle-hidden"]').click()
+      await dialog.getByRole('button', { name: '.cache', exact: true }).waitFor({ state: 'visible' })
+
+      // Escape exits path editor first without dismissing the whole dialog.
+      await dialog.locator('[data-action="edit-path"]').click()
+      const pathInput = dialog.locator('.dsh-rc-dp-path-input')
+      await pathInput.waitFor({ state: 'visible' })
+      await page.keyboard.press('Escape')
+      await pathInput.waitFor({ state: 'hidden' })
+      assert.ok(await dialog.isVisible())
+
+      // Switch drive, enter Work, create a new folder inline, and confirm selection.
+      await dialog.locator('[data-drive="D:"]').click()
+      await dialog.getByRole('button', { name: 'Work', exact: true }).click()
+      await dialog.locator('[data-action="new-folder"]').click()
+      const createInput = dialog.locator('.dsh-rc-dp-create-input')
+      const folderName = `smoke-${width}`
+      await createInput.fill(folderName)
+      await createInput.press('Enter')
+      await page.waitForFunction(
+        (expected) => document.querySelector('.dsh-rc-dp-target-path')?.textContent === expected,
+        `D:\\Work\\${folderName}`,
+      )
+      await dialog.locator('[data-action="select"]').click()
+      await dialog.waitFor({ state: 'hidden' })
+      const picked = await page.evaluate(() => window.__pickedPromise)
+      assert.equal(picked, `D:\\Work\\${folderName}`)
+    } finally {
+      await page.close()
+    }
+  }
+}
+
 // Run the APK's content script against rendered elements. No desktop boot script
 // is present, matching an older host that knows nothing about Android Back.
 async function checkSessionBack(browser) {
@@ -466,6 +632,7 @@ try {
 
   browser = await chromium.launch({ headless: true, args: ['--proxy-server=direct://', '--proxy-bypass-list=*'] })
   await checkComposer(browser)
+  await checkDirectoryPicker(browser)
   await checkSessionBack(browser)
   const context = await browser.newContext({
     locale: 'zh-CN',
