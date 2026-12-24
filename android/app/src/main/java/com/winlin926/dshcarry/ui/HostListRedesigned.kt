@@ -91,6 +91,9 @@ import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.routeView
+import com.winlin926.dshcarry.update.AppUpdatePhase
+import com.winlin926.dshcarry.update.AppUpdateSnapshot
+import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.UpdateManifest
 import java.net.URI
 import java.util.Locale
@@ -105,8 +108,8 @@ private const val DAY_MS = 24L * HOUR_MS
 internal fun HostListRedesigned(
     hosts: List<HostRecord>,
     probeStates: Map<String, RouteProbe>,
-    updateState: UpdateUiState,
-    showUpdateDialog: Boolean,
+    updateSnapshot: AppUpdateSnapshot,
+    showUpdateSheet: Boolean,
     isRefreshing: Boolean,
     openManualSignal: Int = 0,
     onRefresh: () -> Unit,
@@ -117,9 +120,12 @@ internal fun HostListRedesigned(
     onDelete: (String) -> Boolean,
     onOpenOrigin: (String) -> Unit,
     onOpenPairing: (String) -> Unit,
-    onDismissUpdateDialog: () -> Unit,
-    onRetryUpdateCheck: () -> Unit,
-    onInstallUpdate: (UpdateManifest) -> Unit,
+    onOpenUpdateSheet: () -> Unit,
+    onDismissUpdateSheet: () -> Unit,
+    onStartOrInstallUpdate: (UpdateManifest, InstallMethod?) -> Unit,
+    onMoveUpdateToBackground: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onSkipUpdateVersion: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
     onRootBack: () -> Unit,
 ) {
@@ -134,6 +140,12 @@ internal fun HostListRedesigned(
 
     BackHandler(enabled = true) {
         when {
+            showUpdateSheet -> {
+                if (updateSnapshot.phase is AppUpdatePhase.Downloading) {
+                    onMoveUpdateToBackground()
+                }
+                onDismissUpdateSheet()
+            }
             detailHostId != null -> detailHostId = null
             page != "list" -> page = if (page == "manual") manualParentPage else "list"
             else -> onRootBack()
@@ -174,6 +186,19 @@ internal fun HostListRedesigned(
                     onScan = onScan,
                     onMenu = onOpenSettings,
                 )
+                val showInlineBanner = !showUpdateSheet && (
+                    updateSnapshot.phase is AppUpdatePhase.Downloading ||
+                        updateSnapshot.phase is AppUpdatePhase.Verifying ||
+                        updateSnapshot.phase is AppUpdatePhase.ReadyToInstall
+                    )
+                if (showInlineBanner) {
+                    UpdateStatusBanner(
+                        phase = updateSnapshot.phase,
+                        onOpenSheet = onOpenUpdateSheet,
+                        onInstallReady = { manifest -> onStartOrInstallUpdate(manifest, null) },
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
+                    )
+                }
                 if (hosts.isEmpty()) {
                     Box(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -260,12 +285,14 @@ internal fun HostListRedesigned(
         )
     }
 
-    if (showUpdateDialog) {
-        UpdateDialog(
-            state = updateState,
-            onDismiss = onDismissUpdateDialog,
-            onRetryCheck = onRetryUpdateCheck,
-            onInstall = onInstallUpdate,
+    if (showUpdateSheet) {
+        AppUpdateBottomSheet(
+            phase = updateSnapshot.phase,
+            onDismiss = onDismissUpdateSheet,
+            onStartOrInstall = onStartOrInstallUpdate,
+            onMoveToBackground = onMoveUpdateToBackground,
+            onCancelDownload = onCancelUpdateDownload,
+            onSkipVersion = onSkipUpdateVersion,
             onOpenReleases = onOpenReleases,
         )
     }

@@ -78,35 +78,15 @@ import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.ProbeOutcome
-import com.winlin926.dshcarry.update.ApkInstallEvent
 import com.winlin926.dshcarry.update.ApkInstallPolicy
-import com.winlin926.dshcarry.update.ApkInstallSessionBus
-import com.winlin926.dshcarry.update.ApkUpdateInstaller
-import com.winlin926.dshcarry.update.InstallError
+import com.winlin926.dshcarry.update.AppUpdateManager
+import com.winlin926.dshcarry.update.AppUpdatePhase
+import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.InstallMethod
-import com.winlin926.dshcarry.update.InstallResult
-import com.winlin926.dshcarry.update.UpdateCheckError
-import com.winlin926.dshcarry.update.UpdateCheckResult
-import com.winlin926.dshcarry.update.UpdateChecker
+import com.winlin926.dshcarry.update.ManualCheckOutcome
 import com.winlin926.dshcarry.update.UpdateManifest
 import java.net.URI
 import java.util.Locale
-
-internal sealed interface UpdateUiState {
-    data object Idle : UpdateUiState
-    data object Checking : UpdateUiState
-    data object UpToDate : UpdateUiState
-    data object NoRelease : UpdateUiState
-    data class Available(val manifest: UpdateManifest) : UpdateUiState
-    data class Installing(val manifest: UpdateManifest, val progress: Int) : UpdateUiState
-    data class InstallFailed(
-        val manifest: UpdateManifest,
-        val message: String,
-        val retryMethod: InstallMethod? = null,
-        val showBrowserFallback: Boolean = true,
-    ) : UpdateUiState
-    data class Failed(val message: String) : UpdateUiState
-}
 
 private const val MINUTE_MS = 60_000L
 private const val HOUR_MS = 60L * MINUTE_MS
@@ -143,16 +123,24 @@ class HostListActivity : ComponentActivity() {
     private var awaitingSessionReturn = false
     private var autoUpdateChecked = false
     private var openUpdateCheckRequested = false
+    private var openUpdateSheetRequested = false
+    private var installReadyUpdateRequested = false
     private var preferredUpdateHostOrigin: String? = null
-    private var updateCheckRunning = false
-    private var pendingManualUpdateResult = false
-    private var installRunning = false
     private var lastExitHintAtMs: Long? = null
     private var exitLabel: BackHintView? = null
-    private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
-    private var showUpdateDialog by mutableStateOf(false)
+    private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
+    private var showUpdateSheet by mutableStateOf(false)
     private var isRefreshing by mutableStateOf(false)
     private var openManualSignal by mutableStateOf(0)
+
+    private val updateListener: (AppUpdateSnapshot) -> Unit = { next ->
+        if (!isDestroyed) {
+            updateSnapshot = next
+            if (next.phase is AppUpdatePhase.Idle) {
+                showUpdateSheet = false
+            }
+        }
+    }
 
     private val qrScanLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK &&
@@ -184,8 +172,7 @@ class HostListActivity : ComponentActivity() {
         store = HostStore(applicationContext)
         probeClient = HostProbeClient()
         hosts = store.getAll()
-        openUpdateCheckRequested = intent?.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false) == true
-        preferredUpdateHostOrigin = intent?.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }
+        consumeUpdateIntentFlags(intent)
         // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
         if (savedInstanceState == null && tryAutoConnect()) {
             awaitingSessionReturn = true
@@ -193,6 +180,22 @@ class HostListActivity : ComponentActivity() {
             return
         }
         renderHostListContent()
+    }
+
+    private fun consumeUpdateIntentFlags(source: Intent?) {
+        if (source == null) return
+        if (source.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false)) {
+            openUpdateCheckRequested = true
+        }
+        if (source.getBooleanExtra(EXTRA_OPEN_UPDATE_SHEET, false) || source.action == ACTION_OPEN_UPDATE_SHEET) {
+            openUpdateSheetRequested = true
+        }
+        if (source.getBooleanExtra(EXTRA_INSTALL_READY_UPDATE, false) || source.action == ACTION_INSTALL_READY_UPDATE) {
+            installReadyUpdateRequested = true
+        }
+        source.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            preferredUpdateHostOrigin = it
+        }
     }
 
     private fun renderHostListContent() {
@@ -203,8 +206,8 @@ class HostListActivity : ComponentActivity() {
                 HostListRedesigned(
                     hosts = hosts,
                     probeStates = probeStates,
-                    updateState = updateUiState,
-                    showUpdateDialog = showUpdateDialog,
+                    updateSnapshot = updateSnapshot,
+                    showUpdateSheet = showUpdateSheet,
                     isRefreshing = isRefreshing,
                     openManualSignal = openManualSignal,
                     onRefresh = { refresh(userInitiated = true) },
@@ -230,17 +233,25 @@ class HostListActivity : ComponentActivity() {
                                 .putExtra(SessionWebViewActivity.EXTRA_PAIRING_URL, url),
                         )
                     },
-                    onDismissUpdateDialog = {
-                        if (updateUiState !is UpdateUiState.Checking && updateUiState !is UpdateUiState.Installing) {
-                            showUpdateDialog = false
+                    onOpenUpdateSheet = {
+                        if (updateSnapshot.phase !is AppUpdatePhase.Idle) {
+                            showUpdateSheet = true
                         }
                     },
-                    onRetryUpdateCheck = { checkForUpdates(manual = true) },
-                    onInstallUpdate = { manifest ->
-                        val method = (updateUiState as? UpdateUiState.InstallFailed)?.retryMethod
-                            ?: ApkInstallPolicy.preferredMethod()
-                        startInstall(manifest, method)
+                    onDismissUpdateSheet = { showUpdateSheet = false },
+                    onStartOrInstallUpdate = { manifest, method ->
+                        val chosen = method ?: ApkInstallPolicy.preferredMethod()
+                        showUpdateSheet = true
+                        AppUpdateManager.startOrInstall(
+                            activity = this@HostListActivity,
+                            manifest = manifest,
+                            preferredOrigin = preferredUpdateHostOrigin,
+                            method = chosen,
+                        )
                     },
+                    onMoveUpdateToBackground = { AppUpdateManager.moveDownloadToBackground() },
+                    onCancelUpdateDownload = { AppUpdateManager.cancelDownload(this@HostListActivity) },
+                    onSkipUpdateVersion = { manifest -> AppUpdateManager.skipVersion(this@HostListActivity, manifest.versionCode) },
                     onOpenReleases = { AppUpdateHelper.openExternalUrl(this@HostListActivity, AppUpdateHelper.RELEASES_URL) },
                     onRootBack = { handleHostListBackPressed() },
                 )
@@ -251,11 +262,15 @@ class HostListActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        ApkInstallSessionBus.attachForeground(this) { event -> handleInstallEvent(event) }
+        AppUpdateManager.addListener(updateListener)
+        AppUpdateManager.attachForegroundUi(this) {
+            if (!isDestroyed && !isFinishing) showUpdateSheet = true
+        }
     }
 
     override fun onStop() {
-        ApkInstallSessionBus.detachForeground(this)
+        AppUpdateManager.detachForegroundUi(this)
+        AppUpdateManager.removeListener(updateListener)
         super.onStop()
     }
 
@@ -268,7 +283,23 @@ class HostListActivity : ComponentActivity() {
         renderHostListContent()
         refresh()
         refreshDiscoveries()
-        if (openUpdateCheckRequested) {
+        if (installReadyUpdateRequested) {
+            installReadyUpdateRequested = false
+            autoUpdateChecked = true
+            val readyManifest = (updateSnapshot.phase as? AppUpdatePhase.ReadyToInstall)?.manifest
+                ?: updateSnapshot.activeManifest
+            if (readyManifest != null) {
+                showUpdateSheet = true
+                AppUpdateManager.startOrInstall(this, readyManifest, preferredUpdateHostOrigin)
+            } else {
+                checkForUpdates(manual = true)
+            }
+        } else if (openUpdateSheetRequested) {
+            openUpdateSheetRequested = false
+            if (updateSnapshot.phase !is AppUpdatePhase.Idle) {
+                showUpdateSheet = true
+            }
+        } else if (openUpdateCheckRequested) {
             openUpdateCheckRequested = false
             autoUpdateChecked = true
             checkForUpdates(manual = true)
@@ -289,12 +320,7 @@ class HostListActivity : ComponentActivity() {
         if (!::store.isInitialized) return
         awaitingSessionReturn = false
         resetHostBack()
-        if (intent.getBooleanExtra(EXTRA_OPEN_UPDATE_CHECK, false)) {
-            openUpdateCheckRequested = true
-        }
-        intent.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            preferredUpdateHostOrigin = it
-        }
+        consumeUpdateIntentFlags(intent)
         renderHostListContent()
     }
 
@@ -333,6 +359,7 @@ class HostListActivity : ComponentActivity() {
 
     /** Opens the most recently used host on a fresh launch when auto-connect is enabled. */
     private fun tryAutoConnect(): Boolean {
+        if (openUpdateCheckRequested || openUpdateSheetRequested || installReadyUpdateRequested) return false
         if (intent?.getBooleanExtra(EXTRA_SKIP_AUTO_CONNECT, false) == true) return false
         if (store.shouldStayOnHostList()) return false
         if (!store.isAutoConnectLastHost()) return false
@@ -434,167 +461,33 @@ class HostListActivity : ComponentActivity() {
         }, "dsh-host-discovery").start()
     }
 
-    /** Manual checks always show a result dialog; automatic checks are silent unless an update exists. */
+    /** Non-blocking update check: never locks the screen with a modal checking dialog. */
     private fun checkForUpdates(manual: Boolean) {
         if (BuildConfig.DEBUG) {
-            // The debug APK is signed with the local debug key and can never replace a signed release.
             if (manual) {
-                updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
-                showUpdateDialog = true
+                Toast.makeText(this, getString(R.string.update_debug_build_unavailable), Toast.LENGTH_LONG).show()
             }
             return
         }
-        if (installRunning) return
-        if (updateCheckRunning) {
-            if (manual) {
-                pendingManualUpdateResult = true
-                updateUiState = UpdateUiState.Checking
-                showUpdateDialog = true
-            }
-            return
-        }
-        updateCheckRunning = true
-        if (manual) {
-            pendingManualUpdateResult = true
-            updateUiState = UpdateUiState.Checking
-            showUpdateDialog = true
-        }
-        val appContext = applicationContext
-        val preferredOrigin = preferredUpdateHostOrigin
-        Thread({
-            val result: UpdateCheckResult = try {
-                UpdateChecker(appContext).checkBlocking(
-                    force = manual,
-                    hostFallback = { AppUpdateHelper.fetchManifestFromPairedHosts(appContext, preferredOrigin) },
-                )
-            } catch (_: Throwable) {
-                UpdateCheckResult.Error(UpdateCheckError.NETWORK)
-            }
-            mainHandler.post {
-                updateCheckRunning = false
-                if (isDestroyed) return@post
-                val reportResult = pendingManualUpdateResult
-                pendingManualUpdateResult = false
-                when (result) {
-                    is UpdateCheckResult.Available -> {
-                        updateUiState = UpdateUiState.Available(result.manifest)
-                        showUpdateDialog = true
-                    }
-                    is UpdateCheckResult.UpToDate -> if (reportResult) updateUiState = UpdateUiState.UpToDate
-                    UpdateCheckResult.NoPublishedRelease -> if (reportResult) updateUiState = UpdateUiState.NoRelease
-                    is UpdateCheckResult.Error -> if (reportResult) {
-                        updateUiState = UpdateUiState.Failed(AppUpdateHelper.updateCheckErrorMessage(this, result.code))
-                    }
-                    is UpdateCheckResult.Throttled -> if (reportResult) updateUiState = UpdateUiState.UpToDate
+        AppUpdateManager.checkForUpdates(
+            context = this,
+            manual = manual,
+            preferredOrigin = preferredUpdateHostOrigin,
+        ) { outcome ->
+            if (isDestroyed || isFinishing) return@checkForUpdates
+            when (outcome) {
+                is ManualCheckOutcome.UpdateAvailable -> showUpdateSheet = true
+                ManualCheckOutcome.UpToDate -> {
+                    Toast.makeText(this, getString(R.string.update_up_to_date), Toast.LENGTH_SHORT).show()
+                }
+                ManualCheckOutcome.NoRelease -> {
+                    Toast.makeText(this, getString(R.string.update_dialog_no_release_title), Toast.LENGTH_SHORT).show()
+                }
+                is ManualCheckOutcome.Failed -> {
+                    Toast.makeText(this, AppUpdateHelper.updateCheckErrorMessage(this, outcome.error), Toast.LENGTH_LONG).show()
                 }
             }
-        }, "dsh-update-check").start()
-    }
-
-    private fun handleInstallEvent(event: ApkInstallEvent) {
-        if (isDestroyed || isFinishing) return
-        when (event) {
-            is ApkInstallEvent.PendingUserAction -> Unit
-            is ApkInstallEvent.Succeeded -> {
-                installRunning = false
-                updateUiState = UpdateUiState.Idle
-                showUpdateDialog = false
-            }
-            is ApkInstallEvent.Aborted -> {
-                installRunning = false
-                if (updateUiState is UpdateUiState.Installing) {
-                    updateUiState = UpdateUiState.Idle
-                    showUpdateDialog = false
-                }
-            }
-            is ApkInstallEvent.Failed -> {
-                installRunning = false
-                val manifest = event.manifest ?: return
-                updateUiState = UpdateUiState.InstallFailed(
-                    manifest = manifest,
-                    message = AppUpdateHelper.sessionFailureMessage(this, event.reason),
-                    retryMethod = ApkInstallPolicy.alternateMethod(event.method),
-                    showBrowserFallback = true,
-                )
-                showUpdateDialog = true
-            }
         }
-    }
-
-    private fun startInstall(
-        manifest: UpdateManifest,
-        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
-    ) {
-        if (BuildConfig.DEBUG) {
-            updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
-            showUpdateDialog = true
-            return
-        }
-        if (installRunning || updateCheckRunning) return
-        installRunning = true
-        showUpdateDialog = true
-        updateUiState = UpdateUiState.Installing(manifest, 0)
-        val appContext = applicationContext
-        val preferredOrigin = preferredUpdateHostOrigin
-        Thread({
-            val result: InstallResult = try {
-                ApkUpdateInstaller(appContext).installBlocking(
-                    manifest = manifest,
-                    method = method,
-                    lanDownloadProvider = { AppUpdateHelper.prepareLanApkDownload(appContext, preferredOrigin, manifest) },
-                ) { progress ->
-                    mainHandler.post {
-                        if (!isDestroyed && updateUiState is UpdateUiState.Installing) {
-                            updateUiState = UpdateUiState.Installing(manifest, progress)
-                        }
-                    }
-                }
-            } catch (_: Throwable) {
-                InstallResult.Failed(InstallError.STORAGE)
-            }
-            mainHandler.post {
-                installRunning = false
-                if (isDestroyed) return@post
-                when (result) {
-                    is InstallResult.SessionCommitted -> {
-                        updateUiState = UpdateUiState.Idle
-                        showUpdateDialog = false
-                        Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
-                    }
-                    is InstallResult.LaunchIntentReady -> {
-                        if (AppUpdateHelper.launchApkInstallerFromActivity(this, result.launchIntent)) {
-                            updateUiState = UpdateUiState.Idle
-                            showUpdateDialog = false
-                            Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
-                        } else {
-                            updateUiState = UpdateUiState.InstallFailed(
-                                manifest = manifest,
-                                message = AppUpdateHelper.installErrorMessage(this, InstallError.INSTALLER_UNAVAILABLE),
-                                retryMethod = ApkInstallPolicy.alternateMethod(method),
-                                showBrowserFallback = true,
-                            )
-                        }
-                    }
-                    is InstallResult.NeedsInstallPermission -> {
-                        updateUiState = UpdateUiState.Available(manifest)
-                        Toast.makeText(this, getString(R.string.update_install_permission_toast), Toast.LENGTH_LONG).show()
-                        try {
-                            startActivity(result.permissionIntent)
-                        } catch (_: Exception) {
-                            Toast.makeText(this, getString(R.string.update_install_settings_unavailable), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    is InstallResult.Failed -> {
-                        updateUiState = UpdateUiState.InstallFailed(
-                            manifest = manifest,
-                            message = AppUpdateHelper.installErrorMessage(this, result.code),
-                            retryMethod = null,
-                            showBrowserFallback = true,
-                        )
-                    }
-                }
-            }
-        }, "dsh-update-install").start()
     }
 
     override fun onDestroy() {
@@ -610,7 +503,11 @@ class HostListActivity : ComponentActivity() {
         /** Pass as true when returning to the list from a session so it never auto-opens the host again. */
         const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
         const val EXTRA_OPEN_UPDATE_CHECK = "open_update_check"
+        const val EXTRA_OPEN_UPDATE_SHEET = "open_update_sheet"
+        const val EXTRA_INSTALL_READY_UPDATE = "install_ready_update"
         const val EXTRA_UPDATE_HOST_ORIGIN = "update_host_origin"
+        const val ACTION_OPEN_UPDATE_SHEET = "com.winlin926.dshcarry.action.OPEN_UPDATE_SHEET"
+        const val ACTION_INSTALL_READY_UPDATE = "com.winlin926.dshcarry.action.INSTALL_READY_UPDATE"
     }
 }
 
@@ -776,156 +673,13 @@ internal fun ManualConnectScreen(
     }
 }
 
-@Composable
-internal fun UpdateDialog(
-    state: UpdateUiState,
-    onDismiss: () -> Unit,
-    onRetryCheck: () -> Unit,
-    onInstall: (UpdateManifest) -> Unit,
-    onOpenReleases: () -> Unit,
-) {
-    val resources = LocalContext.current.resources
-    var title: String
-    var body: String
-    var confirmLabel: String? = null
-    var confirmAction: (() -> Unit)? = null
-    var dismissLabel: String? = null
-    var dismissAction: (() -> Unit)? = null
-    var progress: Int? = null
-    when (state) {
-        UpdateUiState.Idle -> return
-        UpdateUiState.Checking -> {
-            title = stringResource(R.string.update_dialog_checking_title)
-            body = stringResource(R.string.update_dialog_checking_text)
-        }
-        UpdateUiState.UpToDate -> {
-            title = stringResource(R.string.update_dialog_up_to_date_title)
-            body = stringResource(R.string.update_up_to_date)
-            confirmLabel = stringResource(R.string.action_ok)
-            confirmAction = onDismiss
-        }
-        UpdateUiState.NoRelease -> {
-            title = stringResource(R.string.update_dialog_no_release_title)
-            body = stringResource(R.string.update_dialog_no_release_text)
-            confirmLabel = stringResource(R.string.update_dialog_open_releases)
-            confirmAction = {
-                onOpenReleases()
-                onDismiss()
-            }
-            dismissLabel = stringResource(R.string.action_close)
-            dismissAction = onDismiss
-        }
-        is UpdateUiState.Available -> {
-            val manifest = state.manifest
-            title = stringResource(R.string.update_available_title)
-            body = stringResource(
-                R.string.update_dialog_available_text,
-                manifest.versionName,
-                manifest.versionCode,
-                formatUpdateSize(manifest.size),
-            ) + "\n\n" + releaseNotesForCurrentLocale(resources, manifest)
-            confirmLabel = stringResource(R.string.update_dialog_install_action)
-            confirmAction = { onInstall(manifest) }
-            dismissLabel = stringResource(R.string.update_later_action)
-            dismissAction = onDismiss
-        }
-        is UpdateUiState.Installing -> {
-            val currentProgress = state.progress.coerceIn(0, 100)
-            progress = currentProgress
-            title = stringResource(R.string.update_install_progress_title)
-            body = if (currentProgress >= 100) {
-                stringResource(R.string.update_install_verifying_text)
-            } else {
-                stringResource(R.string.update_install_progress_text, state.manifest.versionName, currentProgress)
-            }
-        }
-        is UpdateUiState.InstallFailed -> {
-            title = stringResource(R.string.update_failed_title)
-            body = state.message
-            confirmLabel = if (state.retryMethod != null) {
-                stringResource(R.string.update_install_fallback_action)
-            } else {
-                stringResource(R.string.action_retry)
-            }
-            confirmAction = { onInstall(state.manifest) }
-            dismissLabel = stringResource(R.string.action_close)
-            dismissAction = onDismiss
-        }
-        is UpdateUiState.Failed -> {
-            title = stringResource(R.string.update_check_failed_title)
-            body = state.message
-            confirmLabel = stringResource(R.string.action_retry)
-            confirmAction = onRetryCheck
-            dismissLabel = stringResource(R.string.action_close)
-            dismissAction = onDismiss
-        }
-    }
-    val busy = state is UpdateUiState.Checking || state is UpdateUiState.Installing
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        title = { Text(title, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column {
-                if (progress != null) {
-                    LinearProgressIndicator(
-                        progress = { progress.coerceIn(0, 100) / 100f },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(14.dp))
-                }
-                Text(
-                    body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (state is UpdateUiState.InstallFailed && state.showBrowserFallback) {
-                    Spacer(Modifier.height(10.dp))
-                    TextButton(
-                        onClick = {
-                            onOpenReleases()
-                            onDismiss()
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.update_install_browser_fallback))
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            val label = confirmLabel
-            val action = confirmAction
-            if (label != null && action != null) {
-                TextButton(
-                    onClick = action,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                ) { Text(label) }
-            }
-        },
-        dismissButton = {
-            val label = dismissLabel
-            val action = dismissAction
-            if (label != null && action != null) {
-                TextButton(
-                    onClick = action,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) { Text(label) }
-            }
-        },
-    )
-}
-
-private fun formatUpdateSize(bytes: Long): String = when {
-    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024L -> String.format(Locale.US, "%.1f KiB", bytes / 1024.0)
+internal fun formatUpdateSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
 }
 
-private fun releaseNotesForCurrentLocale(resources: Resources, manifest: UpdateManifest): String {
+internal fun releaseNotesForCurrentLocale(resources: Resources, manifest: UpdateManifest): String {
     val language = resources.configuration.locales[0].language.lowercase(Locale.ROOT)
     return if (language.startsWith("zh")) manifest.notes.zh else manifest.notes.en
 }

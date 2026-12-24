@@ -4,6 +4,7 @@ import android.app.Application
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
+import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.util.MainProcessGuard
 
 class DshCarryApplication : Application() {
@@ -15,5 +16,6 @@ class DshCarryApplication : Application() {
         AppThemeState.init(this)
         LaunchTiming.start(this)
         GeckoRuntimeHolder.initContext(this)
+        AppUpdateManager.init(this)
     }
 }

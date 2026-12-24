@@ -34,16 +34,12 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
-import com.winlin926.dshcarry.update.ApkInstallEvent
 import com.winlin926.dshcarry.update.ApkInstallPolicy
-import com.winlin926.dshcarry.update.ApkInstallSessionBus
-import com.winlin926.dshcarry.update.ApkUpdateInstaller
-import com.winlin926.dshcarry.update.InstallError
+import com.winlin926.dshcarry.update.AppUpdateManager
+import com.winlin926.dshcarry.update.AppUpdatePhase
+import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.InstallMethod
-import com.winlin926.dshcarry.update.InstallResult
-import com.winlin926.dshcarry.update.UpdateCheckError
-import com.winlin926.dshcarry.update.UpdateCheckResult
-import com.winlin926.dshcarry.update.UpdateChecker
+import com.winlin926.dshcarry.update.ManualCheckOutcome
 import com.winlin926.dshcarry.update.UpdateManifest
 
 /** Full-screen native settings shared by both HostListActivity and SessionWebViewActivity. */
@@ -64,14 +60,21 @@ class SettingsActivity : ComponentActivity() {
     private var batteryOptimizationIgnored by mutableStateOf(false)
     private var cacheBytes by mutableStateOf<Long?>(null)
     private var clearingCache by mutableStateOf(false)
-    private var updateUiState by mutableStateOf<UpdateUiState>(UpdateUiState.Idle)
-    private var showUpdateDialog by mutableStateOf(false)
+    private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
+    private var showUpdateSheet by mutableStateOf(false)
 
     private var activeBatch: ProbeBatch? = null
     private var probeGeneration = 0L
     private var pendingKeepAliveEnable = false
-    private var updateCheckRunning = false
-    private var installRunning = false
+
+    private val updateListener: (AppUpdateSnapshot) -> Unit = { next ->
+        if (!isDestroyed) {
+            updateSnapshot = next
+            if (next.phase is AppUpdatePhase.Idle) {
+                showUpdateSheet = false
+            }
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val shouldEnable = pendingKeepAliveEnable
@@ -100,7 +103,13 @@ class SettingsActivity : ComponentActivity() {
         reloadState()
         refreshCacheSize()
         startRouteProbes()
-        checkCachedUpdateQuietly()
+        if (!BuildConfig.DEBUG) {
+            AppUpdateManager.checkForUpdates(
+                context = this,
+                manual = false,
+                preferredOrigin = activeOrigin ?: hostOrigin,
+            )
+        }
 
         setContent {
             DshCarryTheme {
@@ -118,8 +127,8 @@ class SettingsActivity : ComponentActivity() {
                     themeMode = AppThemeState.mode,
                     cacheBytes = cacheBytes,
                     clearingCache = clearingCache,
-                    updateState = updateUiState,
-                    showUpdateDialog = showUpdateDialog,
+                    updateSnapshot = updateSnapshot,
+                    showUpdateSheet = showUpdateSheet,
                     onBack = { finish() },
                     onSwitchHost = {
                         setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_OPEN_HOST_LIST))
@@ -136,18 +145,21 @@ class SettingsActivity : ComponentActivity() {
                     onBatteryOptimizationClick = { AppUpdateHelper.openBatteryOptimizationSettings(this) },
                     onThemeModeChange = { next -> applyThemeMode(next) },
                     onClearCache = { clearWebCache() },
-                    onCheckUpdates = { checkForUpdates(manual = true) },
-                    onDismissUpdateDialog = {
-                        if (updateUiState !is UpdateUiState.Checking && updateUiState !is UpdateUiState.Installing) {
-                            showUpdateDialog = false
-                        }
+                    onCheckUpdates = { handleCheckUpdatesTap() },
+                    onDismissUpdateSheet = { showUpdateSheet = false },
+                    onStartOrInstallUpdate = { manifest, method ->
+                        val chosen = method ?: ApkInstallPolicy.preferredMethod()
+                        showUpdateSheet = true
+                        AppUpdateManager.startOrInstall(
+                            activity = this,
+                            manifest = manifest,
+                            preferredOrigin = activeOrigin ?: hostOrigin,
+                            method = chosen,
+                        )
                     },
-                    onRetryUpdateCheck = { checkForUpdates(manual = true) },
-                    onInstallUpdate = { manifest ->
-                        val method = (updateUiState as? UpdateUiState.InstallFailed)?.retryMethod
-                            ?: ApkInstallPolicy.preferredMethod()
-                        startInstall(manifest, method)
-                    },
+                    onMoveUpdateToBackground = { AppUpdateManager.moveDownloadToBackground() },
+                    onCancelUpdateDownload = { AppUpdateManager.cancelDownload(this) },
+                    onSkipUpdateVersion = { manifest -> AppUpdateManager.skipVersion(this, manifest.versionCode) },
                     onOpenReleases = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.RELEASES_URL) },
                     onOpenGithub = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.REPOSITORY_URL) },
                 )
@@ -157,11 +169,15 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        ApkInstallSessionBus.attachForeground(this) { event -> handleInstallEvent(event) }
+        AppUpdateManager.addListener(updateListener)
+        AppUpdateManager.attachForegroundUi(this) {
+            if (!isDestroyed && !isFinishing) showUpdateSheet = true
+        }
     }
 
     override fun onStop() {
-        ApkInstallSessionBus.detachForeground(this)
+        AppUpdateManager.detachForegroundUi(this)
+        AppUpdateManager.removeListener(updateListener)
         super.onStop()
     }
 
@@ -339,183 +355,36 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    private fun checkCachedUpdateQuietly() {
-        if (BuildConfig.DEBUG) return
-        val appContext = applicationContext
-        val preferred = activeOrigin ?: hostOrigin
-        Thread({
-            val result = runCatching {
-                UpdateChecker(appContext).checkBlocking(
-                    force = false,
-                    hostFallback = { AppUpdateHelper.fetchManifestFromPairedHosts(appContext, preferred) },
-                )
-            }.getOrNull()
-            if (result is UpdateCheckResult.Available) {
-                mainHandler.post {
-                    if (!isDestroyed && updateUiState is UpdateUiState.Idle) {
-                        updateUiState = UpdateUiState.Available(result.manifest)
-                    }
-                }
-            }
-        }, "dsh-settings-update-peek").apply { isDaemon = true }.start()
-    }
-
-    private fun checkForUpdates(manual: Boolean) {
+    private fun handleCheckUpdatesTap() {
         if (BuildConfig.DEBUG) {
-            if (manual) {
-                updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
-                showUpdateDialog = true
-            }
+            Toast.makeText(this, getString(R.string.update_debug_build_unavailable), Toast.LENGTH_LONG).show()
             return
         }
-        if (installRunning || updateCheckRunning) {
-            if (manual) showUpdateDialog = true
+        val phase = updateSnapshot.phase
+        if (phase !is AppUpdatePhase.Idle) {
+            showUpdateSheet = true
             return
         }
-        updateCheckRunning = true
-        if (manual) {
-            updateUiState = UpdateUiState.Checking
-            showUpdateDialog = true
-        }
-        val appContext = applicationContext
-        val preferred = activeOrigin ?: hostOrigin
-        Thread({
-            val result = try {
-                UpdateChecker(appContext).checkBlocking(
-                    force = manual,
-                    hostFallback = { AppUpdateHelper.fetchManifestFromPairedHosts(appContext, preferred) },
-                )
-            } catch (_: Throwable) {
-                UpdateCheckResult.Error(UpdateCheckError.NETWORK)
-            }
-            mainHandler.post {
-                updateCheckRunning = false
-                if (isDestroyed) return@post
-                when (result) {
-                    is UpdateCheckResult.Available -> {
-                        updateUiState = UpdateUiState.Available(result.manifest)
-                        showUpdateDialog = true
-                    }
-                    is UpdateCheckResult.UpToDate, is UpdateCheckResult.Throttled -> {
-                        if (manual) updateUiState = UpdateUiState.UpToDate
-                    }
-                    UpdateCheckResult.NoPublishedRelease -> {
-                        if (manual) updateUiState = UpdateUiState.NoRelease
-                    }
-                    is UpdateCheckResult.Error -> {
-                        if (manual) {
-                            updateUiState = UpdateUiState.Failed(AppUpdateHelper.updateCheckErrorMessage(this, result.code))
-                        }
-                    }
+        if (updateSnapshot.checking) return
+        AppUpdateManager.checkForUpdates(
+            context = this,
+            manual = true,
+            preferredOrigin = activeOrigin ?: hostOrigin,
+        ) { outcome ->
+            if (isDestroyed || isFinishing) return@checkForUpdates
+            when (outcome) {
+                is ManualCheckOutcome.UpdateAvailable -> showUpdateSheet = true
+                ManualCheckOutcome.UpToDate -> {
+                    Toast.makeText(this, getString(R.string.update_up_to_date), Toast.LENGTH_SHORT).show()
                 }
-            }
-        }, "dsh-settings-update-check").start()
-    }
-
-    private fun handleInstallEvent(event: ApkInstallEvent) {
-        if (isDestroyed || isFinishing) return
-        when (event) {
-            is ApkInstallEvent.PendingUserAction -> Unit
-            is ApkInstallEvent.Succeeded -> {
-                installRunning = false
-                updateUiState = UpdateUiState.Idle
-                showUpdateDialog = false
-            }
-            is ApkInstallEvent.Aborted -> {
-                installRunning = false
-                if (updateUiState is UpdateUiState.Installing) {
-                    updateUiState = UpdateUiState.Idle
-                    showUpdateDialog = false
+                ManualCheckOutcome.NoRelease -> {
+                    Toast.makeText(this, getString(R.string.update_dialog_no_release_title), Toast.LENGTH_SHORT).show()
                 }
-            }
-            is ApkInstallEvent.Failed -> {
-                installRunning = false
-                val manifest = event.manifest ?: return
-                updateUiState = UpdateUiState.InstallFailed(
-                    manifest = manifest,
-                    message = AppUpdateHelper.sessionFailureMessage(this, event.reason),
-                    retryMethod = ApkInstallPolicy.alternateMethod(event.method),
-                    showBrowserFallback = true,
-                )
-                showUpdateDialog = true
+                is ManualCheckOutcome.Failed -> {
+                    Toast.makeText(this, AppUpdateHelper.updateCheckErrorMessage(this, outcome.error), Toast.LENGTH_LONG).show()
+                }
             }
         }
-    }
-
-    private fun startInstall(
-        manifest: UpdateManifest,
-        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
-    ) {
-        if (BuildConfig.DEBUG) {
-            updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
-            showUpdateDialog = true
-            return
-        }
-        if (installRunning || updateCheckRunning) return
-        installRunning = true
-        showUpdateDialog = true
-        updateUiState = UpdateUiState.Installing(manifest, 0)
-        val appContext = applicationContext
-        val preferred = activeOrigin ?: hostOrigin
-        Thread({
-            val result = try {
-                ApkUpdateInstaller(appContext).installBlocking(
-                    manifest = manifest,
-                    method = method,
-                    lanDownloadProvider = { AppUpdateHelper.prepareLanApkDownload(appContext, preferred, manifest) },
-                ) { progress ->
-                    mainHandler.post {
-                        if (!isDestroyed && updateUiState is UpdateUiState.Installing) {
-                            updateUiState = UpdateUiState.Installing(manifest, progress)
-                        }
-                    }
-                }
-            } catch (_: Throwable) {
-                InstallResult.Failed(InstallError.STORAGE)
-            }
-            mainHandler.post {
-                installRunning = false
-                if (isDestroyed) return@post
-                when (result) {
-                    is InstallResult.SessionCommitted -> {
-                        updateUiState = UpdateUiState.Idle
-                        showUpdateDialog = false
-                        Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
-                    }
-                    is InstallResult.LaunchIntentReady -> {
-                        if (AppUpdateHelper.launchApkInstallerFromActivity(this, result.launchIntent)) {
-                            updateUiState = UpdateUiState.Idle
-                            showUpdateDialog = false
-                            Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
-                        } else {
-                            updateUiState = UpdateUiState.InstallFailed(
-                                manifest = manifest,
-                                message = AppUpdateHelper.installErrorMessage(this, InstallError.INSTALLER_UNAVAILABLE),
-                                retryMethod = ApkInstallPolicy.alternateMethod(method),
-                                showBrowserFallback = true,
-                            )
-                        }
-                    }
-                    is InstallResult.NeedsInstallPermission -> {
-                        updateUiState = UpdateUiState.Available(manifest)
-                        Toast.makeText(this, getString(R.string.update_install_permission_toast), Toast.LENGTH_LONG).show()
-                        try {
-                            startActivity(result.permissionIntent)
-                        } catch (_: Exception) {
-                            Toast.makeText(this, getString(R.string.update_install_settings_unavailable), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    is InstallResult.Failed -> {
-                        updateUiState = UpdateUiState.InstallFailed(
-                            manifest = manifest,
-                            message = AppUpdateHelper.installErrorMessage(this, result.code),
-                            retryMethod = null,
-                            showBrowserFallback = true,
-                        )
-                    }
-                }
-            }
-        }, "dsh-settings-update-install").start()
     }
 
     companion object {

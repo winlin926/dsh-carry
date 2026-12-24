@@ -20,6 +20,60 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Pure HTTP Range resume validation helper for JVM tests and resumable APK downloads. */
+object HttpRangePolicy {
+    private val CONTENT_RANGE_REGEX = Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
+
+    data class RangeDecision(
+        val append: Boolean,
+        val startOffset: Long,
+        val expectedRemainingBytes: Long,
+    )
+
+    /**
+     * Validates an HTTP response when resuming from [requestedOffset].
+     *
+     * - HTTP 206 with matching `Content-Range: bytes <offset>-<total-1>/<total>` resumes in append mode.
+     * - HTTP 200 falls back to a clean restart from byte 0.
+     * - Any mismatched 206 range returns null so the caller rejects or restarts cleanly.
+     */
+    fun decide(
+        statusCode: Int,
+        requestedOffset: Long,
+        expectedTotalSize: Long,
+        contentRangeHeader: String?,
+        declaredContentLength: Long,
+    ): RangeDecision? {
+        if (expectedTotalSize <= 0L) return null
+        if (statusCode == 200) {
+            if (declaredContentLength >= 0L && declaredContentLength != expectedTotalSize) return null
+            return RangeDecision(append = false, startOffset = 0L, expectedRemainingBytes = expectedTotalSize)
+        }
+        if (statusCode == 206 && requestedOffset > 0L && requestedOffset < expectedTotalSize) {
+            val header = contentRangeHeader?.trim() ?: return null
+            val match = CONTENT_RANGE_REGEX.matchEntire(header) ?: return null
+            val start = match.groupValues[1].toLongOrNull() ?: return null
+            val end = match.groupValues[2].toLongOrNull() ?: return null
+            val total = match.groupValues[3].toLongOrNull() ?: return null
+            if (start != requestedOffset || total != expectedTotalSize || end != expectedTotalSize - 1L) {
+                return null
+            }
+            val expectedRemaining = expectedTotalSize - requestedOffset
+            if (declaredContentLength >= 0L && declaredContentLength != expectedRemaining) return null
+            return RangeDecision(append = true, startOffset = requestedOffset, expectedRemainingBytes = expectedRemaining)
+        }
+        return null
+    }
+}
+
+/** Result of downloading (with optional HTTP Range resume) and verifying an update APK on disk. */
+sealed interface PreparedApkResult {
+    data class Ready(val apkFile: File) : PreparedApkResult
+    data object Cancelled : PreparedApkResult
+    data class Failed(val code: InstallError, val detail: String? = null) : PreparedApkResult
+}
 
 /** Stable, UI-agnostic failure codes for downloading and verifying an update APK. */
 enum class InstallError {
@@ -103,6 +157,237 @@ class ApkUpdateInstaller(context: Context) {
         onProgress: ((Int) -> Unit)? = null,
     ): InstallResult = withContext(Dispatchers.IO) { installBlocking(manifest, method, lanDownloadProvider, onProgress) }
 
+    /** Returns the final verified APK file if already present on disk with matching size and SHA-256. */
+    fun findVerifiedReadyApk(manifest: UpdateManifest): File? {
+        val file = finalApkFileFor(manifest)
+        if (!file.isFile || file.length() != manifest.size) return null
+        val matched = runCatching { constantTimeEquals(sha256Hex(file), manifest.sha256) }.getOrDefault(false)
+        return if (matched) file else null
+    }
+
+    /** Returns how many resumable bytes are currently buffered in the .part file (0 when none/invalid). */
+    fun partialDownloadBytes(manifest: UpdateManifest): Long {
+        val part = partApkFileFor(manifest)
+        if (!part.isFile) return 0L
+        val len = part.length()
+        return if (len in 1L until manifest.size) len else 0L
+    }
+
+    /** Removes any in-progress .part file when the user explicitly cancels a download. */
+    fun deletePartialFor(manifest: UpdateManifest) {
+        runCatching { partApkFileFor(manifest).delete() }
+    }
+
+    private fun updatesDirectory(): File = File(appContext.filesDir, UPDATES_DIR_NAME)
+
+    private fun safeVersionSegment(manifest: UpdateManifest): String =
+        manifest.versionName.replace(Regex("[^0-9A-Za-z.+-]"), "_")
+
+    private fun finalApkFileFor(manifest: UpdateManifest): File =
+        File(updatesDirectory(), "dsh-carry-v${safeVersionSegment(manifest)}.apk")
+
+    private fun partApkFileFor(manifest: UpdateManifest): File =
+        File(updatesDirectory(), "dsh-carry-v${safeVersionSegment(manifest)}.apk.part")
+
+    /**
+     * Downloads (resuming from any valid .part file via HTTP Range) and performs full size,
+     * SHA-256, installed-signer, and archive-signer verification without launching the installer.
+     *
+     * Explicit cancellation deletes the .part file; network errors or process termination keep it
+     * so the next attempt can resume without wasting bandwidth.
+     */
+    @Synchronized
+    fun prepareAndVerifyApk(
+        manifest: UpdateManifest,
+        lanDownloadProvider: (() -> Pair<String, String>?)? = null,
+        cancelSignal: AtomicBoolean = AtomicBoolean(false),
+        onProgressBytes: ((downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit)? = null,
+        onVerifying: (() -> Unit)? = null,
+    ): PreparedApkResult {
+        if (cancelSignal.get()) return PreparedApkResult.Cancelled
+        val installedCode = runCatching { UpdateChecker.installedVersionCode(appContext) }.getOrNull()
+        if (installedCode != null && manifest.versionCode <= installedCode) {
+            return PreparedApkResult.Failed(InstallError.SIGNER_MISMATCH, "Refusing downgrade or identical versionCode")
+        }
+
+        val updatesDir = updatesDirectory()
+        val legacyCacheDir = File(appContext.cacheDir, UPDATES_DIR_NAME)
+        if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+            return PreparedApkResult.Failed(InstallError.STORAGE, "Cannot create updates directory")
+        }
+        val finalFile = finalApkFileFor(manifest)
+        val partFile = partApkFileFor(manifest)
+        // Keep current version's final APK or resumable .part file; clean older versions and legacy cache.
+        ApkInstallPolicy.cleanupStaleApks(
+            directories = listOf(legacyCacheDir),
+        )
+        updatesDir.listFiles()?.forEach { candidate ->
+            if (!candidate.isFile) return@forEach
+            val name = candidate.name
+            val isUpdateArtifact = name.startsWith("dsh-carry-v") &&
+                (name.endsWith(".apk") || name.endsWith(".apk.part"))
+            if (isUpdateArtifact && name != finalFile.name && name != partFile.name) {
+                runCatching { candidate.delete() }
+            }
+        }
+        if (partFile.isFile && (partFile.length() <= 0L || partFile.length() > manifest.size)) {
+            partFile.delete()
+        }
+
+        var lastPercent = -1
+        var lastReportedBytes = -1L
+        val reportBytes: (Long, Long) -> Unit = { downloaded, total ->
+            val safeTotal = total.coerceAtLeast(1L)
+            val safeDownloaded = downloaded.coerceIn(0L, safeTotal)
+            val percent = ((safeDownloaded * 100L) / safeTotal).toInt().coerceIn(0, 100)
+            if (percent != lastPercent || safeDownloaded == safeTotal || safeDownloaded - lastReportedBytes >= 256 * 1024L) {
+                lastPercent = percent
+                lastReportedBytes = safeDownloaded
+                onProgressBytes?.invoke(safeDownloaded, safeTotal, percent)
+            }
+        }
+
+        val cachedVerified = findVerifiedReadyApk(manifest) != null
+        if (cachedVerified) {
+            partFile.delete()
+            reportBytes(manifest.size, manifest.size)
+        } else {
+            finalFile.delete()
+            val initialBytes = partialDownloadBytes(manifest)
+            reportBytes(initialBytes, manifest.size)
+            var download: DownloadOutcome? = null
+            if (lanDownloadProvider != null && !cancelSignal.get()) {
+                val lanTarget = try {
+                    lanDownloadProvider()
+                } catch (_: Throwable) {
+                    null
+                }
+                val validatedLanUrl = lanTarget?.let { (origin, url) ->
+                    HostUpdateRelay.validateLanDownloadUrl(url, origin)
+                }
+                if (validatedLanUrl != null) {
+                    val lanOutcome = try {
+                        downloadLanToPart(validatedLanUrl, manifest, partFile, cancelSignal, reportBytes)
+                    } catch (_: Throwable) {
+                        DownloadOutcome.Failed(InstallError.NETWORK, "LAN download failed")
+                    }
+                    if (lanOutcome is DownloadOutcome.Done || lanOutcome is DownloadOutcome.Cancelled) {
+                        download = lanOutcome
+                    } else if (!cancelSignal.get()) {
+                        // LAN relay is best-effort acceleration; keep valid partial bytes and fall back to GitHub HTTPS.
+                        lastPercent = -1
+                        lastReportedBytes = -1L
+                        reportBytes(partialDownloadBytes(manifest), manifest.size)
+                    }
+                }
+            }
+            if (cancelSignal.get()) {
+                partFile.delete()
+                return PreparedApkResult.Cancelled
+            }
+            if (download == null) {
+                download = try {
+                    downloadToPart(manifest, partFile, cancelSignal, reportBytes)
+                } catch (e: IOException) {
+                    return PreparedApkResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                } catch (e: SecurityException) {
+                    return PreparedApkResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                } catch (e: RuntimeException) {
+                    return PreparedApkResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
+                }
+            }
+            when (download) {
+                is DownloadOutcome.Cancelled -> {
+                    partFile.delete()
+                    return PreparedApkResult.Cancelled
+                }
+                is DownloadOutcome.Failed -> {
+                    if (download.code == InstallError.SIZE_MISMATCH || download.code == InstallError.TOO_LARGE) {
+                        partFile.delete()
+                    }
+                    return PreparedApkResult.Failed(download.code, download.detail)
+                }
+                DownloadOutcome.Done -> {
+                    if (!partFile.renameTo(finalFile)) {
+                        partFile.delete()
+                        finalFile.delete()
+                        return PreparedApkResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
+                    }
+                    reportBytes(manifest.size, manifest.size)
+                }
+            }
+        }
+
+        if (cancelSignal.get()) return PreparedApkResult.Cancelled
+        onVerifying?.invoke()
+
+        val fileSha = try {
+            sha256Hex(finalFile)
+        } catch (e: IOException) {
+            finalFile.delete()
+            return PreparedApkResult.Failed(InstallError.STORAGE, "Cannot read downloaded APK")
+        }
+        if (!constantTimeEquals(fileSha, manifest.sha256)) {
+            finalFile.delete()
+            return PreparedApkResult.Failed(InstallError.HASH_MISMATCH, "Downloaded APK SHA-256 does not match manifest")
+        }
+
+        val installedSigner = readInstalledSignerSha256()
+        if (installedSigner == null) {
+            finalFile.delete()
+            return PreparedApkResult.Failed(InstallError.INSTALLED_SIGNER_UNAVAILABLE, "Cannot read installed app signing certificate")
+        }
+        if (!constantTimeEquals(installedSigner, manifest.signerSha256)) {
+            finalFile.delete()
+            return PreparedApkResult.Failed(InstallError.SIGNER_MISMATCH, "Installed app signer does not match manifest")
+        }
+
+        val archiveSigner = readArchiveSignerSha256(finalFile)
+        if (archiveSigner == null) {
+            finalFile.delete()
+            return PreparedApkResult.Failed(InstallError.ARCHIVE_SIGNER_UNAVAILABLE, "Cannot read signing certificate from downloaded APK")
+        }
+        if (!constantTimeEquals(archiveSigner, installedSigner) || !constantTimeEquals(archiveSigner, manifest.signerSha256)) {
+            finalFile.delete()
+            return PreparedApkResult.Failed(InstallError.SIGNER_MISMATCH, "Downloaded APK signer does not match the installed app")
+        }
+
+        return PreparedApkResult.Ready(finalFile)
+    }
+
+    /** Re-verifies permissions and launches a previously verified APK via [method]. */
+    @Synchronized
+    fun launchVerifiedApk(
+        manifest: UpdateManifest,
+        finalFile: File,
+        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
+    ): InstallResult {
+        if (!canRequestPackageInstalls()) {
+            return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
+        }
+        if (!finalFile.isFile || finalFile.length() != manifest.size) {
+            return InstallResult.Failed(InstallError.SIZE_MISMATCH, "Verified APK is no longer present")
+        }
+        val shaOk = runCatching { constantTimeEquals(sha256Hex(finalFile), manifest.sha256) }.getOrDefault(false)
+        if (!shaOk) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.HASH_MISMATCH, "Verified APK hash mismatch")
+        }
+        val installedSigner = readInstalledSignerSha256()
+            ?: return InstallResult.Failed(InstallError.INSTALLED_SIGNER_UNAVAILABLE, "Cannot read installed app signing certificate")
+        val archiveSigner = readArchiveSignerSha256(finalFile)
+            ?: return InstallResult.Failed(InstallError.ARCHIVE_SIGNER_UNAVAILABLE, "Cannot read signing certificate from downloaded APK")
+        if (!constantTimeEquals(installedSigner, manifest.signerSha256) || !constantTimeEquals(archiveSigner, installedSigner)) {
+            finalFile.delete()
+            return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Downloaded APK signer does not match the installed app")
+        }
+        return when (method) {
+            InstallMethod.SESSION -> commitPackageInstallerSession(manifest, finalFile)
+                ?: buildLegacyLaunchResult(manifest, finalFile)
+            InstallMethod.LEGACY_INTENT -> buildLegacyLaunchResult(manifest, finalFile)
+        }
+    }
+
     /**
      * Blocking variant for callers that already manage their own background thread.
      *
@@ -122,135 +407,15 @@ class ApkUpdateInstaller(context: Context) {
         if (!canRequestPackageInstalls()) {
             return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
         }
-        val installedCode = runCatching { UpdateChecker.installedVersionCode(appContext) }.getOrNull()
-        if (installedCode != null && manifest.versionCode <= installedCode) {
-            return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Refusing downgrade or identical versionCode")
-        }
-
-        val updatesDir = File(appContext.filesDir, UPDATES_DIR_NAME)
-        val legacyCacheDir = File(appContext.cacheDir, UPDATES_DIR_NAME)
-        if (!updatesDir.exists() && !updatesDir.mkdirs()) {
-            return InstallResult.Failed(InstallError.STORAGE, "Cannot create updates directory")
-        }
-        val safeVersion = manifest.versionName.replace(Regex("[^0-9A-Za-z.+-]"), "_")
-        val finalFile = File(updatesDir, "dsh-carry-v$safeVersion.apk")
-        val partFile = File(updatesDir, "dsh-carry-v$safeVersion.apk.part")
-        ApkInstallPolicy.cleanupStaleApks(
-            directories = listOf(updatesDir, legacyCacheDir),
-            keepDirectory = updatesDir,
-            keepFileName = finalFile.name,
+        val prepared = prepareAndVerifyApk(
+            manifest = manifest,
+            lanDownloadProvider = lanDownloadProvider,
+            onProgressBytes = { _, _, percent -> onProgress?.invoke(percent) },
         )
-        partFile.delete()
-
-        var lastPercent = -1
-        val report: (Int) -> Unit = { percent ->
-            val clamped = percent.coerceIn(0, 100)
-            if (clamped != lastPercent) {
-                lastPercent = clamped
-                onProgress?.invoke(clamped)
-            }
-        }
-
-        val cachedVerified = finalFile.isFile && finalFile.length() == manifest.size && runCatching {
-            constantTimeEquals(sha256Hex(finalFile), manifest.sha256)
-        }.getOrDefault(false)
-
-        if (cachedVerified) {
-            report(100)
-        } else {
-            finalFile.delete()
-            report(0)
-            var download: DownloadOutcome? = null
-            if (lanDownloadProvider != null) {
-                val lanTarget = try {
-                    lanDownloadProvider()
-                } catch (_: Throwable) {
-                    null
-                }
-                val validatedLanUrl = lanTarget?.let { (origin, url) ->
-                    HostUpdateRelay.validateLanDownloadUrl(url, origin)
-                }
-                if (validatedLanUrl != null) {
-                    val lanOutcome = try {
-                        downloadLanToPart(validatedLanUrl, manifest, partFile, report)
-                    } catch (_: Throwable) {
-                        DownloadOutcome.Failed(InstallError.NETWORK, "LAN download failed")
-                    }
-                    if (lanOutcome is DownloadOutcome.Done) {
-                        download = lanOutcome
-                    } else {
-                        // LAN relay is best-effort acceleration; silently clean up and fall back to GitHub HTTPS.
-                        partFile.delete()
-                        lastPercent = -1
-                        report(0)
-                    }
-                }
-            }
-            if (download == null) {
-                download = try {
-                    downloadToPart(manifest, partFile, report)
-                } catch (e: IOException) {
-                    partFile.delete()
-                    return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-                } catch (e: SecurityException) {
-                    partFile.delete()
-                    return InstallResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-                } catch (e: RuntimeException) {
-                    partFile.delete()
-                    return InstallResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
-                }
-            }
-            if (download is DownloadOutcome.Failed) {
-                partFile.delete()
-                return InstallResult.Failed(download.code, download.detail)
-            }
-            if (!partFile.renameTo(finalFile)) {
-                partFile.delete()
-                finalFile.delete()
-                return InstallResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
-            }
-            report(100)
-        }
-
-        val fileSha = try {
-            sha256Hex(finalFile)
-        } catch (e: IOException) {
-            finalFile.delete()
-            return InstallResult.Failed(InstallError.STORAGE, "Cannot read downloaded APK")
-        }
-        if (!constantTimeEquals(fileSha, manifest.sha256)) {
-            finalFile.delete()
-            return InstallResult.Failed(InstallError.HASH_MISMATCH, "Downloaded APK SHA-256 does not match manifest")
-        }
-
-        val installedSigner = readInstalledSignerSha256()
-        if (installedSigner == null) {
-            finalFile.delete()
-            return InstallResult.Failed(InstallError.INSTALLED_SIGNER_UNAVAILABLE, "Cannot read installed app signing certificate")
-        }
-        if (!constantTimeEquals(installedSigner, manifest.signerSha256)) {
-            finalFile.delete()
-            return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Installed app signer does not match manifest")
-        }
-
-        val archiveSigner = readArchiveSignerSha256(finalFile)
-        if (archiveSigner == null) {
-            finalFile.delete()
-            return InstallResult.Failed(InstallError.ARCHIVE_SIGNER_UNAVAILABLE, "Cannot read signing certificate from downloaded APK")
-        }
-        if (!constantTimeEquals(archiveSigner, installedSigner) || !constantTimeEquals(archiveSigner, manifest.signerSha256)) {
-            finalFile.delete()
-            return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Downloaded APK signer does not match the installed app")
-        }
-
-        if (!canRequestPackageInstalls()) {
-            return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
-        }
-
-        return when (method) {
-            InstallMethod.SESSION -> commitPackageInstallerSession(manifest, finalFile)
-                ?: buildLegacyLaunchResult(manifest, finalFile)
-            InstallMethod.LEGACY_INTENT -> buildLegacyLaunchResult(manifest, finalFile)
+        return when (prepared) {
+            is PreparedApkResult.Ready -> launchVerifiedApk(manifest, prepared.apkFile, method)
+            PreparedApkResult.Cancelled -> InstallResult.Failed(InstallError.NETWORK, "Cancelled")
+            is PreparedApkResult.Failed -> InstallResult.Failed(prepared.code, prepared.detail)
         }
     }
 
@@ -387,94 +552,74 @@ class ApkUpdateInstaller(context: Context) {
         lanUrl: String,
         manifest: UpdateManifest,
         partFile: File,
-        report: (Int) -> Unit,
+        cancelSignal: AtomicBoolean,
+        reportBytes: (Long, Long) -> Unit,
     ): DownloadOutcome {
-        val connection = try {
-            URL(lanUrl).openConnection() as? HttpURLConnection
-        } catch (e: IOException) {
-            return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-        } catch (e: RuntimeException) {
-            return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-        } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = UpdateChecker.TIMEOUT_MS
-            connection.readTimeout = 30_000
-            connection.useCaches = false
-            connection.requestMethod = "GET"
-            connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
-            connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", USER_AGENT)
-            val status = try {
-                connection.responseCode
-            } catch (e: SocketTimeoutException) {
-                return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
+        var retriedAfterRangeReset = false
+        while (true) {
+            if (cancelSignal.get()) return DownloadOutcome.Cancelled
+            val existingOffset = if (partFile.isFile && partFile.length() in 1L until manifest.size) partFile.length() else 0L
+            val connection = try {
+                URL(lanUrl).openConnection() as? HttpURLConnection
             } catch (e: IOException) {
                 return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-            }
-            if (status !in 200..299) {
-                return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status")
-            }
-            val declared = connection.contentLengthLong
-            if (declared > UpdateManifest.MAX_APK_BYTES) {
-                return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK Content-Length $declared exceeds 160 MiB limit")
-            }
-            if (declared >= 0L && declared != manifest.size) {
-                return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK Content-Length $declared does not match manifest size ${manifest.size}")
-            }
-            val streamed = try {
-                connection.inputStream.use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var total = 0L
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            total += count.toLong()
-                            if (total > UpdateManifest.MAX_APK_BYTES) {
-                                return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK exceeds 160 MiB limit")
-                            }
-                            if (total > manifest.size) {
-                                return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK exceeds manifest size ${manifest.size}")
-                            }
-                            output.write(buffer, 0, count)
-                            report(((total * 100L) / manifest.size).toInt())
-                        }
-                        output.flush()
-                        try {
-                            output.fd.sync()
-                        } catch (_: IOException) {
-                            // Best-effort durability; the subsequent hash check still reads what was written.
-                        }
-                        if (total != manifest.size) {
-                            return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "Downloaded $total bytes, expected ${manifest.size}")
-                        }
-                    }
+            } catch (e: RuntimeException) {
+                return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+            } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = UpdateChecker.TIMEOUT_MS
+                connection.readTimeout = 30_000
+                connection.useCaches = false
+                connection.requestMethod = "GET"
+                connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                connection.setRequestProperty("User-Agent", USER_AGENT)
+                if (existingOffset > 0L) {
+                    connection.setRequestProperty("Range", "bytes=$existingOffset-")
                 }
-                DownloadOutcome.Done
-            } catch (e: SocketTimeoutException) {
-                DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
-            } catch (e: IOException) {
-                DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                val status = try {
+                    connection.responseCode
+                } catch (e: SocketTimeoutException) {
+                    return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
+                } catch (e: IOException) {
+                    return if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                }
+                if (status == 416 && existingOffset > 0L && !retriedAfterRangeReset) {
+                    partFile.delete()
+                    retriedAfterRangeReset = true
+                    continue
+                }
+                return streamHttpResponseToPart(
+                    connection = connection,
+                    status = status,
+                    requestedOffset = existingOffset,
+                    manifest = manifest,
+                    partFile = partFile,
+                    cancelSignal = cancelSignal,
+                    reportBytes = reportBytes,
+                )
+            } finally {
+                connection.disconnect()
             }
-            if (streamed is DownloadOutcome.Done) report(100)
-            return streamed
-        } finally {
-            connection.disconnect()
         }
     }
 
     private fun downloadToPart(
         manifest: UpdateManifest,
         partFile: File,
-        report: (Int) -> Unit,
+        cancelSignal: AtomicBoolean,
+        reportBytes: (Long, Long) -> Unit,
     ): DownloadOutcome {
         var current = manifest.apkUrl
         var redirects = 0
+        var retriedAfterRangeReset = false
         while (true) {
+            if (cancelSignal.get()) return DownloadOutcome.Cancelled
             if (!UpdateUrlPolicy.isAllowedHttpsUrl(current)) {
                 return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "APK URL is not an allowlisted HTTPS URL")
             }
+            val existingOffset = if (partFile.isFile && partFile.length() in 1L until manifest.size) partFile.length() else 0L
             val connection = try {
                 URL(current).openConnection() as? HttpURLConnection
             } catch (e: IOException) {
@@ -485,18 +630,21 @@ class ApkUpdateInstaller(context: Context) {
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = UpdateChecker.TIMEOUT_MS
-                connection.readTimeout = UpdateChecker.TIMEOUT_MS
+                connection.readTimeout = 20_000
                 connection.useCaches = false
                 connection.requestMethod = "GET"
                 connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 connection.setRequestProperty("User-Agent", USER_AGENT)
+                if (existingOffset > 0L) {
+                    connection.setRequestProperty("Range", "bytes=$existingOffset-")
+                }
                 val status = try {
                     connection.responseCode
                 } catch (e: SocketTimeoutException) {
                     return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
                 } catch (e: IOException) {
-                    return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                    return if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
                 }
                 if (status in 300..399) {
                     val location = connection.getHeaderField("Location")
@@ -515,56 +663,94 @@ class ApkUpdateInstaller(context: Context) {
                     current = next
                     continue
                 }
-                if (status !in 200..299) {
-                    return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status")
+                if (status == 416 && existingOffset > 0L && !retriedAfterRangeReset) {
+                    partFile.delete()
+                    retriedAfterRangeReset = true
+                    continue
                 }
-                val declared = connection.contentLengthLong
-                if (declared > UpdateManifest.MAX_APK_BYTES) {
-                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK Content-Length $declared exceeds 160 MiB limit")
-                }
-                if (declared >= 0L && declared != manifest.size) {
-                    return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK Content-Length $declared does not match manifest size ${manifest.size}")
-                }
-                val streamed = try {
-                    connection.inputStream.use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            var total = 0L
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                total += count.toLong()
-                                if (total > UpdateManifest.MAX_APK_BYTES) {
-                                    return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK exceeds 160 MiB limit")
-                                }
-                                if (total > manifest.size) {
-                                    return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK exceeds manifest size ${manifest.size}")
-                                }
-                                output.write(buffer, 0, count)
-                                report(((total * 100L) / manifest.size).toInt())
-                            }
-                            output.flush()
-                            try {
-                                output.fd.sync()
-                            } catch (_: IOException) {
-                                // Best-effort durability; the subsequent hash check still reads what was written.
-                            }
-                            if (total != manifest.size) {
-                                return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "Downloaded $total bytes, expected ${manifest.size}")
-                            }
-                        }
-                    }
-                    DownloadOutcome.Done
-                } catch (e: SocketTimeoutException) {
-                    DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
-                } catch (e: IOException) {
-                    DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-                }
-                if (streamed is DownloadOutcome.Done) report(100)
-                return streamed
+                return streamHttpResponseToPart(
+                    connection = connection,
+                    status = status,
+                    requestedOffset = existingOffset,
+                    manifest = manifest,
+                    partFile = partFile,
+                    cancelSignal = cancelSignal,
+                    reportBytes = reportBytes,
+                )
             } finally {
                 connection.disconnect()
             }
+        }
+    }
+
+    private fun streamHttpResponseToPart(
+        connection: HttpURLConnection,
+        status: Int,
+        requestedOffset: Long,
+        manifest: UpdateManifest,
+        partFile: File,
+        cancelSignal: AtomicBoolean,
+        reportBytes: (Long, Long) -> Unit,
+    ): DownloadOutcome {
+        if (status != 200 && status != 206) {
+            return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status")
+        }
+        val declared = connection.contentLengthLong
+        if (declared > UpdateManifest.MAX_APK_BYTES) {
+            return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK Content-Length $declared exceeds 160 MiB limit")
+        }
+        val decision = HttpRangePolicy.decide(
+            statusCode = status,
+            requestedOffset = requestedOffset,
+            expectedTotalSize = manifest.size,
+            contentRangeHeader = connection.getHeaderField("Content-Range"),
+            declaredContentLength = declared,
+        ) ?: return DownloadOutcome.Failed(
+            InstallError.SIZE_MISMATCH,
+            "Unexpected HTTP $status range/length for expected size ${manifest.size}",
+        )
+        if (!decision.append && requestedOffset > 0L) {
+            partFile.delete()
+        }
+        return try {
+            connection.inputStream.use { input ->
+                FileOutputStream(partFile, decision.append).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = decision.startOffset
+                    reportBytes(total, manifest.size)
+                    while (true) {
+                        if (cancelSignal.get()) {
+                            return DownloadOutcome.Cancelled
+                        }
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count.toLong()
+                        if (total > UpdateManifest.MAX_APK_BYTES) {
+                            return DownloadOutcome.Failed(InstallError.TOO_LARGE, "APK exceeds 160 MiB limit")
+                        }
+                        if (total > manifest.size) {
+                            return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "APK exceeds manifest size ${manifest.size}")
+                        }
+                        output.write(buffer, 0, count)
+                        reportBytes(total, manifest.size)
+                    }
+                    output.flush()
+                    try {
+                        output.fd.sync()
+                    } catch (_: IOException) {
+                        // Best-effort durability; the subsequent hash check still reads what was written.
+                    }
+                    if (total != manifest.size) {
+                        return DownloadOutcome.Failed(InstallError.SIZE_MISMATCH, "Downloaded $total bytes, expected ${manifest.size}")
+                    }
+                }
+            }
+            reportBytes(manifest.size, manifest.size)
+            DownloadOutcome.Done
+        } catch (e: SocketTimeoutException) {
+            if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
+        } catch (e: IOException) {
+            if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
         }
     }
 
@@ -634,6 +820,7 @@ class ApkUpdateInstaller(context: Context) {
 
     private sealed interface DownloadOutcome {
         data object Done : DownloadOutcome
+        data object Cancelled : DownloadOutcome
         data class Failed(val code: InstallError, val detail: String?) : DownloadOutcome
     }
 

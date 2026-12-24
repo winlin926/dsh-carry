@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +70,9 @@ import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.routeView
+import com.winlin926.dshcarry.update.AppUpdatePhase
+import com.winlin926.dshcarry.update.AppUpdateSnapshot
+import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.UpdateManifest
 import java.net.URI
 import java.util.Locale
@@ -89,8 +93,8 @@ internal fun SettingsScreen(
     themeMode: AppThemeMode,
     cacheBytes: Long?,
     clearingCache: Boolean,
-    updateState: UpdateUiState,
-    showUpdateDialog: Boolean,
+    updateSnapshot: AppUpdateSnapshot,
+    showUpdateSheet: Boolean,
     onBack: () -> Unit,
     onSwitchHost: () -> Unit,
     onReprobeRoutes: () -> Unit,
@@ -101,9 +105,11 @@ internal fun SettingsScreen(
     onThemeModeChange: (AppThemeMode) -> Unit,
     onClearCache: () -> Unit,
     onCheckUpdates: () -> Unit,
-    onDismissUpdateDialog: () -> Unit,
-    onRetryUpdateCheck: () -> Unit,
-    onInstallUpdate: (UpdateManifest) -> Unit,
+    onDismissUpdateSheet: () -> Unit,
+    onStartOrInstallUpdate: (UpdateManifest, InstallMethod?) -> Unit,
+    onMoveUpdateToBackground: () -> Unit,
+    onCancelUpdateDownload: () -> Unit,
+    onSkipUpdateVersion: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
     onOpenGithub: () -> Unit,
 ) {
@@ -117,6 +123,12 @@ internal fun SettingsScreen(
 
     BackHandler(enabled = true) {
         when {
+            showUpdateSheet -> {
+                if (updateSnapshot.phase is AppUpdatePhase.Downloading) {
+                    onMoveUpdateToBackground()
+                }
+                onDismissUpdateSheet()
+            }
             activeSheet != ActiveSettingsSheet.NONE -> activeSheet = ActiveSettingsSheet.NONE
             else -> onBack()
         }
@@ -241,19 +253,41 @@ internal fun SettingsScreen(
                         onClick = { showGuide = true },
                     )
                     SettingsRowDivider()
-                    val availableManifest = (updateState as? UpdateUiState.Available)?.manifest
+                    val phase = updateSnapshot.phase
+                    val availableManifest = updateSnapshot.activeManifest
+                    val rowLoading = updateSnapshot.checking || phase is AppUpdatePhase.Verifying
+                    val (badgeText, badgeContainer, badgeContent) = when (phase) {
+                        is AppUpdatePhase.Downloading -> Triple(
+                            stringResource(R.string.update_settings_downloading_badge, phase.percent),
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        is AppUpdatePhase.ReadyToInstall -> Triple(
+                            stringResource(R.string.update_settings_ready_badge),
+                            MaterialTheme.colorScheme.secondaryContainer,
+                            MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        else -> if (availableManifest != null && !rowLoading) {
+                            Triple(
+                                stringResource(R.string.settings_update_available_badge, availableManifest.versionName),
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        } else {
+                            Triple(null, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     SettingsActionRow(
                         iconRes = R.drawable.ic_update,
                         title = stringResource(R.string.hostlist_check_updates),
-                        valueText = if (availableManifest == null) {
+                        valueText = if (!rowLoading && badgeText == null) {
                             stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME)
                         } else null,
-                        valueMonospace = availableManifest == null,
-                        badgeText = availableManifest?.let {
-                            stringResource(R.string.settings_update_available_badge, it.versionName)
-                        },
-                        badgeContainer = MaterialTheme.colorScheme.primaryContainer,
-                        badgeContent = MaterialTheme.colorScheme.onPrimaryContainer,
+                        valueMonospace = !rowLoading && badgeText == null,
+                        badgeText = if (rowLoading) null else badgeText,
+                        badgeContainer = badgeContainer,
+                        badgeContent = badgeContent,
+                        loading = rowLoading,
                         onClick = onCheckUpdates,
                     )
                     SettingsRowDivider()
@@ -403,12 +437,14 @@ internal fun SettingsScreen(
         )
     }
 
-    if (showUpdateDialog) {
-        UpdateDialog(
-            state = updateState,
-            onDismiss = onDismissUpdateDialog,
-            onRetryCheck = onRetryUpdateCheck,
-            onInstall = onInstallUpdate,
+    if (showUpdateSheet) {
+        AppUpdateBottomSheet(
+            phase = updateSnapshot.phase,
+            onDismiss = onDismissUpdateSheet,
+            onStartOrInstall = onStartOrInstallUpdate,
+            onMoveToBackground = onMoveUpdateToBackground,
+            onCancelDownload = onCancelUpdateDownload,
+            onSkipVersion = onSkipUpdateVersion,
             onOpenReleases = onOpenReleases,
         )
     }
@@ -742,6 +778,7 @@ private fun SettingsActionRow(
     badgeText: String? = null,
     badgeContainer: Color = MaterialTheme.colorScheme.surfaceVariant,
     badgeContent: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    loading: Boolean = false,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
@@ -764,7 +801,13 @@ private fun SettingsActionRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (badgeText != null) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        } else if (badgeText != null) {
             Surface(shape = RoundedCornerShape(50), color = badgeContainer, tonalElevation = 0.dp) {
                 Text(
                     badgeText,
@@ -783,12 +826,14 @@ private fun SettingsActionRow(
                 maxLines = 1,
             )
         }
-        Icon(
-            painter = painterResource(R.drawable.ic_chevron_right),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.size(16.dp),
-        )
+        if (!loading) {
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 
