@@ -108,11 +108,11 @@ With multiple routes configured, click **Test latency** in the panel to compare 
 - **Host-only admin:** Proxy settings, public domains, and revoking other devices are locked to the computer.
 - **Instant revocation:** Revoke lost or unused devices anytime under **Connection & Devices**. Closing a temporary tunnel expires its access; long-term pairings persist.
 - **Relay trust:** Tunnels and self-hosted relays are not end-to-end encrypted, and Carry operates no public relays. Use only services you run or trust.
-- **Usage statistics:** Kept in local memory by default. Opting in to **Allow sharing** sends only the date, client type, and a daily random code for deduplication—no IPs, pairing data, or conversations are stored, and you can switch back to **Local only** anytime.
+- **Usage statistics:** Disabled by default. On first use, the desktop panel shows a lightweight consent dialog: choosing **Sure** remembers your choice and never asks again; choosing **Not now** stays silent and asks again after 7 days. Opting in sends only the date, client type, and a daily random code for deduplication—no IPs, pairing data, or conversations are stored. Remove `usage.json` from the profile directory to reset your choice.
 
 ## Compatibility
 
-DSH Carry 1.3.0 supports:
+DSH Carry 1.3.x supports:
 
 | DeepSeek Harness | Node.js |
 | --- | --- |

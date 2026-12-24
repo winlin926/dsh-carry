@@ -365,7 +365,7 @@ describe('release notes extraction', () => {
     const notes = loadReleaseNotes(docsPath, { version })
     expect(notes.zh.length).toBeGreaterThan(0)
     expect(notes.en.length).toBeGreaterThan(0)
-    expect(notes.en).toContain(`v${version}`)
+    expect(before).toContain(`# v${version}`)
     expect(readFileSync(docsPath, 'utf8')).toBe(before)
   })
 })

@@ -346,6 +346,110 @@ describe('RemoteControlPanel mobile routing & strict self-only boundary', () => 
       'Connected',
     )
   })
+
+  it('shows a single-use compact usage prompt on desktop only while choice is undecided', () => {
+    stubBrowserEnv({})
+    const act = vi.fn(async () => true)
+    const basePanel = {
+      text: (zh: string) => zh,
+      remote: null,
+      statusError: '',
+      error: '',
+      toast: '',
+      showToast: vi.fn(),
+      copyFallback: null,
+      feedback: null,
+      workingAction: '',
+      workingNode: '',
+      activeTab: 'connect' as const,
+      setActiveTab: vi.fn(),
+      domainInput: { current: null },
+      update: null,
+      expired: false,
+      domainBlocked: false,
+      currentNode: null,
+      connectionState: 'ready',
+      connectionLabel: '已连接',
+      refresh: vi.fn(),
+      refreshCode: vi.fn(),
+      start: vi.fn(),
+      stopConnection: vi.fn(),
+      copy: vi.fn(async () => {}),
+      act,
+    }
+
+    // Prompt active + stats origin configured -> render centered modal dialog without debug telemetry or raw URL.
+    reactHookState.reset()
+    panelMock.value = {
+      ...basePanel,
+      state: makeMobileStatus({
+        local: true,
+        usage: { origin: 'https://stats.example.org', prompt: true, browser: false, app: false },
+      }),
+    }
+    reactHookState.beginRender()
+    const pendingTree = RemoteControlPanel({ manager: () => null, locale: zhLocale })
+    const pendingNodes = walk(pendingTree)
+    const pendingText = textOf(pendingTree)
+    const consentDialog = pendingNodes.find((el) => el.props['data-section'] === 'usage-consent')
+    expect(consentDialog?.type).toBe('dialog')
+    expect(walk(consentDialog).some((el) => el.type === 'img')).toBe(false)
+    expect(pendingText).toContain('感谢您使用 DSH Carry！愿意帮助我们把它做得更好吗？')
+    expect(pendingText).toContain('仅用于匿名日活统计。')
+    expect(pendingText).not.toContain('今日使用')
+    expect(pendingText).not.toContain('https://stats.example.org')
+    // English copy matches the exact concise wording too.
+    const zhPanel = panelMock.value
+    panelMock.value = { ...zhPanel, text: (_zh: string, en: string) => en }
+    reactHookState.beginRender()
+    const enPendingText = textOf(RemoteControlPanel({ manager: () => null, locale: enLocale }))
+    expect(enPendingText).toContain('Thanks for using DSH Carry! Would you like to help us improve it?')
+    expect(enPendingText).toContain('Only used for anonymous daily active user statistics.')
+    panelMock.value = zhPanel
+    pendingNodes.find((el) => el.props['data-action'] === 'usage-allow')!.props.onClick?.()
+    pendingNodes.find((el) => el.props['data-action'] === 'usage-decline')!.props.onClick?.()
+    expect(act).toHaveBeenNthCalledWith(1, 'usage', { enabled: true })
+    expect(act).toHaveBeenNthCalledWith(2, 'usage', { enabled: false })
+    // Re-rendering after a click immediately closes the modal before the next poll arrives.
+    reactHookState.beginRender()
+    expect(
+      walk(RemoteControlPanel({ manager: () => null, locale: zhLocale })).some(
+        (el) => el.props['data-section'] === 'usage-consent',
+      ),
+    ).toBe(false)
+
+    // Re-prompt after snooze (choice: false + prompt: true) opens the modal again.
+    reactHookState.reset()
+    panelMock.value = {
+      ...basePanel,
+      state: makeMobileStatus({
+        local: true,
+        usage: { origin: 'https://stats.example.org', choice: false, prompt: true, browser: false, app: false },
+      }),
+    }
+    reactHookState.beginRender()
+    expect(
+      walk(RemoteControlPanel({ manager: () => null, locale: zhLocale })).some(
+        (el) => el.props['data-section'] === 'usage-consent',
+      ),
+    ).toBe(true)
+
+    // Once chosen (or snoozed with prompt: false) or without origin -> modal stays closed with zero panel footprint.
+    for (const usage of [
+      { origin: 'https://stats.example.org', choice: true, prompt: false, browser: true, app: true },
+      { origin: 'https://stats.example.org', choice: false, prompt: false, browser: false, app: false },
+      { origin: '', prompt: false, browser: false, app: false },
+    ]) {
+      reactHookState.reset()
+      panelMock.value = {
+        ...basePanel,
+        state: makeMobileStatus({ local: true, usage }),
+      }
+      reactHookState.beginRender()
+      const tree = RemoteControlPanel({ manager: () => null, locale: zhLocale })
+      expect(walk(tree).some((el) => el.props['data-section'] === 'usage-consent')).toBe(false)
+    }
+  })
 })
 
 function decodeRgbaPng(dataUrl: string): { width: number; height: number; rgba: Uint8Array } {

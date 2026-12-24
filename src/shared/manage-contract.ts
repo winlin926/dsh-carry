@@ -304,7 +304,7 @@ export interface Status {
   currentDeviceId?: string
   /** User-friendly computer display name (defaults to system hostname). */
   hostAlias?: string
-  usage?: { origin: string; choice?: boolean; browser: boolean; app: boolean }
+  usage?: { origin: string; choice?: boolean; prompt?: boolean; browser: boolean; app: boolean }
   /** Whether desktop idle sleep prevention is enabled (active while connected, armed when off). */
   keepAwake?: boolean
   /** Runtime support and active lock status of the host keep-awake inhibitor. */

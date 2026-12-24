@@ -4,10 +4,12 @@ import { writeFileAtomicSync } from '../shared/atomic-file.js'
 
 type Channel = 'browser' | 'app'
 type Daily = { day: string; nonce: string }
+export const USAGE_REMIND_AFTER_MS = 7 * 24 * 60 * 60 * 1000
 const today = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 
 export class Usage {
   private choice?: boolean
+  private remindAfter?: number
   private daily?: Daily
   private local = { day: today(), browser: false, app: false }
   private pending = new Set<AbortController>()
@@ -26,6 +28,9 @@ export class Usage {
       const data = JSON.parse(readFileSync(file, 'utf8'))
       if (data.origin !== origin || typeof data.choice !== 'boolean') return
       this.choice = data.choice
+      if (!this.choice && typeof data.remindAfter === 'number' && Number.isFinite(data.remindAfter)) {
+        this.remindAfter = data.remindAfter
+      }
       const row = data.daily
       if (this.choice && row?.day === today() && typeof row.nonce === 'string' && /^[a-f0-9-]{36}$/.test(row.nonce))
         this.daily = { day: today(), nonce: row.nonce }
@@ -34,24 +39,42 @@ export class Usage {
     }
   }
 
+  shouldPrompt(): boolean {
+    if (!this.origin || this.choice === true) return false
+    if (this.choice === undefined) return true
+    return this.remindAfter !== undefined && Date.now() >= this.remindAfter
+  }
+
   status() {
     return {
       origin: this.origin,
       choice: this.choice,
+      prompt: this.shouldPrompt(),
       browser: this.local.day === today() && this.local.browser,
       app: this.local.day === today() && this.local.app,
     }
   }
 
   choose(enabled: boolean) {
-    if (!this.origin || this.choice === enabled) return
+    if (!this.origin) return
+    if (this.choice === enabled && (enabled || !this.shouldPrompt())) return
     this.dispose()
     this.choice = undefined
+    this.remindAfter = undefined
     this.daily = undefined
     this.sent.clear()
     this.retryAfter = 0
-    writeFileAtomicSync(this.file, JSON.stringify({ origin: this.origin, choice: enabled }))
+    const remindAfter = enabled ? undefined : Date.now() + USAGE_REMIND_AFTER_MS
+    writeFileAtomicSync(
+      this.file,
+      JSON.stringify(
+        remindAfter === undefined
+          ? { origin: this.origin, choice: enabled }
+          : { origin: this.origin, choice: enabled, remindAfter },
+      ),
+    )
     this.choice = enabled
+    this.remindAfter = remindAfter
   }
 
   dispose() {
