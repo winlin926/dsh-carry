@@ -59,7 +59,8 @@ Once confirmed, read and follow the exact guide for the chosen path rather than 
 | Same-Wi‑Fi LAN only | Install plugin, click Enable, then scan the QR code | No extra guide needed (see command below) |
 | No domain or VPS (one-click) | Tailscale Funnel (recommended) or `cloudflared` quick tunnel | [Tailscale guide](public-access-tailscale.en.md) |
 | Existing Cloudflare domain | Cloudflare Tunnel (`cloudflared` fixed domain) | [Cloudflare Tunnel guide](public-access-cloudflare.en.md) |
-| Existing cloud server (VPS) | Caddy auto-HTTPS reverse proxy or deploy `remote-server` (self-hosted server) | [Caddy VPS guide](public-access-caddy.en.md) / [Self-hosted server guide](self-host.en.md) |
+| Existing cloud server (VPS) | Caddy auto-HTTPS reverse proxy (with `SSH -R`, etc.) or deploy `remote-server` | [Caddy VPS guide](public-access-caddy.en.md) / [Self-hosted server guide](self-host.en.md) |
+| Remote Linux / GPU server (over SSH) | Keep `dsh web` running remotely, open the panel locally via `ssh -L` to pair | [Remote Linux / SSH guide](remote-linux.en.md) |
 | Mainland China without VPS | SakuraFrp tunnel | [SakuraFrp guide](public-access-sakura.en.md) |
 
 **Key constraints (must follow):**

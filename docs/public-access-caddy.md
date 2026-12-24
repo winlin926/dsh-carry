@@ -8,8 +8,8 @@
 
 | 方案 | 原理 | 电脑端是否需要另开隧道客户端 | 适用场景 |
 | --- | --- | --- | --- |
-| **方案 A（推荐）：`Caddy + remote-server`** | Docker Compose 一键跑起自建服务器，电脑上的 `dsh-carry` 直接主动连出到 VPS | **不需要** | 一台节点可复用多台电脑，开箱即用 |
-| **方案 B：纯 Caddy 反向代理网关** | 在 VPS 上用 `Caddyfile` 反代，经 `SSH -R` / WireGuard / 自建 `frp` 连回本机 `43128` | 需要自备一条通道 | 已有现成 WireGuard / SSH 隧道或内网穿透 |
+| **方案 A（推荐）：`Caddy + remote-server`** | Docker Compose 一键跑起自建服务器，电脑上的 `dsh-carry` 直接主动连出到 VPS | **不需要** | 一台节点复用多台电脑，最省心 |
+| **方案 B：纯 Caddy 反向代理网关** | 在 VPS 上用 `Caddyfile` 反代，经 `SSH -R` / WireGuard / 自建 `frp` 连回本机 `43128` | 需要自备一条通道 | 单机使用、**不想在 VPS 装 Docker**，或已有 WireGuard / SSH 通道 |
 
 > **不需要在 DSH 里点击「续期证书」：** 两种方案的 HTTPS 证书都由 VPS 上的 Caddy 托管，插件端不需要申请或部署证书文件。
 
@@ -25,15 +25,33 @@
 
 ## 方案 B：纯 Caddy 反向代理（搭配 `SSH -R` / WireGuard / `frp`）
 
-如果你希望流量只经过一条简短的反代链路而不走 `remote-server`，可以先把本机的 `127.0.0.1:43128` 映射到 VPS，再由 Caddy 暴露到公网 HTTPS。
+如果你只有单台电脑、**不想在 VPS 上安装 Docker 或维护 `remote-server`**，可以直接把本机的 `127.0.0.1:43128` 映射到 VPS，再由 Caddy 暴露到公网 HTTPS。
 
 ### 1. 打通 VPS 到本机 `43128` 的通道（任选一种）
 
-- **方式 1：SSH 反向端口转发**（最轻，VPS 无需开额外公网端口）：
+- **方式 1：SSH 反向端口转发**（最轻，利用系统自带 `ssh`，VPS 无需开额外公网端口）：
   ```sh
-  ssh -NT -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<你的VPS-IP>
+  ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<你的VPS-IP>
   ```
-  *（也可配合 `autossh` 做断线重连；`43128` 是 `dsh-carry` 网关端口，不要填 DSH 本体端口 `52728`。VPS 的 `sshd` 需保留 `AllowTcpForwarding yes`（OpenSSH 默认开启），否则 `-R` 会报 `administratively prohibited`。）*
+  - `43128` 是 `dsh-carry` 网关端口，**不要填 DSH 本体端口 `52728`**。
+  - **VPS 侧 `sshd` 检查**：确认 `/etc/ssh/sshd_config` 启用了 `AllowTcpForwarding yes`（OpenSSH 默认开启），并建议配置 `ClientAliveInterval 30` 与 `ClientAliveCountMax 3`（重载 `sshd` 生效），防止网络波动后旧连接残留占用远端 `43128` 端口导致重连映射失败。
+  - **长期运行与断线重连**：
+    - **Linux / macOS**：推荐用 `autossh`（配置免密 SSH 公钥后执行）：
+      ```sh
+      AUTOSSH_GATETIME=0 autossh -M 0 -NT \
+        -o ExitOnForwardFailure=yes \
+        -o ServerAliveInterval=30 \
+        -o ServerAliveCountMax=3 \
+        -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<你的VPS-IP>
+      ```
+      也可将上述命令封装为 `systemd --user` 服务（`Restart=always`、`RestartSec=5`）实现开机自启。
+    - **Windows（PowerShell）**：系统已内置 OpenSSH，可用循环在断线后自动重连（先配置好免密公钥登录）：
+      ```powershell
+      while ($true) {
+        ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<你的VPS-IP>
+        Start-Sleep -Seconds 5
+      }
+      ```
 - **方式 2：WireGuard / Tailscale 组网**：把 Caddy 上游指向 `<电脑在虚拟局域网的IP>:43128`。
 - **方式 3：自建 `frp`**：用一条 TCP 或 HTTP 代理把本机 `127.0.0.1:43128` 映射到 VPS 本地回环端口（如 `127.0.0.1:43128`）。
 

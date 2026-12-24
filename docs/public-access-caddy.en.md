@@ -8,8 +8,8 @@ If you have a cloud VPS with a public IP and a domain (`A`/`AAAA` DNS pointing t
 
 | Option | How it works | Extra tunnel client needed on desktop? | Best for |
 | --- | --- | --- | --- |
-| **Option A (Recommended): `Caddy + remote-server`** | Built-in Docker Compose relay + Caddy; your desktop connects outbound over WSS | **No** | Multi-host sharing, clean Compose workflow |
-| **Option B: Plain Caddy reverse proxy** | Caddy on the VPS proxies to your computer's port `43128` via `SSH -R`, WireGuard, or self-hosted `frp` | Yes (bring your own tunnel) | Users who already run WireGuard or an SSH tunnel |
+| **Option A (Recommended): `Caddy + remote-server`** | Built-in Docker Compose relay + Caddy; your desktop connects outbound over WSS | **No** | Multi-host sharing, lowest maintenance |
+| **Option B: Plain Caddy reverse proxy** | Caddy on the VPS proxies to your computer's port `43128` via `SSH -R`, WireGuard, or self-hosted `frp` | Yes (bring your own tunnel) | Single host without Docker on the VPS, or an existing WireGuard / SSH tunnel |
 
 > **Do not click "Renew" in DSH.** Caddy on your VPS handles all TLS certificates automatically.
 
@@ -25,17 +25,33 @@ See the full walkthrough: [**Self-hosted server guide (`self-host.en.md`)**](sel
 
 ## Option B: Plain Caddy Reverse Proxy (with `SSH -R` / WireGuard / `frp`)
 
-If you prefer a direct reverse proxy without running `remote-server`, forward your VPS back to your computer's gateway port (`43128`) and let Caddy serve HTTPS in front of it.
+If you only connect a single machine and prefer **not to install Docker or run `remote-server`** on your VPS, forward your VPS back to your computer's gateway port (`43128`) and let Caddy serve HTTPS in front of it.
 
 ### 1. Forward VPS Traffic to Desktop Port `43128`
 
 Pick whichever tunnel you already use (target `43128`, **not** DSH's UI port `52728`):
 
-- **SSH reverse tunnel** (no extra open ports needed on desktop or VPS):
+- **SSH reverse tunnel** (uses the built-in `ssh` client, no extra open ports on desktop or VPS):
   ```sh
-  ssh -NT -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<YOUR-VPS-IP>
+  ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<YOUR-VPS-IP>
   ```
-  *(Consider `autossh` or a systemd user service to auto-reconnect. The VPS `sshd` must keep `AllowTcpForwarding yes`, the OpenSSH default; otherwise `-R` fails with `administratively prohibited`.)*
+  - **VPS `sshd` settings**: Keep `AllowTcpForwarding yes` (OpenSSH default; otherwise `-R` fails with `administratively prohibited`), and set `ClientAliveInterval 30` and `ClientAliveCountMax 3` in `/etc/ssh/sshd_config` (then reload `sshd`) so dropped connections release remote port `43128` cleanly before reconnects.
+  - **Auto-reconnect for unattended use** (with key-based SSH login configured):
+    - **Linux / macOS**: Use `autossh` (or wrap it in a `systemd --user` unit with `Restart=always` and `RestartSec=5`):
+      ```sh
+      AUTOSSH_GATETIME=0 autossh -M 0 -NT \
+        -o ExitOnForwardFailure=yes \
+        -o ServerAliveInterval=30 \
+        -o ServerAliveCountMax=3 \
+        -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<YOUR-VPS-IP>
+      ```
+    - **Windows (PowerShell)**: Use the built-in OpenSSH client in a reconnect loop:
+      ```powershell
+      while ($true) {
+        ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 127.0.0.1:43128:127.0.0.1:43128 <user>@<YOUR-VPS-IP>
+        Start-Sleep -Seconds 5
+      }
+      ```
 - **WireGuard / mesh VPN**: Point Caddy to `http://<desktop-wireguard-ip>:43128`.
 - **Self-hosted `frp`**: Forward a VPS loopback port (e.g., `127.0.0.1:43128`) to desktop `127.0.0.1:43128`.
 

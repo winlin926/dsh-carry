@@ -59,7 +59,8 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 | 仅同 Wi‑Fi 局域网 | 直接安装插件，点击「开启连接」后扫码 | 无需额外文档（见下文安装命令） |
 | 免域名免服务器一键开启外网 | Tailscale Funnel（推荐）或 `cloudflared` 临时隧道 | [Tailscale 教程](public-access-tailscale.md) |
 | 已有 Cloudflare 域名 | Cloudflare Tunnel（`cloudflared` 固定域名） | [Cloudflare Tunnel 教程](public-access-cloudflare.md) |
-| 已有云服务器（VPS） | Caddy 自动 HTTPS 反代，或部署 `remote-server` 自建服务器 | [Caddy VPS 教程](public-access-caddy.md) / [自建服务器指南](self-host.md) |
+| 已有云服务器（VPS） | Caddy 自动 HTTPS 反代（搭配 `SSH -R` 等），或部署 `remote-server` 自建服务器 | [Caddy VPS 教程](public-access-caddy.md) / [自建服务器指南](self-host.md) |
+| 远程 Linux / GPU 开发机（SSH 登录） | 远端常驻 `dsh web`，本地用 `ssh -L` 打开面板完成外网配对 | [远程 Linux / SSH 指南](remote-linux.md) |
 | 国内网络且无 VPS | SakuraFrp 内网穿透 | [SakuraFrp 教程](public-access-sakura.md) |
 
 **关键约束（务必遵守）：**

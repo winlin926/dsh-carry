@@ -228,12 +228,25 @@ export async function readTailscaleStatus(
   return { running: true, ...(name ? { domain: `https://${name}` } : {}) }
 }
 
-function tailscaleFailure(result: QuickPublicCommandResult): LocalizedText {
+function tailscaleFailure(result: QuickPublicCommandResult, platform: NodeJS.Platform): LocalizedText {
   const text = `${result.stderr} ${result.stdout}`.toLowerCase()
   if (/not logged in|logged out|needslogin|login required/.test(text))
     return localized(
       'Tailscale 未登录，请先在电脑上登录 Tailscale。',
       'Tailscale is not signed in. Sign in to Tailscale on this computer first.',
+    )
+  const isTailnetAclError =
+    /\bacl\b|tailnet|nodeattrs|login\.tailscale\.com|funnel is not (?:allowed|enabled)|not allowed to use funnel/.test(
+      text,
+    )
+  if (
+    platform === 'linux' &&
+    (/--operator|must be root|run with sudo|requires root|serve config denied/.test(text) ||
+      (!isTailnetAclError && /access denied|permission denied/.test(text)))
+  )
+    return localized(
+      '当前 Linux 用户没有配置 Tailscale Funnel 的本地权限。请在终端执行一次 sudo tailscale set --operator=$USER，再回远程控制面板重试。',
+      'This Linux user lacks local permission to configure Tailscale Funnel. Run "sudo tailscale set --operator=$USER" once in the terminal, then try again.',
     )
   if (/funnel/.test(text) && /acl|access|permission|denied|not allowed|disabled/.test(text))
     return localized(
@@ -343,7 +356,7 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
   }
   options.signal?.throwIfAborted()
   if (!result.ok) {
-    const failure = tailscaleFailure(result)
+    const failure = tailscaleFailure(result, options.platform ?? process.platform)
     throw new QuickPublicError(failure.zh, undefined, failure)
   }
   const url = TAILSCALE_DOMAIN.exec(result.stdout)?.[1] ?? TAILSCALE_DOMAIN.exec(result.stderr)?.[1] ?? status.domain

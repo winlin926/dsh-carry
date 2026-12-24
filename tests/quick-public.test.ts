@@ -161,6 +161,70 @@ describe('one-click provider selection', () => {
     expect(child.killed).toBe(true)
   })
 
+  it('guides Linux users to grant Tailscale operator permission instead of blaming ACL', async () => {
+    const command: QuickPublicCommand = async (file, args) => {
+      if (!file.includes('tailscale')) return { ok: false, stdout: '', stderr: '', missing: true }
+      if (args[0] === 'version') return { ok: true, stdout: '1.80.0\n', stderr: '', missing: false }
+      if (args[0] === 'status')
+        return {
+          ok: true,
+          stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${TS_DOMAIN}.` } }),
+          stderr: '',
+          missing: false,
+        }
+      if (args[0] === 'funnel' && args[1] === 'status') return { ok: true, stdout: '{}', stderr: '', missing: false }
+      if (args[0] === 'funnel' && args[1] === '--bg')
+        return {
+          ok: false,
+          stdout: '',
+          stderr: 'Access denied: serve config denied\n\ntry running "sudo tailscale set --operator=$USER"',
+          missing: false,
+        }
+      return { ok: true, stdout: '', stderr: '', missing: false }
+    }
+    await expect(
+      openQuickPublic(quickOptions({ command, platform: 'linux', preferredProvider: 'tailscale' })),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(QuickPublicError)
+      const failure = error as QuickPublicError
+      expect(failure.reason).toContain('sudo tailscale set --operator=$USER')
+      expect(failure.reason).not.toContain('attr: ["funnel"]')
+      expect(failure.reasonLocalized?.en).toContain('sudo tailscale set --operator=$USER')
+      return true
+    })
+  })
+
+  it('still blames Linux operator permission when funnel returns bare permission denied without ACL text', async () => {
+    const command: QuickPublicCommand = async (file, args) => {
+      if (!file.includes('tailscale')) return { ok: false, stdout: '', stderr: '', missing: true }
+      if (args[0] === 'version') return { ok: true, stdout: '1.80.0\n', stderr: '', missing: false }
+      if (args[0] === 'status')
+        return {
+          ok: true,
+          stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: `${TS_DOMAIN}.` } }),
+          stderr: '',
+          missing: false,
+        }
+      if (args[0] === 'funnel' && args[1] === 'status') return { ok: true, stdout: '{}', stderr: '', missing: false }
+      if (args[0] === 'funnel' && args[1] === '--bg')
+        return {
+          ok: false,
+          stdout: '',
+          stderr: 'Access denied: funnel access denied',
+          missing: false,
+        }
+      return { ok: true, stdout: '', stderr: '', missing: false }
+    }
+    await expect(
+      openQuickPublic(quickOptions({ command, platform: 'linux', preferredProvider: 'tailscale' })),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(QuickPublicError)
+      const failure = error as QuickPublicError
+      expect(failure.reason).toContain('sudo tailscale set --operator=$USER')
+      return true
+    })
+  })
+
   it('hands the computer proxy to the tunnel process', async () => {
     const { command } = fakeCommand({ tailscale: false })
     const child = new FakeChild()

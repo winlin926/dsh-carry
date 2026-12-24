@@ -38,7 +38,7 @@
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-安装后重启对应实例。[版本要求](#兼容性)
+安装后重启对应实例。[版本要求](#兼容性) · [远程 Linux / SSH 服务器](docs/remote-linux.md)
 
 </details>
 
@@ -137,7 +137,7 @@ Android 客户端需授予通知权限并开启「后台消息通知」；iPhone
 ## 文档与反馈
 
 - [技术架构](docs/architecture.md) · [插件能力与宿主接口](docs/features.md) · [节点协议](docs/public-node.md)
-- [AI 快速上手](docs/ai-setup.md) · [自建服务器部署与升级](docs/self-host.md)
+- [AI 快速上手](docs/ai-setup.md) · [远程 Linux / SSH 服务器](docs/remote-linux.md) · [自建服务器部署与升级](docs/self-host.md)
 - [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/winlin926/dsh-carry/issues)
 
 反馈问题请附上 DSH 与插件版本、手机系统、连接方式及复现步骤，截图注意遮挡二维码、配对链接与令牌。

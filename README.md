@@ -38,7 +38,7 @@ Run on the computer running DSH (replace `default` with your profile name if nee
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-Restart the corresponding instance. [Compatibility](#compatibility)
+Restart the corresponding instance. [Compatibility](#compatibility) · [Remote Linux / SSH server](docs/remote-linux.en.md)
 
 </details>
 
@@ -137,7 +137,7 @@ Click the version badge beside **Remote Control** on the computer to update the 
 ## Documentation & feedback
 
 - [Architecture](docs/architecture.en.md) · [Capabilities (ZH)](docs/features.md) · [Node protocol (ZH)](docs/public-node.md)
-- [AI setup](docs/ai-setup.en.md) · [Self-hosting & upgrades](docs/self-host.en.md)
+- [AI setup](docs/ai-setup.en.md) · [Remote Linux / SSH server](docs/remote-linux.en.md) · [Self-hosting & upgrades](docs/self-host.en.md)
 - [Release notes](docs/release-notes.md) · [Changelog (ZH)](CHANGELOG.md) · [Issues](https://github.com/winlin926/dsh-carry/issues)
 
 When reporting issues, include DSH and plugin versions, mobile OS, connection method, and steps to reproduce. Redact QR codes, pairing links, and tokens.
