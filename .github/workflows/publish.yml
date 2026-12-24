@@ -182,9 +182,9 @@ jobs:
           echo "Using $APKSIGNER"
           VERIFY_OUTPUT="$RUNNER_TEMP/apksigner-verify.txt"
           "$APKSIGNER" verify --print-certs "$APK" | tee "$VERIFY_OUTPUT"
-          DIGEST="$(awk -F': ' '/^Signer #1 certificate SHA-256 digest:/ { print $2; exit }' "$VERIFY_OUTPUT" | tr -d ' \t\r:' | tr 'A-F' 'a-f')"
+          DIGEST="$(awk -F': ' '/certificate SHA-256 digest:/ { print $NF; exit }' "$VERIFY_OUTPUT" | tr -d ' \t\r:' | tr 'A-F' 'a-f')"
           if ! printf '%s' "$DIGEST" | grep -Eq '^[0-9a-f]{64}$'; then
-            echo "::error::Unable to extract Signer #1 certificate SHA-256 digest from apksigner output"
+            echo "::error::Unable to extract signer certificate SHA-256 digest from apksigner output"
             exit 1
           fi
           echo "Signer #1 certificate SHA-256: $DIGEST"
