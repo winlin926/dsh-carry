@@ -1,8 +1,8 @@
-[简体中文](architecture.md) · English · [Back to the README](../README.en.md)
+[简体中文](architecture.md) · English · [Back to the README](../README.md)
 
 # DSH Carry architecture
 
-This guide follows the v1.3.0 codebase. For installation, see [Quick start](../README.en.md#quick-start). When tracing a request, distinguish **the computer running the task**, **the address the phone opened**, and **the route carrying traffic now**. They can change independently.
+This guide follows the v1.3.0 codebase. For installation, see [Quick start](../README.md#quick-start). When tracing a request, distinguish **the computer running the task**, **the address the phone opened**, and **the route carrying traffic now**. They can change independently.
 
 ## 1. Components and runtime boundaries
 

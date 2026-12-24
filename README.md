@@ -1,149 +1,149 @@
 <p align="center">
-  <img src="assets/hero-zh.webp" alt="DSH Carry" />
+  <img src="assets/hero-en.webp" alt="DSH Carry" />
 </p>
 
 <p align="center">
-  <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>（DSH）开源远程控制插件，用 Android 客户端或手机浏览器随时继续会话、审批操作与预览文件。
+  An open-source remote control plugin for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a> (DSH) — continue sessions, approve tool calls, and preview files from the Android app or a mobile browser.
 </p>
 
 <p align="center">
   <a href="https://github.com/winlin926/dsh-carry/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/winlin926/dsh-carry/ci.yml?branch=main&label=build" height="20" alt="build" /></a>
   <a href="https://www.npmjs.com/package/@winlin926/dsh-carry"><img src="https://img.shields.io/npm/v/@winlin926/dsh-carry?label=npm" height="20" alt="npm" /></a>
-  <a href="#android-客户端"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" height="20" alt="Android 8.0+" /></a>
+  <a href="#android-app"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" height="20" alt="Android 8.0+" /></a>
   <a href="https://github.com/winlin926/dsh-carry/blob/main/LICENSE"><img src="https://img.shields.io/github/license/winlin926/dsh-carry?label=license" height="20" alt="license" /></a>
 </p>
 
 <p align="center">
-  简体中文 · <a href="README.en.md">English</a> &nbsp;|&nbsp; <strong><a href="#快速开始">快速开始</a> · <a href="#android-客户端">Android 客户端</a> · <a href="#外网访问">外网访问</a> · <a href="docs/architecture.md">技术架构</a></strong>
+  English · <a href="README.zh.md">简体中文</a> &nbsp;|&nbsp; <strong><a href="#quick-start">Quick start</a> · <a href="#android-app">Android app</a> · <a href="#remote-access">Remote access</a> · <a href="docs/architecture.en.md">Architecture</a></strong>
 </p>
 
-## 界面一览
+## App preview
 
-![](assets/gallery-zh.webp)
+![](assets/gallery-en.webp)
 
-## 快速开始
+## Quick start
 
-仅需在电脑上安装插件，首次使用建议手机与电脑连接同一 Wi-Fi。
+Only your computer needs the plugin. Put your phone and computer on the same Wi-Fi for your first connection.
 
-### 1. 安装插件
+### 1. Install the plugin
 
-在 DSH 桌面版打开「插件 → 添加插件」，搜索 [`@winlin926/dsh-carry`](https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/) 安装并重启。
+In DSH desktop, open **Plugins → Add Plugin**, install [`@winlin926/dsh-carry`](https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/), and restart DSH.
 
 <details>
-<summary>命令行安装（CLI / dsh web）</summary>
+<summary>CLI / dsh web installation</summary>
 
-在运行 DSH 的电脑上执行（如有其他配置，替换 `default`）：
+Run on the computer running DSH (replace `default` with your profile name if needed):
 
 ```sh
 dsh plugin --profile default add @winlin926/dsh-carry@latest
 ```
 
-安装后重启对应实例。[版本要求](#兼容性)
+Restart the corresponding instance. [Compatibility](#compatibility)
 
 </details>
 
-也可直接把 [AI 快速上手指南](docs/ai-setup.md) 交给本地 AI 协助检查与安装。
+You can also pass the [AI setup guide](docs/ai-setup.en.md) to your local AI assistant to check the environment and install with your approval.
 
-### 2. 扫码配对
+### 2. Scan to pair
 
-在电脑端 DSH 侧栏打开「远程控制 → 连接与设备」，点击 **开启连接**，待上方显示「同一 Wi-Fi」后扫码：
+In the DSH sidebar on your computer, open **Remote Control → Connection & Devices** and click **Enable**. Once **Same Wi-Fi** appears, scan the code:
 
-- **手机浏览器**（iPhone / iPad / Android）：用系统相机扫码打开即可，无需安装 App。
-- **[Android 客户端](#android-客户端)**：在 App 内点击「扫一扫」扫描配对码。
+- **Mobile browser** (iPhone / iPad / Android): scan with your camera and open the link—no app required.
+- **[Android app](#android-app)**: open the app and tap **Scan** to add the computer.
 
-![](assets/carry-zh.png)
+![](assets/carry-en.png)
 
-### 3. 电脑确认
+### 3. Approve on your computer
 
-在电脑端核对设备名并点击 **允许**，手机随即同步当前会话。
+Verify the device name and click **Allow** on your computer. Your phone immediately syncs to the active session.
 
-> 配对设备将拥有你的 DSH 操作权限，请仅批准本人设备，切勿外泄配对码或链接。
+> A paired device shares your DSH permissions. Approve only devices you own and keep pairing codes and links private.
 
-## 核心能力
+## Highlights
 
-- **实时跟进**：同步流式回复与工具执行，远程回答提问、审批下一步操作。
-- **远程工作区**：在手机上直接浏览电脑目录、切换盘符、新建文件夹并新增工作区，无需操作电脑桌面弹窗。
-- **文件预览**：直接下载工作区文件，或在手机内预览生成的 HTML 页面。
-- **消息提醒**：等待审批、提问或任务完成时及时推送。[查看支持条件](#常见问题)
-- **双端控制**：随时测速与切换线路偏好，独立控制「电脑防休眠」和「手机屏幕常亮」。
+- **Follow tasks live:** Read streaming replies and tool output, answer questions, and approve next steps.
+- **Remote workspaces:** Browse computer folders, switch drives, create folders, and add workspaces directly on your phone without desktop chooser dialogs.
+- **Preview outputs:** Download workspace files or render generated HTML directly on your phone.
+- **Stay notified:** Receive alerts for approvals, questions, and finished runs. [Requirements](#common-questions)
+- **Dual-device controls:** Measure latency, pick route preferences, and toggle computer keep-awake and phone screen awake independently.
 
-## 连接方式
+## How it connects
 
-所有工具调用与文件读写仍在电脑上的 DSH 中执行，使用期间请保持电脑在线且 DSH 运行。
+Tools and workspace files still run inside DSH on your computer—keep your computer online with DSH running.
 
-![](assets/connection-zh.svg)
+![](assets/connection-en.svg)
 
-## Android 客户端
+## Android app
 
-适合高频使用或多台电脑切换：支持多机管理、自动重连、后台通知与应用内更新。需 Android 8.0 及以上（`arm64-v8a`）。
+Built for regular use and switching between multiple computers: saved hosts, auto-reconnect, background alerts, and in-app updates. Requires Android 8.0+ (`arm64-v8a`).
 
-1. 在电脑端「远程控制」面板点击 **获取 App**（支持 GitHub 或局域网下载），也可从 [GitHub Releases](https://github.com/winlin926/dsh-carry/releases) 获取 `.apk`。
-2. 扫码下载请使用系统相机；安装后打开 App，扫描「连接与设备」中的配对码。
-3. 在电脑端单独确认授权，不影响已配对的手机浏览器。
+1. Click **Get the App** in the desktop **Remote Control** panel (GitHub or LAN download), or grab the `.apk` from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases).
+2. Scan the download code with your system camera, install the APK, then scan the pairing code from inside the app.
+3. Approve the app separately on your computer; existing browser pairings remain unaffected.
 
 <details>
-<summary>手势与常用操作</summary>
+<summary>Gestures & navigation</summary>
 
-- 启动页水波与数字实时显示插件加载进度。
-- 对话页左右滑动可展开或收起两侧栏；系统返回键逐层收起键盘、菜单与弹窗并保留草稿。
-- 对话主页两秒内连按两次返回，或在控制中心点「App 设置 / 切换电脑」，可随时切换外观与线路、清理缓存或切换电脑。
+- The launch wave and counter show live plugin initialization progress.
+- Swipe from either edge to open or close sidebars; Back dismisses keyboards, menus, and dialogs one layer at a time while preserving drafts.
+- Press Back twice within two seconds on a loaded chat, or tap **App settings** / **Switch** in the control center, to adjust appearance, routes, cache, or switch computers.
 
 </details>
 
-## 外网访问
+## Remote access
 
-建议出门前先用手机流量测试一次。在电脑端「外网访问」点击 **一键开启外网**（优先 Tailscale Funnel，其次 Cloudflare 临时通道），待「连接与设备」显示「外网入口」后用流量扫码。首次外网配对请核对两端主机指纹一致后再批准。
+Test over cellular data before leaving your desk. In **Remote Access**, click **Enable remote access** (prefers Tailscale Funnel, falls back to Cloudflare Quick Tunnel). Once **Connection & Devices** shows **Public**, scan over cellular data and match the host fingerprints on both screens before approving.
 
-| 场景 | 方案 |
+| Need | Option |
 | --- | --- |
-| 临时外出、免注册 | [Cloudflare 临时通道](docs/public-access-cloudflare.md)：依赖 `cloudflared`，重启后地址变化，关闭需重新配对。 |
-| 长期稳定固定地址 | [Tailscale Funnel](docs/public-access-tailscale.md)：登录 Tailscale 并启用 Funnel。 |
-| 已有域名或内网穿透 | [自定义域名](docs/public-access-caddy.md)，兼容 [SakuraFrp](docs/public-access-sakura.md) 与 [Cloudflare Tunnel](docs/public-access-cloudflare.md)。 |
-| 自主掌控中转服务 | [部署自建服务器](docs/self-host.md)，支持 `/hosts` 多机切换（插件与服务端需 `1.1.0+`）。 |
+| Temporary, no account | [Cloudflare Quick Tunnel](docs/public-access-cloudflare.en.md) — uses `cloudflared`; URL resets on restart and requires re-pairing when closed. |
+| Stable fixed URL | [Tailscale Funnel](docs/public-access-tailscale.en.md) — sign in to Tailscale and enable Funnel. |
+| Your own domain | [Custom domain](docs/public-access-caddy.en.md), compatible with [SakuraFrp](docs/public-access-sakura.en.md) and [Cloudflare Tunnel](docs/public-access-cloudflare.en.md). |
+| Self-managed relay | [Self-hosted server](docs/self-host.en.md) with `/hosts` multi-host switching (requires `1.1.0+` on both sides). |
 
-配置多条线路后，可在面板点击「检测延迟」对比速度。
+With multiple routes configured, click **Test latency** in the panel to compare speeds.
 
-## 安全与隐私
+## Security & privacy
 
-- **权限隔离**：代理设置、外网域名管理与撤销其他设备仅限电脑端操作。
-- **随时撤销**：设备遗失或停用时，在电脑端「连接与设备」一键撤销；临时通道关闭即失效，长期授权保留。
-- **外网信任**：外网通道与自建中转不提供端到端加密，也无官方公共节点，请仅使用自建或信任的服务。
-- **使用统计**：默认仅在本机内存中统计。开启「允许共享」后仅发送日期、客户端类型与每日随机码用于按天去重，不保存 IP、配对信息或会话内容，随时可切回「仅本机」。
+- **Host-only admin:** Proxy settings, public domains, and revoking other devices are locked to the computer.
+- **Instant revocation:** Revoke lost or unused devices anytime under **Connection & Devices**. Closing a temporary tunnel expires its access; long-term pairings persist.
+- **Relay trust:** Tunnels and self-hosted relays are not end-to-end encrypted, and Carry operates no public relays. Use only services you run or trust.
+- **Usage statistics:** Kept in local memory by default. Opting in to **Allow sharing** sends only the date, client type, and a daily random code for deduplication—no IPs, pairing data, or conversations are stored, and you can switch back to **Local only** anytime.
 
-## 兼容性
+## Compatibility
 
-DSH Carry 1.3.0 支持以下版本：
+DSH Carry 1.3.0 supports:
 
 | DeepSeek Harness | Node.js |
 | --- | --- |
-| 0.2.2-rc.1 及以上（0.2.x） | `>=24.9.0` |
-| 0.3.x（含 0.3.0 RC） | `^24.22.3` 或 `>=26.13.1` |
-| 0.4.0-alpha.1 | `^24.22.3` 或 `>=26.13.1` |
+| 0.2.2-rc.1 and later (0.2.x) | `>=24.9.0` |
+| 0.3.x (including 0.3.0 RCs) | `^24.22.3` or `>=26.13.1` |
+| 0.4.0-alpha.1 | `^24.22.3` or `>=26.13.1` |
 
-## 常见问题
+## Common questions
 
-**扫码后打不开？**  
-确认电脑已开启连接且与手机在同一局域网。多网卡环境下，点击二维码上方的「同一 Wi-Fi」切换可达网卡后重新扫码。
+**Pairing link won’t open?**  
+Confirm remote control is enabled and both devices are on the same LAN. On multi-NIC machines, click **Same Wi-Fi** above the QR code to switch to a reachable adapter and rescan.
 
-**电脑锁屏后还能连吗？**  
-可以。开启「电脑防休眠」可避免空闲休眠（合盖仍可能休眠）；关机或退出 DSH 后会断开。
+**Does it work while the computer is locked?**  
+Yes. Enable **Keep computer awake** to prevent idle sleep (closing a laptop lid may still sleep). Shutting down or quitting DSH disconnects access.
 
-**锁屏后如何收到提醒？**  
-Android 客户端需授予通知权限并开启「后台消息通知」；iPhone / iPad 请用 Safari 打开 HTTPS 入口添加到主屏幕后开启通知；其他浏览器视系统推送支持情况而定，不支持时提供前台提醒。
+**How do lock-screen alerts work?**  
+Allow notifications and turn on **Background alerts** in the Android app. On iPhone/iPad, add the HTTPS URL to the Home Screen in Safari and enable alerts there. Other browsers depend on OS push support and fall back to foreground alerts.
 
-**如何更新？**  
-插件点击电脑端「远程控制」标题旁的版本号检查更新并重启 DSH；Android 客户端在主机列表内检查更新，两者独立升级。
+**How do I update?**  
+Click the version badge beside **Remote Control** on the computer to update the plugin and restart DSH. Update the Android app separately from its computer list.
 
-## 文档与反馈
+## Documentation & feedback
 
-- [技术架构](docs/architecture.md) · [插件能力与宿主接口](docs/features.md) · [节点协议](docs/public-node.md)
-- [AI 快速上手](docs/ai-setup.md) · [自建服务器部署与升级](docs/self-host.md)
-- [发布说明](docs/release-notes.md) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/winlin926/dsh-carry/issues)
+- [Architecture](docs/architecture.en.md) · [Capabilities (ZH)](docs/features.md) · [Node protocol (ZH)](docs/public-node.md)
+- [AI setup](docs/ai-setup.en.md) · [Self-hosting & upgrades](docs/self-host.en.md)
+- [Release notes](docs/release-notes.md) · [Changelog (ZH)](CHANGELOG.md) · [Issues](https://github.com/winlin926/dsh-carry/issues)
 
-反馈问题请附上 DSH 与插件版本、手机系统、连接方式及复现步骤，截图注意遮挡二维码、配对链接与令牌。
+When reporting issues, include DSH and plugin versions, mobile OS, connection method, and steps to reproduce. Redact QR codes, pairing links, and tokens.
 
-相关工具：[mobile-review](https://github.com/winlin926/mobile-review)（手机真机预览本地页面并点选批注给编码助手）。
+Related tool: [mobile-review](https://github.com/winlin926/mobile-review) — preview local web pages on a real phone and send annotated feedback to your coding assistant.
 
-## 致谢与许可
+## Credits & license
 
-感谢 [copylee711/dsh-remote-control](https://github.com/copylee711/dsh-remote-control) 的早期实现。本项目基于 [MIT 许可证](LICENSE) 开源。
+Thanks to [copylee711/dsh-remote-control](https://github.com/copylee711/dsh-remote-control) for the early implementation. Licensed under [MIT](LICENSE).
