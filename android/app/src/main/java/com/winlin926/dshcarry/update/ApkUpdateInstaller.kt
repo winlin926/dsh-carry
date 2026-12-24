@@ -1,8 +1,10 @@
 package com.winlin926.dshcarry.update
 
-import android.content.ActivityNotFoundException
+import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -11,6 +13,7 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -37,8 +40,23 @@ enum class InstallError {
 }
 
 sealed interface InstallResult {
-    /** The system package installer activity was launched for the verified content:// URI. */
-    data class Started(val versionName: String, val versionCode: Int, val apkUri: Uri) : InstallResult
+    /**
+     * The verified APK was streamed into a system-managed PackageInstaller session and committed.
+     * [ApkInstallResultReceiver] will deliver the confirmation prompt or terminal status via
+     * [ApkInstallSessionBus].
+     */
+    data class SessionCommitted(val versionName: String, val versionCode: Int, val sessionId: Int) : InstallResult
+
+    /**
+     * Hardened ACTION_VIEW fallback intent ready to be launched from a foreground Activity on the
+     * main thread (avoids Android 14+ background activity launch restrictions).
+     */
+    data class LaunchIntentReady(
+        val versionName: String,
+        val versionCode: Int,
+        val launchIntent: Intent,
+        val apkUri: Uri,
+    ) : InstallResult
 
     /** Android 8+ requires the user to allow "Install unknown apps" for this app first. */
     data class NeedsInstallPermission(val permissionIntent: Intent) : InstallResult
@@ -48,15 +66,16 @@ sealed interface InstallResult {
 }
 
 /**
- * Downloads android-update.json's APK into cacheDir/updates, verifies it twice, then hands a
- * FileProvider content:// URI to the system package installer.
+ * Downloads android-update.json's APK into filesDir/updates, verifies it twice, then installs via
+ * PackageInstaller.Session (default on Honor/Huawei/OPPO/vivo/Samsung/AOSP) or a hardened
+ * FileProvider ACTION_VIEW intent (default on MIUI/HyperOS and compatibility fallback).
  *
  * Verification order:
  * 1. HTTPS allowlist + manual redirects; stream to *.apk.part with a 160 MiB cap (Content-Length + actual bytes).
  * 2. File size == manifest.size and SHA-256(file) == manifest.sha256.
  * 3. Installed app signing certificate SHA-256 == manifest.signerSha256.
  * 4. Downloaded APK signing certificate SHA-256 (via getPackageArchiveInfo) == installed signer == manifest signer.
- * Any mismatch deletes the temporary/final APK and never launches the installer.
+ * Any mismatch deletes the temporary/final APK and never invokes the installer.
  *
  * The optional progress callback receives monotonically non-decreasing percentages 0..100 on the
  * thread executing the download (Dispatchers.IO for [install], the caller's thread for [installBlocking]).
@@ -76,12 +95,13 @@ class ApkUpdateInstaller(context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-    /** Suspending download + verification + installer launch; safe to call from a lifecycle coroutine. */
+    /** Suspending download + verification + installer preparation; safe to call from a lifecycle coroutine. */
     suspend fun install(
         manifest: UpdateManifest,
+        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
         lanDownloadProvider: (() -> Pair<String, String>?)? = null,
         onProgress: ((Int) -> Unit)? = null,
-    ): InstallResult = withContext(Dispatchers.IO) { installBlocking(manifest, lanDownloadProvider, onProgress) }
+    ): InstallResult = withContext(Dispatchers.IO) { installBlocking(manifest, method, lanDownloadProvider, onProgress) }
 
     /**
      * Blocking variant for callers that already manage their own background thread.
@@ -95,6 +115,7 @@ class ApkUpdateInstaller(context: Context) {
     @Synchronized
     fun installBlocking(
         manifest: UpdateManifest,
+        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
         lanDownloadProvider: (() -> Pair<String, String>?)? = null,
         onProgress: ((Int) -> Unit)? = null,
     ): InstallResult {
@@ -106,13 +127,19 @@ class ApkUpdateInstaller(context: Context) {
             return InstallResult.Failed(InstallError.SIGNER_MISMATCH, "Refusing downgrade or identical versionCode")
         }
 
-        val updatesDir = File(appContext.cacheDir, UPDATES_DIR_NAME)
+        val updatesDir = File(appContext.filesDir, UPDATES_DIR_NAME)
+        val legacyCacheDir = File(appContext.cacheDir, UPDATES_DIR_NAME)
         if (!updatesDir.exists() && !updatesDir.mkdirs()) {
-            return InstallResult.Failed(InstallError.STORAGE, "Cannot create updates cache directory")
+            return InstallResult.Failed(InstallError.STORAGE, "Cannot create updates directory")
         }
         val safeVersion = manifest.versionName.replace(Regex("[^0-9A-Za-z.+-]"), "_")
         val finalFile = File(updatesDir, "dsh-carry-v$safeVersion.apk")
         val partFile = File(updatesDir, "dsh-carry-v$safeVersion.apk.part")
+        ApkInstallPolicy.cleanupStaleApks(
+            directories = listOf(updatesDir, legacyCacheDir),
+            keepDirectory = updatesDir,
+            keepFileName = finalFile.name,
+        )
         partFile.delete()
 
         var lastPercent = -1
@@ -124,7 +151,7 @@ class ApkUpdateInstaller(context: Context) {
             }
         }
 
-        val cachedVerified = finalFile.isFile && runCatching {
+        val cachedVerified = finalFile.isFile && finalFile.length() == manifest.size && runCatching {
             constantTimeEquals(sha256Hex(finalFile), manifest.sha256)
         }.getOrDefault(false)
 
@@ -220,6 +247,98 @@ class ApkUpdateInstaller(context: Context) {
             return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
         }
 
+        return when (method) {
+            InstallMethod.SESSION -> commitPackageInstallerSession(manifest, finalFile)
+                ?: buildLegacyLaunchResult(manifest, finalFile)
+            InstallMethod.LEGACY_INTENT -> buildLegacyLaunchResult(manifest, finalFile)
+        }
+    }
+
+    /**
+     * Streams [finalFile] into a system-managed [PackageInstaller.Session] and commits it with an
+     * explicit FLAG_MUTABLE PendingIntent targeting [ApkInstallResultReceiver]. Returns null when
+     * session creation/staging fails synchronously so the caller can fall back to [buildLegacyLaunchResult].
+     */
+    private fun commitPackageInstallerSession(manifest: UpdateManifest, finalFile: File): InstallResult? {
+        val packageInstaller = appContext.packageManager.packageInstaller
+        abandonOwnStaleSessions(packageInstaller)
+
+        val fileLength = finalFile.length()
+        if (fileLength <= 0L) return null
+
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(appContext.packageName)
+            setSize(fileLength)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                setPackageSource(PackageInstaller.PACKAGE_SOURCE_OTHER)
+            }
+        }
+
+        var sessionId = -1
+        var session: PackageInstaller.Session? = null
+        return try {
+            sessionId = packageInstaller.createSession(params)
+            session = packageInstaller.openSession(sessionId)
+            FileInputStream(finalFile).use { input ->
+                session.openWrite("base.apk", 0L, fileLength).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count > 0) output.write(buffer, 0, count)
+                    }
+                    session.fsync(output)
+                }
+            }
+
+            // Register before commit so fast ROM callbacks always resolve the active manifest.
+            ApkInstallSessionBus.registerActiveSession(sessionId, manifest, InstallMethod.SESSION)
+
+            val callbackIntent = Intent(appContext, ApkInstallResultReceiver::class.java).apply {
+                action = ApkInstallResultReceiver.ACTION_INSTALL_RESULT
+                setPackage(appContext.packageName)
+            }
+            val pendingFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val statusReceiver = PendingIntent.getBroadcast(
+                appContext,
+                sessionId,
+                callbackIntent,
+                pendingFlags,
+            )
+            session.commit(statusReceiver.intentSender)
+            session.close()
+            session = null
+            InstallResult.SessionCommitted(
+                versionName = manifest.versionName,
+                versionCode = manifest.versionCode,
+                sessionId = sessionId,
+            )
+        } catch (_: Throwable) {
+            runCatching { session?.close() }
+            if (sessionId >= 0) {
+                runCatching { packageInstaller.abandonSession(sessionId) }
+            }
+            null
+        }
+    }
+
+    private fun abandonOwnStaleSessions(packageInstaller: PackageInstaller) {
+        val ownSessions = runCatching { packageInstaller.mySessions }.getOrNull() ?: return
+        for (info in ownSessions) {
+            if (info.installerPackageName == appContext.packageName) {
+                runCatching { packageInstaller.abandonSession(info.sessionId) }
+            }
+        }
+    }
+
+    private fun buildLegacyLaunchResult(manifest: UpdateManifest, finalFile: File): InstallResult {
         val uri = try {
             FileProvider.getUriForFile(appContext, providerAuthority, finalFile)
         } catch (e: IllegalArgumentException) {
@@ -232,15 +351,35 @@ class ApkUpdateInstaller(context: Context) {
 
         val launchIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, APK_MIME_TYPE)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            clipData = ClipData.newRawUri("", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return try {
-            appContext.startActivity(launchIntent)
-            InstallResult.Started(versionName = manifest.versionName, versionCode = manifest.versionCode, apkUri = uri)
-        } catch (e: ActivityNotFoundException) {
-            InstallResult.Failed(InstallError.INSTALLER_UNAVAILABLE, e.message ?: "No package installer activity")
-        } catch (e: SecurityException) {
-            InstallResult.Failed(InstallError.INSTALLER_UNAVAILABLE, e.message ?: "Package installer was rejected")
+        grantInstallerUriPermissions(launchIntent, uri)
+        return InstallResult.LaunchIntentReady(
+            versionName = manifest.versionName,
+            versionCode = manifest.versionCode,
+            launchIntent = launchIntent,
+            apkUri = uri,
+        )
+    }
+
+    private fun grantInstallerUriPermissions(intent: Intent, uri: Uri) {
+        val matches = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.packageManager.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.getOrNull() ?: return
+        for (resolve in matches) {
+            val targetPackage = resolve.activityInfo?.packageName ?: continue
+            runCatching {
+                appContext.grantUriPermission(targetPackage, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
     }
 
@@ -502,6 +641,16 @@ class ApkUpdateInstaller(context: Context) {
         const val UPDATES_DIR_NAME = "updates"
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
         private const val USER_AGENT = "dsh-carry-android"
+
+        fun cleanupAllStaleUpdates(context: Context) {
+            val app = context.applicationContext ?: context
+            ApkInstallPolicy.cleanupStaleApks(
+                directories = listOf(
+                    File(app.filesDir, UPDATES_DIR_NAME),
+                    File(app.cacheDir, UPDATES_DIR_NAME),
+                ),
+            )
+        }
 
         private val HEX_DIGITS = "0123456789abcdef".toCharArray()
 

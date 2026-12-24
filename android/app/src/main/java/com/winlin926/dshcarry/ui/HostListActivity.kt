@@ -78,8 +78,12 @@ import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.ProbeOutcome
+import com.winlin926.dshcarry.update.ApkInstallEvent
+import com.winlin926.dshcarry.update.ApkInstallPolicy
+import com.winlin926.dshcarry.update.ApkInstallSessionBus
 import com.winlin926.dshcarry.update.ApkUpdateInstaller
 import com.winlin926.dshcarry.update.InstallError
+import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.InstallResult
 import com.winlin926.dshcarry.update.UpdateCheckError
 import com.winlin926.dshcarry.update.UpdateCheckResult
@@ -95,7 +99,12 @@ internal sealed interface UpdateUiState {
     data object NoRelease : UpdateUiState
     data class Available(val manifest: UpdateManifest) : UpdateUiState
     data class Installing(val manifest: UpdateManifest, val progress: Int) : UpdateUiState
-    data class InstallFailed(val manifest: UpdateManifest, val message: String) : UpdateUiState
+    data class InstallFailed(
+        val manifest: UpdateManifest,
+        val message: String,
+        val retryMethod: InstallMethod? = null,
+        val showBrowserFallback: Boolean = true,
+    ) : UpdateUiState
     data class Failed(val message: String) : UpdateUiState
 }
 
@@ -227,13 +236,27 @@ class HostListActivity : ComponentActivity() {
                         }
                     },
                     onRetryUpdateCheck = { checkForUpdates(manual = true) },
-                    onInstallUpdate = { manifest -> startInstall(manifest) },
+                    onInstallUpdate = { manifest ->
+                        val method = (updateUiState as? UpdateUiState.InstallFailed)?.retryMethod
+                            ?: ApkInstallPolicy.preferredMethod()
+                        startInstall(manifest, method)
+                    },
                     onOpenReleases = { AppUpdateHelper.openExternalUrl(this@HostListActivity, AppUpdateHelper.RELEASES_URL) },
                     onRootBack = { handleHostListBackPressed() },
                 )
             }
         }
         exitLabel = BackHintView(findViewById(android.R.id.content), edgeToEdge = true)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ApkInstallSessionBus.attachForeground(this) { event -> handleInstallEvent(event) }
+    }
+
+    override fun onStop() {
+        ApkInstallSessionBus.detachForeground(this)
+        super.onStop()
     }
 
     override fun onResume() {
@@ -468,7 +491,40 @@ class HostListActivity : ComponentActivity() {
         }, "dsh-update-check").start()
     }
 
-    private fun startInstall(manifest: UpdateManifest) {
+    private fun handleInstallEvent(event: ApkInstallEvent) {
+        if (isDestroyed || isFinishing) return
+        when (event) {
+            is ApkInstallEvent.PendingUserAction -> Unit
+            is ApkInstallEvent.Succeeded -> {
+                installRunning = false
+                updateUiState = UpdateUiState.Idle
+                showUpdateDialog = false
+            }
+            is ApkInstallEvent.Aborted -> {
+                installRunning = false
+                if (updateUiState is UpdateUiState.Installing) {
+                    updateUiState = UpdateUiState.Idle
+                    showUpdateDialog = false
+                }
+            }
+            is ApkInstallEvent.Failed -> {
+                installRunning = false
+                val manifest = event.manifest ?: return
+                updateUiState = UpdateUiState.InstallFailed(
+                    manifest = manifest,
+                    message = AppUpdateHelper.sessionFailureMessage(this, event.reason),
+                    retryMethod = ApkInstallPolicy.alternateMethod(event.method),
+                    showBrowserFallback = true,
+                )
+                showUpdateDialog = true
+            }
+        }
+    }
+
+    private fun startInstall(
+        manifest: UpdateManifest,
+        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
+    ) {
         if (BuildConfig.DEBUG) {
             updateUiState = UpdateUiState.Failed(getString(R.string.update_debug_build_unavailable))
             showUpdateDialog = true
@@ -484,6 +540,7 @@ class HostListActivity : ComponentActivity() {
             val result: InstallResult = try {
                 ApkUpdateInstaller(appContext).installBlocking(
                     manifest = manifest,
+                    method = method,
                     lanDownloadProvider = { AppUpdateHelper.prepareLanApkDownload(appContext, preferredOrigin, manifest) },
                 ) { progress ->
                     mainHandler.post {
@@ -499,10 +556,24 @@ class HostListActivity : ComponentActivity() {
                 installRunning = false
                 if (isDestroyed) return@post
                 when (result) {
-                    is InstallResult.Started -> {
+                    is InstallResult.SessionCommitted -> {
                         updateUiState = UpdateUiState.Idle
                         showUpdateDialog = false
                         Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
+                    }
+                    is InstallResult.LaunchIntentReady -> {
+                        if (AppUpdateHelper.launchApkInstallerFromActivity(this, result.launchIntent)) {
+                            updateUiState = UpdateUiState.Idle
+                            showUpdateDialog = false
+                            Toast.makeText(this, getString(R.string.update_install_started_toast), Toast.LENGTH_SHORT).show()
+                        } else {
+                            updateUiState = UpdateUiState.InstallFailed(
+                                manifest = manifest,
+                                message = AppUpdateHelper.installErrorMessage(this, InstallError.INSTALLER_UNAVAILABLE),
+                                retryMethod = ApkInstallPolicy.alternateMethod(method),
+                                showBrowserFallback = true,
+                            )
+                        }
                     }
                     is InstallResult.NeedsInstallPermission -> {
                         updateUiState = UpdateUiState.Available(manifest)
@@ -515,8 +586,10 @@ class HostListActivity : ComponentActivity() {
                     }
                     is InstallResult.Failed -> {
                         updateUiState = UpdateUiState.InstallFailed(
-                            manifest,
-                            AppUpdateHelper.installErrorMessage(this, result.code),
+                            manifest = manifest,
+                            message = AppUpdateHelper.installErrorMessage(this, result.code),
+                            retryMethod = null,
+                            showBrowserFallback = true,
                         )
                     }
                 }
@@ -769,7 +842,11 @@ internal fun UpdateDialog(
         is UpdateUiState.InstallFailed -> {
             title = stringResource(R.string.update_failed_title)
             body = state.message
-            confirmLabel = stringResource(R.string.action_retry)
+            confirmLabel = if (state.retryMethod != null) {
+                stringResource(R.string.update_install_fallback_action)
+            } else {
+                stringResource(R.string.action_retry)
+            }
             confirmAction = { onInstall(state.manifest) }
             dismissLabel = stringResource(R.string.action_close)
             dismissAction = onDismiss
@@ -803,6 +880,20 @@ internal fun UpdateDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (state is UpdateUiState.InstallFailed && state.showBrowserFallback) {
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(
+                        onClick = {
+                            onOpenReleases()
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
+                        Text(stringResource(R.string.update_install_browser_fallback))
+                    }
+                }
             }
         },
         confirmButton = {

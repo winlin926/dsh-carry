@@ -74,6 +74,10 @@
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
 
+        <receiver
+            android:name=".update.ApkInstallResultReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

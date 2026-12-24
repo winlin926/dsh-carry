@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.ui
 
+import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -14,6 +15,7 @@ import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.update.HostUpdateRelay
 import com.winlin926.dshcarry.update.InstallError
+import com.winlin926.dshcarry.update.InstallFailureReason
 import com.winlin926.dshcarry.update.UpdateCheckError
 import com.winlin926.dshcarry.update.UpdateManifest
 import java.net.URI
@@ -88,6 +90,27 @@ internal object AppUpdateHelper {
         InstallError.BLOCKED_URL, InstallError.TOO_MANY_REDIRECTS -> context.getString(R.string.update_install_error_blocked)
         InstallError.PROVIDER_UNAVAILABLE, InstallError.INSTALLER_UNAVAILABLE -> context.getString(R.string.update_install_error_installer)
         InstallError.STORAGE -> context.getString(R.string.update_install_error_storage)
+    }
+
+    fun sessionFailureMessage(context: Context, reason: InstallFailureReason): String = when (reason) {
+        InstallFailureReason.BLOCKED -> context.getString(R.string.update_install_session_blocked)
+        InstallFailureReason.CONFLICT -> context.getString(R.string.update_install_session_conflict)
+        InstallFailureReason.INCOMPATIBLE -> context.getString(R.string.update_install_session_incompatible)
+        InstallFailureReason.INVALID -> context.getString(R.string.update_install_session_invalid)
+        InstallFailureReason.STORAGE -> context.getString(R.string.update_install_session_storage)
+        InstallFailureReason.GENERIC -> context.getString(R.string.update_install_session_generic)
+    }
+
+    /** Launches an APK installer intent from a foreground Activity (preferred on Android 14+). */
+    fun launchApkInstallerFromActivity(activity: Activity, intent: Intent): Boolean = try {
+        activity.startActivity(intent)
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (_: SecurityException) {
+        false
+    } catch (_: RuntimeException) {
+        false
     }
 
     fun isBatteryOptimizationIgnored(context: Context): Boolean = try {

@@ -249,6 +249,14 @@
     <string name="update_install_error_blocked">Could not download the update from this address. Use GitHub Releases instead.</string>
     <string name="update_install_error_installer">The system package installer is unavailable or rejected the request.</string>
     <string name="update_install_error_storage">Could not save the update package. Check storage space and try again.</string>
+    <string name="update_install_fallback_action">Try compatible installer</string>
+    <string name="update_install_browser_fallback">Download in browser instead</string>
+    <string name="update_install_session_blocked">Installation was blocked by the system security check. You can try the compatible installer, download via your browser, or allow unknown apps in system settings.</string>
+    <string name="update_install_session_conflict">The update conflicts with an existing installation or signature. Try downloading from your browser, or reinstall after checking for cloned/work-profile copies.</string>
+    <string name="update_install_session_incompatible">This package is not compatible with your device or system version.</string>
+    <string name="update_install_session_invalid">The system installer could not parse this update package. Try the compatible installer or download it via your browser.</string>
+    <string name="update_install_session_storage">Not enough storage space to install the update. Free up space and try again.</string>
+    <string name="update_install_session_generic">The system installer could not complete the update. Try the compatible installer or download it in your browser.</string>
     <string name="pick_read_failed">Could not read %1$d file(s). Check storage and try again.</string>
     <string name="session_engine_error">The page stopped responding. Reload to reopen it.</string>
     <string name="public_entry_title">Switch to the public connection?</string>
