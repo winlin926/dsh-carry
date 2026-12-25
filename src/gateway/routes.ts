@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { gzipSync } from 'node:zlib'
 import { ACME_CHALLENGE_PREFIX } from '../acme-certificate.js'
-import { bootVersion, injectBoot, type BootContext } from '../boot.js'
+import { BOOT_PATH, bootVersion, injectBoot, type BootContext } from '../boot.js'
 import { DIRECT_SIGNAL_PATH } from '../direct/protocol.js'
 import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
@@ -571,8 +571,10 @@ export class GatewayRoutes {
       return
     }
     let html: string
+    let version: string
     try {
-      const { version } = this.preparedBoot(req, publicRequest)
+      const prepared = this.preparedBoot(req, publicRequest)
+      version = prepared.version
       html = injectBoot(await this.options.index(), version)
     } catch {
       res.writeHead(502, {
@@ -583,11 +585,18 @@ export class GatewayRoutes {
       res.end(unavailablePage(pageLanguage(req)))
       return
     }
+    const raw = Buffer.from(html, 'utf8')
+    const useGzip = gzipFor(req, 'text/html; charset=utf-8')
+    const payload = useGzip ? gzipSync(raw) : raw
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
+      link: `<${BOOT_PATH}?v=${version}>; rel=preload; as=script`,
+      vary: 'accept-encoding',
+      ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
+      'content-length': payload.byteLength,
     })
-    res.end(html)
+    res.end(req.method === 'HEAD' ? undefined : payload)
   }
 }

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.MessageQueue
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.widget.Toast
@@ -68,6 +69,8 @@ import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.RouteHealth
@@ -103,6 +106,17 @@ internal object HostListLaunchPolicy {
         action == Intent.ACTION_MAIN &&
         hasLauncherCategory &&
         !skipAutoConnect
+
+    /** Prewarm GeckoRuntime while the user scans saved computers, never on an empty list or in background. */
+    fun shouldPrewarmEngine(
+        hasSavedHosts: Boolean,
+        runtimeInitialized: Boolean,
+        prewarmAlreadyScheduled: Boolean,
+        isFinishingOrDestroyed: Boolean,
+    ): Boolean = hasSavedHosts &&
+        !runtimeInitialized &&
+        !prewarmAlreadyScheduled &&
+        !isFinishingOrDestroyed
 }
 
 internal object HostListBackPolicy {
@@ -132,6 +146,9 @@ class HostListActivity : ComponentActivity() {
     private var showUpdateSheet by mutableStateOf(false)
     private var isRefreshing by mutableStateOf(false)
     private var openManualSignal by mutableStateOf(0)
+    private var enginePrewarmScheduled = false
+    private var enginePrewarmRunnable: Runnable? = null
+    private var enginePrewarmIdleHandler: MessageQueue.IdleHandler? = null
 
     private val updateListener: (AppUpdateSnapshot) -> Unit = { next ->
         if (!isDestroyed) {
@@ -283,6 +300,7 @@ class HostListActivity : ComponentActivity() {
         renderHostListContent()
         refresh()
         refreshDiscoveries()
+        scheduleEnginePrewarmIfNeeded()
         if (installReadyUpdateRequested) {
             installReadyUpdateRequested = false
             autoUpdateChecked = true
@@ -326,8 +344,50 @@ class HostListActivity : ComponentActivity() {
 
     override fun onPause() {
         awaitingSessionReturn = false
+        cancelEnginePrewarm()
         resetHostBack()
         super.onPause()
+    }
+
+    private fun scheduleEnginePrewarmIfNeeded() {
+        if (!HostListLaunchPolicy.shouldPrewarmEngine(
+                hasSavedHosts = hosts.isNotEmpty(),
+                runtimeInitialized = GeckoRuntimeHolder.isRuntimeInitialized(),
+                prewarmAlreadyScheduled = enginePrewarmScheduled,
+                isFinishingOrDestroyed = isFinishing || isDestroyed,
+            )
+        ) {
+            return
+        }
+        enginePrewarmScheduled = true
+        val postPrewarm = Runnable {
+            enginePrewarmRunnable = null
+            if (isFinishing || isDestroyed || GeckoRuntimeHolder.isRuntimeInitialized()) {
+                enginePrewarmScheduled = false
+                return@Runnable
+            }
+            val idleHandler = MessageQueue.IdleHandler {
+                enginePrewarmIdleHandler = null
+                enginePrewarmScheduled = false
+                if (!isFinishing && !isDestroyed && !GeckoRuntimeHolder.isRuntimeInitialized()) {
+                    LaunchTiming.mark("host_list_engine_prewarm")
+                    BrowserEngineFactory.runtime(applicationContext)
+                }
+                false
+            }
+            enginePrewarmIdleHandler = idleHandler
+            Looper.myQueue().addIdleHandler(idleHandler)
+        }
+        enginePrewarmRunnable = postPrewarm
+        window.decorView.post(postPrewarm)
+    }
+
+    private fun cancelEnginePrewarm() {
+        enginePrewarmRunnable?.let { window.decorView.removeCallbacks(it) }
+        enginePrewarmRunnable = null
+        enginePrewarmIdleHandler?.let { Looper.myQueue().removeIdleHandler(it) }
+        enginePrewarmIdleHandler = null
+        enginePrewarmScheduled = false
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -491,6 +551,7 @@ class HostListActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelEnginePrewarm()
         probeGeneration++
         activeBatch?.cancel()
         activeBatch = null

@@ -113,6 +113,10 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
         .map(name => store.delete(name)));
     }
   } catch {}
+  try {
+    const preload = self.registration && self.registration.navigationPreload;
+    if (preload && typeof preload.enable === 'function') await preload.enable();
+  } catch {}
   await self.clients.claim();
 })()));
 self.addEventListener('message', event => {
@@ -144,7 +148,16 @@ self.addEventListener('fetch', event => {
         try { page.postMessage({ type: 'dsh-preview', url: url.href }, [pipe.port2]); }
         catch { end(null); }
       });
-      if (moved) return new Response(moved.body, {status: moved.status, headers: moved.headers});
+      if (moved) {
+        if (event.preloadResponse && typeof event.waitUntil === 'function') {
+          event.waitUntil(Promise.resolve(event.preloadResponse).catch(() => {}));
+        }
+        return new Response(moved.body, {status: moved.status, headers: moved.headers});
+      }
+    }
+    if (event.preloadResponse) {
+      const preloaded = await event.preloadResponse;
+      if (preloaded) return preloaded;
     }
     return fetch(request);
   })());
@@ -153,6 +166,18 @@ self.addEventListener('fetch', event => {
   if ((url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has(CACHE_CLEAR_QUERY)) {
     event.respondWith((async () => {
       try { await clearAssetCaches(); } catch {}
+      if (event.preloadResponse) {
+        const preloaded = await event.preloadResponse;
+        if (preloaded) return preloaded;
+      }
+      return fetch(request);
+    })());
+    return;
+  }
+  if (request.mode === 'navigate' && event.preloadResponse) {
+    event.respondWith((async () => {
+      const preloaded = await event.preloadResponse;
+      if (preloaded) return preloaded;
       return fetch(request);
     })());
     return;

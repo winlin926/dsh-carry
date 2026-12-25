@@ -110,9 +110,9 @@ sequenceDiagram
 ### 页面与数据
 
 1. 网关对发现、配对、下载、预览等路径分别执行准入规则，其余请求经过设备和来源检查。直连与中继设备标记只在回环连接上解析，并重新检查设备授权。
-2. 手机请求首页时，网关取得 DSH HTML。[injectBoot](../src/boot.ts) 把带内容指纹的 `/rc/boot.js?v=<hash>` 放在宿主脚本之前，并补齐必要的 viewport 和 PWA 元数据。匹配当前指纹的启动脚本以预压缩 gzip 和 `private, max-age=31536000, immutable` 返回，免去二次打开的 304 阻塞往返；无参数或不匹配指纹的请求回退到 `private, no-cache` + ETag 校验。
+2. 手机请求首页时，网关取得 DSH HTML。[injectBoot](../src/boot.ts) 把带内容指纹的 `/rc/boot.js?v=<hash>` 放在宿主脚本之前，并补齐必要的 viewport 和 PWA 元数据；首页按客户端协商以 gzip 压缩返回并附 `Link: rel=preload` 提前提示启动脚本。匹配当前指纹的启动脚本以预压缩 gzip 和 `private, max-age=31536000, immutable` 返回，免去二次打开的 304 阻塞往返；无参数或不匹配指纹的请求回退到 `private, no-cache` + ETag 校验。
 3. [网关代理](../src/gateway/proxy.ts)使用内部会话访问 DSH，处理 HTTP 和 WebSocket，剔除上游 `Set-Cookie` 并改写回环重定向。手机无需取得电脑端 DSH 的登录 Cookie。
-4. 启动脚本安装 `__DSH_TRANSPORT__`，将连接状态暴露给 `__DSH_RC_CONNECTION__`。React 客户端将 DSH 的连接对象绑定到该运行时。支持 Service Worker 时，[静态资源缓存](../src/pwa-paths.ts)按批次槽位缓存带哈希或版本号的前端、多批插件和版本化 `boot.js`，排除管理、配对和 API 路径；浏览器控制中心与 Android 设置页均可单独清除这些资源缓存而保留配对状态。
+4. 启动脚本安装 `__DSH_TRANSPORT__`，将连接状态暴露给 `__DSH_RC_CONNECTION__`。React 客户端将 DSH 的连接对象绑定到该运行时。支持 Service Worker 时，[静态资源缓存](../src/pwa-paths.ts)启用 Navigation Preload 并行加载首页文档，并按批次槽位缓存带哈希或版本号的前端、多批插件和版本化 `boot.js`，排除管理、配对和 API 路径；浏览器控制中心与 Android 设置页均可单独清除这些资源缓存而保留配对状态。
 
 ## 5. 线路选择与断线恢复
 

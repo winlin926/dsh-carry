@@ -39,4 +39,48 @@ class HostListLaunchPolicyTest {
         assertFalse(HostListBackPolicy.shouldMoveToBackground(10_000L, 12_001L))
         assertFalse(HostListBackPolicy.shouldMoveToBackground(10_000L, 9_000L))
     }
+
+    @Test
+    fun prewarmsEngineOnlyWhenHostsExistAndRuntimeIsColdAndForeground() {
+        assertTrue(
+            HostListLaunchPolicy.shouldPrewarmEngine(
+                hasSavedHosts = true,
+                runtimeInitialized = false,
+                prewarmAlreadyScheduled = false,
+                isFinishingOrDestroyed = false,
+            ),
+        )
+        assertFalse(
+            HostListLaunchPolicy.shouldPrewarmEngine(
+                hasSavedHosts = false,
+                runtimeInitialized = false,
+                prewarmAlreadyScheduled = false,
+                isFinishingOrDestroyed = false,
+            ),
+        )
+        assertFalse(
+            HostListLaunchPolicy.shouldPrewarmEngine(
+                hasSavedHosts = true,
+                runtimeInitialized = true,
+                prewarmAlreadyScheduled = false,
+                isFinishingOrDestroyed = false,
+            ),
+        )
+        assertFalse(
+            HostListLaunchPolicy.shouldPrewarmEngine(
+                hasSavedHosts = true,
+                runtimeInitialized = false,
+                prewarmAlreadyScheduled = true,
+                isFinishingOrDestroyed = false,
+            ),
+        )
+        assertFalse(
+            HostListLaunchPolicy.shouldPrewarmEngine(
+                hasSavedHosts = true,
+                runtimeInitialized = false,
+                prewarmAlreadyScheduled = false,
+                isFinishingOrDestroyed = true,
+            ),
+        )
+    }
 }

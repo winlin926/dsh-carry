@@ -381,17 +381,26 @@ describe('gateway admission and transport', () => {
     }
     await f.gateway.close()
   })
-  it('serves the Host page itself with a versioned immutable boot script and ETag fallback', async () => {
+  it('serves the Host page itself with a versioned immutable boot script, gzip HTML, Link preload, and ETag fallback', async () => {
     const f = await fixture()
-    const page = await fetch(`${f.base}/`, { headers: { cookie: f.cookie } })
+    const page = await fetch(`${f.base}/`, { headers: { cookie: f.cookie, 'accept-encoding': 'gzip' } })
     expect(page.status).toBe(200)
     expect(page.headers.get('content-type')).toContain('text/html')
+    expect(page.headers.get('content-encoding')).toBe('gzip')
+    expect(page.headers.get('vary')).toContain('accept-encoding')
     const html = await page.text()
     expect(html).toContain('<div id="root"></div>')
     const match = html.match(/<script src="(\/rc\/boot\.js\?v=([A-Za-z0-9_-]{22}))"><\/script>/)
     expect(match).not.toBeNull()
     const versionedUrl = match![1]!
     const version = match![2]!
+    expect(page.headers.get('link')).toBe(`<${versionedUrl}>; rel=preload; as=script`)
+
+    const plainPage = await fetch(`${f.base}/`, { headers: { cookie: f.cookie, 'accept-encoding': 'identity' } })
+    expect(plainPage.status).toBe(200)
+    expect(plainPage.headers.get('content-encoding')).toBeNull()
+    expect(plainPage.headers.get('link')).toBe(`<${versionedUrl}>; rel=preload; as=script`)
+    expect(await plainPage.text()).toContain(versionedUrl)
 
     const versioned = await fetch(`${f.base}${versionedUrl}`, {
       headers: { cookie: f.cookie, 'accept-encoding': 'gzip' },

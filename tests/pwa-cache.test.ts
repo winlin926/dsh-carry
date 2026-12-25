@@ -70,7 +70,11 @@ class MemoryCacheStorage {
 }
 
 function createWorker(
-  options: { storage?: MemoryCacheStorage; fetchImpl?: (request: Request) => Promise<Response> } = {},
+  options: {
+    storage?: MemoryCacheStorage
+    fetchImpl?: (request: Request) => Promise<Response>
+    navigationPreload?: { enable: () => Promise<void> }
+  } = {},
 ) {
   const listeners = new Map<string, (event: any) => void>()
   const storage = options.storage ?? new MemoryCacheStorage()
@@ -87,6 +91,7 @@ function createWorker(
   const mockSelf = {
     location: { origin: ORIGIN },
     caches: storage,
+    registration: options.navigationPreload ? { navigationPreload: options.navigationPreload } : {},
     skipWaiting: async () => undefined,
     addEventListener: (name: string, fn: (event: any) => void) => {
       listeners.set(name, fn)
@@ -100,12 +105,16 @@ function createWorker(
     },
   }
   new Function('self', 'fetch', unifiedWorkerScript())(mockSelf, fetchImpl)
-  const dispatchFetch = async (request: Request) => {
+  const dispatchFetch = async (
+    request: Request | { url: string; method: string; mode?: string },
+    extra: { preloadResponse?: Promise<Response | undefined> } = {},
+  ) => {
     let responded: Promise<Response> | undefined
     const pending: Promise<unknown>[] = []
     listeners.get('fetch')!({
       request,
       clientId: '',
+      ...(extra.preloadResponse ? { preloadResponse: extra.preloadResponse } : {}),
       respondWith: (value: Promise<Response>) => {
         responded = value
       },
@@ -430,6 +439,59 @@ describe('unified service worker versioned asset cache', () => {
     expect(nav.response!.status).toBe(200)
     expect(await storage.has(ASSET_CACHE)).toBe(false)
     expect(await storage.has('unrelated-cache')).toBe(true)
+  })
+
+  it('enables navigation preload on activate and consumes preloadResponse on document navigations', async () => {
+    const enable = vi.fn(async () => {})
+    const storage = new MemoryCacheStorage()
+    const worker = createWorker({ storage, navigationPreload: { enable } })
+    await worker.activate()
+    expect(enable).toHaveBeenCalledOnce()
+    expect(worker.claimed()).toBe(1)
+
+    // Failing navigationPreload.enable() must never break activation or clients.claim().
+    const failing = createWorker({
+      navigationPreload: {
+        enable: async () => {
+          throw new Error('unsupported')
+        },
+      },
+    })
+    await failing.activate()
+    expect(failing.claimed()).toBe(1)
+
+    // Standard document navigation reuses preloadResponse without issuing a duplicate fetch().
+    const preloaded = new Response('<html>preloaded</html>', {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8' },
+    })
+    const nav = await worker.dispatchFetch(
+      { url: `${ORIGIN}/`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.resolve(preloaded) },
+    )
+    expect(nav.intercepted).toBe(true)
+    expect(await nav.response!.text()).toBe('<html>preloaded</html>')
+    expect(worker.calls).toHaveLength(0)
+
+    // When preloadResponse resolves undefined, fall back cleanly to fetch().
+    const fallback = await worker.dispatchFetch(
+      { url: `${ORIGIN}/`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.resolve(undefined) },
+    )
+    expect(fallback.intercepted).toBe(true)
+    expect(worker.calls).toEqual([`${ORIGIN}/`])
+
+    // `/?rc_clear_cache=1` clears dsh-rc-assets* first, then consumes preloadResponse.
+    const bucket = await storage.open(ASSET_CACHE)
+    await bucket.put(get('/assets/index-BX2k3_a9.js'), new Response('stale', { status: 200 }))
+    const clearNav = await worker.dispatchFetch(
+      { url: `${ORIGIN}/?rc_clear_cache=1`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.resolve(new Response('<html>fresh</html>', { status: 200 })) },
+    )
+    expect(clearNav.intercepted).toBe(true)
+    expect(await clearNav.response!.text()).toBe('<html>fresh</html>')
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(worker.calls).toHaveLength(1)
   })
 
   it('skips no-store, non-200, and does not evict an older rev when the new one is not stored', async () => {
