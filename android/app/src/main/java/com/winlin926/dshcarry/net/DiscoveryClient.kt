@@ -15,8 +15,9 @@ import java.nio.charset.StandardCharsets
 /** Fetches public, non-secret discovery metadata. Never logs URLs, cookies, or response bodies. */
 class DiscoveryClient(private val store: HostStore) {
 
-    fun discover(rawOrigin: String): Boolean {
+    fun discover(rawOrigin: String, storeOrigin: String = rawOrigin): Boolean {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return false
+        val targetOrigin = HostUrlPolicy.normalizeHostOrigin(storeOrigin) ?: return false
         var connection: HttpURLConnection? = null
         return try {
             val url = URL("$origin/.well-known/dsh-remote")
@@ -38,6 +39,15 @@ class DiscoveryClient(private val store: HostStore) {
             val flatFingerprint = json.optString("fingerprint", "").takeIf { it.isNotBlank() }
             val fingerprint = (nodeFingerprint ?: flatFingerprint)
                 ?.takeIf { it.length <= 128 && it.none { c -> c.isISOControl() } }
+            // When refreshing via an alternate route (e.g. LAN for a public host), require a matching
+            // host fingerprint so another device sharing the same private IP on another Wi-Fi cannot
+            // overwrite this host's saved metadata or routes.
+            if (origin != targetOrigin) {
+                val expectedFingerprint = store.findByOrigin(targetOrigin)?.fingerprint
+                if (expectedFingerprint.isNullOrBlank() || fingerprint == null || !fingerprint.equals(expectedFingerprint, ignoreCase = true)) {
+                    return false
+                }
+            }
             val routes = parseRoutes(json)
             val appCompat = json.optJSONObject("appCompatibility")
             val minAppVersion = appCompat?.optString("minAppVersion", "")
@@ -49,7 +59,7 @@ class DiscoveryClient(private val store: HostStore) {
             if (name == null && kind == null && fingerprint == null && routes == null && minAppVersion == null && recommendedAppVersion == null) {
                 return false
             }
-            store.applyDiscovery(origin, name, kind, fingerprint, routes, minAppVersion, recommendedAppVersion) != null
+            store.applyDiscovery(targetOrigin, name, kind, fingerprint, routes, minAppVersion, recommendedAppVersion) != null
         } catch (e: Exception) {
             // Silent degradation for the UI; only the exception type is logged (never the URL).
             Log.w(TAG, "Discovery unavailable (${e.javaClass.simpleName})")
@@ -92,7 +102,7 @@ class DiscoveryClient(private val store: HostStore) {
     companion object {
         const val CONNECT_TIMEOUT_MS = 5000
         /** Discovery shares the public tunnel's latency tail with the host list; allow a slower response. */
-        const val READ_TIMEOUT_MS = 10000
+        const val READ_TIMEOUT_MS = 15000
         private const val MAX_BYTES = 64 * 1024
         private const val TAG = "DshCarryDiscovery"
     }

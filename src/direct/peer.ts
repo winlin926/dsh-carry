@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { RTCDataChannel, RTCPeerConnection } from 'werift'
+import { lanRouteHints } from '../host/network.js'
 import { DirectBridge, DIRECT_SEND_QUEUE_LIMIT, type DirectStats } from './bridge.js'
 import {
   DIRECT_PROTOCOL,
@@ -120,7 +121,8 @@ export class DirectHost {
       await waitForIceGathering(peer, 3_000)
       const local = peer.localDescription?.sdp
       if (!local || this.sessions.get(sessionId) !== session) throw new Error('WebRTC 未生成有效应答。')
-      return { sessionId, sdp: local }
+      const sdpOut = local.includes('a=candidate:') ? prioritizeAnswerCandidates(local, lanRouteHints()) : local
+      return { sessionId, sdp: sdpOut }
     } catch (failure) {
       this.drop(sessionId, 'offer-failed')
       throw failure
@@ -342,6 +344,63 @@ function toBytes(message: unknown): Uint8Array | undefined {
 function describe(failure: unknown): string {
   const node = failure as NodeJS.ErrnoException | undefined
   return node?.code ?? (failure instanceof Error ? failure.message : String(failure))
+}
+
+function candidateIp(line: string): string | undefined {
+  if (!line.startsWith('a=candidate:')) return undefined
+  const parts = line.trim().split(/\s+/)
+  return parts.length >= 6 ? parts[4] : undefined
+}
+
+function isUnreachableVirtualIpv4(ip: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip)
+  if (!match) return false
+  const a = Number(match[1])
+  const b = Number(match[2])
+  // Drop link-local (169.254/16) and TUN proxy FakeIP ranges (198.18/15) unreachable from phones.
+  return (a === 169 && b === 254) || (a === 198 && (b === 18 || b === 19))
+}
+
+/**
+ * Removes unreachable TUN/link-local host candidates when alternatives exist and places physical
+ * LAN IPv4 candidates ahead of virtual adapters so phone ICE probes the real LAN first.
+ */
+export function prioritizeAnswerCandidates(sdp: string, preferredIpv4s: readonly string[]): string {
+  if (!sdp.includes('a=candidate:')) return sdp
+  const eol = sdp.includes('\r\n') ? '\r\n' : '\n'
+  const preferred = new Set(preferredIpv4s)
+  const lines = sdp.split(eol)
+  const out: string[] = []
+  let i = 0
+  while (i < lines.length) {
+    if (!lines[i]!.startsWith('a=candidate:')) {
+      out.push(lines[i]!)
+      i++
+      continue
+    }
+    const block: string[] = []
+    while (i < lines.length && lines[i]!.startsWith('a=candidate:')) {
+      block.push(lines[i]!)
+      i++
+    }
+    const reachable = block.filter((line) => {
+      const ip = candidateIp(line)
+      return !ip || !isUnreachableVirtualIpv4(ip)
+    })
+    const kept = reachable.length > 0 ? reachable : block
+    const prioritized = [
+      ...kept.filter((line) => {
+        const ip = candidateIp(line)
+        return Boolean(ip && preferred.has(ip))
+      }),
+      ...kept.filter((line) => {
+        const ip = candidateIp(line)
+        return !ip || !preferred.has(ip)
+      }),
+    ]
+    out.push(...prioritized)
+  }
+  return out.join(eol)
 }
 
 async function waitForIceGathering(peer: RTCPeerConnection, timeoutMs: number): Promise<void> {

@@ -83,7 +83,7 @@ function secretsMatch(actual: string, expected: Buffer): boolean {
 
 /** Adapters that are rarely the network a phone is on: virtual switches, VPN / proxy tunnels. */
 const VIRTUAL_ADAPTER =
-  /vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|tailscale|zerotier|tap|tun|vpn|clash|meta|wintun|utun|bluetooth/i
+  /vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|tailscale|zerotier|tap|tun|vpn|clash|mihomo|meta|wintun|utun|bluetooth/i
 
 function rankedLanRows(interfaces = networkInterfaces()) {
   const rows = Object.entries(interfaces).flatMap(([name, list]) =>

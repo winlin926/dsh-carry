@@ -21,6 +21,7 @@ import {
   canOpenHostsPage,
   clearMobileAssetCaches,
   isIosBrowser,
+  isOlderAppVersion,
   isStandalonePwa,
   readStorage,
   readWakeLockBootState,
@@ -118,7 +119,6 @@ export function MobileControlCenter({
   const standalone = isStandalonePwa()
   const iosRegularTab = isIosBrowser() && !standalone
   const nativeBridge = getNativeBridge()
-  const showClearAssetCache = !nativeBridge && canClearAssetCache()
 
   const {
     backgroundNotify,
@@ -134,6 +134,10 @@ export function MobileControlCenter({
     handleGithubAndroidDownload,
     handleDownloadAndroidApp,
   } = useMobileAndroidApp({ nativeBridge, entry: state.entry, locale, text })
+  // Android < 1.3.4 native Settings only clears Gecko disk cache, not SW CacheStorage; keep web fallback available.
+  const nativeMissingSwCacheClear =
+    nativeBridge !== null && installedAppVersion.length > 0 && isOlderAppVersion(installedAppVersion, '1.3.4')
+  const showClearAssetCache = (!nativeBridge || nativeMissingSwCacheClear) && canClearAssetCache()
 
   const {
     pushBusy,
@@ -463,6 +467,14 @@ export function MobileControlCenter({
                 {text('公网优先', 'Prefer Public')}
               </button>
             </fieldset>
+            {nativeBridge && canOpenAppSettings && activeRoute === 'public' && currentLine === 'lan' ? (
+              <div className="dsrc-m-note-row" data-banner="native-route-settings-hint">
+                {text(
+                  '同 Wi-Fi 下仍走公网？可在右上角「App 设置 → 连接线路」中切换为自动或局域网。',
+                  'Still on Public over the same Wi-Fi? Switch Connection Route to Auto or LAN in App Settings above.',
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
       </section>

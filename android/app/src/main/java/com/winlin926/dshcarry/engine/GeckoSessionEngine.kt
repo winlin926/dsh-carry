@@ -583,7 +583,7 @@ internal class GeckoSessionEngine(
             val started = SystemClock.elapsedRealtime()
             // Extension installation can finish well before its background port starts.
             // Wait off the UI thread, returning immediately when the bridge answers.
-            val copied = GeckoRuntimeHolder.mirrorCookie(host.expectedOrigin, lanOrigin, 1_800L)
+            val copied = GeckoRuntimeHolder.mirrorCookie(host.expectedOrigin, lanOrigin, 3_000L)
             val elapsed = SystemClock.elapsedRealtime() - started
             mainHandler.post {
                 if (destroyed || initialNavigation !== navigation) return@post

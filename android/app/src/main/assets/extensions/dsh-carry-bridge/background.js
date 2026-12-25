@@ -164,7 +164,7 @@
       reconnectTimer = null;
       connect();
     }, reconnectDelay);
-    reconnectDelay = Math.min(1000, reconnectDelay * 2);
+    reconnectDelay = Math.min(250, reconnectDelay * 2);
   }
 
   browser.cookies.onChanged.addListener((changeInfo) => {

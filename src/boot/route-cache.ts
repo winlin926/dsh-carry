@@ -14,12 +14,18 @@ export interface RouteMemoryEntry {
 export interface RouteMemoryAccess {
   read(fingerprint: string): RouteMemoryEntry | undefined
   write(fingerprint: string, line: RouteLine, now?: number): void
+  clear?(fingerprint: string): void
 }
 
 const STORAGE_KEY = 'dsh-rc-route-memory-v1'
 const MAX_ENTRIES = 8
-/** Remember the last successful line long enough to cover a normal day's cold starts. */
+/** Remember a proven direct line long enough to cover a normal day's cold starts. */
 export const ROUTE_MEMORY_TTL_MS = 24 * 60 * 60 * 1000
+/**
+ * Non-cellular fingerprints (e.g. `wifi:public`) do not distinguish SSID/subnet, so a negative
+ * `upstream` memory must expire quickly to avoid locking out home LAN after using an external Wi-Fi.
+ */
+export const UPSTREAM_WIFI_MEMORY_TTL_MS = 5 * 60 * 1000
 
 export function normalizeNetworkType(raw?: string): string {
   const value = (raw ?? '').trim().toLowerCase()
@@ -44,19 +50,24 @@ export function networkFingerprint(hint: NetworkHint): string {
   return effective ? type + ':' + entry + ':' + effective : type + ':' + entry
 }
 
-export function freshRouteMemory(entry: RouteMemoryEntry | undefined, now = Date.now()): RouteMemoryEntry | undefined {
+export function freshRouteMemory(
+  entry: RouteMemoryEntry | undefined,
+  now = Date.now(),
+  maxAgeMs = ROUTE_MEMORY_TTL_MS,
+): RouteMemoryEntry | undefined {
   if (!entry || (entry.line !== 'direct' && entry.line !== 'upstream')) return undefined
   if (!Number.isFinite(entry.at)) return undefined
   const age = now - entry.at
-  if (age < -60_000 || age > ROUTE_MEMORY_TTL_MS) return undefined
+  if (age < -60_000 || age > maxAgeMs) return undefined
   return entry
 }
 
 /**
  * Decide whether an automatic direct/LAN attempt is worthwhile.
- * - Same Wi-Fi/LAN without a negative memory: attempt direct first.
+ * - Same Wi-Fi/LAN without a fresh negative memory: attempt direct first.
  * - Cellular: skip doomed LAN ICE attempts unless this network recently proved direct works.
- * - Any remembered upstream success suppresses automatic retries until it expires or the user reprobes.
+ * - Negative `upstream` memory on non-cellular networks uses a short TTL (5 min) because `wifi:public`
+ *   spans different Wi-Fi networks; positive `direct` memory lasts 24h.
  * - Upstream failures always allow a direct fallback attempt.
  */
 export function directAttemptAllowed(
@@ -68,7 +79,8 @@ export function directAttemptAllowed(
   if (upstreamFailures > 0) return true
   const type = normalizeNetworkType(hint.type)
   if (type === 'none') return false
-  const fresh = freshRouteMemory(remembered, now)
+  const ttl = remembered?.line === 'upstream' && type !== 'cellular' ? UPSTREAM_WIFI_MEMORY_TTL_MS : ROUTE_MEMORY_TTL_MS
+  const fresh = freshRouteMemory(remembered, now, ttl)
   if (fresh?.line === 'upstream') return false
   if (fresh?.line === 'direct') return true
   if (type === 'cellular') return false
@@ -114,6 +126,17 @@ export function createLocalRouteMemory(storage?: Pick<Storage, 'getItem' | 'setI
         .slice(0, MAX_ENTRIES)
       try {
         store.setItem(STORAGE_KEY, JSON.stringify({ version: 1, entries: Object.fromEntries(ordered) }))
+      } catch {
+        /* storage quota/privacy errors must never break networking */
+      }
+    },
+    clear(fingerprint) {
+      if (!store) return
+      const state = load()
+      if (!Object.hasOwn(state.entries, fingerprint)) return
+      delete state.entries[fingerprint]
+      try {
+        store.setItem(STORAGE_KEY, JSON.stringify({ version: 1, entries: state.entries }))
       } catch {
         /* storage quota/privacy errors must never break networking */
       }

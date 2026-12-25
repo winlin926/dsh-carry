@@ -97,6 +97,16 @@ export function remoteDirect(options: RemoteDirectOptions) {
       /* route memory is an optimisation only */
     }
   }
+  const clearUpstreamMemory = (): void => {
+    try {
+      const fp = currentFingerprint()
+      if (options.routeMemory?.read(fp)?.line === 'upstream') {
+        options.routeMemory.clear?.(fp)
+      }
+    } catch {
+      /* route memory is an optimisation only */
+    }
+  }
   const policyDecision = (): { allowed: boolean; reason?: string } => {
     const hint = currentHint()
     let remembered: RouteMemoryEntry | undefined
@@ -149,7 +159,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (changed) {
       resetUpstreamBackoff()
       if (selector.line === 'direct') rememberLine('direct')
-      else if (!closed) rememberLine('upstream')
+      else if (!closed && selector.preference === 'public') rememberLine('upstream')
     }
     if (changed || reason) report(reason)
   }
@@ -159,10 +169,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
     nextUpstreamProbeAt = 0
   }
 
-  function resetIceBackoff(): void {
+  function resetIceBackoff(clearMemory = false): void {
     consecutiveIceFailures = 0
     icePaused = false
     attempt = 0
+    if (clearMemory) clearUpstreamMemory()
     if (retry !== undefined) {
       options.clearTimeout(retry)
       retry = undefined
@@ -202,7 +213,13 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
         const preferred = response.headers.get('x-dsh-line-preference')
         const { preferenceChanged } = selector.recordUpstreamSuccess(started, Date.now(), preferred)
-        if (selector.line === 'upstream') rememberLine('upstream')
+        // Do not poison Wi-Fi route memory with `upstream` while direct ICE is still negotiating.
+        if (selector.line === 'upstream' && (selector.preference === 'public' || icePaused)) {
+          rememberLine('upstream')
+        }
+        if (preferenceChanged && selector.preference === 'lan') {
+          clearUpstreamMemory()
+        }
         if (preferenceChanged && icePaused) {
           resetIceBackoff()
           wakeAfterProbe = true
@@ -581,7 +598,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (connectTimer !== undefined) options.clearTimeout(connectTimer)
     ticker = probing = connectTimer = undefined
     selectLine(reason)
-    if (!closed) rememberLine('upstream')
     for (const id of calls.keys()) settle(id, new Error(reason))
     const previousSockets = [...sockets.values()]
     sockets.clear()
@@ -612,6 +628,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     // Pause background 30s retries to save battery until network changes or the user requests reprobe.
     if (consecutiveIceFailures >= MAX_CELLULAR_ICE_FAILURES && upstreamWasHealthy) {
       icePaused = true
+      rememberLine('upstream')
       options.log?.('公网线路健康但直连连续 3 次握手失败，已暂停后台直连重试以节省电量。')
       return
     }
@@ -790,10 +807,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
     invalidateUpstream,
     resetIceBackoff,
     reprobe(nextPreference?: RoutePreference) {
-      resetIceBackoff()
+      resetIceBackoff(nextPreference !== 'public')
       resetUpstreamBackoff()
       if (nextPreference === 'lan' || nextPreference === 'public') {
         selector.setPreference(nextPreference)
+        if (nextPreference === 'public') rememberLine('upstream')
       }
       invalidateUpstream()
       if (peer && channel?.readyState === 'open') {

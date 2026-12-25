@@ -492,6 +492,45 @@ describe('unified service worker versioned asset cache', () => {
     expect(await clearNav.response!.text()).toBe('<html>fresh</html>')
     expect(await storage.has(ASSET_CACHE)).toBe(false)
     expect(worker.calls).toHaveLength(1)
+
+    // Rejected preloadResponse or Gecko network-error Response must fall back to fetch().
+    const rejectedNav = await worker.dispatchFetch(
+      { url: `${ORIGIN}/`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.reject(new TypeError('preload aborted')) },
+    )
+    expect(rejectedNav.intercepted).toBe(true)
+    expect(await rejectedNav.response!.text()).toBe(`network:${ORIGIN}/`)
+    expect(worker.calls).toHaveLength(2)
+
+    const errorTypeNav = await worker.dispatchFetch(
+      { url: `${ORIGIN}/`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.resolve({ type: 'error', status: 0 } as unknown as Response) },
+    )
+    expect(errorTypeNav.intercepted).toBe(true)
+    expect(await errorTypeNav.response!.text()).toBe(`network:${ORIGIN}/`)
+    expect(worker.calls).toHaveLength(3)
+
+    // Rejected preload on `/?rc_clear_cache=1` still clears asset caches and falls back to fetch().
+    const refilled = await storage.open(ASSET_CACHE)
+    await refilled.put(get('/assets/index-BX2k3_a9.js'), new Response('stale2', { status: 200 }))
+    const clearRejected = await worker.dispatchFetch(
+      { url: `${ORIGIN}/?rc_clear_cache=1`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.reject(new TypeError('preload timeout')) },
+    )
+    expect(clearRejected.intercepted).toBe(true)
+    expect(await clearRejected.response!.text()).toBe(`network:${ORIGIN}/?rc_clear_cache=1`)
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(worker.calls).toHaveLength(4)
+
+    // Rejected preload on workspace-preview fallback also falls back to fetch().
+    const previewPath = `/rc/workspace-preview/${'b'.repeat(43)}/index.html`
+    const previewRejected = await worker.dispatchFetch(
+      { url: `${ORIGIN}${previewPath}`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.reject(new TypeError('preview preload failed')) },
+    )
+    expect(previewRejected.intercepted).toBe(true)
+    expect(await previewRejected.response!.text()).toBe(`network:${ORIGIN}${previewPath}`)
+    expect(worker.calls).toHaveLength(5)
   })
 
   it('skips no-store, non-200, and does not evict an older rev when the new one is not stored', async () => {

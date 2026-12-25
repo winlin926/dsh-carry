@@ -493,16 +493,26 @@ class HostListActivity : ComponentActivity() {
 
     /** Refreshes optional route hints without delaying the live latency probes. */
     private fun refreshDiscoveries() {
-        val origins = hosts.map { it.origin }.distinct()
-        if (origins.isEmpty()) return
+        val snapshot = hosts.distinctBy { it.origin }
+        if (snapshot.isEmpty()) return
         val appContext = applicationContext
+        val onWifi = LaunchTiming.detectNetworkType(appContext) == "wifi"
         Thread({
             try {
                 val store = HostStore(appContext)
+                val discovery = DiscoveryClient(store)
                 val before = store.getAll()
-                for (origin in origins) {
+                for (host in snapshot) {
                     try {
-                        DiscoveryClient(store).discover(origin)
+                        val lanOrigin = if (onWifi) {
+                            host.effectiveRoutes()
+                                .firstOrNull { it.type == com.winlin926.dshcarry.model.HostRouteType.LAN && it.origin != host.origin }
+                                ?.origin
+                        } else {
+                            null
+                        }
+                        val viaLan = lanOrigin != null && discovery.discover(lanOrigin, storeOrigin = host.origin)
+                        if (!viaLan) discovery.discover(host.origin)
                     } catch (_: Exception) {
                         // Discovery is best-effort; keep the saved routes on failure.
                     }

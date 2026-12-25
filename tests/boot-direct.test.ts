@@ -5,6 +5,7 @@ import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
 import { createDirectControl } from '../src/boot/direct-transport.js'
 import { createLocalRouteMemory } from '../src/boot/route-cache.js'
 import { DIRECT_PROTOCOL } from '../src/direct/protocol.js'
+import { prioritizeAnswerCandidates } from '../src/direct/peer.js'
 import { createRemoteRuntime } from '../src/remote-runtime.js'
 
 /** One fake DataChannel: what the page sends, and a way to hand frames back. */
@@ -1185,6 +1186,121 @@ describe('network-aware direct probing policy', () => {
       link.stop()
       vi.useRealTimers()
     }
+  })
+
+  it('does not poison Wi-Fi route memory during active negotiation, on direct channel disconnect, or before 3 ICE failures', async () => {
+    vi.useFakeTimers()
+    const memory = createLocalRouteMemory(storage())
+    const { channel, sent, peers } = fakePeer()
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      network: () => ({ type: 'wifi', entry: 'public' }),
+      routeMemory: memory,
+      fetch: async (_input, init) =>
+        init?.method === 'POST' ? Response.json({ sessionId: 's-wifi', sdp: 'v=0' }) : healthy(),
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await link.start()
+      expect(peers).toHaveLength(1)
+      // Upstream probe answering while direct ICE is still negotiating must not record `upstream`.
+      await link.probe()
+      expect(memory.read('wifi:public')).toBeUndefined()
+
+      // Once direct connects and later closes (e.g. screen lock), keep `direct` memory intact.
+      channel.readyState = 'open'
+      channel.onopen?.()
+      const ping = sent.map(({ payload }) => payload).find((bytes) => readType(bytes) === 'ping')!
+      channel.onmessage?.({ data: encode('pong', readId(ping), new Uint8Array()).buffer as ArrayBuffer })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(link.line).toBe('direct')
+      expect(memory.read('wifi:public')?.line).toBe('direct')
+
+      channel.readyState = 'closed'
+      channel.onclose?.()
+      expect(memory.read('wifi:public')?.line).toBe('direct')
+      expect(link.state().icePaused).toBe(false)
+    } finally {
+      link.stop()
+    }
+
+    // Separate Wi-Fi session: 1st and 2nd ICE timeouts retry; only the 3rd records `upstream`,
+    // and reprobe('lan') clears the negative memory.
+    const memory2 = createLocalRouteMemory(storage())
+    const peer2 = fakePeer()
+    const link2 = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://example.test/',
+      preference: () => 'lan',
+      network: () => ({ type: 'wifi', entry: 'public' }),
+      routeMemory: memory2,
+      fetch: async (_input, init) =>
+        init?.method === 'POST' ? Response.json({ sessionId: 's-wifi-2', sdp: 'v=0' }) : healthy(),
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    try {
+      await link2.probe()
+      expect(memory2.read('wifi:public')).toBeUndefined()
+      await link2.start()
+      expect(peer2.peers).toHaveLength(1)
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(link2.state().icePaused).toBe(false)
+      expect(memory2.read('wifi:public')).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(peer2.peers).toHaveLength(2)
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(link2.state().icePaused).toBe(false)
+      expect(memory2.read('wifi:public')).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(peer2.peers).toHaveLength(3)
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(link2.state().icePaused).toBe(true)
+      expect(memory2.read('wifi:public')?.line).toBe('upstream')
+
+      link2.reprobe('lan')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(memory2.read('wifi:public')).toBeUndefined()
+      expect(link2.state().icePaused).toBe(false)
+      expect(peer2.peers).toHaveLength(4)
+    } finally {
+      link2.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('prioritizes physical LAN ICE candidates and drops unreachable TUN/link-local addresses', () => {
+    const sdp = [
+      'v=0',
+      'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+      'a=candidate:1 1 udp 2122317823 198.18.0.1 52115 typ host generation 0',
+      'a=candidate:2 1 udp 2122317567 169.254.12.34 52116 typ host generation 0',
+      'a=candidate:3 1 udp 2122317311 192.168.30.1 52117 typ host generation 0',
+      'a=candidate:4 1 udp 2122317055 192.168.8.176 52118 typ host generation 0',
+      'a=candidate:5 1 udp 2122316799 fdad:401c::1 52119 typ host generation 0',
+      'a=end-of-candidates',
+    ].join('\r\n')
+    const result = prioritizeAnswerCandidates(sdp, ['192.168.8.176'])
+    const candidates = result.split('\r\n').filter((line) => line.startsWith('a=candidate:'))
+    expect(candidates).toEqual([
+      'a=candidate:4 1 udp 2122317055 192.168.8.176 52118 typ host generation 0',
+      'a=candidate:3 1 udp 2122317311 192.168.30.1 52117 typ host generation 0',
+      'a=candidate:5 1 udp 2122316799 fdad:401c::1 52119 typ host generation 0',
+    ])
+
+    // Never strips all candidates when only a virtual/link-local candidate is present.
+    const onlyTun = ['v=0', 'a=candidate:1 1 udp 2122317823 198.18.0.1 52115 typ host'].join('\r\n')
+    expect(prioritizeAnswerCandidates(onlyTun, ['192.168.8.176'])).toBe(onlyTun)
   })
 })
 

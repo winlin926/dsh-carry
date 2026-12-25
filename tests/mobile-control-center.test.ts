@@ -2598,7 +2598,7 @@ describe('Android browser control center APK card', () => {
         expect(reload).toHaveBeenCalledOnce()
       })
 
-      // Native Android app uses native Settings -> Web cache, so the web row stays hidden.
+      // Older Android (< 1.3.4) native Settings cannot clear SW CacheStorage, so keep the web fallback visible.
       stubBrowserEnv({
         userAgent: androidUa,
         native: {
@@ -2609,8 +2609,32 @@ describe('Android browser control center APK card', () => {
         },
       })
       reactHookState.reset()
+      const legacyNativeNodes = walk(MobileControlCenter(props))
+      expect(legacyNativeNodes.some((el) => el.props['data-action'] === 'clear-asset-cache')).toBe(true)
+
+      // Native Android >= 1.3.4 handles SW CacheStorage in native Settings -> Web cache, so the web row stays hidden.
+      stubBrowserEnv({
+        userAgent: androidUa,
+        native: {
+          getBridgeVersion: () => 1,
+          getPlatform: () => 'android',
+          getAppVersion: () => '1.3.4',
+          setKeepScreenOn: () => true,
+          openAppSettings: () => true,
+        },
+      })
+      reactHookState.reset()
       const nativeNodes = walk(MobileControlCenter(props))
       expect(nativeNodes.some((el) => el.props['data-action'] === 'clear-asset-cache')).toBe(false)
+      // When native Android is on public while web preference is LAN, show the App Settings route hint.
+      expect(nativeNodes.some((el) => el.props['data-banner'] === 'native-route-settings-hint')).toBe(true)
+
+      // Hide the route hint once already on a LAN or direct route.
+      reactHookState.reset()
+      const lanNativeNodes = walk(
+        MobileControlCenter({ ...props, remote: null, state: makeMobileStatus({ entry: 'lan', line: 'lan' }) }),
+      )
+      expect(lanNativeNodes.some((el) => el.props['data-banner'] === 'native-route-settings-hint')).toBe(false)
     } finally {
       if (previousCaches === undefined) delete (globalThis as { caches?: unknown }).caches
       else (globalThis as { caches?: unknown }).caches = previousCaches

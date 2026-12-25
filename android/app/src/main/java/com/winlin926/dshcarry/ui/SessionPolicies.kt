@@ -51,11 +51,13 @@ internal object SessionPagePolicy {
         return path == "/pair" || path.startsWith("/pair/")
     }
 
-    /** Server-rendered denial/unavailable pages reuse the workspace path, so recognize their titles. */
+    /** Server-rendered denial/pairing/unavailable and proxy error pages reuse `/`, so recognize their titles. */
     fun isNonWorkspaceTitle(title: String?): Boolean {
         val normalized = title?.trim()?.lowercase(Locale.ROOT) ?: return false
         if (normalized.isEmpty()) return false
-        return normalized in NON_WORKSPACE_TITLES
+        if (normalized in NON_WORKSPACE_TITLES) return true
+        if (normalized in HTTP_ERROR_TITLES) return true
+        return HTTP_ERROR_STATUS_TITLE.matches(normalized)
     }
 
     private val NON_WORKSPACE_TITLES = setOf(
@@ -65,6 +67,35 @@ internal object SessionPagePolicy {
         "connect again",
         "电脑暂时没有响应",
         "your computer is not responding",
+        "连接 deepseek harness",
+        "connect to deepseek harness",
+        "dsh remote 配对",
+        "pair with dsh remote",
+        "dsh remote",
+        "我的电脑 · dsh-carry",
+        "my computers · dsh-carry",
+    )
+
+    private val HTTP_ERROR_TITLES = setOf(
+        "bad request",
+        "unauthorized",
+        "forbidden",
+        "not found",
+        "request timeout",
+        "request-uri too large",
+        "uri too long",
+        "too many requests",
+        "internal server error",
+        "bad gateway",
+        "service unavailable",
+        "service temporarily unavailable",
+        "gateway timeout",
+        "gateway time-out",
+    )
+
+    // Matches standard reverse-proxy / CDN HTTP error page titles (e.g. "502 Bad Gateway", "Error 504").
+    private val HTTP_ERROR_STATUS_TITLE = Regex(
+        "^(?:(?:http\\s+)?error\\s+)?(?:400|401|403|404|408|413|414|429|500|502|503|504|52[0-6])(?:\\b|[\\s:\\-|].*)$",
     )
 }
 

@@ -21,7 +21,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,8 +80,8 @@ internal object SessionLaunchPolicy {
     const val PROGRESS_REVEAL_MS = 360L
     const val FIRST_RUN_REVEAL_MS = 1_150L
     const val STALL_TIMEOUT_MS = 6_000L
-    // Updated plugin batches may execute for several seconds before the next progress report.
-    fun stallTimeoutMs(stage: BootStage?) = if (stage == BootStage.UPDATING) 12_000L else STALL_TIMEOUT_MS
+    // Updated plugin batches over slow public/cellular links may run for >12s before the next progress report.
+    fun stallTimeoutMs(stage: BootStage?) = if (stage == BootStage.UPDATING) 25_000L else STALL_TIMEOUT_MS
 
     const val SLOW_HINT_MS = 3_500L
     // First-packet Wi-Fi power-save latency can be several hundred ms. The probe starts in
@@ -212,7 +211,7 @@ internal fun SessionLaunchExperience(
     onTransitionStart: () -> Unit = {},
     onFinished: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = rememberAppDarkTheme()
     val palette = remember(dark) { launchPalette(dark) }
     val whaleTint = remember(dark) {
         if (dark) ColorFilter.tint(Color(0x3D60C5FF), BlendMode.SrcAtop) else null

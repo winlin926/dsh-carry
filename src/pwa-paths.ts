@@ -68,6 +68,14 @@ function isImmutable(response) {
   const value = headers && typeof headers.get === 'function' ? headers.get('cache-control') || '' : '';
   return /(?:^|,)\s*immutable\s*(?:,|$)/i.test(value);
 }
+async function resolvePreload(event) {
+  if (!event.preloadResponse) return null;
+  try {
+    const preloaded = await event.preloadResponse;
+    if (preloaded && preloaded.type !== 'error') return preloaded;
+  } catch {}
+  return null;
+}
 async function clearAssetCaches() {
   const store = cacheStore();
   if (!store) return 0;
@@ -155,10 +163,8 @@ self.addEventListener('fetch', event => {
         return new Response(moved.body, {status: moved.status, headers: moved.headers});
       }
     }
-    if (event.preloadResponse) {
-      const preloaded = await event.preloadResponse;
-      if (preloaded) return preloaded;
-    }
+    const preloaded = await resolvePreload(event);
+    if (preloaded) return preloaded;
     return fetch(request);
   })());
     return;
@@ -166,17 +172,15 @@ self.addEventListener('fetch', event => {
   if ((url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has(CACHE_CLEAR_QUERY)) {
     event.respondWith((async () => {
       try { await clearAssetCaches(); } catch {}
-      if (event.preloadResponse) {
-        const preloaded = await event.preloadResponse;
-        if (preloaded) return preloaded;
-      }
+      const preloaded = await resolvePreload(event);
+      if (preloaded) return preloaded;
       return fetch(request);
     })());
     return;
   }
   if (request.mode === 'navigate' && event.preloadResponse) {
     event.respondWith((async () => {
-      const preloaded = await event.preloadResponse;
+      const preloaded = await resolvePreload(event);
       if (preloaded) return preloaded;
       return fetch(request);
     })());

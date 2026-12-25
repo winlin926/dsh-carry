@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ROUTE_MEMORY_TTL_MS,
+  UPSTREAM_WIFI_MEMORY_TTL_MS,
   createLocalRouteMemory,
   directAttemptAllowed,
   networkFingerprint,
@@ -53,10 +54,28 @@ describe('network-aware route policy', () => {
     expect(directAttemptAllowed({ type: 'wifi', entry: 'public' }, { line: 'upstream', at: now - 5_000 }, 0, now)).toBe(
       false,
     )
+    // Negative upstream memory on Wi-Fi expires after 5 minutes (not 24h) because wifi:public lacks SSID.
+    expect(
+      directAttemptAllowed(
+        { type: 'wifi', entry: 'public' },
+        { line: 'upstream', at: now - UPSTREAM_WIFI_MEMORY_TTL_MS - 1 },
+        0,
+        now,
+      ),
+    ).toBe(true)
     expect(
       directAttemptAllowed(
         { type: 'wifi', entry: 'public' },
         { line: 'upstream', at: now - ROUTE_MEMORY_TTL_MS - 1 },
+        0,
+        now,
+      ),
+    ).toBe(true)
+    // Positive direct memory on Wi-Fi still survives past 5 minutes up to 24h.
+    expect(
+      directAttemptAllowed(
+        { type: 'wifi', entry: 'public' },
+        { line: 'direct', at: now - UPSTREAM_WIFI_MEMORY_TTL_MS - 60_000 },
         0,
         now,
       ),
@@ -66,7 +85,7 @@ describe('network-aware route policy', () => {
     )
   })
 
-  it('persists per-fingerprint successes, caps entries, ignores corrupt storage, and expires old memories', () => {
+  it('persists per-fingerprint successes, caps entries, clears entries, ignores corrupt storage, and expires old memories', () => {
     vi.useFakeTimers()
     vi.setSystemTime(1_800_000_000_000)
     const storage = memoryStorage()
@@ -76,6 +95,9 @@ describe('network-aware route policy', () => {
     expect(memory.read('cellular:public')?.line).toBe('upstream')
     expect(memory.read('wifi:public')?.line).toBe('direct')
     expect(memory.read('wifi:lan')).toBeUndefined()
+    memory.clear?.('cellular:public')
+    expect(memory.read('cellular:public')).toBeUndefined()
+    expect(memory.read('wifi:public')?.line).toBe('direct')
     for (let i = 0; i < 12; i++) memory.write('net-' + i + ':public', 'direct')
     expect(Object.keys(JSON.parse(storage.getItem('dsh-rc-route-memory-v1')!).entries)).toHaveLength(8)
     vi.advanceTimersByTime(ROUTE_MEMORY_TTL_MS + 1)

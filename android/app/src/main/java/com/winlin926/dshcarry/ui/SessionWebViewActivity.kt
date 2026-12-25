@@ -784,6 +784,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     override fun onPageTitle(title: String?) {
         if (!SessionPagePolicy.isNonWorkspaceTitle(title)) return
         mainHandler.post {
+            // Once boot.js has reported any boot state, this document is already proven to be a DSH workspace.
+            if (bootState != null) return@post
             nonWorkspaceDocument = true
             if (pageLoaded) hideLoadingImmediately()
         }
@@ -1095,7 +1097,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             var copied = false
             if (online) {
                 val started = SystemClock.uptimeMillis()
-                copied = GeckoRuntimeHolder.mirrorCookie(canonical, lanTarget, 650L)
+                copied = GeckoRuntimeHolder.mirrorCookie(canonical, lanTarget, 1_800L)
                 LaunchTiming.mark(
                     "retry_lan_cookie_mirror",
                     mapOf("ok" to copied, "elapsedMs" to (SystemClock.uptimeMillis() - started)),
@@ -1347,10 +1349,15 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             lastDiscoveryAt = now
         }
         val appContext = applicationContext
+        val activeOrigin = expectedOrigin
         Thread({
             try {
                 val hostStore = HostStore(appContext)
-                DiscoveryClient(hostStore).discover(origin)
+                val discovery = DiscoveryClient(hostStore)
+                val viaActive = activeOrigin.isNotEmpty() &&
+                    activeOrigin != origin &&
+                    discovery.discover(activeOrigin, storeOrigin = origin)
+                if (!viaActive) discovery.discover(origin)
                 val updated = hostStore.findByOrigin(origin)
                     ?: hostOrigin.takeIf { it.isNotEmpty() }?.let { hostStore.findByOrigin(it) }
                 if (updated != null) {

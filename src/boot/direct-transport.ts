@@ -203,7 +203,7 @@ export function createDirectControl(options: {
     }
     const checkNetwork = (wakeIce = false) => {
       link.invalidateUpstream()
-      if (wakeIce) link.resetIceBackoff?.()
+      if (wakeIce) link.resetIceBackoff?.(true)
       if (!document.hidden) link.checkLines()
     }
     document.addEventListener('visibilitychange', () => {
