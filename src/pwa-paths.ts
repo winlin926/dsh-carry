@@ -4,11 +4,13 @@ export const PWA_BADGE_PATH = '/rc/notification-badge.png'
 export const APPLE_TOUCH_ICON_PATH = '/apple-touch-icon.png'
 export const PWA_WORKER_PATH = '/rc/pwa-sw.js'
 export const PREVIEW_WORKER_PATH = '/rc/preview-worker.js'
+export const ASSET_CACHE_PREFIX = 'dsh-rc-assets'
+export const CACHE_CLEAR_QUERY = 'rc_clear_cache'
 
 /**
  * Unified Service Worker script shared by `/rc/pwa-sw.js` and legacy `/rc/preview-worker.js`.
  * Combines direct workspace HTML preview proxying with Web Push notification display,
- * remote dismissal, and notification click window focusing.
+ * remote dismissal, notification click window focusing, and versioned asset caching.
  */
 export function unifiedWorkerScript(): string {
   return String.raw`
@@ -16,7 +18,10 @@ const ASSET_CACHE = 'dsh-rc-assets-v1';
 const ASSET_CACHE_PREFIX = 'dsh-rc-assets';
 const ASSET_CACHE_LIMIT = 400;
 const ASSET_REV = /^[\w-]{1,64}$/;
+const BOOT_VERSION = /^[A-Za-z0-9_-]{12,64}$/;
+const CACHE_CLEAR_QUERY = 'rc_clear_cache';
 const ASSET_HASHED_NAME = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|woff2?|svg|png|webp)$/i;
+const PACKAGE_HASHED_ASSET = /^\/plugins\/(?:@[^/]+\/[^/]+|[^@/][^/]*)\/assets\/.+-[A-Fa-f0-9]{12}\.(?:js|mjs|css|woff2?|svg|png|webp|ico|jpg|jpeg|gif)$/i;
 function cacheStore() {
   if (self.caches) return self.caches;
   return typeof caches === 'undefined' ? null : caches;
@@ -24,6 +29,17 @@ function cacheStore() {
 function assetRev(url) {
   const rev = url.searchParams.get('rev');
   return rev && ASSET_REV.test(rev) ? rev : null;
+}
+function bootVer(url) {
+  if (url.pathname !== '/rc/boot.js') return null;
+  const v = url.searchParams.get('v');
+  return v && BOOT_VERSION.test(v) ? v : null;
+}
+function assetSlotKey(url) {
+  const slot = new URL(url.href);
+  slot.searchParams.delete('rev');
+  slot.hash = '';
+  return slot.href;
 }
 function isCacheableAsset(url) {
   let pathname = url.pathname;
@@ -36,25 +52,51 @@ function isCacheableAsset(url) {
   if (/[\\\x00-\x1f]/.test(pathname) || pathname.startsWith('//')) return false;
   if (pathname.split('/').some(part => part === '.' || part === '..')) return false;
   const lower = pathname.toLowerCase();
+  if (lower === '/rc/boot.js') return bootVer(url) !== null;
   if (lower === '/' || lower === '/index.html' || lower.endsWith('/index.html')) return false;
   if (/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/.test(lower)) return false;
   if (assetRev(url) !== null) return true;
-  return ASSET_HASHED_NAME.test(pathname);
+  return ASSET_HASHED_NAME.test(pathname) || PACKAGE_HASHED_ASSET.test(pathname);
 }
 function isNoStore(response) {
   const headers = response.headers;
   const value = headers && typeof headers.get === 'function' ? headers.get('cache-control') || '' : '';
   return /(?:^|,)\s*no-store\s*(?:,|$)/i.test(value);
 }
+function isImmutable(response) {
+  const headers = response.headers;
+  const value = headers && typeof headers.get === 'function' ? headers.get('cache-control') || '' : '';
+  return /(?:^|,)\s*immutable\s*(?:,|$)/i.test(value);
+}
+async function clearAssetCaches() {
+  const store = cacheStore();
+  if (!store) return 0;
+  const names = await store.keys();
+  const targets = names.filter(name => name.startsWith(ASSET_CACHE_PREFIX));
+  await Promise.all(targets.map(name => store.delete(name)));
+  return targets.length;
+}
 async function maintainAssetCache(cache, url) {
-  const rev = assetRev(url);
-  if (rev !== null) {
+  const boot = bootVer(url);
+  if (boot !== null) {
     const keys = await cache.keys();
     for (const key of keys) {
       let cached;
       try { cached = new URL(key.url); } catch { continue; }
-      if (cached.origin !== url.origin || cached.pathname !== url.pathname) continue;
-      if (cached.searchParams.get('rev') !== rev) await cache.delete(key);
+      if (cached.origin !== url.origin || cached.pathname !== '/rc/boot.js') continue;
+      if (cached.searchParams.get('v') !== boot) await cache.delete(key);
+    }
+  } else {
+    const rev = assetRev(url);
+    if (rev !== null) {
+      const slot = assetSlotKey(url);
+      const keys = await cache.keys();
+      for (const key of keys) {
+        let cached;
+        try { cached = new URL(key.url); } catch { continue; }
+        if (assetSlotKey(cached) !== slot) continue;
+        if (cached.searchParams.get('rev') !== rev) await cache.delete(key);
+      }
     }
   }
   const keys = await cache.keys();
@@ -73,6 +115,15 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
   } catch {}
   await self.clients.claim();
 })()));
+self.addEventListener('message', event => {
+  if (!event.data || event.data.type !== 'dsh-clear-asset-cache') return;
+  const port = event.ports && event.ports[0];
+  const work = clearAssetCaches().then(
+    cleared => { if (port) port.postMessage({ ok: true, cleared }); },
+    () => { if (port) port.postMessage({ ok: false, cleared: 0 }); },
+  );
+  if (typeof event.waitUntil === 'function') event.waitUntil(work);
+});
 self.addEventListener('fetch', event => {
   const request = event.request;
   const url = new URL(request.url);
@@ -99,6 +150,13 @@ self.addEventListener('fetch', event => {
   })());
     return;
   }
+  if ((url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has(CACHE_CLEAR_QUERY)) {
+    event.respondWith((async () => {
+      try { await clearAssetCaches(); } catch {}
+      return fetch(request);
+    })());
+    return;
+  }
   if (!isCacheableAsset(url)) return;
   event.respondWith((async () => {
     const store = cacheStore();
@@ -113,7 +171,8 @@ self.addEventListener('fetch', event => {
       } catch {}
     }
     const response = await fetch(request);
-    if (cache && response.status === 200 && !isNoStore(response)) {
+    const requireImmutable = bootVer(url) !== null;
+    if (cache && response.status === 200 && !isNoStore(response) && (!requireImmutable || isImmutable(response))) {
       try {
         const copy = response.clone();
         const stored = cache.put(request, copy)

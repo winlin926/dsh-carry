@@ -213,9 +213,10 @@ describe('gateway admission and transport', () => {
       response = await fetch(f.base, { headers: { cookie: f.cookie } }),
       html = await response.text()
     expect(html).toContain('<div id="root"></div>')
-    expect(html).toContain('<script src="/rc/boot.js"></script>')
+    const match = html.match(/<script src="(\/rc\/boot\.js\?v=[A-Za-z0-9_-]{22})"><\/script>/)
+    expect(match).not.toBeNull()
     expect(html).not.toContain(f.credential)
-    const boot = await (await fetch(`${f.base}/rc/boot.js`, { headers: { cookie: f.cookie } })).text()
+    const boot = await (await fetch(`${f.base}${match![1]}`, { headers: { cookie: f.cookie } })).text()
     expect(boot).toContain('__DSH_TRANSPORT__')
     expect(boot).toContain('__DSH_REMOTE_CONTROL__')
   })
@@ -380,22 +381,39 @@ describe('gateway admission and transport', () => {
     }
     await f.gateway.close()
   })
-  it('serves the Host page itself with the boot script instead of a bundled copy', async () => {
+  it('serves the Host page itself with a versioned immutable boot script and ETag fallback', async () => {
     const f = await fixture()
     const page = await fetch(`${f.base}/`, { headers: { cookie: f.cookie } })
     expect(page.status).toBe(200)
     expect(page.headers.get('content-type')).toContain('text/html')
     const html = await page.text()
     expect(html).toContain('<div id="root"></div>')
-    expect(html).toContain('<script src="/rc/boot.js"></script>')
-    const boot = await fetch(`${f.base}/rc/boot.js`, { headers: { cookie: f.cookie } })
-    expect(boot.status).toBe(200)
-    expect(boot.headers.get('content-type')).toContain('text/javascript')
-    expect(await boot.text()).toContain('__DSH_REMOTE_CONTROL__')
+    const match = html.match(/<script src="(\/rc\/boot\.js\?v=([A-Za-z0-9_-]{22}))"><\/script>/)
+    expect(match).not.toBeNull()
+    const versionedUrl = match![1]!
+    const version = match![2]!
+
+    const versioned = await fetch(`${f.base}${versionedUrl}`, {
+      headers: { cookie: f.cookie, 'accept-encoding': 'gzip' },
+    })
+    expect(versioned.status).toBe(200)
+    expect(versioned.headers.get('content-type')).toContain('text/javascript')
+    expect(versioned.headers.get('cache-control')).toBe('private, max-age=31536000, immutable')
+    expect(versioned.headers.get('etag')).toBe(`"${version}"`)
+    expect(versioned.headers.get('vary')).toContain('accept-encoding')
+    expect(await versioned.text()).toContain('__DSH_REMOTE_CONTROL__')
+
+    // Mismatched `?v=` never gets `immutable`, preventing stale cache pinning.
+    const mismatched = await fetch(`${f.base}/rc/boot.js?v=stale12345678901234567`, {
+      headers: { cookie: f.cookie },
+    })
+    expect(mismatched.status).toBe(200)
+    expect(mismatched.headers.get('cache-control')).toBe('private, no-cache')
+
     expect((await fetch(`${f.base}/rc/boot.js`, { method: 'POST', headers: { cookie: f.cookie } })).status).toBe(405)
     expect(f.calls()).toBe(0)
   })
-  it('revalidates the blocking boot script with a content Etag instead of resending it', async () => {
+  it('revalidates the unversioned boot script with a content Etag instead of resending it', async () => {
     const f = await fixture()
     const first = await fetch(`${f.base}/rc/boot.js`, { headers: { cookie: f.cookie } })
     const etag = first.headers.get('etag')!

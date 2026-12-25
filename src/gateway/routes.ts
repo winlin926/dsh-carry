@@ -4,13 +4,14 @@ import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { gzipSync } from 'node:zlib'
 import { ACME_CHALLENGE_PREFIX } from '../acme-certificate.js'
-import { injectBoot, type BootContext } from '../boot.js'
+import { bootVersion, injectBoot, type BootContext } from '../boot.js'
 import { DIRECT_SIGNAL_PATH } from '../direct/protocol.js'
 import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
 import type { AndroidApkDownloadFile } from '../host/android-apk.js'
-import { body, isLoopback, json } from '../http.js'
+import { body, gzipFor, isLoopback, json } from '../http.js'
 import { DEVICE_MODEL_HEADER, PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
@@ -33,6 +34,8 @@ const BOOT_REPORT_IDENTITY_LIMIT = 30
 const BOOT_REPORT_GLOBAL_LIMIT = 600
 
 export class GatewayRoutes {
+  private readonly bootCache = new Map<string, { version: string; etag: string; body: Buffer; gzipped?: Buffer }>()
+
   constructor(
     private readonly options: GatewayOptions,
     private readonly auth: GatewayAuth,
@@ -496,32 +499,70 @@ export class GatewayRoutes {
     res.end(req.method === 'HEAD' ? undefined : previewWorkerScript())
   }
 
-  bootScript(req: IncomingMessage, res: ServerResponse, publicRequest: boolean): void {
+  private preparedBoot(
+    req: IncomingMessage,
+    publicRequest: boolean,
+  ): { version: string; etag: string; body: Buffer; gzipped: () => Buffer } {
+    const script = this.options.boot(
+      this.bootContext(publicRequest, publicRequest || isLoopback(req.socket.remoteAddress)),
+    )
+    let entry = this.bootCache.get(script)
+    if (!entry) {
+      if (this.bootCache.size >= 8) {
+        const oldest = this.bootCache.keys().next().value
+        if (oldest !== undefined) this.bootCache.delete(oldest)
+      }
+      const version = bootVersion(script)
+      entry = { version, etag: `"${version}"`, body: Buffer.from(script, 'utf8') }
+      this.bootCache.set(script, entry)
+    }
+    const cached = entry
+    return {
+      version: cached.version,
+      etag: cached.etag,
+      body: cached.body,
+      gzipped: () => {
+        cached.gzipped ??= gzipSync(cached.body)
+        return cached.gzipped
+      },
+    }
+  }
+
+  bootScript(req: IncomingMessage, res: ServerResponse, url: URL, publicRequest: boolean): void {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       json(res, 405, { error: 'GET only' })
       return
     }
-    // This is a blocking script in the page head, so a phone that already holds this exact
-    // build must be able to revalidate it instead of downloading it again on every cold start.
-    const script = this.options.boot(
-      this.bootContext(publicRequest, publicRequest || isLoopback(req.socket.remoteAddress)),
-    )
-    const etag = '"' + createHash('sha256').update(script).digest('base64url').slice(0, 22) + '"'
-    if (req.headers['if-none-match'] === etag) {
-      res.writeHead(304, { 'cache-control': 'private, no-cache', etag })
+    // This is a blocking script in the page head. When the page requests the exact content
+    // fingerprint (`?v=<hash>`), allow immutable private caching to eliminate the 304 round-trip;
+    // unversioned or mismatched requests stay on `private, no-cache` + ETag revalidation.
+    const prepared = this.preparedBoot(req, publicRequest)
+    const versionMatch = url.searchParams.get('v') === prepared.version
+    const cacheControl = versionMatch ? 'private, max-age=31536000, immutable' : 'private, no-cache'
+    const useGzip = gzipFor(req, 'text/javascript; charset=utf-8')
+    if (req.headers['if-none-match'] === prepared.etag) {
+      res.writeHead(304, {
+        'cache-control': cacheControl,
+        etag: prepared.etag,
+        vary: 'accept-encoding',
+      })
       res.end()
       return
     }
+    const payload = useGzip ? prepared.gzipped() : prepared.body
     res.writeHead(200, {
       'content-type': 'text/javascript; charset=utf-8',
-      'cache-control': 'private, no-cache',
-      etag,
+      'cache-control': cacheControl,
+      etag: prepared.etag,
+      vary: 'accept-encoding',
+      ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
+      'content-length': payload.byteLength,
       'x-content-type-options': 'nosniff',
     })
-    res.end(req.method === 'HEAD' ? undefined : script)
+    res.end(req.method === 'HEAD' ? undefined : payload)
   }
 
-  async index(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  async index(req: IncomingMessage, res: ServerResponse, url: URL, publicRequest: boolean): Promise<void> {
     // `?ui=custom` and `?ui=native` were two phone interfaces in earlier releases; the phone now
     // shows the Host's own page, and a saved link or QR code must not 404 on the way there.
     if (url.searchParams.has('ui')) {
@@ -531,7 +572,8 @@ export class GatewayRoutes {
     }
     let html: string
     try {
-      html = injectBoot(await this.options.index())
+      const { version } = this.preparedBoot(req, publicRequest)
+      html = injectBoot(await this.options.index(), version)
     } catch {
       res.writeHead(502, {
         'content-type': 'text/html; charset=utf-8',

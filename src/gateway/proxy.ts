@@ -16,8 +16,11 @@ const MAX_MISSED_PONGS = 3
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 12_000
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
 const HASHED_ASSET_PATH = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
+const PACKAGE_HASHED_ASSET_PATH =
+  /^\/plugins\/(?:@[^/]+\/[^/]+|[^@/][^/]*)\/assets\/.+-[A-Fa-f0-9]{12}\.(?:js|mjs|css|woff2?|svg|png|webp|ico|jpg|jpeg|gif)$/i
 const STATIC_ASSET_EXT = /\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
 const ASSET_REV = /^[\w-]{1,64}$/
+const NO_STORE_DIRECTIVE = /(?:^|,)\s*no-store\s*(?:,|$)/i
 
 /** Versioned static assets can bypass revalidation even over plain HTTP on the LAN. */
 export function immutableAssetCacheControl(rawUrl?: string): string | undefined {
@@ -28,15 +31,14 @@ export function immutableAssetCacheControl(rawUrl?: string): string | undefined 
   } catch {
     return undefined
   }
-  if (HASHED_ASSET_PATH.test(url.pathname)) return IMMUTABLE_CACHE_CONTROL
-  const rev = url.searchParams.get('rev')
-  if (
-    rev !== null &&
-    ASSET_REV.test(rev) &&
-    STATIC_ASSET_EXT.test(url.pathname) &&
-    !/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/i.test(url.pathname)
-  ) {
+  if (HASHED_ASSET_PATH.test(url.pathname) || PACKAGE_HASHED_ASSET_PATH.test(url.pathname))
     return IMMUTABLE_CACHE_CONTROL
+  const rev = url.searchParams.get('rev')
+  if (rev !== null && ASSET_REV.test(rev)) {
+    if (url.pathname === '/plugins/' && url.search.startsWith('??')) return IMMUTABLE_CACHE_CONTROL
+    if (STATIC_ASSET_EXT.test(url.pathname) && !/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/i.test(url.pathname)) {
+      return IMMUTABLE_CACHE_CONTROL
+    }
   }
   return undefined
 }
@@ -95,7 +97,8 @@ export class GatewayProxy {
         const status = incoming.statusCode ?? 502
         if ((req.method === 'GET' || req.method === 'HEAD') && (status === 200 || status === 304)) {
           const immutable = immutableAssetCacheControl(req.url)
-          if (immutable) headers['cache-control'] = immutable
+          if (immutable && !NO_STORE_DIRECTIVE.test(String(headers['cache-control'] ?? '')))
+            headers['cache-control'] = immutable
         }
         // The Host now answers with ETag and 304, and a 304 must arrive without a body: it tells the
         // phone to reuse the copy it already has, which was this plugin's gzip variant.

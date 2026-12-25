@@ -103,6 +103,7 @@ interface SessionBrowserEngine {
     fun hasPopup(): Boolean
     fun dismissPopup()
     fun deliverFileChooserResult(resultCode: Int, data: Intent?)
+    fun clearAssetCaches(onComplete: (Boolean) -> Unit = {}) {}
     fun notifyStateChanged()
     fun onResume()
     fun onPause()

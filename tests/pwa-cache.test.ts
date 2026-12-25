@@ -136,7 +136,14 @@ describe('unified service worker versioned asset cache', () => {
   it('ships the same worker for both paths and keeps the existing handlers', () => {
     const worker = createWorker()
     expect(previewWorkerScript()).toBe(unifiedWorkerScript())
-    expect([...worker.listeners.keys()].sort()).toEqual(['activate', 'fetch', 'install', 'notificationclick', 'push'])
+    expect([...worker.listeners.keys()].sort()).toEqual([
+      'activate',
+      'fetch',
+      'install',
+      'message',
+      'notificationclick',
+      'push',
+    ])
     expect(unifiedWorkerScript()).toContain('dsh-rc-assets-v1')
     expect(unifiedWorkerScript()).toContain('workspace-preview')
   })
@@ -249,6 +256,7 @@ describe('unified service worker versioned asset cache', () => {
       '/app.js?rev=A_b-9',
       '/plugins/??one/client.js&rev=r1',
       '/plugins/??one/client.js,two/client.js&rev=batch',
+      '/plugins/@deepseek-ai/dsh-web-app/assets/icon-0123456789ab.png',
       '/assets/index-BX2k3_a9.js',
       '/assets/app.3f9a2c1b.js',
       '/assets/chunks/vendor-1a2b3c4d.js',
@@ -272,7 +280,11 @@ describe('unified service worker versioned asset cache', () => {
       '/api?rev=r1',
       '/api/models?rev=r1',
       '/rc',
+      '/rc/boot.js',
       '/rc/boot.js?rev=r1',
+      '/rc/boot.js?v=short',
+      '/rc/boot.js?v=bad%20ver',
+      '/rc%2Fboot.js?v=123456789012',
       '/rc/pwa-sw.js?rev=r1',
       '/.well-known/acme/challenge?rev=r1',
       '/v1',
@@ -310,29 +322,114 @@ describe('unified service worker versioned asset cache', () => {
     for (const path of rejected) expect(urls).not.toContain(ORIGIN + path)
   })
 
-  it('replaces old revisions of the same pathname in the background after storing a new rev', async () => {
+  it('keeps distinct multi-batch combo URLs with different revs and only evicts older rev of the same slot', async () => {
     const worker = createWorker({
       fetchImpl: async (request) => new Response(`body:${new URL(request.url).search}`, { status: 200 }),
     })
     await worker.dispatchFetch(get('/other.js?rev=r9'))
-    await worker.dispatchFetch(get('/plugins/??a/client.js&rev=r9'))
-    await worker.dispatchFetch(get('/plugins/??b/client.js&rev=r9'))
-    // Another batch of the same rev shares the pathname and must survive.
+    await worker.dispatchFetch(get('/plugins/??@deepseek-ai/dsh-client-modules/client.js&rev=boot1'))
+    await worker.dispatchFetch(get('/plugins/??a/client.js,b/client.js&rev=app1'))
+    await worker.dispatchFetch(get('/plugins/??c/client.js&rev=app2'))
+    // Real DSH startup emits multiple combo batches sharing `/plugins/` with distinct revs; all must survive.
     let bucket = worker.storage.buckets.get(ASSET_CACHE)!
-    expect(bucket.size).toBe(3)
+    expect(bucket.size).toBe(4)
 
-    const next = await worker.dispatchFetch(get('/plugins/??a/client.js&rev=r10'))
-    expect(await next.response!.text()).toBe('body:??a/client.js&rev=r10')
+    // Repeat load hits cache for all three batches with zero network calls.
+    const beforeRepeat = worker.calls.length
+    for (const path of [
+      '/plugins/??@deepseek-ai/dsh-client-modules/client.js&rev=boot1',
+      '/plugins/??a/client.js,b/client.js&rev=app1',
+      '/plugins/??c/client.js&rev=app2',
+    ]) {
+      const hit = await worker.dispatchFetch(get(path))
+      expect(hit.intercepted).toBe(true)
+    }
+    expect(worker.calls.length).toBe(beforeRepeat)
+
+    // Updating one batch's rev evicts only that batch's old rev while keeping the other batches.
+    const next = await worker.dispatchFetch(get('/plugins/??a/client.js,b/client.js&rev=app1_next'))
+    expect(await next.response!.text()).toBe('body:??a/client.js,b/client.js&rev=app1_next')
     bucket = worker.storage.buckets.get(ASSET_CACHE)!
     expect(bucket.urls().sort()).toEqual(
-      [`${ORIGIN}/other.js?rev=r9`, `${ORIGIN}/plugins/??a/client.js&rev=r10`].sort(),
+      [
+        `${ORIGIN}/other.js?rev=r9`,
+        `${ORIGIN}/plugins/??@deepseek-ai/dsh-client-modules/client.js&rev=boot1`,
+        `${ORIGIN}/plugins/??a/client.js,b/client.js&rev=app1_next`,
+        `${ORIGIN}/plugins/??c/client.js&rev=app2`,
+      ].sort(),
     )
 
-    const callsBeforeHit = worker.calls.length
-    const hit = await worker.dispatchFetch(get('/plugins/??a/client.js&rev=r10'))
-    expect(await hit.response!.text()).toBe('body:??a/client.js&rev=r10')
-    expect(worker.calls.length).toBe(callsBeforeHit)
-    expect(worker.calls.filter((url) => url === `${ORIGIN}/plugins/??a/client.js&rev=r10`)).toHaveLength(1)
+    // Non-combo rev asset still evicts its previous rev on the same pathname.
+    await worker.dispatchFetch(get('/other.js?rev=r10'))
+    expect(bucket.urls()).toContain(`${ORIGIN}/other.js?rev=r10`)
+    expect(bucket.urls()).not.toContain(`${ORIGIN}/other.js?rev=r9`)
+  })
+
+  it('caches versioned /rc/boot.js?v= only when immutable and evicts older boot versions', async () => {
+    const worker = createWorker({
+      fetchImpl: async (request) => {
+        const url = new URL(request.url)
+        const v = url.searchParams.get('v')
+        if (v === 'stale12345678') {
+          return new Response('boot-stale', {
+            status: 200,
+            headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache' },
+          })
+        }
+        return new Response(`boot:${v}`, {
+          status: 200,
+          headers: {
+            'content-type': 'text/javascript; charset=utf-8',
+            'cache-control': 'private, max-age=31536000, immutable',
+          },
+        })
+      },
+    })
+    const stale = await worker.dispatchFetch(get('/rc/boot.js?v=stale12345678'))
+    expect(stale.intercepted).toBe(true)
+    expect(await stale.response!.text()).toBe('boot-stale')
+    expect(worker.storage.buckets.get(ASSET_CACHE)?.size ?? 0).toBe(0)
+
+    const v1 = await worker.dispatchFetch(get('/rc/boot.js?v=versionOne1234'))
+    expect(await v1.response!.text()).toBe('boot:versionOne1234')
+    const callsAfterV1 = worker.calls.length
+    const hit = await worker.dispatchFetch(get('/rc/boot.js?v=versionOne1234'))
+    expect(await hit.response!.text()).toBe('boot:versionOne1234')
+    expect(worker.calls.length).toBe(callsAfterV1)
+
+    const v2 = await worker.dispatchFetch(get('/rc/boot.js?v=versionTwo5678'))
+    expect(await v2.response!.text()).toBe('boot:versionTwo5678')
+    expect(worker.storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([`${ORIGIN}/rc/boot.js?v=versionTwo5678`])
+  })
+
+  it('clears all dsh-rc-assets caches via message event and rc_clear_cache navigation query', async () => {
+    const storage = new MemoryCacheStorage()
+    const bucket = await storage.open(ASSET_CACHE)
+    await bucket.put(get('/assets/index-BX2k3_a9.js'), new Response('cached', { status: 200 }))
+    const unrelated = await storage.open('unrelated-cache')
+    await unrelated.put(get('/keep.txt'), new Response('keep', { status: 200 }))
+    const worker = createWorker({ storage })
+
+    const posted: unknown[] = []
+    const pending: Promise<unknown>[] = []
+    worker.listeners.get('message')!({
+      data: { type: 'dsh-clear-asset-cache' },
+      ports: [{ postMessage: (msg: unknown) => posted.push(msg) }],
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    })
+    await Promise.all(pending)
+    expect(posted).toEqual([{ ok: true, cleared: 1 }])
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(await storage.has('unrelated-cache')).toBe(true)
+
+    // Re-populate and verify navigation with ?rc_clear_cache=1 wipes asset caches before forwarding.
+    const refilled = await storage.open(ASSET_CACHE)
+    await refilled.put(get('/plugins/??a/client.js&rev=r1'), new Response('old', { status: 200 }))
+    const nav = await worker.dispatchFetch(get('/?rc_clear_cache=1'))
+    expect(nav.intercepted).toBe(true)
+    expect(nav.response!.status).toBe(200)
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(await storage.has('unrelated-cache')).toBe(true)
   })
 
   it('skips no-store, non-200, and does not evict an older rev when the new one is not stored', async () => {

@@ -491,7 +491,7 @@ export class Gateway {
       return
     }
     if (url.pathname === BOOT_PATH) {
-      this.localRoutes.bootScript(req, res, publicRequest)
+      this.localRoutes.bootScript(req, res, url, publicRequest)
       return
     }
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -499,7 +499,7 @@ export class Gateway {
       res.once('finish', () => {
         if (res.statusCode === 200) this.options.onUsage?.(channel)
       })
-      return this.localRoutes.index(req, res, url)
+      return this.localRoutes.index(req, res, url, publicRequest)
     }
     this.proxy.http(req, res, device.id)
   }

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest'
-import { BOOT_PATH, bootScript, injectBoot, type BootContext } from '../src/boot.js'
+import { BOOT_PATH, bootScript, bootVersion, injectBoot, type BootContext } from '../src/boot.js'
 import { localFilePath } from '../src/local-file.js'
 import type { ConnectionFace, RemoteRuntime } from '../src/remote-runtime.js'
 
@@ -18,6 +18,10 @@ it('loads the same-origin boot script only after the viewport meta', () => {
   expect(injectBoot('<head><title>x</title></head>')).toMatch(
     /^<head><meta name="viewport" content="width=device-width, initial-scale=1"><script src="\/rc\/boot\.js"><\/script>/,
   )
+  const version = bootVersion('console.log("boot")')
+  expect(version).toMatch(/^[A-Za-z0-9_-]{22}$/)
+  expect(injectBoot(page, version)).toContain(`<script src="${BOOT_PATH}?v=${version}"></script>`)
+  expect(injectBoot(page, 'bad version!')).toContain(`<script src="${BOOT_PATH}"></script>`)
 })
 
 it('installs the transport ahead of Host head injections without changing their order', () => {

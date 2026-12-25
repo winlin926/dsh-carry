@@ -17,7 +17,9 @@ import {
   HAS_HOSTS_SESSION_KEY,
   HTTP_ALERTS_KEY,
   WAKELOCK_KEY,
+  canClearAssetCache,
   canOpenHostsPage,
+  clearMobileAssetCaches,
   isIosBrowser,
   isStandalonePwa,
   readStorage,
@@ -41,7 +43,9 @@ import { useMobilePush } from './useMobilePush.js'
 
 export {
   arrayBufferToBase64Url,
+  canClearAssetCache,
   canOpenHostsPage,
+  clearMobileAssetCaches,
   isAndroidBrowser,
   isIosBrowser,
   isStandalonePwa,
@@ -106,11 +110,15 @@ export function MobileControlCenter({
   const [draftName, setDraftName] = React.useState('')
   const [unpairOpen, setUnpairOpen] = React.useState(false)
   const [dismissedError, setDismissedError] = React.useState('')
+  const [clearCacheOpen, setClearCacheOpen] = React.useState(false)
+  const [clearingCache, setClearingCache] = React.useState(false)
+  const [clearCacheError, setClearCacheError] = React.useState('')
 
   const secureContext = typeof globalThis.window === 'undefined' ? true : globalThis.window.isSecureContext !== false
   const standalone = isStandalonePwa()
   const iosRegularTab = isIosBrowser() && !standalone
   const nativeBridge = getNativeBridge()
+  const showClearAssetCache = !nativeBridge && canClearAssetCache()
 
   const {
     backgroundNotify,
@@ -275,6 +283,21 @@ export function MobileControlCenter({
       setUnpairOpen(false)
       setDismissedError('')
       onClearError?.()
+    }
+  }
+
+  const handleConfirmClearCache = async () => {
+    if (clearingCache) return
+    setClearingCache(true)
+    setClearCacheError('')
+    try {
+      await clearMobileAssetCaches()
+      setClearCacheOpen(false)
+      globalThis.window?.location?.reload?.()
+    } catch {
+      setClearCacheError(text('清理缓存失败，请稍后重试。', 'Failed to clear cached assets. Please try again.'))
+    } finally {
+      setClearingCache(false)
     }
   }
 
@@ -783,6 +806,29 @@ export function MobileControlCenter({
               <PencilIcon className="dsrc-m-edit-icon" />
             </button>
           )}
+          {showClearAssetCache ? (
+            <button
+              type="button"
+              className="dsrc-m-row dsrc-m-row-clickable"
+              data-action="clear-asset-cache"
+              disabled={clearingCache}
+              onClick={() => {
+                setClearCacheError('')
+                setClearCacheOpen(true)
+              }}
+            >
+              <div className="dsrc-m-copy">
+                <strong>{text('清除资源缓存', 'Clear cached assets')}</strong>
+                <span>
+                  {text(
+                    '清理界面与插件缓存并刷新，保留配对状态',
+                    'Clears cached UI & plugin files and reloads; keeps pairing',
+                  )}
+                </span>
+              </div>
+              <RefreshIcon />
+            </button>
+          ) : null}
         </div>
 
         <div className="dsrc-m-group">
@@ -835,6 +881,24 @@ export function MobileControlCenter({
           busy={pushBusy}
           onConfirm={() => void subscribePush()}
           onCancel={() => setPushGuide(null)}
+        />
+
+        <ConfirmDialog
+          open={clearCacheOpen}
+          title={text('清除资源缓存？', 'Clear cached assets?')}
+          description={text(
+            '仅清理本地缓存的界面与插件资源，保留本手机的配对与登录状态。清理完成后页面将自动重新加载。',
+            'Only cached interface and plugin assets on this browser will be removed. Your pairing and sign-in stay intact, and the page will reload.',
+          )}
+          confirmLabel={clearingCache ? text('正在清理…', 'Clearing…') : text('清除并刷新', 'Clear & reload')}
+          cancelLabel={text('取消', 'Cancel')}
+          busy={clearingCache}
+          error={clearCacheOpen ? clearCacheError : ''}
+          onConfirm={() => void handleConfirmClearCache()}
+          onCancel={() => {
+            setClearCacheError('')
+            setClearCacheOpen(false)
+          }}
         />
 
         <ConfirmDialog

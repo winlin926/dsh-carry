@@ -197,3 +197,26 @@ it('offers a public switch only for entries with a paired fallback', () => {
   expect(content.pageWindow.dshCarryNative.requestPublicEntry()).toBe(false)
   expect(content.posted).toHaveLength(1)
 })
+
+it('clears only dsh-rc-assets caches on clearAssetCaches and checks origin', async () => {
+  const deleted: string[] = []
+  const content = loadContentScript()
+  content.pageWindow.caches = {
+    keys: async () => ['dsh-rc-assets-v1', 'dsh-rc-assets-old', 'other-app-cache'],
+    delete: async (name: string) => {
+      deleted.push(name)
+      return true
+    },
+  }
+  content.init()
+  content.message({ type: 'clearAssetCaches', id: 'clear-1' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(deleted).toEqual(['dsh-rc-assets-v1', 'dsh-rc-assets-old'])
+  expect(content.posted.at(-1)).toEqual({ type: 'clearAssetCachesResult', id: 'clear-1', ok: true, cleared: 2 })
+
+  // Origin drift refuses cache clearing.
+  content.window.location.origin = 'https://evil.example'
+  content.message({ type: 'clearAssetCaches', id: 'clear-2' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(deleted).toHaveLength(2)
+})

@@ -254,4 +254,32 @@ class SessionLoadingPolicyTest {
         // Pairing a new computer -> spin even on same day
         assertTrue(SessionLaunchPolicy.shouldPlaySpinReveal("2026-12-21", "2026-12-21", 10, 10, isColdLaunch = false, isNewHostLaunch = true))
     }
+
+    @Test
+    fun appendClearCacheQueryTargetsWorkspaceRoutesWithoutDuplicating() {
+        assertEquals(
+            "https://dsh2.sanlin.xin/?rc_clear_cache=1",
+            SessionPagePolicy.appendClearCacheQuery("https://dsh2.sanlin.xin/", origin),
+        )
+        assertEquals(
+            "https://dsh2.sanlin.xin/?rc=lan&rc_clear_cache=1",
+            SessionPagePolicy.appendClearCacheQuery("https://dsh2.sanlin.xin/?rc=lan", origin),
+        )
+        assertEquals(
+            "https://dsh2.sanlin.xin/?rc_clear_cache=1#/chat",
+            SessionPagePolicy.appendClearCacheQuery("https://dsh2.sanlin.xin/#/chat", origin),
+        )
+        assertEquals(
+            "https://dsh2.sanlin.xin/?rc_clear_cache=1",
+            SessionPagePolicy.appendClearCacheQuery("https://dsh2.sanlin.xin/?rc_clear_cache=1", origin),
+        )
+        assertEquals(
+            "https://dsh2.sanlin.xin/pair#ticket=abc",
+            SessionPagePolicy.appendClearCacheQuery("https://dsh2.sanlin.xin/pair#ticket=abc", origin),
+        )
+        assertEquals(
+            "https://other.example/",
+            SessionPagePolicy.appendClearCacheQuery("https://other.example/", origin),
+        )
+    }
 }

@@ -2,6 +2,7 @@
 import type { PushPendingAttention } from '../shared/manage-contract.js'
 import { getNativeBridge } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
+import { ASSET_CACHE_PREFIX, CACHE_CLEAR_QUERY } from '../pwa-paths.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installDirectoryPicker } from './directory-picker.js'
@@ -126,15 +127,34 @@ export function runRemoteBoot(context: BootContext | null): void {
     clearInstallPrompt((event as CustomEvent<unknown>).detail),
   )
 
-  // A page reached through the same-host fallback says so once, then drops the marker from the address.
-  const announceLan = new URLSearchParams(location.search || '').get('rc') === 'lan'
-  if (announceLan) {
+  // A page reached through the same-host fallback or cache-clear handoff consumes its marker once
+  // and drops it from the address bar so subsequent reloads do not re-trigger it.
+  const initialQuery = new URLSearchParams(location.search || '')
+  const announceLan = initialQuery.get('rc') === 'lan'
+  const clearAssetCache = initialQuery.has(CACHE_CLEAR_QUERY)
+  if (announceLan || clearAssetCache) {
     try {
       const clean = new URL(location.href)
-      clean.searchParams.delete('rc')
+      if (announceLan) clean.searchParams.delete('rc')
+      if (clearAssetCache) clean.searchParams.delete(CACHE_CLEAR_QUERY)
       window.history?.replaceState?.(null, '', clean.pathname + clean.search + clean.hash)
     } catch {
       /* The marker may stay if the address cannot be rewritten. */
+    }
+  }
+  if (clearAssetCache && !navigator.serviceWorker?.controller) {
+    try {
+      const store = (window as Window & { caches?: CacheStorage }).caches
+      if (store && typeof store.keys === 'function' && typeof store.delete === 'function') {
+        void store
+          .keys()
+          .then((names) =>
+            Promise.all(names.filter((name) => name.startsWith(ASSET_CACHE_PREFIX)).map((name) => store.delete(name))),
+          )
+          .catch(() => {})
+      }
+    } catch {
+      /* CacheStorage may be unavailable outside a secure context. */
     }
   }
 

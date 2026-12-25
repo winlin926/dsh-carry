@@ -1,3 +1,4 @@
+import { ASSET_CACHE_PREFIX } from '../../pwa-paths.js'
 import type { Status } from '../model.js'
 
 export const WAKELOCK_KEY = 'dsh-rc-wakelock'
@@ -9,6 +10,53 @@ export const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
 export const ANDROID_UPDATE_DISMISSED_PREFIX = 'dsh-rc-android-update-dismissed:'
 export const PWA_SW_PATH = '/rc/pwa-sw.js'
 export const PUSH_WORKER_TIMEOUT_MS = 10_000
+const CACHE_CLEAR_SW_TIMEOUT_MS = 1_500
+
+export function canClearAssetCache(): boolean {
+  const store = (globalThis as { caches?: { keys?: unknown; delete?: unknown } }).caches
+  return typeof store?.keys === 'function' && typeof store?.delete === 'function'
+}
+
+/**
+ * Deletes only Carry's versioned asset CacheStorage buckets (`dsh-rc-assets*`),
+ * leaving pairing cookies and local preferences intact.
+ */
+export async function clearMobileAssetCaches(): Promise<number> {
+  const store = (globalThis as { caches?: Pick<CacheStorage, 'keys' | 'delete'> }).caches
+  if (!store || typeof store.keys !== 'function' || typeof store.delete !== 'function') return 0
+  const names = await store.keys()
+  const targets = names.filter((name) => name.startsWith(ASSET_CACHE_PREFIX))
+  const results = await Promise.all(targets.map((name) => store.delete(name)))
+  let cleared = results.filter(Boolean).length
+
+  // Best-effort notify the controlling service worker in case it holds an open cache bucket.
+  const controller = globalThis.navigator?.serviceWorker?.controller
+  if (controller && typeof controller.postMessage === 'function' && typeof MessageChannel === 'function') {
+    const swCleared = await new Promise<number>((resolve) => {
+      let settled = false
+      const channel = new MessageChannel()
+      const finish = (value: number) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        channel.port1.close()
+        resolve(value)
+      }
+      const timer = setTimeout(() => finish(0), CACHE_CLEAR_SW_TIMEOUT_MS)
+      channel.port1.onmessage = (event) => {
+        const count = typeof event.data?.cleared === 'number' ? event.data.cleared : 0
+        finish(count)
+      }
+      try {
+        controller.postMessage({ type: 'dsh-clear-asset-cache' }, [channel.port2])
+      } catch {
+        finish(0)
+      }
+    })
+    if (swCleared > cleared) cleared = swCleared
+  }
+  return cleared
+}
 
 /** `serviceWorker.ready` never rejects when no worker activates; bound it with a deadline. */
 export async function waitForPushRegistration<T>(

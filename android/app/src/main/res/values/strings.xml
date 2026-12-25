@@ -61,6 +61,7 @@
     <string name="settings_clear_cache_message">This clears about %1$s of cached web assets. Paired computers and sign-in sessions are kept.</string>
     <string name="settings_clear_cache_confirm">Clear</string>
     <string name="settings_clear_cache_done">Cleared %1$s of web cache</string>
+    <string name="settings_clear_cache_done_generic">Web cache cleared</string>
     <string name="settings_clear_cache_already_clean">Web cache is already clean</string>
     <string name="settings_section_help_about">Help &amp; about</string>
     <string name="settings_update_available_badge">v%1$s available</string>

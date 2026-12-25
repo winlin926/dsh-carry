@@ -61,6 +61,7 @@
     <string name="settings_clear_cache_message">将清理约 %1$s 的网页缓存。已配对的电脑与登录状态会被保留。</string>
     <string name="settings_clear_cache_confirm">清除</string>
     <string name="settings_clear_cache_done">已清理 %1$s 网页缓存</string>
+    <string name="settings_clear_cache_done_generic">已清理网页缓存</string>
     <string name="settings_clear_cache_already_clean">当前没有可清理的网页缓存</string>
     <string name="settings_section_help_about">帮助与关于</string>
     <string name="settings_update_available_badge">发现 v%1$s</string>

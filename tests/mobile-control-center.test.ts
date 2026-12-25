@@ -2564,4 +2564,56 @@ describe('Android browser control center APK card', () => {
     close.props.onClick?.()
     expect(env.storage.get(`dsh-rc-android-update-dismissed:${latestVersion}`)).toBe('1')
   })
+
+  it('offers clear-asset-cache only in browsers with CacheStorage, clears dsh-rc-assets* and reloads', async () => {
+    const previousCaches = (globalThis as { caches?: unknown }).caches
+    const deleted: string[] = []
+    const reload = vi.fn()
+    try {
+      ;(globalThis as { caches?: unknown }).caches = {
+        keys: async () => ['dsh-rc-assets-v1', 'dsh-rc-assets-old', 'other-cache'],
+        delete: async (name: string) => {
+          deleted.push(name)
+          return true
+        },
+      }
+      stubBrowserEnv({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' })
+      ;(globalThis.window as unknown as { location: { reload: () => void } }).location = { reload }
+      const props = centerProps()
+      reactHookState.reset()
+      let nodes = walk(MobileControlCenter(props))
+      const trigger = nodes.find((el) => el.props['data-action'] === 'clear-asset-cache')
+      expect(trigger).toBeDefined()
+
+      trigger!.props.onClick?.()
+      reactHookState.beginRender()
+      nodes = walk(MobileControlCenter(props))
+      const confirmDialog = nodes.find(
+        (el) => el.props.open === true && String(el.props.title ?? '').includes('清除资源缓存'),
+      )
+      expect(confirmDialog).toBeDefined()
+      confirmDialog!.props.onConfirm?.()
+      await vi.waitFor(() => {
+        expect(deleted).toEqual(['dsh-rc-assets-v1', 'dsh-rc-assets-old'])
+        expect(reload).toHaveBeenCalledOnce()
+      })
+
+      // Native Android app uses native Settings -> Web cache, so the web row stays hidden.
+      stubBrowserEnv({
+        userAgent: androidUa,
+        native: {
+          getBridgeVersion: () => 1,
+          getPlatform: () => 'android',
+          getAppVersion: () => '1.3.3',
+          setKeepScreenOn: () => true,
+        },
+      })
+      reactHookState.reset()
+      const nativeNodes = walk(MobileControlCenter(props))
+      expect(nativeNodes.some((el) => el.props['data-action'] === 'clear-asset-cache')).toBe(false)
+    } finally {
+      if (previousCaches === undefined) delete (globalThis as { caches?: unknown }).caches
+      else (globalThis as { caches?: unknown }).caches = previousCaches
+    }
+  })
 })

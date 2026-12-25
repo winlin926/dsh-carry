@@ -79,6 +79,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.data.AppThemePolicy
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
@@ -1324,6 +1325,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         super.onResume()
         syncSystemBarAppearance()
         engine?.onResume()
+        syncPendingAssetCacheClear()
         NotificationMonitorService.setAppVisible(true)
         if (::store.isInitialized) {
             val prefs = NotificationPrefs(applicationContext)
@@ -1338,6 +1340,15 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             evaluateHostCompatibility(activeRecord)
         }
         checkForUpdatesSilently(force = false)
+    }
+
+    private fun syncPendingAssetCacheClear() {
+        val origin = expectedOrigin
+        if (origin.isEmpty() || !AppCacheState.needsSwCacheClear(applicationContext, origin)) return
+        val epoch = AppCacheState.currentEpoch(applicationContext)
+        engine?.clearAssetCaches { ok ->
+            if (ok) AppCacheState.markSwCacheCleared(applicationContext, origin, epoch)
+        }
     }
 
     private fun evaluateHostCompatibility(record: HostRecord?) {

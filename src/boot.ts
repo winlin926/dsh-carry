@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import type { BootContext } from './boot/types.js'
 import { APPLE_TOUCH_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
@@ -34,7 +35,12 @@ export function bootScript(context?: BootContext): string {
 
 /** The boot script is a same-origin file, not an inline script, so a Host CSP cannot block it. */
 export const BOOT_PATH = '/rc/boot.js'
-const BOOT_TAG = `<script src="${BOOT_PATH}"></script>`
+export const BOOT_VERSION_PATTERN = /^[A-Za-z0-9_-]{12,64}$/
+
+/** Content fingerprint shared by `/rc/boot.js?v=` and its `ETag`. */
+export function bootVersion(script: string): string {
+  return createHash('sha256').update(script).digest('base64url').slice(0, 22)
+}
 
 function pwaHeadTags(html: string): string {
   const tags: string[] = []
@@ -56,16 +62,18 @@ function pwaHeadTags(html: string): string {
   return tags.join('')
 }
 
-export function injectBoot(html: string): string {
+export function injectBoot(html: string, version?: string): string {
   // Host injections precede the original viewport; the transport must precede them too.
   if (!/<head(?:\s[^>]*)?>/i.test(html)) return html
+  const bootSrc = version && BOOT_VERSION_PATTERN.test(version) ? `${BOOT_PATH}?v=${version}` : BOOT_PATH
+  const bootTag = `<script src="${bootSrc}"></script>`
   const viewport = /<meta\b[^>]*\bname=["']viewport["'][^>]*>/i.exec(html)
   const body = viewport ? html.slice(0, viewport.index) + html.slice(viewport.index + viewport[0].length) : html
   const pwa = pwaHeadTags(body)
   const withBoot = body.replace(
     /<head(?:\s[^>]*)?>/i,
     (match) =>
-      `${match}${viewport?.[0] ?? '<meta name="viewport" content="width=device-width, initial-scale=1">'}${BOOT_TAG}${pwa && !/<\/head>/i.test(body) ? pwa : ''}`,
+      `${match}${viewport?.[0] ?? '<meta name="viewport" content="width=device-width, initial-scale=1">'}${bootTag}${pwa && !/<\/head>/i.test(body) ? pwa : ''}`,
   )
   return pwa && /<\/head>/i.test(withBoot) ? withBoot.replace(/<\/head>/i, (match) => `${pwa}${match}`) : withBoot
 }

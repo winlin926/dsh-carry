@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.winlin926.dshcarry.BuildConfig
+import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.data.AppThemeMode
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.net.HostUrlPolicy
@@ -415,11 +416,32 @@ internal object GeckoRuntimeHolder {
     }
 
     /**
-     * Clears only network and image caches while preserving cookies, localStorage, and paired hosts.
+     * Read-only probe for whether any GeckoView origin currently holds Service Worker CacheStorage files.
+     * Never deletes QuotaManager files directly on disk; clearing happens through the Cache API / SW.
+     */
+    fun hasStoredSwCaches(context: Context): Boolean {
+        val ctx = context.applicationContext ?: context
+        val mozillaDir = File(ctx.filesDir, "mozilla")
+        if (!mozillaDir.isDirectory) return false
+        mozillaDir.listFiles()?.forEach { profile ->
+            val defaultStorage = File(profile, "storage/default")
+            if (!defaultStorage.isDirectory) return@forEach
+            defaultStorage.listFiles()?.forEach { originDir ->
+                val cacheDir = File(originDir, "cache")
+                if (cacheDir.isDirectory && directoryBytes(cacheDir) > 0L) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Clears network and image caches and bumps the Service Worker asset-cache clear epoch
+     * while preserving cookies, localStorage, and paired hosts.
      * Invokes [onComplete] on the main thread when finished.
      */
     fun clearWebCaches(context: Context, onComplete: (Boolean) -> Unit) {
         val ctx = context.applicationContext ?: context
+        AppCacheState.bumpClearEpoch(ctx)
         val clearDiskCaches = {
             Thread({
                 ctx.cacheDir?.listFiles()?.forEach { child ->

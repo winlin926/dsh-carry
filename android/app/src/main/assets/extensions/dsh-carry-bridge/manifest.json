@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "DSH Carry Bridge",
-  "version": "1.1.12",
+  "version": "1.1.13",
   "browser_specific_settings": {
     "gecko": {
       "id": "dsh-carry-bridge@winlin926.local"

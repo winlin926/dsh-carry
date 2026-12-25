@@ -59,6 +59,7 @@ class SettingsActivity : ComponentActivity() {
     private var backgroundKeepAlive by mutableStateOf(false)
     private var batteryOptimizationIgnored by mutableStateOf(false)
     private var cacheBytes by mutableStateOf<Long?>(null)
+    private var hasSwCaches by mutableStateOf(false)
     private var clearingCache by mutableStateOf(false)
     private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
     private var showUpdateSheet by mutableStateOf(false)
@@ -290,8 +291,12 @@ class SettingsActivity : ComponentActivity() {
         val appContext = applicationContext
         Thread({
             val bytes = GeckoRuntimeHolder.calculateWebCacheBytes(appContext)
+            val swPresent = GeckoRuntimeHolder.hasStoredSwCaches(appContext)
             mainHandler.post {
-                if (!isDestroyed) cacheBytes = bytes
+                if (!isDestroyed) {
+                    cacheBytes = bytes
+                    hasSwCaches = swPresent
+                }
             }
         }, "dsh-cache-size").apply { isDaemon = true }.start()
     }
@@ -300,16 +305,17 @@ class SettingsActivity : ComponentActivity() {
         if (clearingCache) return
         clearingCache = true
         val previous = cacheBytes ?: 0L
+        val hadSwCache = hasSwCaches
         GeckoRuntimeHolder.clearWebCaches(applicationContext) {
             if (isDestroyed) return@clearWebCaches
             clearingCache = false
             cacheBytes = 0L
             Toast.makeText(
                 this,
-                if (previous > 0L) {
-                    getString(R.string.settings_clear_cache_done, formatCacheSize(previous))
-                } else {
-                    getString(R.string.settings_clear_cache_already_clean)
+                when {
+                    previous > 0L -> getString(R.string.settings_clear_cache_done, formatCacheSize(previous))
+                    hadSwCache -> getString(R.string.settings_clear_cache_done_generic)
+                    else -> getString(R.string.settings_clear_cache_already_clean)
                 },
                 Toast.LENGTH_SHORT,
             ).show()

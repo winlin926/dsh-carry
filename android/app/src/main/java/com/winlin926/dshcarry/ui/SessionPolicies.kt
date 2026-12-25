@@ -8,9 +8,30 @@ import java.util.Locale
 
 /** Pure URL classification for workspace home vs pairing pages. */
 internal object SessionPagePolicy {
+    const val CACHE_CLEAR_QUERY_KEY = "rc_clear_cache"
+
     private fun pathOf(url: String?): String? {
         if (url.isNullOrBlank()) return null
         return runCatching { URI(url).rawPath }.getOrNull()
+    }
+
+    /** Appends the one-shot cache-clear query marker to a workspace URL without duplicating it. */
+    fun appendClearCacheQuery(url: String, expectedOrigin: String): String {
+        if (!isWorkspaceHome(url, expectedOrigin)) return url
+        val hashIndex = url.indexOf('#')
+        val withoutHash = if (hashIndex >= 0) url.substring(0, hashIndex) else url
+        val fragment = if (hashIndex >= 0) url.substring(hashIndex) else ""
+        val queryIndex = withoutHash.indexOf('?')
+        if (queryIndex < 0) {
+            return "$withoutHash?$CACHE_CLEAR_QUERY_KEY=1$fragment"
+        }
+        val query = withoutHash.substring(queryIndex + 1)
+        val alreadyPresent = query.split('&').any { part ->
+            part == CACHE_CLEAR_QUERY_KEY || part.startsWith("$CACHE_CLEAR_QUERY_KEY=")
+        }
+        if (alreadyPresent) return url
+        val sep = if (query.isEmpty()) "" else "&"
+        return "$withoutHash$sep$CACHE_CLEAR_QUERY_KEY=1$fragment"
     }
 
     fun isWorkspaceHome(url: String?, expectedOrigin: String): Boolean {

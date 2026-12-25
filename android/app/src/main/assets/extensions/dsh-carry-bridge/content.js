@@ -81,6 +81,18 @@
     }
   }
 
+  async function clearCarryAssetCaches() {
+    const store = (typeof caches !== 'undefined' && caches) ||
+      (window.wrappedJSObject && window.wrappedJSObject.caches) || null;
+    if (!store || typeof store.keys !== 'function' || typeof store.delete !== 'function') {
+      return { ok: true, cleared: 0 };
+    }
+    const names = await store.keys();
+    const targets = Array.from(names).filter((name) => typeof name === 'string' && name.startsWith('dsh-rc-assets'));
+    await Promise.all(targets.map((name) => store.delete(name)));
+    return { ok: true, cleared: targets.length };
+  }
+
   function installShimmerFix() {
     if (typeof document === 'undefined' || !document) return;
     if (document.getElementById(SHIMMER_FIX_STYLE_ID)) return;
@@ -787,6 +799,16 @@
       }
     } else if (message.type === 'imeHidden') {
       if (installed && isAuthorizedOrigin()) collapseEditorSelection();
+    } else if (message.type === 'clearAssetCaches') {
+      const id = typeof message.id === 'string' ? message.id : '';
+      if (!isAuthorizedOrigin()) {
+        postAction({ type: 'clearAssetCachesResult', id, ok: false, cleared: 0 });
+        return;
+      }
+      clearCarryAssetCaches().then(
+        (result) => postAction({ type: 'clearAssetCachesResult', id, ok: result.ok, cleared: result.cleared }),
+        () => postAction({ type: 'clearAssetCachesResult', id, ok: false, cleared: 0 }),
+      );
     } else if (message.type === 'backPress') {
       const id = typeof message.id === 'string' ? message.id : '';
       if (!id) return;
