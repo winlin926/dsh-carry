@@ -15,6 +15,7 @@ import {
   HOST_TO_NODE_FRAME_TYPES,
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_BACKPRESSURE_LOW_WATER,
+  TUNNEL_DEFLATE_OPTIONS,
   TUNNEL_HEARTBEAT_INTERVAL_MS,
   TUNNEL_HEARTBEAT_TIMEOUT_MS,
   TUNNEL_HELLO_TIMEOUT_MS,
@@ -24,6 +25,7 @@ import {
   TunnelFrameError,
   decodeTunnelFrame,
   encodeTunnelFrame,
+  shouldCompressTunnelFrame,
   type TunnelFrame,
   type TunnelHelloFrame,
 } from '../../../src/remote/tunnel-protocol.js'
@@ -89,7 +91,7 @@ export class TunnelHub {
   constructor(private readonly deps: TunnelHubDeps) {
     this.wss = new WebSocketServer({
       noServer: true,
-      perMessageDeflate: false,
+      perMessageDeflate: TUNNEL_DEFLATE_OPTIONS,
       maxPayload: TUNNEL_MESSAGE_MAX,
     })
     this.heartbeat = setInterval(() => this.heartbeatTick(), TUNNEL_HEARTBEAT_INTERVAL_MS)
@@ -184,7 +186,7 @@ export class TunnelHub {
       return false
     }
     try {
-      connection.ws.send(encoded, (error) => {
+      connection.ws.send(encoded, { binary: true, compress: shouldCompressTunnelFrame(frame, payload) }, (error) => {
         if (error) {
           this.deps.logger.debug({ event: 'tunnel.frame.send.failed', hostId, type: frame.t })
         }

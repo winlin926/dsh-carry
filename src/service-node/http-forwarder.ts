@@ -1,6 +1,9 @@
 import { rewriteLocation, upstreamRequest } from '../upstream-http.js'
 import type { ClientRequest, IncomingMessage } from 'node:http'
+import type { Transform } from 'node:stream'
+import { constants, createGzip } from 'node:zlib'
 import { safePath } from '../gateway.js'
+import { gzipFor } from '../http.js'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_MAX_REQUESTS_PER_HOST,
@@ -21,6 +24,7 @@ const MAX_REQUEST_QUEUE = 64 * 1024 * 1024
 interface HttpCall {
   request: ClientRequest
   response?: IncomingMessage
+  gzip?: Transform
   /** Paused because the tunnel socket itself is congested. */
   paused: boolean
   /** Paused because the node asked the Host to stop reading the response. */
@@ -73,6 +77,9 @@ export class ServiceHttpForwarder {
       call.finished = true
       this.detachDrain(call)
       this.calls.delete(id)
+      call.gzip?.destroy()
+      call.response?.destroy()
+      call.request.destroy()
       this.io.send({ t: 'http.error', id, code: 'UPSTREAM_FAILED', message: '本机 DSH 没有完成这个请求。' })
     }
     request.setTimeout(TUNNEL_REQUEST_TIMEOUT_MS, () => request.destroy(new Error('上游请求超时。')))
@@ -90,7 +97,35 @@ export class ServiceHttpForwarder {
         if (value === undefined || HOP_BY_HOP.has(name)) continue
         outgoing[name] = value
       }
-      if (this.io.send({ t: 'http.response', id, status: response.statusCode ?? 502, headers: outgoing }) === false) {
+      const rawAcceptEncoding = headers['accept-encoding']
+      const normalizedAcceptEncoding = (
+        Array.isArray(rawAcceptEncoding) ? rawAcceptEncoding.join(',') : (rawAcceptEncoding ?? '')
+      ).toLowerCase()
+      const normalizedMethod = method.toUpperCase()
+      const status = response.statusCode ?? 502
+      const compressible =
+        !response.headers['content-encoding'] &&
+        headers.range === undefined &&
+        (status === 304 ||
+          gzipFor(
+            { headers: { 'accept-encoding': normalizedAcceptEncoding } } as IncomingMessage,
+            String(response.headers['content-type'] ?? ''),
+          ))
+      if (compressible && (status === 304 || normalizedMethod === 'HEAD')) {
+        outgoing.vary = 'accept-encoding'
+      }
+      const shouldGzip =
+        compressible &&
+        status !== 204 &&
+        status !== 304 &&
+        normalizedMethod !== 'HEAD' &&
+        response.headers['content-length'] !== '0'
+      if (shouldGzip) {
+        delete outgoing['content-length']
+        outgoing['content-encoding'] = 'gzip'
+        outgoing.vary = 'accept-encoding'
+      }
+      if (this.io.send({ t: 'http.response', id, status, headers: outgoing }) === false) {
         call.finished = true
         this.detachDrain(call)
         this.calls.delete(id)
@@ -102,6 +137,40 @@ export class ServiceHttpForwarder {
           code: 'RESPONSE_HEADERS_TOO_LARGE',
           message: '上游响应头过大，无法通过隧道发送。',
         })
+        return
+      }
+      if (shouldGzip) {
+        const gzip = createGzip({ level: constants.Z_BEST_SPEED, flush: constants.Z_SYNC_FLUSH })
+        call.gzip = gzip
+        gzip.on('data', (chunk: Buffer) => {
+          if (call.finished) return
+          for (const part of splitTunnelPayload(chunk)) this.io.send({ t: 'http.chunk', id }, part)
+          if (call.paused) return
+          if (this.io.outboundBuffered() > TUNNEL_BACKPRESSURE_HIGH_WATER) {
+            call.paused = true
+            gzip.pause()
+            this.io.armDrain()
+          }
+        })
+        gzip.on('end', () => {
+          if (call.finished) return
+          call.finished = true
+          this.detachDrain(call)
+          this.calls.delete(id)
+          this.io.send({ t: 'http.end', id })
+        })
+        gzip.on('error', () => {
+          response.destroy()
+          fail()
+        })
+        response.on('error', () => {
+          response.destroy()
+          fail()
+        })
+        response.on('close', () => {
+          if (!response.complete && !call.finished) fail()
+        })
+        response.pipe(gzip)
         return
       }
       response.on('data', (chunk: Buffer) => {
@@ -125,6 +194,9 @@ export class ServiceHttpForwarder {
       response.on('error', () => {
         response.destroy()
         fail()
+      })
+      response.on('close', () => {
+        if (!response.complete && !call.finished) fail()
       })
     })
     request.on('close', () => {
@@ -165,14 +237,14 @@ export class ServiceHttpForwarder {
     const call = this.calls.get(id)
     if (!call || call.finished) return
     call.flowPaused = true
-    call.response?.pause()
+    ;(call.gzip ?? call.response)?.pause()
   }
 
   resumeResponse(id: string): void {
     const call = this.calls.get(id)
     if (!call || call.finished) return
     call.flowPaused = false
-    if (!call.paused) call.response?.resume()
+    if (!call.paused) (call.gzip ?? call.response)?.resume()
   }
 
   end(id: string): void {
@@ -187,6 +259,7 @@ export class ServiceHttpForwarder {
     call.finished = true
     this.detachDrain(call)
     this.calls.delete(id)
+    call.gzip?.destroy()
     call.response?.destroy()
     call.request.destroy()
   }
@@ -195,7 +268,7 @@ export class ServiceHttpForwarder {
     for (const call of this.calls.values()) {
       if (!call.paused) continue
       call.paused = false
-      if (!call.flowPaused) call.response?.resume()
+      if (!call.flowPaused) (call.gzip ?? call.response)?.resume()
     }
   }
 
@@ -204,6 +277,7 @@ export class ServiceHttpForwarder {
       call.finished = true
       this.detachDrain(call)
       this.calls.delete(id)
+      call.gzip?.destroy()
       call.response?.destroy()
       call.request.destroy()
     }
@@ -221,6 +295,7 @@ export class ServiceHttpForwarder {
     call.finished = true
     this.detachDrain(call)
     this.calls.delete(id)
+    call.gzip?.destroy()
     call.response?.destroy()
     call.request.destroy()
     this.io.send({ t: 'http.error', id, code: 'REQUEST_TOO_LARGE', message: '上传缓冲区已满，请求已取消。' })

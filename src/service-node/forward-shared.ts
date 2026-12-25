@@ -30,6 +30,9 @@ export function resolveForwardTarget(
     const origin = loopbackOrigin(target.port)
     const outgoing = upstreamRequestHeaders({ headers }, { upstreamOrigin: origin, cookie: '' })
     delete outgoing.cookie
+    const rawAcceptEncoding = headers['accept-encoding']
+    const acceptEncoding = Array.isArray(rawAcceptEncoding) ? rawAcceptEncoding.join(',') : (rawAcceptEncoding ?? '')
+    if (/\bgzip\b/i.test(acceptEncoding)) outgoing['accept-encoding'] = 'gzip'
     return { origin, headers: { ...outgoing, [RELAY_MARK]: target.mark } }
   }
   return {

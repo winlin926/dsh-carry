@@ -22,6 +22,7 @@ declare module 'werift' {
     localDescription?: { sdp: string } | null
     onDataChannel: { subscribe(fn: (channel: RTCDataChannel) => void): void }
     connectionStateChange: { subscribe(fn: (state: string) => void): void }
+    iceGatheringStateChange?: { subscribe(fn: (state: string) => void): { unSubscribe: () => void } }
     setRemoteDescription(description: { type: 'offer' | 'answer'; sdp: string }): Promise<void>
     createAnswer(): Promise<{ type: 'answer'; sdp: string }>
     setLocalDescription(description: { type: 'answer'; sdp: string }): Promise<void>

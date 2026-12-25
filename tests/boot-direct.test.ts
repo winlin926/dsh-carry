@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelSocket, LineSelector, remoteDirect } from '../src/boot-direct.js'
 import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
@@ -1323,6 +1324,117 @@ describe('phone direct flow control and protocol handshake', () => {
       const id = readId(frames('open').at(-1)!)
       receive('fail', id, control({ code: 'HEADERS_TOO_LARGE', message: '响应头过大，无法通过直连发送。' }))
       await expect(pending).rejects.toThrow('响应头过大')
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('backs off upstream probes 5s -> 15s -> 30s while direct is stable and resets on reprobe()', async () => {
+    vi.useFakeTimers()
+    const { channel, sent } = fakePeer()
+    let upstreamCalls = 0
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://phone.test/',
+      preference: () => 'lan',
+      fetch: async (_input, init) => {
+        if (init?.method === 'POST') return Response.json({ sessionId: 's', sdp: 'v=0' })
+        upstreamCalls++
+        return healthy()
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    const answerPing = () => {
+      const ping = sent.map(({ payload }) => payload).findLast((bytes) => readType(bytes) === 'ping')!
+      channel.onmessage?.({ data: encode('pong', readId(ping), new Uint8Array()).buffer as ArrayBuffer })
+    }
+    try {
+      await link.start()
+      channel.readyState = 'open'
+      channel.onopen?.()
+      await vi.advanceTimersByTimeAsync(0)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(link.line).toBe('direct')
+      const baseline = upstreamCalls
+
+      // 5s, 10s, 15s -> 3 probes (streaks 1, 2, 3); streak 3 sets next interval to 15s (next due at 30s).
+      for (const expectedDelta of [1, 2, 3]) {
+        await vi.advanceTimersByTimeAsync(5_000)
+        answerPing()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(upstreamCalls).toBe(baseline + expectedDelta)
+      }
+
+      // 20s and 25s skip upstream probe; 30s triggers probe #4 (streak 4 -> 30s interval, due at 60s).
+      await vi.advanceTimersByTimeAsync(5_000)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upstreamCalls).toBe(baseline + 3)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upstreamCalls).toBe(baseline + 3)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upstreamCalls).toBe(baseline + 4)
+
+      // 35s..55s skip upstream probe; 60s triggers probe #5.
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(5_000)
+        answerPing()
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      expect(upstreamCalls).toBe(baseline + 4)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upstreamCalls).toBe(baseline + 5)
+
+      // reprobe() resets backoff immediately back to 5s.
+      link.reprobe()
+      await vi.advanceTimersByTimeAsync(0)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upstreamCalls).toBe(baseline + 6)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      answerPing()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(upstreamCalls).toBe(baseline + 7)
+    } finally {
+      link.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('opts into gzip on open when DecompressionStream exists and transparently decompresses result chunks', async () => {
+    const { link, frames, receive } = await connectedPhone()
+    try {
+      const plain = 'hello gzipped direct transport! '.repeat(64)
+      const compressed = gzipSync(Buffer.from(plain))
+      const pending = link.fetch('/api/text')
+      await settle()
+      const openFrame = frames('open').at(-1)!
+      const id = readId(openFrame)
+      const openMeta = JSON.parse(new TextDecoder().decode(openFrame.subarray(3 + id.length)))
+      expect(openMeta.gzip).toBe(true)
+
+      receive('result', id, control({ status: 200, headers: { 'content-type': 'text/plain' }, gzip: true }))
+      receive('chunk', id, new Uint8Array(compressed.subarray(0, 16)))
+      receive('chunk', id, new Uint8Array(compressed.subarray(16)))
+      receive('done', id)
+
+      const response = await pending
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(plain)
     } finally {
       link.stop()
     }

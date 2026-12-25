@@ -22,7 +22,7 @@ class FakeEvent {
   }
 }
 
-function loadContentScript() {
+function loadContentScript(env?: { document?: unknown; MutationObserver?: unknown }) {
   const events: string[] = []
   const posted: unknown[] = []
   let onMessage: ((message: unknown) => void) | undefined
@@ -68,12 +68,14 @@ function loadContentScript() {
     if (value && typeof value === 'object') return structuredClone(value)
     return value
   }
-  new Function('window', 'browser', 'exportFunction', 'cloneInto', 'Event', source)(
+  new Function('window', 'browser', 'exportFunction', 'cloneInto', 'Event', 'document', 'MutationObserver', source)(
     window,
     browser,
     exportFunction,
     cloneInto,
     FakeEvent,
+    env?.document,
+    env?.MutationObserver,
   )
   return {
     window,
@@ -219,4 +221,130 @@ it('clears only dsh-rc-assets caches on clearAssetCaches and checks origin', asy
   content.message({ type: 'clearAssetCaches', id: 'clear-2' })
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(deleted).toHaveLength(2)
+})
+
+function createBootDomStub() {
+  let phase = 'settling'
+  let sessionId: string | null = null
+  let hasChatRow = false
+
+  const frame = {
+    getAttribute: (name: string) => (name === 'data-phase' ? phase : null),
+  }
+  const row = {
+    closest: (selector: string) => (selector === '[data-conversation-content]' ? main : null),
+  }
+  const flow = {
+    closest: (selector: string) => (selector === '[data-conversation-content]' ? main : null),
+    getClientRects: () => [{}],
+    querySelector: () => (hasChatRow ? row : null),
+  }
+  const main = {
+    hasAttribute: (name: string) => (name === 'data-conversation-session' ? sessionId !== null : false),
+    getAttribute: (name: string) => {
+      if (name === 'data-conversation-session') return sessionId
+      if (name === 'data-content-phase') return phase
+      return null
+    },
+    closest: (selector: string) => (selector === '[data-phase]' ? frame : null),
+    querySelector: (selector: string) => (selector === '[data-chat-flow]' ? flow : null),
+    querySelectorAll: (selector: string) => (selector === '[data-chat-flow]' ? [flow] : []),
+  }
+
+  const observers: Array<{
+    callback: () => void
+    observedTarget: unknown
+    observedOptions: unknown
+    disconnected: boolean
+  }> = []
+
+  class FakeMutationObserver {
+    record: (typeof observers)[number]
+    constructor(callback: () => void) {
+      this.record = { callback, observedTarget: null, observedOptions: null, disconnected: false }
+      observers.push(this.record)
+    }
+    observe(target: unknown, options: unknown): void {
+      this.record.observedTarget = target
+      this.record.observedOptions = options
+    }
+    disconnect(): void {
+      this.record.disconnected = true
+    }
+  }
+
+  const doc = {
+    body: { nodeName: 'BODY' },
+    head: { appendChild: () => {} },
+    documentElement: { nodeName: 'HTML' },
+    getElementById: () => null,
+    createElement: () => ({ id: '', textContent: '' }),
+    addEventListener: () => {},
+    querySelector: (selector: string) => {
+      if (selector.includes('[data-conversation-content]')) return main
+      return null
+    },
+  }
+
+  return {
+    doc,
+    FakeMutationObserver,
+    observers,
+    markReady: () => {
+      phase = 'active'
+      sessionId = 'session-1'
+      hasChatRow = true
+    },
+  }
+}
+
+it('delays ready boot state with opening and flushes immediately via MutationObserver', async () => {
+  const stub = createBootDomStub()
+  const content = loadContentScript({
+    document: stub.doc,
+    MutationObserver: stub.FakeMutationObserver,
+  })
+  content.window.getComputedStyle = () => ({ visibility: 'visible' })
+  content.init()
+  const bridge = content.pageWindow.dshCarryNative
+
+  const readyPayload = '{"stage":"ready"}'
+  expect(bridge.reportBootState(readyPayload)).toBe(true)
+  expect(content.posted).toEqual([{ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' }])
+  expect(stub.observers).toHaveLength(1)
+  expect(stub.observers[0]!.observedTarget).toBe(stub.doc.body)
+  expect(stub.observers[0]!.disconnected).toBe(false)
+
+  stub.markReady()
+  stub.observers[0]!.callback()
+  await Promise.resolve()
+
+  expect(content.posted).toEqual([
+    { type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' },
+    { type: 'reportBootState', payload: readyPayload },
+  ])
+  expect(stub.observers[0]!.disconnected).toBe(true)
+})
+
+it('cleans up reveal observer and timer on port disconnect', async () => {
+  const stub = createBootDomStub()
+  const content = loadContentScript({
+    document: stub.doc,
+    MutationObserver: stub.FakeMutationObserver,
+  })
+  content.window.getComputedStyle = () => ({ visibility: 'visible' })
+  content.init()
+  const bridge = content.pageWindow.dshCarryNative
+
+  expect(bridge.reportBootState('{"stage":"ready"}')).toBe(true)
+  expect(stub.observers).toHaveLength(1)
+  expect(stub.observers[0]!.disconnected).toBe(false)
+
+  content.disconnect()
+  expect(stub.observers[0]!.disconnected).toBe(true)
+
+  stub.markReady()
+  stub.observers[0]!.callback()
+  await Promise.resolve()
+  expect(content.posted).toEqual([{ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' }])
 })

@@ -117,8 +117,7 @@ export class DirectHost {
       await peer.setRemoteDescription({ type: 'offer', sdp })
       const answer = await peer.createAnswer()
       await peer.setLocalDescription(answer)
-      for (let step = 0; step < 30 && peer.iceGatheringState !== 'complete'; step++)
-        await new Promise((resolve) => setTimeout(resolve, 100))
+      await waitForIceGathering(peer, 3_000)
       const local = peer.localDescription?.sdp
       if (!local || this.sessions.get(sessionId) !== session) throw new Error('WebRTC 未生成有效应答。')
       return { sessionId, sdp: local }
@@ -343,4 +342,44 @@ function toBytes(message: unknown): Uint8Array | undefined {
 function describe(failure: unknown): string {
   const node = failure as NodeJS.ErrnoException | undefined
   return node?.code ?? (failure instanceof Error ? failure.message : String(failure))
+}
+
+async function waitForIceGathering(peer: RTCPeerConnection, timeoutMs: number): Promise<void> {
+  if (peer.iceGatheringState === 'complete') return
+  if (typeof peer.iceGatheringStateChange?.subscribe === 'function') {
+    await new Promise<void>((resolve) => {
+      let settled = false
+      let sub: { unSubscribe: () => void } | undefined
+      const finish = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        try {
+          sub?.unSubscribe()
+        } catch {
+          /* already unsubscribed */
+        }
+        resolve()
+      }
+      const timer = setTimeout(finish, timeoutMs)
+      timer.unref?.()
+      sub = peer.iceGatheringStateChange!.subscribe((state) => {
+        if (state === 'complete' || peer.iceGatheringState === 'complete') finish()
+      })
+      if (settled) {
+        try {
+          sub?.unSubscribe()
+        } catch {
+          /* already unsubscribed */
+        }
+      } else if (peer.iceGatheringState === 'complete') {
+        finish()
+      }
+    })
+    return
+  }
+  const deadline = Date.now() + timeoutMs
+  while (peer.iceGatheringState !== 'complete' && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
 }

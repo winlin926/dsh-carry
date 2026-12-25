@@ -7,7 +7,9 @@ import type { RawData } from 'ws'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_BACKPRESSURE_LOW_WATER,
+  TUNNEL_DEFLATE_OPTIONS,
   TUNNEL_IDLE_TIMEOUT_MS,
+  TUNNEL_WS_COMPRESS_THRESHOLD,
   TUNNEL_WS_MESSAGE_MAX,
   assembleTunnelWsFrame,
   splitTunnelWsPayload,
@@ -125,7 +127,7 @@ export class WsTunnelProxy {
   constructor(private readonly deps: WsProxyDeps) {
     this.wss = new WebSocketServer({
       noServer: true,
-      perMessageDeflate: false,
+      perMessageDeflate: TUNNEL_DEFLATE_OPTIONS,
       maxPayload: TUNNEL_WS_MESSAGE_MAX,
       handleProtocols: (protocols, request) => {
         const preferred = this.preferredProtocols.get(request)
@@ -320,9 +322,13 @@ export class WsTunnelProxy {
     if (assembled.status !== 'message') return
     try {
       const data = assembled.data === payload ? Buffer.from(payload) : assembled.data
-      client.send(data, { binary: assembled.binary }, (error) => {
-        if (error) this.closeExchange(exchange, 1011, 'client send failed')
-      })
+      client.send(
+        data,
+        { binary: assembled.binary, compress: data.byteLength >= TUNNEL_WS_COMPRESS_THRESHOLD },
+        (error) => {
+          if (error) this.closeExchange(exchange, 1011, 'client send failed')
+        },
+      )
       this.maybePauseHost(exchange, client)
     } catch (error) {
       this.deps.logger.warn({ event: 'tunnel.ws.send.failed', hostId, id: exchange.id, error })

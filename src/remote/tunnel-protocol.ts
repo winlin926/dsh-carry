@@ -25,6 +25,15 @@ export const TUNNEL_FRAME_PAYLOAD_MAX = 48 * 1024
 export const TUNNEL_MESSAGE_MAX = 4 + TUNNEL_FRAME_HEADER_MAX + TUNNEL_FRAME_PAYLOAD_MAX
 /** Upper bound for one proxied application WebSocket message across tunnel slices. */
 export const TUNNEL_WS_MESSAGE_MAX = 32 * 1024 * 1024
+/** Only compress tunnel WebSocket messages at or above this byte size (skip small deltas). */
+export const TUNNEL_WS_COMPRESS_THRESHOLD = 1024
+/** Shared RFC 7692 permessage-deflate options for the Host ↔ node tunnel and node ↔ device WS proxy. */
+export const TUNNEL_DEFLATE_OPTIONS = {
+  serverNoContextTakeover: true,
+  clientNoContextTakeover: true,
+  zlibDeflateOptions: { level: 1 },
+  threshold: 1024,
+} as const
 
 /** Both ends send `{ t: 'ping' }` this often. */
 export const TUNNEL_HEARTBEAT_INTERVAL_MS = 20_000
@@ -474,6 +483,11 @@ function validateTunnelFrame(row: Record<string, unknown>, type: string): Tunnel
     default:
       return invalidFrame('未知的隧道帧类型。')
   }
+}
+
+/** Only compress large `ws.frame` messages; HTTP chunks are already HTTP-gzipped or raw binary. */
+export function shouldCompressTunnelFrame(frame: TunnelFrame, payload?: Uint8Array): boolean {
+  return frame.t === 'ws.frame' && (payload?.byteLength ?? 0) >= TUNNEL_WS_COMPRESS_THRESHOLD
 }
 
 /** Encode one frame. Oversized headers or payloads are rejected, never truncated. */

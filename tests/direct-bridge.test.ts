@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -403,6 +404,72 @@ describe('direct bridge', () => {
     open(wire, 'after', 'GET', '/big')
     await wire.until((list) => list.some((frame) => frame.id === 'after' && frame.t === 'done'))
   })
+
+  it('compresses eligible HTTP responses when open requests gzip: true and preserves identity for legacy opens', async () => {
+    const payload = 'direct-bridge-gzip-payload-'.repeat(200)
+    const acceptEncodings: string[] = []
+    const upstream = createServer((req, res) => {
+      acceptEncodings.push(String(req.headers['accept-encoding'] ?? ''))
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(payload)
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      upstream.closeAllConnections()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    })
+    const upstreamPort = (upstream.address() as { port: number }).port
+    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-direct-gzip-'))
+    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const claim = pairing.request(pairing.issue().token, 'Android')
+    pairing.approve(claim.id)
+    const deviceId = pairing.list()[0]!.id
+    const gateway = new Gateway({
+      pairing,
+      upstreamOrigin: loopbackOrigin(upstreamPort),
+      upstreamCookie: () => 'host-private=secret',
+      manage: async () => ({}),
+      index: async () => '<!doctype html><title>Host</title>',
+      boot: () => bootScript(),
+      direct: {
+        offer: async () => ({ sessionId: 'unused', sdp: '' }),
+        resolve: (value) => (value === 'mark-gzip' ? deviceId : undefined),
+      },
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+
+    const bridge = new DirectBridge({ port: () => gateway.port, mark: () => 'mark-gzip' })
+    const wire = channel()
+    const session = bridge.attach(wire.transport)
+    cleanup.push(session.dispose)
+    wire.wire(session)
+
+    // 1. Opt-in gzip: true -> compressed chunk bytes, result { gzip: true }, no content-encoding/content-length.
+    wire.send({ t: 'open', id: 'gz', payload: controlPayload({ method: 'GET', path: '/api/data', gzip: true }) })
+    await wire.until((frames) => frames.some((frame) => frame.id === 'gz' && frame.t === 'done'))
+    const gzResult = readControl(wire.out.find((frame) => frame.id === 'gz' && frame.t === 'result')!)
+    expect(gzResult.gzip).toBe(true)
+    expect((gzResult.headers as Record<string, unknown>)['content-encoding']).toBeUndefined()
+    expect((gzResult.headers as Record<string, unknown>)['content-length']).toBeUndefined()
+    const gzBody = Buffer.concat(
+      wire.out.filter((frame) => frame.id === 'gz' && frame.t === 'chunk').map((frame) => frame.payload),
+    )
+    expect(gzBody.byteLength).toBeLessThan(Buffer.byteLength(payload))
+    expect(gunzipSync(gzBody).toString('utf8')).toBe(payload)
+
+    // 2. Legacy open without gzip: true -> uncompressed identity bytes.
+    wire.send({ t: 'open', id: 'raw', payload: controlPayload({ method: 'GET', path: '/api/data' }) })
+    await wire.until((frames) => frames.some((frame) => frame.id === 'raw' && frame.t === 'done'))
+    const rawResult = readControl(wire.out.find((frame) => frame.id === 'raw' && frame.t === 'result')!)
+    expect(rawResult.gzip).toBeUndefined()
+    const rawBody = Buffer.concat(
+      wire.out.filter((frame) => frame.id === 'raw' && frame.t === 'chunk').map((frame) => frame.payload),
+    )
+    expect(rawBody.toString('utf8')).toBe(payload)
+    expect(acceptEncodings).toEqual(['identity', 'identity'])
+  })
 })
 
 function hostChannel() {
@@ -489,6 +556,53 @@ describe('direct host handshake and liveness', () => {
     } finally {
       await host.close()
       vi.useRealTimers()
+    }
+  })
+
+  it('resolves DirectHost.offer() immediately via iceGatheringStateChange without 100ms polling', async () => {
+    const host = new DirectHost({ port: () => 0 })
+    const unsubscribe = vi.fn()
+    class EventPeer {
+      iceGatheringState = 'gathering'
+      connectionState = 'new'
+      localDescription: { sdp: string } | null = null
+      onDataChannel = { subscribe: () => {} }
+      connectionStateChange = { subscribe: () => {} }
+      private listeners = new Set<(state: string) => void>()
+      iceGatheringStateChange = {
+        subscribe: (fn: (state: string) => void) => {
+          this.listeners.add(fn)
+          return {
+            unSubscribe: () => {
+              this.listeners.delete(fn)
+              unsubscribe()
+            },
+          }
+        },
+      }
+      async setRemoteDescription() {}
+      async createAnswer() {
+        return { type: 'answer' as const, sdp: 'v=0\r\n' }
+      }
+      async setLocalDescription(desc: { sdp: string }) {
+        this.localDescription = desc
+        setTimeout(() => {
+          this.iceGatheringState = 'complete'
+          for (const fn of this.listeners) fn('complete')
+        }, 5)
+      }
+      async close() {}
+    }
+    ;(host as unknown as { load: () => Promise<unknown> }).load = async () => ({ RTCPeerConnection: EventPeer })
+    try {
+      const started = performance.now()
+      const answer = await host.offer('dev-fast', 'v=0\r\noffer\r\n')
+      const elapsed = performance.now() - started
+      expect(answer.sdp).toBe('v=0\r\n')
+      expect(elapsed).toBeLessThan(50)
+      expect(unsubscribe).toHaveBeenCalledOnce()
+    } finally {
+      await host.close()
     }
   })
 })

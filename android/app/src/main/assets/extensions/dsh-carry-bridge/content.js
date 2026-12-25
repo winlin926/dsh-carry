@@ -395,12 +395,28 @@
   // wait keeps workspace selection, custom views and errors accessible. Its
   // expiration never grants permission to exit.
   let revealTimer = null;
+  let revealObserver = null;
+  let revealScheduled = false;
+
+  function cleanupReveal() {
+    clearTimeout(revealTimer);
+    revealTimer = null;
+    if (revealObserver) {
+      try {
+        revealObserver.disconnect();
+      } catch (_err) {
+        // Ignore observer disconnect errors during teardown.
+      }
+      revealObserver = null;
+    }
+    revealScheduled = false;
+  }
+
   function reportBoot(payload) {
     let stage;
     try { stage = JSON.parse(payload)?.stage; } catch (_) { return false; }
     const send = () => postAction({ type: 'reportBootState', payload });
-    clearTimeout(revealTimer);
-    revealTimer = null;
+    cleanupReveal();
     if (stage !== 'ready' || typeof document === 'undefined') return send();
     const waiting = () => {
       const main = document.querySelector(MAIN);
@@ -409,17 +425,51 @@
         main.getAttribute('data-content-phase') === 'settling' || !!main.querySelector('[data-chat-flow]');
     };
     if (!waiting()) return send();
+    if (!postAction({ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' })) return false;
     const deadline = performance.now() + 5000;
-    const reveal = () => {
-      if (performance.now() < deadline && waiting()) {
-        revealTimer = setTimeout(reveal, 80);
-        return;
-      }
-      revealTimer = null;
+    const finishReveal = () => {
+      cleanupReveal();
       send();
     };
-    if (!postAction({ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' })) return false;
-    revealTimer = setTimeout(reveal, 80);
+    const checkReveal = () => {
+      if (!waiting() || performance.now() >= deadline) {
+        finishReveal();
+        return;
+      }
+      clearTimeout(revealTimer);
+      revealTimer = setTimeout(checkReveal, Math.min(250, Math.max(1, deadline - performance.now())));
+    };
+    if (typeof MutationObserver === 'function') {
+      const root = document.body || document.documentElement;
+      if (root) {
+        revealObserver = new MutationObserver(() => {
+          if (revealScheduled) return;
+          revealScheduled = true;
+          queueMicrotask(() => {
+            revealScheduled = false;
+            if (revealObserver || revealTimer !== null) checkReveal();
+          });
+        });
+        revealObserver.observe(root, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: [
+            'data-conversation-session',
+            'data-content-phase',
+            'data-phase',
+            'aria-busy',
+            'disabled',
+            'aria-disabled',
+            'contenteditable',
+            'hidden',
+            'inert',
+            'aria-hidden',
+          ],
+        });
+      }
+    }
+    revealTimer = setTimeout(checkReveal, 250);
     return true;
   }
 
@@ -499,7 +549,7 @@
 
   function confirmedHome() {
     if (typeof document === 'undefined' || document.hidden || document.fullscreenElement ||
-        revealTimer !== null || document.readyState === 'loading' || topPopup() ||
+        revealTimer !== null || revealObserver !== null || document.readyState === 'loading' || topPopup() ||
         window.getSelection()?.isCollapsed === false) return 0;
     if (visibleControl(document,
       '[data-global-panel], [data-sidebar-drawer]:not([data-sidebar-collapsed]), [data-sidebar-right-open], ' +
@@ -826,8 +876,7 @@
   });
 
   port.onDisconnect.addListener(() => {
-    clearTimeout(revealTimer);
-    revealTimer = null;
+    cleanupReveal();
     pendingBack = null;
     port = null;
     if (isAuthorizedOrigin()) pauseLan(false);

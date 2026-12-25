@@ -78,6 +78,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
   let consecutiveIceFailures = 0
   let icePaused = false
   let offerAnswered = false
+  let stableUpstreamStreak = 0
+  let nextUpstreamProbeAt = 0
 
   const currentHint = (): NetworkHint => options.network?.() ?? { type: 'unknown' }
   const currentFingerprint = (): string => networkFingerprint(currentHint())
@@ -145,10 +147,16 @@ export function remoteDirect(options: RemoteDirectOptions) {
   function selectLine(reason?: string): void {
     const { changed } = selector.select(Date.now())
     if (changed) {
+      resetUpstreamBackoff()
       if (selector.line === 'direct') rememberLine('direct')
       else if (!closed) rememberLine('upstream')
     }
     if (changed || reason) report(reason)
+  }
+
+  function resetUpstreamBackoff(): void {
+    stableUpstreamStreak = 0
+    nextUpstreamProbeAt = 0
   }
 
   function resetIceBackoff(): void {
@@ -163,6 +171,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   function invalidateUpstream(): void {
     probeGeneration++
+    resetUpstreamBackoff()
     selector.invalidateUpstream()
     upstreamAbort?.abort()
     upstreamAbort = undefined
@@ -198,9 +207,23 @@ export function remoteDirect(options: RemoteDirectOptions) {
           resetIceBackoff()
           wakeAfterProbe = true
         }
+        if (
+          selector.line === 'direct' &&
+          selector.isUpstreamHealthy &&
+          selector.upstreamFailures === 0 &&
+          !selector.preferenceSwitchPending &&
+          selector.directSlow === 0
+        ) {
+          stableUpstreamStreak++
+          const interval = stableUpstreamStreak >= 4 ? 30_000 : stableUpstreamStreak >= 3 ? 15_000 : 5_000
+          nextUpstreamProbeAt = started + interval
+        } else {
+          resetUpstreamBackoff()
+        }
       })
       .catch(() => {
         if (generation !== probeGeneration) return
+        resetUpstreamBackoff()
         selector.recordUpstreamFailure()
       })
       .finally(() => {
@@ -269,6 +292,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     opened = true
     consecutiveIceFailures = 0
     icePaused = false
+    resetUpstreamBackoff()
     send('hello', 'hello', controlPayload({ protocol: DIRECT_PROTOCOL, sessionId }))
     probe()
     ticker = options.setInterval(probe, 5_000)
@@ -276,7 +300,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   function probe(): void {
     if (closed || options.visible?.() === false || !channel || channel.readyState !== 'open') return
-    void probeUpstream()
+    const now = Date.now()
+    if (now >= nextUpstreamProbeAt) void probeUpstream()
     if (probing) return
     // A congested send queue is not a dead line: skip this round and let the next tick retry.
     if (channel.bufferedAmount > UPLOAD_HIGH_WATER) return
@@ -305,6 +330,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     icePaused = false
     attempt = 0
     const { initial } = selector.recordDirectPong(probeStarted, Date.now())
+    if (selector.directSlow > 0) resetUpstreamBackoff()
     const previousLine = selector.line
     selectLine()
     selector.markDirectConnected()
@@ -472,7 +498,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
         options.clearTimeout(call.timer)
         call.timer = undefined
       }
-      call.resolve(new Response(stream, { status, headers }))
+      const gzipped = head.gzip === true && typeof DecompressionStream === 'function'
+      const responseStream =
+        stream && gzipped
+          ? stream.pipeThrough(
+              new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+            )
+          : stream
+      call.resolve(new Response(responseStream, { status, headers }))
       return
     }
     if (frame.t === 'chunk') {
@@ -536,6 +569,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const upstreamWasHealthy = selector.isUpstreamHealthy || (offerAnswered && selector.upstreamFailures === 0)
     if (countIceFailure && !opened) consecutiveIceFailures++
     offerAnswered = false
+    resetUpstreamBackoff()
     invalidateUpstream()
     peer = undefined
     channel = undefined
@@ -757,6 +791,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     resetIceBackoff,
     reprobe(nextPreference?: RoutePreference) {
       resetIceBackoff()
+      resetUpstreamBackoff()
       if (nextPreference === 'lan' || nextPreference === 'public') {
         selector.setPreference(nextPreference)
       }
@@ -777,6 +812,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return false
     },
     checkLines() {
+      resetUpstreamBackoff()
       if (peer && channel?.readyState === 'open') {
         probe()
         return
@@ -833,7 +869,12 @@ export function remoteDirect(options: RemoteDirectOptions) {
           try {
             const buffered = bufferedBody ? new Uint8Array(await request.arrayBuffer()) : undefined
             upload.signal.throwIfAborted()
-            send('open', requestId, controlPayload({ method, path: url.pathname + url.search, headers }))
+            const canGzip = typeof DecompressionStream === 'function'
+            send(
+              'open',
+              requestId,
+              controlPayload({ method, path: url.pathname + url.search, headers, ...(canGzip ? { gzip: true } : {}) }),
+            )
             if (reader) {
               while (!upload.signal.aborted) {
                 while (dc.bufferedAmount >= UPLOAD_HIGH_WATER) await waitForDrain(dc, upload.signal)

@@ -6,7 +6,7 @@
   let port = null;
   let reconnectTimer = null;
   // The built-in background page can start before Android registers its native delegate.
-  let reconnectDelay = 100;
+  let reconnectDelay = 25;
   let changeTimer = null;
 
   function hostnameOf(origin) {
@@ -67,18 +67,39 @@
   async function mirrorDeviceCookie(fromOrigin, toOrigin, id) {
     let ok = false;
     let count = 0;
+    let skipped = 0;
     try {
-      const list = await browser.cookies.getAll({ url: fromOrigin + '/' });
-      for (const item of list) {
+      const [fromList, toList] = await Promise.all([
+        browser.cookies.getAll({ url: fromOrigin + '/' }),
+        browser.cookies.getAll({ url: toOrigin + '/' }).catch(() => []),
+      ]);
+      for (const item of fromList) {
         if (!item || item.name !== 'dsh_rc' || typeof item.value !== 'string') continue;
         const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/';
+        const expectedSecure = typeof toOrigin === 'string' && toOrigin.startsWith('https://');
+        const expectedHttpOnly = Boolean(item.httpOnly);
+        const matched = Array.isArray(toList) && toList.some(
+          (existing) =>
+            existing &&
+            existing.name === 'dsh_rc' &&
+            existing.value === item.value &&
+            (existing.path || '/') === path &&
+            Boolean(existing.secure) === expectedSecure &&
+            Boolean(existing.httpOnly) === expectedHttpOnly,
+        );
+        if (matched) {
+          count += 1;
+          skipped += 1;
+          ok = true;
+          continue;
+        }
         const details = {
           url: toOrigin + path,
           name: item.name,
           value: item.value,
           path,
-          secure: typeof toOrigin === 'string' && toOrigin.startsWith('https://'),
-          httpOnly: Boolean(item.httpOnly),
+          secure: expectedSecure,
+          httpOnly: expectedHttpOnly,
         };
         if (item.sameSite) details.sameSite = item.sameSite;
         try {
@@ -92,7 +113,13 @@
     } catch (_err) {
       ok = false;
     }
-    safePost({ type: 'cookieMirrorResult', id: id || null, ok, count });
+    safePost({
+      type: 'cookieMirrorResult',
+      id: id || null,
+      ok,
+      count,
+      skipped: skipped > 0 && skipped === count,
+    });
   }
 
   function connect() {
@@ -104,7 +131,7 @@
       return;
     }
     port.onMessage.addListener((message) => {
-      reconnectDelay = 100;
+      reconnectDelay = 25;
       if (!message || typeof message !== 'object') return;
       const origin = typeof message.origin === 'string' ? message.origin : '';
       if (!origin) return;

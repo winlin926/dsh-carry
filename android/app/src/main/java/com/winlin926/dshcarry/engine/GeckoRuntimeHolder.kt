@@ -24,6 +24,61 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
+ * Pure-JVM RAM memo of mirrored `dsh_rc` credentials between canonical and LAN origins.
+ * Never persisted to disk or logged.
+ */
+internal class CookieMirrorMemo {
+    private val memo = ConcurrentHashMap<String, String>()
+
+    fun canSkip(fromOrigin: String, toOrigin: String, fromHeader: String?, toHeader: String?): Boolean {
+        if (fromOrigin == toOrigin) return true
+        val fromVal = extractDshRc(fromHeader) ?: return false
+        val toVal = extractDshRc(toHeader)
+        if (toVal != null && toVal == fromVal) return true
+        return memo[key(fromOrigin, toOrigin)] == fromVal
+    }
+
+    fun recordMirrored(fromOrigin: String, toOrigin: String, fromHeader: String?) {
+        val fromVal = extractDshRc(fromHeader) ?: return
+        memo[key(fromOrigin, toOrigin)] = fromVal
+    }
+
+    fun invalidateOrigin(origin: String) {
+        val prefix = "$origin\u0000"
+        val suffix = "\u0000$origin"
+        val it = memo.entries.iterator()
+        while (it.hasNext()) {
+            val k = it.next().key
+            if (k.startsWith(prefix) || k.endsWith(suffix)) {
+                it.remove()
+            }
+        }
+    }
+
+    fun clear() {
+        memo.clear()
+    }
+
+    companion object {
+        private fun key(fromOrigin: String, toOrigin: String): String = "$fromOrigin\u0000$toOrigin"
+
+        fun extractDshRc(cookieHeader: String?): String? {
+            if (cookieHeader.isNullOrBlank()) return null
+            for (segment in cookieHeader.split(';')) {
+                val eq = segment.indexOf('=')
+                if (eq <= 0) continue
+                val name = segment.substring(0, eq).trim()
+                if (name == "dsh_rc") {
+                    val value = segment.substring(eq + 1).trim()
+                    return value.takeIf { it.isNotEmpty() }
+                }
+            }
+            return null
+        }
+    }
+}
+
+/**
  * Process-wide GeckoRuntime owner plus the built-in WebExtension cookie port.
  * Cookie headers live strictly in RAM and are never persisted to disk or logged.
  */
@@ -55,6 +110,7 @@ internal object GeckoRuntimeHolder {
 
     private val extensionWaiters = mutableListOf<(WebExtension?) -> Unit>()
     private val cookieCache = ConcurrentHashMap<String, String>()
+    private val cookieMirrorMemo = CookieMirrorMemo()
     private val pendingCookieWaiters = ConcurrentHashMap<String, CountDownLatch>()
     private val pendingCookieResults = ConcurrentHashMap<String, String>()
     private val cookieCommandLock = Any()
@@ -95,10 +151,14 @@ internal object GeckoRuntimeHolder {
             val rawOrigin = json.optString("origin", "")
             val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
             val cookie = json.optString("cookie", "")
+            val previous = cookieCache[origin]
             if (cookie.isNotEmpty()) {
                 cookieCache[origin] = cookie
             } else {
                 cookieCache.remove(origin)
+            }
+            if (cookie.isEmpty() || CookieMirrorMemo.extractDshRc(previous) != CookieMirrorMemo.extractDshRc(cookie)) {
+                cookieMirrorMemo.invalidateOrigin(origin)
             }
             val requestId = json.optString("id", "").takeIf { it.isNotEmpty() && it != "null" }
             if (requestId != null) pendingCookieWaiters[requestId]?.let { waiter ->
@@ -125,11 +185,17 @@ internal object GeckoRuntimeHolder {
                 port.disconnect()
                 return
             }
+            val replacing = synchronized(cookieCommandLock) {
+                (cookiePort != null || connectingPort != null).also { cookiePort = null }
+            }
             port.setDelegate(cookiePortDelegate)
-            synchronized(cookieCommandLock) { cookiePort = null }
             connectingPort = port
             mainHandler.removeCallbacks(activateBridge)
-            mainHandler.postDelayed(activateBridge, 32L)
+            if (replacing) {
+                mainHandler.postDelayed(activateBridge, 32L)
+            } else {
+                mainHandler.post(activateBridge)
+            }
         }
     }
 
@@ -294,6 +360,7 @@ internal object GeckoRuntimeHolder {
     fun clearDataForOrigin(origin: String) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
         cookieCache.remove(normalized)
+        cookieMirrorMemo.invalidateOrigin(normalized)
         trackedOrigins.remove(normalized)
         val host = Uri.parse(normalized).host ?: return
         val ctx = appContext ?: return
@@ -328,6 +395,10 @@ internal object GeckoRuntimeHolder {
         val from = HostUrlPolicy.normalizeHostOrigin(fromRaw) ?: return false
         val to = HostUrlPolicy.normalizeHostOrigin(toRaw) ?: return false
         if (from == to) return true
+        if (cookieMirrorMemo.canSkip(from, to, cookieCache[from], cookieCache[to])) {
+            LaunchTiming.mark("cookie_mirror_memo_hit", mapOf("skipped" to true))
+            return true
+        }
         val id = UUID.randomUUID().toString()
         val latch = CountDownLatch(1)
         pendingMirrorWaiters[id] = latch
@@ -342,7 +413,9 @@ internal object GeckoRuntimeHolder {
         }
         return try {
             latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
-            pendingMirrorResults[id] == true
+            val ok = pendingMirrorResults[id] == true
+            if (ok) cookieMirrorMemo.recordMirrored(from, to, cookieCache[from])
+            ok
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false

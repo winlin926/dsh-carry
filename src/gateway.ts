@@ -546,6 +546,7 @@ export class Gateway {
 
   async close(): Promise<void> {
     this.previews.clear()
+    this.proxy.clearCache()
     for (const id of [...this.active.keys()]) this.revoke(id)
     for (const socket of this.sockets) socket.destroy()
     for (const socket of this.wss?.clients ?? []) socket.terminate()

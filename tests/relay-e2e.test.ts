@@ -1,13 +1,16 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import { createServer as createHttpsServer } from 'node:https'
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { Context } from '@deepseek-ai/cordis'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket, WebSocketServer } from 'ws'
 import { createApp, type RemoteServerApp } from '../remote-server/src/app.js'
 import { loadHostIdentity } from '../src/host-identity.js'
 import { HostController } from '../src/host/controller.js'
@@ -57,7 +60,7 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     const url = req.url ?? '/'
     if (url === '/assets/main.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' })
-      res.end('console.log("dsh-host-asset-ok");')
+      res.end('console.log("dsh-host-asset-ok");'.repeat(20))
       return
     }
     if (url === '/assets/style.css') {
@@ -86,6 +89,10 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end('<!doctype html><html><head><title>DSH</title></head><body><h1>Host Home</h1></body></html>')
+  })
+  const upstreamWss = new WebSocketServer({ server: upstream, perMessageDeflate: false })
+  upstreamWss.on('connection', (ws) => {
+    ws.on('message', (data, binary) => ws.send(data, { binary }))
   })
   await new Promise<void>((resolveListen) => upstream.listen(0, '127.0.0.1', resolveListen))
   const upstreamPort = (upstream.address() as { port: number }).port
@@ -167,6 +174,8 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
       httpsServer.closeAllConnections()
     })
     await relayApp.close()
+    for (const client of upstreamWss.clients) client.terminate()
+    upstreamWss.close()
     await new Promise<void>((resolveClose) => {
       upstream.close(() => resolveClose())
       upstream.closeAllConnections()
@@ -370,5 +379,63 @@ describe('Host <-> remote-server end-to-end integration', () => {
       redirect: 'manual',
     })
     expect(offlineApi.status).toBe(503)
+  }, 30_000)
+
+  it('delivers gzip-compressed HTTP responses and permessage-deflate large WebSocket frames end-to-end over relay', async () => {
+    const fixture = await createRelayFixture()
+    const { cookieHeader } = await pairPhoneOverRelay(fixture)
+
+    // 1. Raw HTTPS request with accept-encoding: gzip receives gzip-encoded wire payload and decodes cleanly.
+    const url = new URL('/assets/main.js', fixture.origin)
+    const rawHttp = await new Promise<{ status: number; encoding: string | undefined; body: Buffer }>(
+      (resolveReq, rejectReq) => {
+        const req = httpsRequest(
+          {
+            hostname: url.hostname,
+            port: Number(url.port),
+            path: url.pathname,
+            method: 'GET',
+            headers: {
+              host: url.host,
+              cookie: cookieHeader,
+              'accept-encoding': 'gzip',
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = []
+            res.on('data', (c) => chunks.push(Buffer.from(c)))
+            res.on('end', () =>
+              resolveReq({
+                status: res.statusCode ?? 0,
+                encoding: res.headers['content-encoding'],
+                body: Buffer.concat(chunks),
+              }),
+            )
+            res.on('error', rejectReq)
+          },
+        )
+        req.on('error', rejectReq)
+        req.end()
+      },
+    )
+    expect(rawHttp.status).toBe(200)
+    expect(rawHttp.encoding).toBe('gzip')
+    expect(gunzipSync(rawHttp.body).toString('utf8')).toContain('dsh-host-asset-ok')
+
+    // 2. Client WebSocket negotiates permessage-deflate and round-trips >= 1024-byte payloads through TunnelHub.
+    const ws = new WebSocket(`${fixture.origin.replace('https:', 'wss:')}/api/remote.mux`, {
+      headers: { cookie: cookieHeader, origin: fixture.origin },
+      perMessageDeflate: true,
+    })
+    cleanups.push(async () => ws.terminate())
+    await once(ws, 'open')
+    expect(ws.extensions).toContain('permessage-deflate')
+
+    const largeMessage = 'relay-ws-deflate-payload:'.repeat(80)
+    expect(Buffer.byteLength(largeMessage)).toBeGreaterThanOrEqual(1024)
+    ws.send(largeMessage)
+    const [reply] = await once(ws, 'message')
+    expect(String(reply)).toBe(largeMessage)
+    ws.close()
   }, 30_000)
 })

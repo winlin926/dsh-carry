@@ -106,6 +106,7 @@ export class ServiceWsForwarder {
         headers: target.headers,
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
         maxPayload: TUNNEL_WS_MESSAGE_MAX,
+        perMessageDeflate: false,
       })
     } catch {
       this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 服务没有接受连接。' })

@@ -1,4 +1,5 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
+import { resolveForwardTarget } from '../src/service-node/forward-shared.js'
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
 import { HostController } from '../src/host/controller.js'
@@ -11,6 +12,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
@@ -1907,5 +1909,162 @@ describe('tunnel flow frame routing', () => {
     tunnel.send({ t: 'http.response.resume', id: 'flow' })
     await tunnel.waitFrame('http.end')
     expect(tunnel.framesOf('http.chunk').length).toBeGreaterThan(paused)
+  })
+})
+
+describe('Track A tunnel compression & forwarding', () => {
+  it('forwards accept-encoding: gzip only on relayTarget while preserving identity for direct loopback', () => {
+    const relay = resolveForwardTarget(
+      {
+        upstreamOrigin: loopbackOrigin(3000),
+        upstreamCookie: () => 'host=secret',
+        relayTarget: () => ({ port: 4000, mark: 'relay-mark' }),
+      },
+      { 'accept-encoding': ['br', 'Gzip'] },
+      { id: 'dev-1', name: 'Phone' },
+    )
+    expect(relay?.headers['accept-encoding']).toBe('gzip')
+    expect(relay?.headers[RELAY_MARK]).toBe('relay-mark')
+
+    const relayIdentity = resolveForwardTarget(
+      {
+        upstreamOrigin: loopbackOrigin(3000),
+        upstreamCookie: () => 'host=secret',
+        relayTarget: () => ({ port: 4000, mark: 'relay-mark' }),
+      },
+      { 'accept-encoding': 'identity' },
+      { id: 'dev-1', name: 'Phone' },
+    )
+    expect(relayIdentity?.headers['accept-encoding']).toBe('identity')
+
+    const direct = resolveForwardTarget(
+      {
+        upstreamOrigin: loopbackOrigin(3000),
+        upstreamCookie: () => 'host=secret',
+      },
+      { 'accept-encoding': 'gzip, br' },
+    )
+    expect(direct?.headers['accept-encoding']).toBe('identity')
+  })
+
+  it('gzips uncompressed fallback HTTP responses and avoids double-compressing pre-gzipped responses', async () => {
+    const rawText = 'console.log("hello-tunnel-gzip");'.repeat(40)
+    const preGzipped = gzipSync(Buffer.from('already-compressed-by-gateway'))
+    const upstream = await startUpstream({
+      handle: (req, res) => {
+        if (req.url === '/bundle.js') {
+          res.writeHead(200, {
+            'content-type': 'application/javascript; charset=utf-8',
+            'content-length': String(Buffer.byteLength(rawText)),
+          })
+          res.end(rawText)
+          return true
+        }
+        if (req.url === '/pre-gzipped.js') {
+          res.writeHead(200, {
+            'content-type': 'application/javascript; charset=utf-8',
+            'content-encoding': 'gzip',
+            vary: 'accept-encoding',
+          })
+          res.end(preGzipped)
+          return true
+        }
+        if (req.url === '/reset-mid-stream.js') {
+          res.writeHead(200, {
+            'content-type': 'application/javascript; charset=utf-8',
+            'content-length': '99999',
+          })
+          res.write('partial')
+          setImmediate(() => res.destroy())
+          return true
+        }
+        return false
+      },
+    })
+    const sent: TunnelFrame[] = []
+    const chunks = new Map<string, Buffer[]>()
+    const forwarder = new ServiceHttpForwarder({
+      send: (frame, payload) => {
+        sent.push(frame)
+        if (frame.t === 'http.chunk' && payload) {
+          const list = chunks.get(frame.id) ?? []
+          list.push(Buffer.from(payload))
+          chunks.set(frame.id, list)
+        }
+        return true
+      },
+      resolveTarget: () => ({ origin: loopbackOrigin(upstream.port), headers: { host: `127.0.0.1:${upstream.port}` } }),
+      outboundBuffered: () => 0,
+      armDrain: () => {},
+    })
+    cleanups.push(() => forwarder.failAll())
+
+    // 1. Uncompressed upstream + client accepts gzip (mixed case) -> fallback gzipped chunks.
+    forwarder.open('gz-1', 'GET', '/bundle.js', { 'accept-encoding': 'Gzip, deflate' })
+    forwarder.end('gz-1')
+    await waitFor(() => sent.some((f) => f.t === 'http.end' && f.id === 'gz-1'), 'gz-1 end')
+    const gzRes = sent.find((f) => f.t === 'http.response' && f.id === 'gz-1') as Extract<
+      TunnelFrame,
+      { t: 'http.response' }
+    >
+    expect(gzRes.headers['content-encoding']).toBe('gzip')
+    expect(gzRes.headers.vary).toBe('accept-encoding')
+    expect(gzRes.headers['content-length']).toBeUndefined()
+    const gzBody = Buffer.concat(chunks.get('gz-1') ?? [])
+    expect(gzBody.byteLength).toBeLessThan(Buffer.byteLength(rawText))
+    expect(gunzipSync(gzBody).toString('utf8')).toBe(rawText)
+
+    // 2. Upstream already sends content-encoding: gzip -> pass through without double compression.
+    forwarder.open('gz-2', 'GET', '/pre-gzipped.js', { 'accept-encoding': 'gzip' })
+    forwarder.end('gz-2')
+    await waitFor(() => sent.some((f) => f.t === 'http.end' && f.id === 'gz-2'), 'gz-2 end')
+    const passThroughBody = Buffer.concat(chunks.get('gz-2') ?? [])
+    expect(passThroughBody.equals(preGzipped)).toBe(true)
+    expect(gunzipSync(passThroughBody).toString('utf8')).toBe('already-compressed-by-gateway')
+
+    // 3. Premature upstream TCP reset cleans up gzip stream and emits http.error.
+    forwarder.open('gz-reset', 'GET', '/reset-mid-stream.js', { 'accept-encoding': 'gzip' })
+    forwarder.end('gz-reset')
+    await waitFor(() => sent.some((f) => f.t === 'http.error' && f.id === 'gz-reset'), 'gz-reset error')
+    expect(sent.some((f) => f.t === 'http.end' && f.id === 'gz-reset')).toBe(false)
+  })
+
+  it('disables perMessageDeflate on ServiceWsForwarder loopback upstream WebSockets', async () => {
+    const socketOptions: Array<Record<string, unknown>> = []
+    class FakeWebSocket extends EventEmitter {
+      static readonly OPEN = 1
+      readonly OPEN = 1
+      readyState = 1
+      protocol = ''
+      bufferedAmount = 0
+      constructor(_url: string | URL, _protocols?: string | string[], options?: Record<string, unknown>) {
+        super()
+        socketOptions.push(options ?? {})
+        queueMicrotask(() => this.emit('open'))
+      }
+      send(): void {}
+      pause(): void {}
+      resume(): void {}
+      close(): void {}
+      terminate(): void {}
+    }
+    const sent: TunnelFrame[] = []
+    const forwarder = new ServiceWsForwarder(
+      {
+        send: (frame) => {
+          sent.push(frame)
+          return true
+        },
+        resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
+        outboundBuffered: () => 0,
+        armDrain: () => {},
+      },
+      async () => ({ WebSocket: FakeWebSocket }) as unknown as typeof import('ws'),
+    )
+    cleanups.push(() => forwarder.failAll())
+
+    await forwarder.open('ws-no-deflate', '/api/remote.mux', {})
+    await waitFor(() => sent.some((f) => f.t === 'ws.ack' && f.id === 'ws-no-deflate'), 'ws.ack')
+    expect(socketOptions[0]?.perMessageDeflate).toBe(false)
   })
 })

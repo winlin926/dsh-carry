@@ -7,10 +7,13 @@ import { request as httpRequest, type IncomingHttpHeaders, type ServerResponse }
 import { connect as netConnect } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { test } from 'node:test'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import WebSocket from 'ws'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
+  TUNNEL_DEFLATE_OPTIONS,
   TUNNEL_FRAME_PAYLOAD_MAX,
+  shouldCompressTunnelFrame,
   splitTunnelPayload,
   splitTunnelWsPayload,
   encodeTunnelFrame,
@@ -535,7 +538,7 @@ test('pauses a slow phone WebSocket at the high-water mark and resumes it withou
     const socket = await relaySocket.promise
     slow.ws.pause()
     socket.cork()
-    const chunk = Buffer.alloc(TUNNEL_FRAME_PAYLOAD_MAX)
+    const chunk = randomBytes(TUNNEL_FRAME_PAYLOAD_MAX)
     for (let bytes = 0; bytes < 2 * TUNNEL_BACKPRESSURE_HIGH_WATER; bytes += chunk.length) {
       host.send({ t: 'ws.frame', id: slow.id, binary: true }, chunk)
     }
@@ -575,7 +578,7 @@ test('pauses phone WS fragments when the Host send buffer is full and resumes th
     const stream = await openDeviceSocket(node, host, paired.cookie, '/api/ws/upload')
     phone = stream.ws
     socket.cork()
-    const binary = Buffer.alloc(2 * TUNNEL_BACKPRESSURE_HIGH_WATER, 0x61)
+    const binary = randomBytes(2 * TUNNEL_BACKPRESSURE_HIGH_WATER)
     phone.send(binary)
     phone.send('after binary')
     await waitForQueuedBytes(socket, TUNNEL_BACKPRESSURE_HIGH_WATER)
@@ -1533,6 +1536,116 @@ test('rate limits unauthenticated device upgrades and tunnel upgrades independen
       assert.equal(await statusOf(tunnelUrl, invalid), 401)
     }
     assert.equal(await statusOf(tunnelUrl, invalid), 429)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('negotiates permessage-deflate on /v1/tunnel and client WS proxy and passes gzipped HTTP responses intact', async () => {
+  const node = await startNode()
+  try {
+    const paired = await completePairing(node)
+    paired.hostClient.close()
+    await paired.hostClient.waitOffline()
+
+    // Connect a tunnel host explicitly negotiating TUNNEL_DEFLATE_OPTIONS.
+    const hostWs = new WebSocket(`${node.baseUrl.replace(/^http/u, 'ws')}/v1/tunnel`, {
+      headers: { authorization: `Bearer ${paired.host.credential}` },
+      perMessageDeflate: TUNNEL_DEFLATE_OPTIONS,
+    })
+    await once(hostWs, 'open')
+    assert.match(hostWs.extensions, /permessage-deflate/u)
+    const host = new TestHost(hostWs, node, paired.hostId)
+    host.send({
+      t: 'hello',
+      hostId: paired.hostId,
+      version: 'test',
+      tunnelProtocol: 2,
+      capabilities: ['http', 'ws', 'assets'],
+    })
+    const deadline = Date.now() + 5_000
+    while (!node.app.services.tunnel.isHostOnline(paired.hostId)) {
+      if (Date.now() > deadline) throw new Error('the tunnel hello handshake did not complete')
+      await delay(5)
+    }
+
+    // Verify shouldCompressTunnelFrame selectivity.
+    assert.equal(shouldCompressTunnelFrame({ t: 'ws.frame', id: 'x', binary: false }, Buffer.alloc(1024)), true)
+    assert.equal(shouldCompressTunnelFrame({ t: 'ws.frame', id: 'x', binary: false }, Buffer.alloc(1023)), false)
+    assert.equal(shouldCompressTunnelFrame({ t: 'http.chunk', id: 'x' }, Buffer.alloc(4096)), false)
+
+    // 1. Client WS negotiates permessage-deflate and round-trips >= 1024-byte messages.
+    const clientWs = new WebSocket(`ws://127.0.0.1:${nodePort(node)}/api/ws/deflate`, {
+      headers: { cookie: paired.cookie },
+      perMessageDeflate: true,
+    })
+    const opened = await host.nextOfType('ws.open')
+    host.send({ t: 'ws.ack', id: opened.frame.id, ok: true })
+    await once(clientWs, 'open')
+    assert.match(clientWs.extensions, /permessage-deflate/u)
+
+    const largeText = 'deflate-ws-roundtrip-'.repeat(80)
+    assert.ok(Buffer.byteLength(largeText) >= 1024)
+    clientWs.send(largeText)
+    const forwarded = await host.next((frame) => frame.t === 'ws.frame' && frame.id === opened.frame.id)
+    assert.equal(forwarded.payload.toString('utf8'), largeText)
+
+    const replyPromise = once(clientWs, 'message')
+    hostWs.send(
+      encodeTunnelFrame({ t: 'ws.frame', id: opened.frame.id, binary: false }, Buffer.from(largeText, 'utf8')),
+      { binary: true, compress: true },
+    )
+    const [reply] = await replyPromise
+    assert.equal(String(reply), largeText)
+    clientWs.close()
+
+    // 2. HTTP gzipped response passes through HttpTunnelProxy with content-encoding: gzip intact.
+    const rawText = 'compressed-http-tunnel-body-'.repeat(50)
+    const gzipped = gzipSync(Buffer.from(rawText, 'utf8'))
+    const httpDone = new Promise<{ status: number; encoding: string | undefined; body: Buffer }>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port: nodePort(node),
+          path: '/assets/app.js',
+          headers: {
+            host: `127.0.0.1:${nodePort(node)}`,
+            cookie: paired.cookie.split(';')[0],
+            'accept-encoding': 'gzip',
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (c) => chunks.push(Buffer.from(c)))
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              encoding: res.headers['content-encoding'],
+              body: Buffer.concat(chunks),
+            }),
+          )
+          res.on('error', reject)
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+    const httpReq = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(httpReq.headers['accept-encoding'], 'gzip')
+    sendResponse(host, httpReq.id, {
+      status: 200,
+      headers: {
+        'content-type': 'application/javascript; charset=utf-8',
+        'content-encoding': 'gzip',
+        vary: 'accept-encoding',
+      },
+      body: gzipped,
+    })
+    const httpRes = await httpDone
+    assert.equal(httpRes.status, 200)
+    assert.equal(httpRes.encoding, 'gzip')
+    assert.equal(gunzipSync(httpRes.body).toString('utf8'), rawText)
+    host.close()
   } finally {
     await node.stop()
   }

@@ -20,6 +20,7 @@ import {
 import {
   isConnectionAction,
   isRemotePanelMounted,
+  panelPollIntervalMs,
   setRemotePanelMounted,
   statusSnapshotKey,
   subscribeRemotePanelMounted,
@@ -1090,4 +1091,34 @@ it('renders a visible certificate error alert inside CustomDomainDrawer', () => 
   expect(textOf(alert)).toBe(certificateError)
   const hints = findElements(tree, (el) => typeof el.props['data-hint'] === 'string')
   expect(hints.some((el) => String(el.props['data-hint']).includes(certificateError))).toBe(false)
+})
+
+it('uses 5s panel polling when idle ready and drops to 2s when busy, working, or awaiting pairings', () => {
+  const idleReady: Status = {
+    ...status,
+    phase: 'ready',
+    busy: false,
+    requests: [],
+    serviceNode: { origin: 'https://relay.example.com', connected: true, pendingPairings: [] },
+  }
+  expect(panelPollIntervalMs(idleReady, false)).toBe(5_000)
+  expect(panelPollIntervalMs(null, false)).toBe(2_000)
+  expect(panelPollIntervalMs({ ...idleReady, phase: 'off' }, false)).toBe(2_000)
+  expect(panelPollIntervalMs({ ...idleReady, phase: 'starting' }, false)).toBe(2_000)
+  expect(panelPollIntervalMs({ ...idleReady, busy: true }, false)).toBe(2_000)
+  expect(panelPollIntervalMs(idleReady, true)).toBe(2_000)
+  expect(panelPollIntervalMs(status, false)).toBe(2_000)
+  expect(
+    panelPollIntervalMs(
+      {
+        ...idleReady,
+        serviceNode: {
+          origin: 'https://relay.example.com',
+          connected: true,
+          pendingPairings: [{ requestId: 'p1', deviceName: 'Phone', expiresAt: now + 5_000 }],
+        },
+      },
+      false,
+    ),
+  ).toBe(2_000)
 })

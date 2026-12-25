@@ -97,6 +97,7 @@ import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
+import com.winlin926.dshcarry.net.LanPrefetch
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
@@ -482,7 +483,57 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         val latch = CountDownLatch(1)
         lanProbeLatch = latch
         if (target == null) {
+            LanPrefetch.clear()
             latch.countDown()
+            return
+        }
+        val canonical = hostOrigin.ifEmpty { expectedOrigin }
+        val prefetched = LanPrefetch.consume(canonical, target)
+        if (prefetched != null) {
+            lanProbeScope.launch {
+                try {
+                    val outcome = prefetched.await()
+                    if (lanProbeLatch !== latch) return@launch
+                    if (outcome.result.online) {
+                        lanProbeResult = target
+                        LaunchTiming.mark(
+                            "lan_probe_ok",
+                            mapOf(
+                                "origin" to target,
+                                "latencyMs" to outcome.result.latencyMs,
+                                "elapsedMs" to outcome.elapsedMs,
+                                "prefetched" to true,
+                            ),
+                        )
+                    } else {
+                        lanProbeResult = null
+                        LaunchTiming.mark(
+                            "lan_probe_failed",
+                            mapOf(
+                                "origin" to target,
+                                "elapsedMs" to outcome.elapsedMs,
+                                "outcome" to outcome.result.outcome.name,
+                                "prefetched" to true,
+                            ),
+                        )
+                    }
+                } catch (_: Throwable) {
+                    if (lanProbeLatch === latch) {
+                        lanProbeResult = null
+                        LaunchTiming.mark(
+                            "lan_probe_failed",
+                            mapOf(
+                                "origin" to target,
+                                "elapsedMs" to 0L,
+                                "outcome" to ProbeOutcome.UNKNOWN.name,
+                                "prefetched" to true,
+                            ),
+                        )
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
             return
         }
         LaunchTiming.mark("lan_probe_start", mapOf("origin" to target))

@@ -513,7 +513,8 @@ describe('gateway admission and transport', () => {
     expect(ws.extensions).toContain('permessage-deflate')
     ws.send('compressed hello')
     expect(String((await once(ws, 'message'))[0])).toBe('compressed hello')
-    await vi.waitFor(() => expect(f.upstreamCompression.join()).toContain('permessage-deflate'))
+    await vi.waitFor(() => expect(f.upstreamCompression.length).toBeGreaterThan(0))
+    expect(f.upstreamCompression.join()).not.toContain('permessage-deflate')
     ws.close()
   })
   it('reports an active mux route and clears it after the session closes', async () => {
@@ -1162,5 +1163,150 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     // A paired device has its own device bucket and is unaffected by the flood.
     for (let i = 0; i < 30; i += 1) expect((await report({}, f.cookie)).status).toBe(204)
     expect((await report({}, f.cookie)).status).toBe(429)
+  })
+  it('caches immutable static assets in LRU memory with gzip/identity separation, 304, and abort safety', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-cache-'))
+    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    let upstreamCalls = 0
+    let failInterrupted = true
+    const upstream = createServer((req, res) => {
+      upstreamCalls++
+      if (req.url === '/assets/app-abc12345.js') {
+        res.writeHead(200, {
+          'content-type': 'application/javascript; charset=utf-8',
+          etag: '"js-v1"',
+        })
+        res.end('console.log("cached-js-payload");'.repeat(10))
+        return
+      }
+      if (req.url === '/assets/logo-abc12345.png') {
+        res.writeHead(200, {
+          'content-type': 'image/png',
+          etag: '"png-v1"',
+        })
+        res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]))
+        return
+      }
+      if (req.url === '/assets/flaky-abc12345.js') {
+        res.writeHead(200, { 'content-type': 'text/javascript', etag: '"flaky-1"' })
+        if (failInterrupted) {
+          res.write('window.partial = true;')
+          setImmediate(() => res.destroy())
+          return
+        }
+        res.end('window.complete = true;')
+        return
+      }
+      if (req.url === '/assets/nostore-abc12345.js') {
+        res.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+        res.end('window.nostore = true;')
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      upstream.closeAllConnections()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    })
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const claim = pairing.request(pairing.issue().token, 'Phone')
+    pairing.approve(claim.id)
+    const credential = pairing.claim(claim.id, claim.key).credential!
+    const gateway = new Gateway({
+      pairing,
+      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamCookie: () => 'host-private=secret',
+      manage: async () => ({}),
+      index: async () => '<!doctype html>',
+      boot: () => '',
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+    const base = `http://127.0.0.1:${gateway.port}`
+    const cookie = `dsh_rc=${credential}`
+
+    // 1. First gzip GET populates cache; second gzip GET hits cache without calling upstream.
+    const js1 = await fetch(`${base}/assets/app-abc12345.js`, {
+      headers: { cookie, 'accept-encoding': 'gzip' },
+    })
+    expect(js1.status).toBe(200)
+    expect(js1.headers.get('content-encoding')).toBe('gzip')
+    expect(js1.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(await js1.text()).toContain('cached-js-payload')
+    expect(upstreamCalls).toBe(1)
+
+    const js2 = await fetch(`${base}/assets/app-abc12345.js`, {
+      headers: { cookie, 'accept-encoding': 'gzip' },
+    })
+    expect(js2.status).toBe(200)
+    expect(js2.headers.get('content-encoding')).toBe('gzip')
+    expect(await js2.text()).toContain('cached-js-payload')
+    expect(upstreamCalls).toBe(1)
+
+    // 2. If-None-Match hits cache and returns 304 without content-encoding/content-length or upstream call.
+    const js304 = await fetch(`${base}/assets/app-abc12345.js`, {
+      headers: { cookie, 'accept-encoding': 'gzip', 'if-none-match': '"js-v1"' },
+    })
+    expect(js304.status).toBe(304)
+    expect(js304.headers.get('etag')).toBe('"js-v1"')
+    expect(js304.headers.get('vary')).toContain('accept-encoding')
+    expect(js304.headers.get('content-encoding')).toBeNull()
+    expect(js304.headers.get('content-length')).toBeNull()
+    expect(upstreamCalls).toBe(1)
+
+    // 3. Identity variant is stored separately from gzip variant and hits cache on subsequent identity GET.
+    const id1 = await fetch(`${base}/assets/app-abc12345.js`, {
+      headers: { cookie, 'accept-encoding': 'identity' },
+    })
+    expect(id1.status).toBe(200)
+    expect(id1.headers.get('content-encoding')).toBeNull()
+    expect(await id1.text()).toContain('cached-js-payload')
+    expect(upstreamCalls).toBe(2)
+
+    const id2 = await fetch(`${base}/assets/app-abc12345.js`, {
+      headers: { cookie, 'accept-encoding': 'identity' },
+    })
+    expect(id2.status).toBe(200)
+    expect(id2.headers.get('content-encoding')).toBeNull()
+    expect(await id2.text()).toContain('cached-js-payload')
+    expect(upstreamCalls).toBe(2)
+
+    // 4. Non-compressible raw asset (.png) serves both gzip and identity clients from the same raw cache entry.
+    const png1 = await fetch(`${base}/assets/logo-abc12345.png`, {
+      headers: { cookie, 'accept-encoding': 'gzip' },
+    })
+    expect(png1.status).toBe(200)
+    expect(Buffer.from(await png1.arrayBuffer())).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]))
+    expect(upstreamCalls).toBe(3)
+
+    const png2 = await fetch(`${base}/assets/logo-abc12345.png`, {
+      headers: { cookie, 'accept-encoding': 'identity' },
+    })
+    expect(png2.status).toBe(200)
+    expect(Buffer.from(await png2.arrayBuffer())).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]))
+    expect(upstreamCalls).toBe(3)
+
+    // 5. Interrupted immutable response must NOT poison the cache.
+    await expect(
+      fetch(`${base}/assets/flaky-abc12345.js`, { headers: { cookie, 'accept-encoding': 'gzip' } }).then((r) =>
+        r.text(),
+      ),
+    ).rejects.toThrow()
+    expect(upstreamCalls).toBe(4)
+
+    failInterrupted = false
+    const flakyRecovered = await fetch(`${base}/assets/flaky-abc12345.js`, {
+      headers: { cookie, 'accept-encoding': 'gzip' },
+    })
+    expect(flakyRecovered.status).toBe(200)
+    expect(await flakyRecovered.text()).toBe('window.complete = true;')
+    expect(upstreamCalls).toBe(5)
+
+    // 6. no-store response is never cached.
+    await (await fetch(`${base}/assets/nostore-abc12345.js`, { headers: { cookie } })).text()
+    await (await fetch(`${base}/assets/nostore-abc12345.js`, { headers: { cookie } })).text()
+    expect(upstreamCalls).toBe(7)
   })
 })

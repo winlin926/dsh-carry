@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import type { RawData, WebSocket as TunnelSocket } from 'ws'
 import {
   TUNNEL_BACKPRESSURE_LOW_WATER,
+  TUNNEL_DEFLATE_OPTIONS,
   TUNNEL_HEARTBEAT_INTERVAL_MS,
   TUNNEL_HEARTBEAT_TIMEOUT_MS,
   TUNNEL_PATH,
@@ -20,6 +21,7 @@ import {
   TunnelFrameError,
   decodeTunnelFrame,
   encodeTunnelFrame,
+  shouldCompressTunnelFrame,
   type TunnelFrame,
   type TunnelRelayDevice,
 } from './remote/tunnel-protocol.js'
@@ -403,6 +405,7 @@ export class ServiceNode {
       headers: { authorization: `Bearer ${credential}` },
       handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
       maxPayload: 32 * 1024 * 1024,
+      perMessageDeflate: TUNNEL_DEFLATE_OPTIONS,
       ...(agent ? { agent } : {}),
     })
     this.socket = socket
@@ -640,7 +643,7 @@ export class ServiceNode {
       return false
     }
     try {
-      socket.send(data, { binary: true }, (failure) => {
+      socket.send(data, { binary: true, compress: shouldCompressTunnelFrame(frame, payload) }, (failure) => {
         if (!failure) return
         this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: '向节点发送数据失败。' })
       })

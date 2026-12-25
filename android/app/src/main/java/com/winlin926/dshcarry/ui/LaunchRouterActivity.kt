@@ -9,6 +9,7 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.LanPrefetch
 
 /** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
 internal object LaunchRouterPolicy {
@@ -55,6 +56,16 @@ class LaunchRouterActivity : ComponentActivity() {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session", "origin" to origin))
                 // Start the process-wide extension while Android launches the session Activity.
                 BrowserEngineFactory.runtime(applicationContext)
+                val lanTarget = LanEntryPolicy.select(
+                    record = recent,
+                    currentOrigin = origin,
+                    networkType = LaunchTiming.detectNetworkType(applicationContext),
+                    pairingLaunch = false,
+                )
+                if (lanTarget != null) {
+                    LaunchTiming.mark("lan_prefetch_start", mapOf("origin" to lanTarget))
+                    LanPrefetch.start(origin, lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
+                }
                 startActivity(
                     Intent(this, SessionWebViewActivity::class.java)
                         .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin),

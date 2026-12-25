@@ -227,12 +227,13 @@ export class DirectBridge {
       }
     }
     const host = '127.0.0.1:' + port
+    const acceptGzip = input.gzip === true
     return {
       ...headers,
       host,
       origin: 'http://' + host,
       'sec-fetch-site': 'same-origin',
-      'accept-encoding': 'identity',
+      'accept-encoding': acceptGzip ? 'gzip' : 'identity',
       [DIRECT_MARK]: this.options.mark(),
     }
   }
@@ -291,7 +292,16 @@ export class DirectBridge {
         return
       }
       call.res = res
+      const status = res.statusCode ?? 502
       const eventStream = /^text\/event-stream(?:\s*;|\s*$)/i.test(res.headers['content-type'] ?? '')
+      const gzipped =
+        input.gzip === true &&
+        !eventStream &&
+        method !== 'HEAD' &&
+        status !== 204 &&
+        status !== 205 &&
+        status !== 304 &&
+        /\bgzip\b/i.test(String(res.headers['content-encoding'] ?? ''))
       const headers: Record<string, string | string[]> = {}
       for (const [name, value] of Object.entries(res.headers)) {
         if (
@@ -299,12 +309,13 @@ export class DirectBridge {
           name === 'connection' ||
           name === 'transfer-encoding' ||
           name === 'keep-alive' ||
-          name === 'set-cookie'
+          name === 'set-cookie' ||
+          (gzipped && (name === 'content-encoding' || name === 'content-length'))
         )
           continue
         headers[name] = value
       }
-      send({ t: 'result', id, payload: controlPayload({ status: res.statusCode ?? 502, headers }) })
+      send({ t: 'result', id, payload: controlPayload({ status, headers, ...(gzipped ? { gzip: true } : {}) }) })
       progress()
       // Pull at most one frame past the high watermark across all responses. Control frames can
       // still use the channel while Node backpressures the upstream sockets in readable mode.

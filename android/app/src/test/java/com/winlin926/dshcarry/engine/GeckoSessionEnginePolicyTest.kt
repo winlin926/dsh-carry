@@ -174,4 +174,33 @@ class GeckoSessionEnginePolicyTest {
         assertEquals(500L, SessionNetworkMonitor.NETWORK_DEBOUNCE_MS)
         assertEquals(180_000L, GeckoSessionEngine.SUSPEND_DELAY_MS)
     }
+
+    @Test
+    fun cookieMirrorMemoExtractsDshRcAndInvalidatesOnChangeOrClear() {
+        assertNull(CookieMirrorMemo.extractDshRc(null))
+        assertNull(CookieMirrorMemo.extractDshRc("   "))
+        assertNull(CookieMirrorMemo.extractDshRc("other=1; dsh_rc=   "))
+        assertEquals("tok-1", CookieMirrorMemo.extractDshRc("foo=bar; dsh_rc=tok-1; Path=/"))
+
+        val from = "https://dsh.example"
+        val to = "http://192.168.8.176:43128"
+        val memo = CookieMirrorMemo()
+
+        assertTrue(memo.canSkip(from, from, null, null))
+        assertFalse(memo.canSkip(from, to, "foo=bar", "dsh_rc=tok-1"))
+        assertTrue(memo.canSkip(from, to, "dsh_rc=tok-1", "other=1; dsh_rc=tok-1"))
+        assertFalse(memo.canSkip(from, to, "dsh_rc=tok-1", "dsh_rc=old"))
+
+        memo.recordMirrored(from, to, "dsh_rc=tok-1")
+        assertTrue(memo.canSkip(from, to, "a=1; dsh_rc=tok-1", null))
+        assertFalse(memo.canSkip(from, to, "dsh_rc=tok-2", null))
+
+        memo.invalidateOrigin(from)
+        assertFalse(memo.canSkip(from, to, "dsh_rc=tok-1", null))
+
+        memo.recordMirrored(from, to, "dsh_rc=tok-1")
+        assertTrue(memo.canSkip(from, to, "dsh_rc=tok-1", null))
+        memo.invalidateOrigin(to)
+        assertFalse(memo.canSkip(from, to, "dsh_rc=tok-1", null))
+    }
 }

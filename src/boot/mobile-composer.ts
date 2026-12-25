@@ -12,14 +12,14 @@ const css = `
   [data-composer-card] button:has(>img) ~ button[aria-label]:last-child::after {
     content:""; position:absolute; inset:-7px; border-radius:50%;
   }
-  [data-chat-flow] [data-clock]:has(> .carry-more) { gap:4px; flex-wrap:wrap; height:auto; min-height:36px; opacity:1 }
+  [data-chat-flow] [data-clock][data-carry-actions] { gap:4px; flex-wrap:wrap; height:auto; min-height:36px; opacity:1 }
   [data-chat-flow] [data-clock] > .carry-more {
     display:inline-grid; place-items:center; width:40px; height:36px; padding:0;
     border:none; border-radius:14px; background:none; color:var(--dsw-alias-label-secondary,currentColor);
   }
   [data-clock] > .carry-more svg { width:22px; height:22px; stroke:currentColor; stroke-width:3; stroke-linecap:round }
   [data-clock] > .carry-more:active { background:color-mix(in srgb,currentColor 9%,transparent) }
-  [data-chat-flow] [data-clock]:has(> .carry-more[aria-expanded=false]):not(:has([data-action-ongoing]))
+  [data-chat-flow] [data-clock][data-carry-collapsed]:not(:has([data-action-ongoing]))
     > :not(.carry-more, button:first-of-type) { display:none !important }
   [data-chat-flow] [data-clock] > button:first-of-type { min-width:36px; min-height:36px }
 }
@@ -58,6 +58,11 @@ function pickerButton(label: string, path: string, action: () => void, iconOnly 
 // Keep DSH's own buttons, focus, permission checks and in-progress actions intact.
 function installMessageActions(say: SayFn) {
   const selector = '[data-clock="start"],[data-clock="end"]'
+  const scopeSelector = '[data-conversation-content], [data-phase], main'
+  const setExpanded = (more: Element, expanded: boolean) => {
+    more.setAttribute('aria-expanded', String(expanded))
+    more.parentElement?.toggleAttribute('data-carry-collapsed', !expanded)
+  }
   const enhance = (row: Element) => {
     if (!row.closest('[data-chat-flow]') || row.querySelector('.carry-more')) return
     const copy = row.querySelector(':scope > button:first-of-type')
@@ -66,23 +71,81 @@ function installMessageActions(say: SayFn) {
       say('更多操作', 'More actions'),
       'M5 12h.01M12 12h.01M19 12h.01',
       () => {
-        more.setAttribute('aria-expanded', String(more.getAttribute('aria-expanded') !== 'true'))
+        setExpanded(more, more.getAttribute('aria-expanded') !== 'true')
       },
       true,
     )
     more.className = 'carry-more'
-    more.setAttribute('aria-expanded', 'false')
+    row.setAttribute('data-carry-actions', '')
     copy.after(more)
+    setExpanded(more, false)
+    row.setAttribute('data-carry-collapsed', '')
   }
-  // Ignore streamed text mutations and only walk newly mounted subtrees.
-  const observer = new MutationObserver((changes) => {
-    for (const change of changes) {
-      for (const node of change.addedNodes) {
-        if (!(node instanceof Element)) continue
-        if (node.matches(selector)) enhance(node)
-        else if (node.childElementCount) node.querySelectorAll(selector).forEach(enhance)
+  const pending = new Set<Element>()
+  let flushScheduled = false
+  let inCooldown = false
+  let activeFlow: Element | null = document.querySelector('[data-chat-flow]')
+  const scheduleFrame =
+    typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn: () => void) => setTimeout(fn, 16)
+  const endCooldown = () => {
+    inCooldown = false
+    if (flushScheduled) flush()
+  }
+  const flush = () => {
+    flushScheduled = false
+    const batch = [...pending]
+    pending.clear()
+    for (const node of batch) {
+      if (!node.isConnected) continue
+      if (node.matches(selector)) {
+        enhance(node)
+        continue
+      }
+      if (!node.childElementCount) continue
+      if (node.matches('[data-chat-flow]')) {
+        activeFlow = node
+        node.querySelectorAll(selector).forEach(enhance)
+        continue
+      }
+      const closestFlow = node.closest('[data-chat-flow]')
+      if (closestFlow) {
+        activeFlow = closestFlow
+        node.querySelectorAll(selector).forEach(enhance)
+        continue
+      }
+      if (!activeFlow?.isConnected) activeFlow = document.querySelector('[data-chat-flow]')
+      if (
+        (activeFlow && node.contains(activeFlow)) ||
+        node.matches(scopeSelector) ||
+        Boolean(node.closest(scopeSelector)) ||
+        !activeFlow
+      ) {
+        for (const flow of node.querySelectorAll('[data-chat-flow]')) {
+          activeFlow = flow
+          flow.querySelectorAll(selector).forEach(enhance)
+        }
       }
     }
+  }
+  const scheduleFlush = () => {
+    if (flushScheduled) return
+    flushScheduled = true
+    if (inCooldown) return
+    inCooldown = true
+    queueMicrotask(flush)
+    scheduleFrame(endCooldown)
+  }
+  // Ignore streamed text mutations and only walk newly mounted subtrees inside chat flow.
+  const observer = new MutationObserver((changes) => {
+    let added = false
+    for (const change of changes) {
+      for (const node of change.addedNodes) {
+        if (!(node instanceof Element) || node.classList.contains('carry-more')) continue
+        pending.add(node)
+        added = true
+      }
+    }
+    if (added) scheduleFlush()
   })
   observer.observe(document.documentElement, { childList: true, subtree: true })
   document.querySelectorAll(selector).forEach(enhance)
@@ -93,7 +156,7 @@ function installMessageActions(say: SayFn) {
     const more = message?.querySelector<HTMLButtonElement>('.carry-more')
     if (!more || !window.getSelection()?.isCollapsed) return
     event.preventDefault()
-    more.setAttribute('aria-expanded', 'true')
+    setExpanded(more, true)
   })
 }
 

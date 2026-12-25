@@ -83,6 +83,19 @@ export function statusSnapshotKey(state: Status | null, now = Date.now()): strin
   ])
 }
 
+export function panelPollIntervalMs(state: Status | null, working: boolean): number {
+  if (
+    state?.phase === 'ready' &&
+    !state.busy &&
+    !working &&
+    state.requests.length === 0 &&
+    (state.serviceNode?.pendingPairings.length ?? 0) === 0
+  ) {
+    return 5_000
+  }
+  return 2_000
+}
+
 export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLocale) {
   const text = useText(locale)
   const textRef = React.useRef(text)
@@ -128,6 +141,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     feedbackTimer.current = setTimeout(() => setFeedback(null), 2200)
   }
   const refreshTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pollTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const mounted = React.useRef(true)
   const clearError = React.useCallback(() => {
@@ -136,6 +150,8 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const pending = React.useRef<number | null>(null)
   const revision = React.useRef(0)
   const acting = React.useRef(false)
+  const workingRef = React.useRef(false)
+  workingRef.current = Boolean(workingAction)
   const renewing = React.useRef(false)
 
   const renewExpired = React.useCallback(
@@ -196,6 +212,19 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     }
   }, [locale, renewExpired, updateStatus])
 
+  const schedulePoll = React.useCallback(() => {
+    clearTimeout(pollTimer.current)
+    pollTimer.current = undefined
+    if (!mounted.current || document.hidden) return
+    const delayMs = panelPollIntervalMs(displayed.current.state, acting.current || workingRef.current)
+    pollTimer.current = setTimeout(() => {
+      if (!mounted.current) return
+      void refresh().finally(() => {
+        schedulePoll()
+      })
+    }, delayMs)
+  }, [refresh])
+
   React.useEffect(() => {
     setRemotePanelMounted(true)
     return () => setRemotePanelMounted(false)
@@ -203,12 +232,24 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
 
   React.useEffect(() => {
     mounted.current = true
-    const update = () => {
-      void refresh()
+    const runAndReschedule = () => {
+      clearTimeout(pollTimer.current)
+      pollTimer.current = undefined
+      if (!mounted.current || document.hidden) return
+      void refresh().finally(() => {
+        schedulePoll()
+      })
     }
-    update()
-    const timer = setInterval(update, 2000)
-    document.addEventListener('visibilitychange', update)
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimeout(pollTimer.current)
+        pollTimer.current = undefined
+      } else {
+        runAndReschedule()
+      }
+    }
+    runAndReschedule()
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       mounted.current = false
       revision.current++
@@ -216,10 +257,10 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       clearTimeout(copiedTimer.current)
       clearTimeout(feedbackTimer.current)
       clearTimeout(refreshTimer.current)
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', update)
+      clearTimeout(pollTimer.current)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
-  }, [refresh])
+  }, [refresh, schedulePoll])
 
   const update = updateStoreFor(manager)
   const [managerReady, setManagerReady] = React.useState(() => {
@@ -265,11 +306,20 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   const act = async (action: string, fields: Record<string, unknown> = {}) => {
     if (acting.current) return false
     acting.current = true
+    workingRef.current = true
     const ticket = ++revision.current
     clearTimeout(refreshTimer.current)
+    clearTimeout(pollTimer.current)
+    pollTimer.current = undefined
     const refreshSoon = () => {
       refreshTimer.current = setTimeout(() => {
-        if (ticket === revision.current) void refresh()
+        if (ticket === revision.current) {
+          clearTimeout(pollTimer.current)
+          pollTimer.current = undefined
+          void refresh().finally(() => {
+            schedulePoll()
+          })
+        }
       }, 200)
     }
     setWorkingAction(action)
@@ -439,9 +489,11 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     } finally {
       if (ticket === revision.current) {
         acting.current = false
+        workingRef.current = false
         if (mounted.current) {
           setWorkingAction('')
           setWorkingNode('')
+          schedulePoll()
         }
       }
     }
