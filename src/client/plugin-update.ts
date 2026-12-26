@@ -545,6 +545,8 @@ export class PluginUpdate {
     reason?: string | LocalizedText,
     verify = true,
   ): Promise<UpdateSnapshot> {
+    const prefixZh = typeof reason === 'string' ? reason : (reason?.zh ?? '')
+    const prefixEn = typeof reason === 'string' ? (/\p{Script=Han}/u.test(reason) ? '' : reason) : (reason?.en ?? '')
     const manager = verify ? this.manager() : null
     if (manager) {
       try {
@@ -553,16 +555,16 @@ export class PluginUpdate {
           if (answer.value?.version === target) {
             this.patch({
               phase: 'installed',
-              statusCode: 'installed',
+              statusCode: 'installed-restart',
               busy: false,
               progress: null,
               installed: target,
               latest: target,
               checkedAt: this.now(),
-              messageText: t(`已安装 ${target}`, `Installed ${target}`),
+              messageText: t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`),
               detailText: t(
-                '上一次更新已经完成，不需要重复安装。',
-                'The previous update already finished; no need to install again.',
+                `${prefixZh ? `${prefixZh} ` : ''}更新请求的结果不确定，但插件管理器已报告新版本安装完成，不需要重复安装；请重启 DSH 后生效。`,
+                `${prefixEn ? `${prefixEn} ` : ''}The update request ended uncertain, but Plugin Manager reports the new version installed; no need to install again. Restart DSH to apply it.`,
               ),
             })
             return this.state
@@ -573,8 +575,6 @@ export class PluginUpdate {
       }
     }
     if (ticket === this.generation) {
-      const prefixZh = typeof reason === 'string' ? reason : (reason?.zh ?? '')
-      const prefixEn = typeof reason === 'string' ? (/\p{Script=Han}/u.test(reason) ? '' : reason) : (reason?.en ?? '')
       this.patch({
         phase: 'error',
         statusCode: 'uncertain',
@@ -582,8 +582,8 @@ export class PluginUpdate {
         progress: null,
         messageText: t('更新结果不确定', 'Update status uncertain'),
         detailText: t(
-          `${prefixZh ? `${prefixZh} ` : ''}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。`,
-          `${prefixEn ? `${prefixEn} ` : ''}Open DSH Plugin Manager to check the installed version before retrying.`,
+          `${prefixZh ? `${prefixZh} ` : ''}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。若已安装新版本，请重启 DSH 后生效。`,
+          `${prefixEn ? `${prefixEn} ` : ''}Open DSH Plugin Manager to check the installed version before retrying. If the new version is installed, restart DSH to apply it.`,
         ),
         checkedAt: this.now(),
       })

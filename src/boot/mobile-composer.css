@@ -10,6 +10,8 @@
     content:""; position:absolute; inset:-7px; border-radius:50%;
   }
   [data-chat-flow] [data-clock][data-carry-actions] { gap:4px; flex-wrap:wrap; height:auto; min-height:40px; opacity:1 }
+  [data-chat-flow] [data-clock="start"][data-carry-actions] { max-width:100%; justify-content:flex-end }
+  [data-chat-flow] [data-clock="start"][data-carry-actions] > :not(.carry-more) { max-width:100% }
   [data-chat-flow] [data-clock][data-carry-actions] > button { flex:none; min-width:40px; min-height:40px }
   [data-chat-flow] [data-clock] > .carry-more[hidden],
   [data-chat-flow] [data-clock]:has([data-action-ongoing]) > .carry-more { display:none }

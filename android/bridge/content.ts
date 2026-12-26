@@ -816,8 +816,13 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
 
   let restoreTimer: ReturnType<typeof setTimeout> | null = null
   let restoreObserver: MutationObserver | null = null
+  // Every start/cancel bumps the token so a stale attempt can never post a result for a newer restore.
+  let restoreToken = 0
+  let activeRestoreId = ''
 
   function cleanupRestore() {
+    restoreToken += 1
+    activeRestoreId = ''
     if (restoreTimer !== null) clearTimeout(restoreTimer)
     restoreTimer = null
     if (restoreObserver) {
@@ -827,6 +832,21 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
         // Ignore observer disconnect errors.
       }
       restoreObserver = null
+    }
+  }
+
+  function cancelRestore(id: string) {
+    if (id && id !== activeRestoreId) return
+    cleanupRestore()
+  }
+
+  // Server-rendered denial/error/pairing pages share the origin but have no workspace shell.
+  function workspaceDocument() {
+    if (typeof document === 'undefined' || !document?.querySelector) return false
+    try {
+      return Boolean(document.querySelector(dom.shell))
+    } catch (_err) {
+      return false
     }
   }
 
@@ -987,9 +1007,20 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
     return false
   }
 
-  function startRestorePageState(raw: unknown) {
+  function startRestorePageState(raw: unknown, id: string) {
     cleanupRestore()
-    if (!raw || typeof raw !== 'object' || typeof document === 'undefined') return
+    if (!raw || typeof raw !== 'object' || typeof document === 'undefined') {
+      if (id)
+        postAction({
+          type: 'restorePageStateResult',
+          id,
+          ok: false,
+          draftRestored: false,
+          scrollRestored: false,
+          workspace: true,
+        })
+      return
+    }
     const payload = raw as NativeMessage
     const wantSession = typeof payload.sessionId === 'string' && payload.sessionId ? payload.sessionId : null
     const wantDraft = typeof payload.draftText === 'string' ? payload.draftText : ''
@@ -997,13 +1028,27 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
       typeof payload.scrollTop === 'number' && payload.scrollTop > 0 && payload.atBottom === false
         ? Math.round(payload.scrollTop)
         : 0
-    if (!wantSession && !wantDraft && !wantScroll) return
+    if (!wantSession && !wantDraft && !wantScroll) {
+      if (id)
+        postAction({
+          type: 'restorePageStateResult',
+          id,
+          ok: true,
+          draftRestored: true,
+          scrollRestored: true,
+          workspace: true,
+        })
+      return
+    }
+    activeRestoreId = id
+    const token = restoreToken
     let sessionClicked = false
     let draftRestored = !wantDraft
     let scrollRestored = !wantScroll
     const deadline = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 6000
 
     const attempt = () => {
+      if (token !== restoreToken) return
       if (!isAuthorizedOrigin()) {
         cleanupRestore()
         return
@@ -1038,12 +1083,16 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
       }
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
       if ((sessionMatched && draftRestored && scrollRestored) || now >= deadline) {
+        const ok = sessionMatched && draftRestored && scrollRestored
+        const workspace = workspaceDocument()
         cleanupRestore()
         postAction({
           type: 'restorePageStateResult',
-          ok: sessionMatched && draftRestored && scrollRestored,
+          id,
+          ok,
           draftRestored,
           scrollRestored,
+          workspace,
         })
         return
       }
@@ -1315,8 +1364,10 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
       }
     } else if (message.type === 'restorePageState') {
       if (isAuthorizedOrigin()) {
-        startRestorePageState(message.state)
+        startRestorePageState(message.state, typeof message.id === 'string' ? message.id : '')
       }
+    } else if (message.type === 'cancelPageStateRestore') {
+      cancelRestore(typeof message.id === 'string' ? message.id : '')
     } else if (message.type === 'imeHidden') {
       if (installed && isAuthorizedOrigin()) collapseEditorSelection()
     } else if (message.type === 'clearAssetCaches') {

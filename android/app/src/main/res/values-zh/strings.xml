@@ -277,6 +277,8 @@
     <string name="update_banner_ready">新版本 v%1$s 已就绪</string>
     <string name="update_banner_view">查看</string>
     <string name="update_banner_install">安装</string>
+    <string name="update_banner_cancelled">更新已取消 · v%1$s</string>
+    <string name="update_banner_retry">立即重试</string>
     <string name="update_notify_channel_progress_name">应用更新下载进度</string>
     <string name="update_notify_channel_ready_name">应用更新就绪提醒</string>
     <string name="update_notify_downloading_title">正在下载 DSH Carry v%1$s</string>

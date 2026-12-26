@@ -45,8 +45,8 @@ internal data class SessionFailure(val kind: SessionErrorKind, val message: Stri
 @Composable
 internal fun SessionActionBanner(
     title: String,
-    actionLabel: String,
-    onAction: () -> Unit,
+    actionLabel: String?,
+    onAction: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -71,15 +71,17 @@ internal fun SessionActionBanner(
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            TextButton(
-                onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = actionLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            if (actionLabel != null && onAction != null) {
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = actionLabel,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
             TextButton(
                 onClick = onDismiss,

@@ -18,6 +18,8 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.ui.PageStateSnapshot
+import com.winlin926.dshcarry.ui.PageStateRestoreResult
+import com.winlin926.dshcarry.ui.PendingPageStateRestore
 import com.winlin926.dshcarry.ui.SessionLaunchPolicy
 import com.winlin926.dshcarry.ui.SessionPagePolicy
 import com.winlin926.dshcarry.util.DeviceNameResolver
@@ -71,6 +73,8 @@ internal class GeckoSessionEngine(
     private var pendingPageStateId: String? = null
     private var pendingPageStateCallback: ((PageStateSnapshot?) -> Unit)? = null
     private var pendingPageStateTimeout: Runnable? = null
+    private var pendingRestoreId: String? = null
+    private var pendingRestoreTimeout: Runnable? = null
     private var networkChangeEpoch = 0
     private var lastNetworkState: NetworkState = NetworkState.UNKNOWN
     private var lastLanReachableOverVpn: Boolean? = null
@@ -184,6 +188,20 @@ internal class GeckoSessionEngine(
                     if (port !== activeBridgePort || id.isEmpty() || id != pendingPageStateId) return
                     resolvePendingPageState(parsePageStateSnapshot(payload))
                 }
+                "restorePageStateResult" -> {
+                    val id = payload.optString("id", "")
+                    if (port !== activeBridgePort || id.isEmpty() || id != pendingRestoreId) return
+                    clearPendingRestore()
+                    host.onPageStateRestoreResult(
+                        PageStateRestoreResult(
+                            id = id,
+                            ok = payload.optBoolean("ok", false),
+                            draftRestored = payload.optBoolean("draftRestored", false),
+                            scrollRestored = payload.optBoolean("scrollRestored", false),
+                            workspace = payload.optBoolean("workspace", true),
+                        ),
+                    )
+                }
             }
         }
 
@@ -230,7 +248,7 @@ internal class GeckoSessionEngine(
                 .put("networkType", currentState.legacyType())
                 .put("networkState", currentState.toJson())
             runCatching { port.postMessage(initMsg) }
-            host.consumePendingPageStateRestore()?.let { restore ->
+            host.pendingPageStateRestore()?.let { restore ->
                 pushRestorePageState(port, restore)
             }
             if (networkChangePending) {
@@ -590,7 +608,20 @@ internal class GeckoSessionEngine(
                             )
                             loadSessionUri(host.initialUrl)
                         } else {
-                            startUpstreamLoad()
+                            // A reachable but unauthorized public entry beats falling back to a dead LAN
+                            // canonical page: keep the reachable page and let the host explain why to pair.
+                            val unauthorized = host.consumeUnauthorizedAlternateEntry()
+                            if (unauthorized != null) {
+                                host.useLanEntry(unauthorized)
+                                host.onAlternateEntryUnauthorized(unauthorized)
+                                LaunchTiming.mark(
+                                    "load_uri",
+                                    mapOf("target" to "public", "reason" to "authorization_failed"),
+                                )
+                                loadSessionUri(host.initialUrl)
+                            } else {
+                                startUpstreamLoad()
+                            }
                         }
                     }
                 }, "dsh-lan-decision").apply { isDaemon = true }.start()
@@ -888,16 +919,44 @@ internal class GeckoSessionEngine(
         atBottom = payload.optBoolean("atBottom", true),
     )
 
-    private fun pushRestorePageState(port: WebExtension.Port, restore: PageStateSnapshot) {
+    private fun pushRestorePageState(port: WebExtension.Port, restore: PendingPageStateRestore) {
+        clearPendingRestore()
+        val snapshot = restore.snapshot
         val stateJson = JSONObject()
-            .put("draftText", restore.draftText)
-            .put("scrollTop", restore.scrollTop)
-            .put("atBottom", restore.atBottom)
-        if (!restore.sessionId.isNullOrBlank()) stateJson.put("sessionId", restore.sessionId)
+            .put("draftText", snapshot.draftText)
+            .put("scrollTop", snapshot.scrollTop)
+            .put("atBottom", snapshot.atBottom)
+        if (!snapshot.sessionId.isNullOrBlank()) stateJson.put("sessionId", snapshot.sessionId)
         val msg = JSONObject()
             .put("type", "restorePageState")
+            .put("id", restore.id)
             .put("state", stateJson)
-        runCatching { port.postMessage(msg) }
+        val sent = runCatching { port.postMessage(msg) }.isSuccess
+        if (!sent) {
+            host.onPageStateRestoreResult(PageStateRestoreResult(id = restore.id, ok = false, workspace = false))
+            return
+        }
+        pendingRestoreId = restore.id
+        val timeout = Runnable {
+            if (pendingRestoreId != restore.id) return@Runnable
+            clearPendingRestore()
+            host.onPageStateRestoreResult(PageStateRestoreResult(id = restore.id, ok = false, timedOut = true))
+        }
+        pendingRestoreTimeout = timeout
+        mainHandler.postDelayed(timeout, RESTORE_RESULT_TIMEOUT_MS)
+    }
+
+    private fun clearPendingRestore() {
+        pendingRestoreTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingRestoreTimeout = null
+        pendingRestoreId = null
+    }
+
+    override fun cancelPageStateRestore() {
+        val id = pendingRestoreId ?: return
+        clearPendingRestore()
+        val port = activeBridgePort ?: return
+        runCatching { port.postMessage(JSONObject().put("type", "cancelPageStateRestore").put("id", id)) }
     }
 
     private fun handleNetworkStateChanged(state: NetworkState) {
@@ -987,6 +1046,7 @@ internal class GeckoSessionEngine(
         clearPendingBack()
         clearPendingCacheClear()
         clearPendingPageState()
+        clearPendingRestore()
         dismissPopup()
         activeBridgePort?.let { runCatching { it.disconnect() } }
         activeBridgePort = null
@@ -1008,6 +1068,8 @@ internal class GeckoSessionEngine(
         private const val BRIDGE_NAME = "dshCarryNative"
         private const val TAG = "DshCarryGecko"
         internal const val SUSPEND_DELAY_MS = 180_000L
+        // The content script gives up after 6s; allow its result to arrive before failing closed.
+        private const val RESTORE_RESULT_TIMEOUT_MS = 7_000L
     }
 }
 

@@ -1,5 +1,5 @@
 import { NODE_API, type HostRegistrationResult } from '../../../../src/remote/node-api.js'
-import { hostRegistrationSchema } from '../../contract.js'
+import { HOST_ID_PATTERN, hostRegistrationSchema } from '../../contract.js'
 import { ApiError, rateLimited } from '../../errors.js'
 import { createToken, deriveHostIdentity, hashToken, verifyHostRegistrationProof } from '../../identity.js'
 import type { AppServices } from '../../services.js'
@@ -35,6 +35,11 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
     }
     if (!verifyHostRegistrationProof({ deviceId, name, identityKey, clientVersion, proof })) {
       throw ApiError.unauthorized('HOST_PROOF_INVALID', 'The host registration proof is not valid.')
+    }
+    // A host-id-shaped deviceId belongs to the identity-key namespace: only its own derived Host id may be used.
+    // Legacy ULID/UUID device ids stay accepted for older plugins, but can never occupy another Host's id.
+    if (HOST_ID_PATTERN.test(deviceId) && deviceId !== identity.hostId) {
+      throw ApiError.badRequest('HOST_DEVICE_ID_MISMATCH', 'deviceId must equal the Host id derived from identityKey.')
     }
     const existing = repos.findHostByDeviceId(deviceId)
     if (existing) throw ApiError.conflict('HOST_ALREADY_REGISTERED', 'This device id is already registered.')

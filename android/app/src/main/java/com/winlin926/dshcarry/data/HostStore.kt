@@ -62,6 +62,16 @@ class HostStore(context: Context) {
         if (revoked) prefs.edit().putBoolean(key, true).apply() else prefs.edit().remove(key).apply()
     }
 
+    /**
+     * Clears revocation for [rawOrigin] and every route of the saved host it belongs to. Called when a
+     * route is proven authorized again or a re-pairing succeeds, so stale `revoked:` markers never
+     * exclude a freshly paired LAN route.
+     */
+    fun clearRevokedForHost(rawOrigin: String) {
+        val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
+        for (item in revokedOriginsToClear(origin, findByOriginOrRoute(origin))) setRevoked(item, false)
+    }
+
     fun autoConnectHost(): HostRecord? {
         val recent = getAll().firstOrNull() ?: return null
         if (!isRevoked(recent.origin)) return recent
@@ -368,6 +378,19 @@ class HostStore(context: Context) {
         ): Boolean {
             val target = monitoredOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return false
             return target in deletedOrigins
+        }
+
+        /** Every origin whose revocation marker becomes stale once [origin] is authorized again. */
+        internal fun revokedOriginsToClear(origin: String, record: HostRecord?): Set<String> {
+            val origins = LinkedHashSet<String>()
+            HostUrlPolicy.normalizeHostOrigin(origin)?.let { origins.add(it) }
+            if (record == null) return origins
+            HostUrlPolicy.normalizeHostOrigin(record.origin)?.let { origins.add(it) }
+            for (route in record.effectiveRoutes()) {
+                HostUrlPolicy.normalizeHostOrigin(route.origin)?.let { origins.add(it) }
+            }
+            record.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it)?.let(origins::add) }
+            return origins
         }
     }
 }

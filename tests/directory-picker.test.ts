@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { installDirectoryPicker } from '../src/boot/directory-picker.js'
+import PICKER_CSS from '../src/boot/directory-picker-style.css?carry-inline'
 import type { HostDirectoryListing } from '../src/shared/manage-contract.js'
 
 const listing = (path: string): HostDirectoryListing => ({
@@ -87,4 +88,49 @@ it('creates a folder once and navigates to the canonical path from the host', as
   })
   button('.dsh-rc-dp-select').click()
   expect(await selected).toBe('/Work')
+})
+
+const BASE = '#dsh-rc-dir-picker {\n  color-scheme: light dark;'
+const SYSTEM_DARK = '@media (prefers-color-scheme: dark) {\n  #dsh-rc-dir-picker {\n    color-scheme: dark;'
+const HOST_DARK =
+  ':is(body[data-ds-dark-theme], html[data-ds-theme-source="dark"], [data-theme="dark"], .dark) #dsh-rc-dir-picker {'
+const HOST_LIGHT = ':is(html[data-ds-theme-source="light"], [data-theme="light"]) #dsh-rc-dir-picker {'
+
+describe('directory picker theme palette', () => {
+  const palette = (selector: string) => {
+    const start = PICKER_CSS.indexOf(selector)
+    expect(start, selector).toBeGreaterThanOrEqual(0)
+    const open = PICKER_CSS.indexOf('{', start)
+    const declarations = PICKER_CSS.slice(open + 1, PICKER_CSS.indexOf('}', open))
+    return new Map(
+      Array.from(declarations.matchAll(/(--dp-[a-z-]+|color-scheme)\s*:\s*([^;]+);/g), (match) => [
+        match[1]!,
+        match[2]!.trim(),
+      ]),
+    )
+  }
+  const base = palette(BASE)
+  const systemDark = palette(SYSTEM_DARK)
+  const hostDark = palette(HOST_DARK)
+  const hostLight = palette(HOST_LIGHT)
+
+  it('follows the real DSH theme markers and lets explicit light beat the dark system fallback', () => {
+    expect(hostDark.get('color-scheme')).toBe('dark')
+    expect(hostLight.get('color-scheme')).toBe('light')
+    expect(PICKER_CSS.indexOf(HOST_DARK)).toBeGreaterThan(PICKER_CSS.indexOf(SYSTEM_DARK))
+    expect(PICKER_CSS.indexOf(HOST_LIGHT)).toBeGreaterThan(PICKER_CSS.indexOf(HOST_DARK))
+  })
+
+  it('overrides every palette token in both directions instead of mixing dark leftovers into light', () => {
+    const tokens = [...base.keys()].sort()
+    expect(tokens).toEqual(
+      expect.arrayContaining(['--dp-primary-bg', '--dp-folder-ink', '--dp-ink', '--dp-line-strong']),
+    )
+    expect([...systemDark.keys()].sort()).toEqual(tokens)
+    expect([...hostDark.keys()].sort()).toEqual(tokens)
+    expect([...hostLight.keys()].sort()).toEqual(tokens)
+    expect(hostLight.get('--dp-primary-bg')).toBe('#111318')
+    expect(hostDark.get('--dp-primary-bg')).toBe('#f4f5f7')
+    expect(hostLight.get('--dp-folder-ink')).not.toBe(hostDark.get('--dp-folder-ink'))
+  })
 })

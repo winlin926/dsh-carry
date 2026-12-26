@@ -1,5 +1,6 @@
 import { panelStatus } from './fixtures/panel-status.js'
 import * as React from 'react'
+import { readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { beginRender, reset } from './fixtures/panel-hooks.js'
 import { handleEditKey, NameEditor, useInlineEdit } from '../src/client/components/InlineEdit.js'
@@ -16,6 +17,7 @@ import {
 } from '../src/client/components/PublicChannelDrawers.js'
 import { PublicTab } from '../src/client/components/PublicTab.js'
 import { shouldShowTopError } from '../src/client/RemoteControlPanel.js'
+import { manualCheckRecovered, manualCheckTarget } from '../src/client/panel-feedback.js'
 import {
   activeAtLabel,
   resolveActivePublicChannel,
@@ -1251,3 +1253,178 @@ it('keeps top-level action error visible on PublicTab even when it matches state
   expect(shouldShowTopError('action failed', { error: 'other error' }, 'connect', false)).toBe(true)
   expect(shouldShowTopError('boom', null, 'connect', false)).toBe(true)
 })
+
+it('clears a failed manual public-URL check once status reports that entry healthy again', () => {
+  const base: Status = {
+    ...status,
+    enabled: true,
+    mode: 'public',
+    activeMode: 'public',
+    activePublicChannel: 'domain',
+    publicUrl: 'https://home.example.com',
+    savedPublicUrl: 'https://home.example.com',
+    savedPublicDomains: ['https://home.example.com', 'https://backup.example.com'],
+    publicUrlCheck: { at: 2, reachable: false, status: null, failure: 'tls', error: 'TLS verification failed' },
+  }
+  // The target comes from the clicked row, normalized to an origin; no target falls back to the active entry.
+  expect(manualCheckTarget({ publicUrl: 'https://Backup.Example.com/' }, base)).toBe('https://backup.example.com')
+  expect(manualCheckTarget({}, base)).toBe('https://home.example.com')
+  expect(manualCheckTarget({}, { ...base, publicUrl: null })).toBe('https://home.example.com')
+  expect(manualCheckTarget({ publicUrl: 'not a url' }, base)).toBe('not a url')
+
+  // While the Host still reports the failure, the notice stays.
+  expect(manualCheckRecovered(base, 'https://home.example.com')).toBe(false)
+  expect(manualCheckRecovered(base, '')).toBe(false)
+  // The periodic domain probe flips publicUrlCheck.reachable; the next status poll clears the notice.
+  expect(
+    manualCheckRecovered(
+      { ...base, publicUrlCheck: { at: 3, reachable: true, status: 200, failure: null, error: null } },
+      'https://home.example.com',
+    ),
+  ).toBe(true)
+  // Another domain recovering must not clear the notice for the checked one.
+  expect(
+    manualCheckRecovered(
+      { ...base, publicUrlCheck: { at: 3, reachable: true, status: 200, failure: null, error: null } },
+      'https://backup.example.com',
+    ),
+  ).toBe(false)
+  // A stale healthy node-check flag must not clear the notice for a domain whose manual check just failed.
+  const node: PublicNode = {
+    id: 'gw-backup',
+    url: 'https://backup.example.com',
+    kind: 'gateway',
+    name: null,
+    version: null,
+    protocol: 2,
+    capabilities: null,
+    node: null,
+    hostId: null,
+    fingerprint: null,
+    addedAt: 1,
+    lastCheckAt: 4,
+    lastCheckOk: true,
+    lastCheckError: null,
+    pending: false,
+    identityChange: null,
+  }
+  expect(
+    manualCheckRecovered({ ...base, publicNodes: { current: null, list: [node], pendingReview: false } }, node.url),
+  ).toBe(false)
+  // A healthy active entry is not evidence about the backup domain that failed its own manual check.
+  const quickHealthy: Status = {
+    ...base,
+    activePublicChannel: 'cloudflared',
+    publicUrl: 'https://calm-river-1234.trycloudflare.com',
+    publicUrlCheck: { at: 3, reachable: true, status: 200, failure: null, error: null },
+  }
+  expect(manualCheckRecovered(quickHealthy, 'https://backup.example.com')).toBe(false)
+  // A route probe for the checked backup domain clears the notice once it reports reachable.
+  const probed: Status = {
+    ...base,
+    routeProbes: {
+      testedAt: 5,
+      bestId: 'domain',
+      bestDomain: node.url,
+      results: {},
+      domainResults: { [node.url]: { ok: true, ms: 12, kind: 'real' } },
+    },
+  }
+  expect(manualCheckRecovered(probed, node.url)).toBe(true)
+  expect(
+    manualCheckRecovered(
+      {
+        ...probed,
+        routeProbes: {
+          ...probed.routeProbes!,
+          domainResults: { [node.url]: { ok: false, error: 'HTTP 502', kind: 'real' } },
+        },
+      },
+      node.url,
+    ),
+  ).toBe(false)
+  const source = readFileSync(new URL('../src/client/useRemotePanel.ts', import.meta.url), 'utf8')
+  expect(source).toContain('manualCheckRecovered(data, manualCheck.current)')
+  expect(source).toContain('clearError()')
+  expect(source).toContain('manualCheckTarget(fields, data)')
+})
+
+it.each(['zh', 'en'] as const)(
+  'only warns about stopping public access when the removed custom domain is the active one (%s)',
+  (language) => {
+    const locale: ClientLocale = {
+      resolveText: (pair) => pair[language],
+      getSnapshot: () => ({ revision: 1 }),
+      subscribe: () => () => {},
+    }
+    const act = vi.fn(async () => true)
+    const active = 'https://frp.example.com'
+    const backup = 'https://zn.example.com'
+    const renderDrawer = (state: Status, isActive: boolean) => {
+      beginRender()
+      return CustomDomainDrawer({
+        state,
+        domainInput: { current: null },
+        isActive,
+        disabled: false,
+        workingAction: '',
+        workingNode: '',
+        act,
+        locale,
+      })
+    }
+    const multi: Status = {
+      ...status,
+      mode: 'public',
+      activeMode: 'public',
+      activePublicChannel: 'domain',
+      publicUrl: active,
+      savedPublicUrl: active,
+      savedPublicDomains: [active, backup],
+    }
+    const removeRow = (drawer: React.ReactElement, index: number) => {
+      const buttons = findElements(
+        drawer,
+        (el) => el.type === 'button' && textOf(el) === (language === 'zh' ? '删除' : 'Remove'),
+      )
+      ;(buttons[index]!.props.onClick as () => void)()
+    }
+    const dialogOf = (drawer: React.ReactElement) =>
+      findElements(drawer, (el) => el.type === ConfirmDialog)[0]!.props as {
+        open: boolean
+        title: string
+        description: string
+      }
+
+    // Removing the backup entry keeps the running domain connection; other saved domains are untouched.
+    removeRow(renderDrawer(multi, true), 1)
+    const backupDialog = dialogOf(renderDrawer(multi, true))
+    expect(backupDialog.open).toBe(true)
+    expect(backupDialog.title).toBe(language === 'zh' ? '删除自定义域名？' : 'Remove custom domain?')
+    expect(backupDialog.description).toContain(backup)
+    expect(backupDialog.description).toContain(
+      language === 'zh'
+        ? '其他已保存的域名和当前外网连接都不受影响'
+        : 'Other saved domains and the current public connection are unaffected',
+    )
+    expect(backupDialog.description).not.toContain(language === 'zh' ? '停止当前外网连接' : 'turn off public access')
+
+    // Removing the active domain still warns that the public connection stops and falls back to LAN.
+    removeRow(renderDrawer(multi, true), 0)
+    const activeDialog = dialogOf(renderDrawer(multi, true))
+    expect(activeDialog.title).toBe(language === 'zh' ? '删除当前启用域名？' : 'Remove active domain?')
+    expect(activeDialog.description).toContain(
+      language === 'zh' ? '会停止当前外网连接并切回局域网模式' : 'will turn off public access and switch back to LAN',
+    )
+
+    // Without any other saved domain, a non-active removal says only that the current connection is unaffected.
+    const single: Status = { ...multi, savedPublicDomains: [backup], publicUrl: backup, savedPublicUrl: backup }
+    removeRow(renderDrawer(single, false), 0)
+    const loneDialog = dialogOf(renderDrawer(single, false))
+    expect(loneDialog.title).toBe(language === 'zh' ? '删除自定义域名？' : 'Remove custom domain?')
+    expect(loneDialog.description).toContain(
+      language === 'zh' ? '当前外网连接不受影响' : 'current public connection is unaffected',
+    )
+    expect(loneDialog.description).not.toContain(language === 'zh' ? '其他已保存的域名' : 'Other saved domains')
+  },
+)

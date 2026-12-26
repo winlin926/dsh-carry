@@ -321,10 +321,47 @@ describe('update', () => {
     expect(calls.updates).toHaveLength(1)
     expect(snapshot).toMatchObject({
       phase: 'installed',
+      statusCode: 'installed-restart',
       installed: '0.7.0',
-      message: '已安装 0.7.0',
+      message: '已更新到 0.7.0，重启 DSH 后生效',
     })
+    // The new bytes are on disk, but the running Host still executes the old code until it restarts.
     expect(snapshot.detail).toContain('不需要重复安装')
+    expect(snapshot.detail).toContain('重启 DSH 后生效')
+    expect(updateCard(snapshot)).toMatchObject({ version: '0.7.0', tone: 'warn' })
+  })
+
+  it('keeps the restart hint when the manager reports ok:false but the target version is installed', async () => {
+    let installed = '0.6.0'
+    const { face, calls } = manager({
+      bundles: async () => ({ ok: true, value: [bundle({ version: installed })] }),
+      update: async () => {
+        installed = '0.7.0'
+        return { ok: false, error: { code: 'operation-error', message: '连接已关闭' } }
+      },
+    })
+    const { update } = store(face)
+    await update.check()
+    update.ask()
+    const snapshot = await update.update()
+    expect(calls.updates).toHaveLength(1)
+    expect(snapshot).toMatchObject({
+      phase: 'installed',
+      statusCode: 'installed-restart',
+      installed: '0.7.0',
+      latest: '0.7.0',
+      busy: false,
+      message: '已更新到 0.7.0，重启 DSH 后生效',
+    })
+    expect(snapshot.detail).toContain('连接已关闭')
+    expect(snapshot.detail).toContain('重启 DSH 后生效')
+    const en = { resolveText: ({ en: text }: { zh: string; en: string }) => text }
+    expect(updateCard(snapshot, en)).toMatchObject({
+      version: '0.7.0',
+      status: 'Updated to 0.7.0 (restart DSH to apply)',
+      tone: 'warn',
+    })
+    expect(updateCard(snapshot, en).detail).not.toMatch(/[\u4e00-\u9fff]/)
   })
 
   it('reports the uncertainty when the installed version did not move', async () => {
@@ -339,6 +376,7 @@ describe('update', () => {
     expect(calls.updates).toHaveLength(1)
     expect(snapshot).toMatchObject({ phase: 'error', message: '更新结果不确定' })
     expect(snapshot.detail).toContain('不要重复更新')
+    expect(snapshot.detail).toContain('重启 DSH 后生效')
   })
 
   it('does nothing when no update was offered', async () => {
@@ -401,6 +439,7 @@ describe('plugin manager RPC timeouts', () => {
       const snapshot = await pending
       expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'uncertain', busy: false })
       expect(snapshot.detail).toContain('插件管理器响应超时，请稍后重试。')
+      expect(snapshot.detail).toContain('重启 DSH 后生效')
       expect(updateCard(snapshot).action).toBe('重新检查')
       expect(calls.bundles).toBe(1)
       hung.resolve({

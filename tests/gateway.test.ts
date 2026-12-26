@@ -313,7 +313,10 @@ describe('gateway admission and transport', () => {
     const page = await open('demo.html')
     expect(page.status).toBe(200)
     expect(page.headers.get('content-security-policy')).toContain("form-action 'none'")
-    expect(page.headers.get('content-security-policy')).toContain("connect-src 'self' https:")
+    const csp = page.headers.get('content-security-policy') ?? ''
+    // WebKit ignores 'self' for an opaque sandbox origin, so the preview names its own origin.
+    expect(csp).toContain(`connect-src 'self' ${f.base} https: wss: http: ws: data: blob:`)
+    expect(csp).not.toContain('allow-same-origin')
     const resource = (name: string) => fetch(new URL(name, page.url), { headers: { origin: 'null' } })
     expect((await resource('site.css')).status).toBe(200)
     expect((await resource('test.woff2')).status).toBe(200)

@@ -491,6 +491,49 @@ describe('mobile-composer performance & attribute sync', () => {
     expect(other.querySelector('.carry-more')).toBeNull()
   })
 
+  it('wraps user rows inside the transcript width and keeps every plugin action clickable', () => {
+    const env = setupEnvironment()
+    cleanups.push(env.restore)
+    const flow = env.doc.createElement('div')
+    flow.setAttribute('data-chat-flow', '')
+    env.doc.body.append(flow)
+    // Shrink-wrapped user row: its own width is smaller than the sum of its controls.
+    const row = makeRow(env.doc, 'start')
+    const clicked: string[] = []
+    for (const label of ['朗读', '导出']) {
+      const plugin = env.doc.createElement('button')
+      plugin.setAttribute('aria-label', label)
+      plugin.onclick = () => clicked.push(label)
+      row.append(plugin)
+    }
+    const assistant = makeRow(env.doc, 'end')
+    flow.append(row, assistant)
+    installMobileComposer((zh) => zh)
+
+    expect(row.hasAttribute('data-carry-actions')).toBe(true)
+    expect(row.hasAttribute('data-carry-collapsed')).toBe(false)
+    expect(row.querySelector('.carry-more')).toBeNull()
+    for (const plugin of row.children.slice(-2)) {
+      expect(plugin.hidden).toBe(false)
+      plugin.click()
+    }
+    expect(clicked).toEqual(['朗读', '导出'])
+    // Default assistant rows keep folding the same way.
+    expect(assistant.querySelector('.carry-more')?.hidden).toBe(false)
+    expect(assistant.hasAttribute('data-carry-collapsed')).toBe(true)
+    const style = env.doc.head.children.find((el) => el.tagName === 'STYLE')!.textContent
+    expect(style).toContain(
+      '[data-chat-flow] [data-clock="start"][data-carry-actions] { max-width:100%; justify-content:flex-end }',
+    )
+    expect(style).toContain(
+      '[data-chat-flow] [data-clock="start"][data-carry-actions] > :not(.carry-more) { max-width:100% }',
+    )
+    // Assistant rows keep their original row rule untouched.
+    expect(style).toContain(
+      '[data-chat-flow] [data-clock][data-carry-actions] { gap:4px; flex-wrap:wrap; height:auto; min-height:40px; opacity:1 }',
+    )
+  })
+
   it('syncs data-carry-collapsed on tap and keeps native long press selection', async () => {
     const env = setupEnvironment()
     cleanups.push(env.restore)

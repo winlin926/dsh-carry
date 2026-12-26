@@ -67,4 +67,65 @@ class SessionRouteIntegrationTest {
         assertEquals(AuthCheckResult.UNAUTHORIZED, authorize("dsh_rc=public"))
         assertEquals(AuthCheckResult.AUTHORIZED, authorize("dsh_rc=independent"))
     }
+
+    @Test fun staleHttpsLanMirrorIsReplacedOnlyAfterFreshPublicCredentialAuthorizes() {
+        val steps = mutableListOf<String>()
+        val result = RouteAccess.authorize(host, home, null,
+            cookies = { if (it == public) "dsh_session=relay; dsh_rc=new" else "dsh_rc=old" },
+            advertised = { _, to -> steps.add("advertised"); to == home },
+            mirror = { from, to -> steps.add("mirror:$from->$to"); from == public && to == home },
+            check = { target, value ->
+                steps.add("ping:$target:$value")
+                if (value == "dsh_rc=new") AuthCheckResult.AUTHORIZED else AuthCheckResult.REVOKED
+            })
+        assertEquals(AuthCheckResult.AUTHORIZED, result)
+        assertEquals(
+            listOf("ping:$home:dsh_rc=old", "advertised", "ping:$home:dsh_rc=new", "mirror:$public->$home"),
+            steps,
+        )
+    }
+
+    @Test fun freshPublicCredentialThatIsRejectedOrTransientNeverOverwritesTheLanMirror() {
+        for (fresh in listOf(AuthCheckResult.UNAUTHORIZED, AuthCheckResult.REVOKED, AuthCheckResult.TRANSIENT_ERROR)) {
+            var mirrored = false
+            val result = RouteAccess.authorize(host, home, null,
+                cookies = { if (it == public) "dsh_rc=new" else "dsh_rc=old" },
+                advertised = { _, _ -> true },
+                mirror = { _, _ -> mirrored = true; true },
+                check = { _, value -> if (value == "dsh_rc=new") fresh else AuthCheckResult.UNAUTHORIZED })
+            assertEquals(fresh, result)
+            assertFalse(mirrored)
+        }
+    }
+
+    @Test fun transientLanCheckDoesNotStartAMirrorOrOverwrite() {
+        var mirrored = false
+        val result = RouteAccess.authorize(host, home, null,
+            cookies = { if (it == public) "dsh_rc=new" else "dsh_rc=old" },
+            advertised = { _, _ -> error("unexpected advertisement") },
+            mirror = { _, _ -> mirrored = true; true },
+            check = { _, _ -> AuthCheckResult.TRANSIENT_ERROR })
+        assertEquals(AuthCheckResult.TRANSIENT_ERROR, result)
+        assertFalse(mirrored)
+    }
+
+    @Test fun unadvertisedLanOriginIsNotRecheckedOrMirroredOverTheOldValue() {
+        val result = RouteAccess.authorize(host, home, null,
+            cookies = { if (it == public) "dsh_rc=new" else "dsh_rc=old" },
+            advertised = { _, _ -> false },
+            mirror = { _, _ -> error("unexpected mirror") },
+            check = { _, value -> if (value == "dsh_rc=new") error("unexpected fresh ping") else AuthCheckResult.UNAUTHORIZED })
+        assertEquals(AuthCheckResult.UNAUTHORIZED, result)
+    }
+
+    @Test fun httpLanIndependentPairingIsNeverReplacedByPublicCredentials() {
+        var mirrored = false
+        val result = RouteAccess.authorize(host, lan, host.copy(origin = lan, routes = emptyList()),
+            cookies = { if (it == lan) "dsh_rc=local-old" else "dsh_rc=public-new" },
+            mirror = { _, _ -> mirrored = true; true },
+            advertised = { _, _ -> error("plaintext advertisement") },
+            check = { _, _ -> AuthCheckResult.UNAUTHORIZED })
+        assertEquals(AuthCheckResult.UNAUTHORIZED, result)
+        assertFalse(mirrored)
+    }
 }

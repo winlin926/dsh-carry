@@ -15,6 +15,34 @@ import { createServer as createHttpsServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type WebSocket, WebSocketServer } from 'ws'
+import type { QuickPublicOpening } from '../src/host/quick-public.js'
+
+/** One-click tunnels are stubbed at the provider boundary; everything else is the real Host. */
+const tunnel = vi.hoisted(() => ({
+  opening: undefined as { provider: 'tailscale' | 'cloudflared'; url: string } | undefined,
+  stopped: 0,
+}))
+vi.mock('../src/host/quick-public.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/host/quick-public.js')>()
+  return {
+    ...actual,
+    detectQuickPublicTools: async () => ({}),
+    openQuickPublic: async (): Promise<QuickPublicOpening> => {
+      const opening = tunnel.opening
+      if (!opening) throw new actual.QuickPublicError('没有可用的隧道。')
+      return {
+        provider: opening.provider,
+        tunnel: {
+          url: opening.url,
+          stop: async () => {
+            tunnel.stopped += 1
+          },
+        },
+      }
+    },
+    waitForPublicEntry: async () => true,
+  }
+})
 
 const OWNER = { principal: { kind: 'owner' } } as Connection.PeerScope
 
@@ -1365,4 +1393,236 @@ it('starts ServiceNode non-blockingly with privateKey, reconnects on proxy chang
     hang.resolve()
     revokeSpy.mockRestore()
   })
+})
+
+const QUICK_CF = 'https://calm-river-1234.trycloudflare.com'
+const QUICK_TS = 'https://machine.tail1234.ts.net'
+
+function stubGatewayPort(): ReturnType<typeof vi.spyOn> {
+  return vi.spyOn(Gateway.prototype, 'listen').mockImplementation(async function (this: Gateway): Promise<number> {
+    this.port = PUBLIC_PORT
+    return PUBLIC_PORT
+  })
+}
+
+it('keeps a running temporary quick tunnel when the last fixed domain is removed, then returns to LAN', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: QUICK_CF }
+  tunnel.stopped = 0
+  const listen = stubGatewayPort()
+  try {
+    await withHost(async ({ command, storage }) => {
+      stubDiscovery(() => discovery({ kind: 'gateway' }))
+      const prefsFile = join(storage, 'preferences.json')
+      const prefs = () => JSON.parse(readFileSync(prefsFile, 'utf8'))
+      expect(await command('addCustomDomain', { publicUrl: 'https://home.example.com' })).toMatchObject({ status: 200 })
+      expect(await command('preferences', { mode: 'public' })).toMatchObject({
+        status: 200,
+        mode: 'public',
+        enabled: false,
+      })
+      expect(prefs()).toMatchObject({ enabled: false, mode: 'public' })
+
+      await command('quickPublicStart', { provider: 'cloudflared' })
+      await vi.waitFor(async () => expect((await command('status')).activePublicChannel).toBe('cloudflared'))
+      expect(await command('status')).toMatchObject({
+        enabled: true,
+        mode: 'public',
+        activeMode: 'public',
+        activePublicChannel: 'cloudflared',
+        publicUrl: QUICK_CF,
+        savedPublicUrl: 'https://home.example.com',
+        quickPublic: { phase: 'ready', provider: 'cloudflared', url: QUICK_CF },
+      })
+      // A temporary tunnel never flips the persisted on/off switch by itself.
+      expect(prefs()).toMatchObject({ enabled: false, mode: 'public' })
+
+      // Deleting the last fixed domain must not stop the tunnel, but the saved mode falls back to LAN.
+      const removed = await command('removeCustomDomain', { publicUrl: 'https://home.example.com' })
+      expect(removed).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'lan',
+        activeMode: 'public',
+        activePublicChannel: 'cloudflared',
+        publicUrl: QUICK_CF,
+        savedPublicUrl: null,
+        savedPublicDomains: [],
+        quickPublic: { phase: 'ready', provider: 'cloudflared', url: QUICK_CF },
+      })
+      expect(tunnel.stopped).toBe(0)
+      expect(listen).toHaveBeenCalledOnce()
+      expect(prefs()).toMatchObject({ enabled: false, mode: 'lan' })
+      expect(prefs().quickProvider).toBeUndefined()
+
+      // Ending the tunnel leaves LAN saved; turning the connection on again starts LAN without any public config.
+      expect(await command('quickPublicStop')).toMatchObject({
+        status: 200,
+        enabled: false,
+        mode: 'lan',
+        phase: 'off',
+        publicUrl: null,
+        activePublicChannel: null,
+      })
+      expect(tunnel.stopped).toBe(1)
+      expect(await command('start')).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'lan',
+        activeMode: 'lan',
+        activePublicChannel: null,
+        publicUrl: null,
+      })
+      await command('stop')
+    })
+  } finally {
+    listen.mockRestore()
+    tunnel.opening = undefined
+    tunnel.stopped = 0
+  }
+})
+
+it('keeps the tailscale quick tunnel and its persisted switch state when the last custom domain is removed', async () => {
+  tunnel.opening = { provider: 'tailscale', url: QUICK_TS }
+  tunnel.stopped = 0
+  const listen = stubGatewayPort()
+  try {
+    await withHost(async ({ command, storage }) => {
+      stubDiscovery(() => discovery({ kind: 'gateway' }))
+      const prefsFile = join(storage, 'preferences.json')
+      const prefs = () => JSON.parse(readFileSync(prefsFile, 'utf8'))
+      await command('addCustomDomain', { publicUrl: 'https://home.example.com' })
+      await command('preferences', { mode: 'public' })
+      await command('quickPublicStart', { provider: 'tailscale' })
+      await vi.waitFor(async () => expect((await command('status')).activePublicChannel).toBe('tailscale'))
+      expect(await command('status')).toMatchObject({
+        enabled: true,
+        mode: 'public',
+        activeMode: 'public',
+        activePublicChannel: 'tailscale',
+        quickPublic: { phase: 'ready', provider: 'tailscale', url: QUICK_TS },
+      })
+      expect(prefs()).toMatchObject({ enabled: true, mode: 'public', quickProvider: 'tailscale' })
+
+      // The tunnel's own saved address is not a fixed fallback: deleting the only custom domain goes to LAN.
+      const removed = await command('removeCustomDomain', { publicUrl: 'https://home.example.com' })
+      expect(removed).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'lan',
+        activeMode: 'public',
+        activePublicChannel: 'tailscale',
+        quickPublic: { phase: 'ready', provider: 'tailscale', url: QUICK_TS },
+      })
+      expect(tunnel.stopped).toBe(0)
+      expect(listen).toHaveBeenCalledOnce()
+      // The persisted on/off switch and quick provider survive; only the saved mode changes.
+      expect(prefs()).toMatchObject({ enabled: true, mode: 'lan', quickProvider: 'tailscale' })
+
+      expect(await command('quickPublicStop')).toMatchObject({ status: 200, enabled: false, mode: 'lan', phase: 'off' })
+      expect(tunnel.stopped).toBe(1)
+      expect(prefs()).toMatchObject({ enabled: false, mode: 'lan' })
+      expect(prefs().quickProvider).toBeUndefined()
+      expect(await command('start')).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'lan',
+        activeMode: 'lan',
+        activePublicChannel: null,
+      })
+      await command('stop')
+    })
+  } finally {
+    listen.mockRestore()
+    tunnel.opening = undefined
+    tunnel.stopped = 0
+  }
+})
+
+it('keeps the saved public mode when removing a backup domain leaves another fixed domain for later', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: QUICK_CF }
+  tunnel.stopped = 0
+  const listen = stubGatewayPort()
+  try {
+    await withHost(async ({ command }) => {
+      stubDiscovery(() => discovery({ kind: 'gateway' }))
+      await command('addCustomDomain', { publicUrl: 'https://home.example.com' })
+      await command('addCustomDomain', { publicUrl: 'https://backup.example.com' })
+      await command('preferences', { mode: 'public' })
+      await command('quickPublicStart', { provider: 'cloudflared' })
+      await vi.waitFor(async () => expect((await command('status')).activePublicChannel).toBe('cloudflared'))
+
+      const removed = await command('removeCustomDomain', { publicUrl: 'https://backup.example.com' })
+      expect(removed).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'public',
+        activeMode: 'public',
+        activePublicChannel: 'cloudflared',
+        savedPublicUrl: 'https://home.example.com',
+        savedPublicDomains: ['https://home.example.com'],
+        quickPublic: { phase: 'ready', provider: 'cloudflared' },
+      })
+      expect(tunnel.stopped).toBe(0)
+      expect(listen).toHaveBeenCalledOnce()
+
+      await command('quickPublicStop')
+      // The remaining fixed domain is restored on the next start instead of failing in public mode.
+      expect(await command('start')).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'public',
+        activeMode: 'public',
+        activePublicChannel: 'domain',
+        publicUrl: 'https://home.example.com',
+      })
+      await command('stop')
+    })
+  } finally {
+    listen.mockRestore()
+    tunnel.opening = undefined
+    tunnel.stopped = 0
+  }
+})
+
+it('keeps a running quick tunnel when the current self-hosted node is removed and returns to LAN afterwards', async () => {
+  tunnel.opening = { provider: 'cloudflared', url: QUICK_CF }
+  tunnel.stopped = 0
+  const listen = stubGatewayPort()
+  try {
+    await withHost(async ({ command, storage }) => {
+      stubDiscovery(() => discovery())
+      const prefsFile = join(storage, 'preferences.json')
+      const prefs = () => JSON.parse(readFileSync(prefsFile, 'utf8'))
+      const added = await command('addPublicNode', { url: 'https://svc.example.com' })
+      expect(added).toMatchObject({ status: 200, ok: true, node: { kind: 'service' } })
+      await command('setCurrentPublicNode', { id: added.node.id })
+      await command('preferences', { mode: 'public' })
+      await command('quickPublicStart', { provider: 'cloudflared' })
+      await vi.waitFor(async () => expect((await command('status')).activePublicChannel).toBe('cloudflared'))
+
+      const removed = await command('removePublicNode', { id: added.node.id })
+      expect(removed).toMatchObject({
+        status: 200,
+        enabled: true,
+        mode: 'lan',
+        activeMode: 'public',
+        activePublicChannel: 'cloudflared',
+        publicUrl: QUICK_CF,
+        quickPublic: { phase: 'ready', provider: 'cloudflared', url: QUICK_CF },
+        publicNodes: { current: null, list: [], pendingReview: false },
+      })
+      expect(tunnel.stopped).toBe(0)
+      expect(listen).toHaveBeenCalledOnce()
+      expect(prefs()).toMatchObject({ enabled: false, mode: 'lan' })
+
+      expect(await command('quickPublicStop')).toMatchObject({ status: 200, enabled: false, mode: 'lan', phase: 'off' })
+      expect(tunnel.stopped).toBe(1)
+      expect(await command('start')).toMatchObject({ status: 200, enabled: true, mode: 'lan', activeMode: 'lan' })
+      await command('stop')
+    })
+  } finally {
+    listen.mockRestore()
+    tunnel.opening = undefined
+    tunnel.stopped = 0
+  }
 })

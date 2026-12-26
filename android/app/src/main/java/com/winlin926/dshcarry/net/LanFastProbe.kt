@@ -40,6 +40,8 @@ internal object LanFastProbe {
     /**
      * Probes all [candidates] in parallel and returns the first candidate that matches
      * [expectedFingerprint] and passes [verify]. Cancels remaining probes immediately on win.
+     * A verified candidate that [prefer] rejects is only returned after every preferred candidate
+     * settled without winning, so a LAN entry is not displaced by a public fallback that answered first.
      */
     suspend fun probeParallel(
         candidates: List<String>,
@@ -47,12 +49,13 @@ internal object LanFastProbe {
         budgetMs: Long = 1_000L,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         probeFn: suspend (String, Long) -> ProbeResult = LanFastProbe::probe,
+        prefer: (String) -> Boolean = { true },
         verify: suspend (String) -> Boolean = { true },
     ): ParallelProbeMatch? {
         val normalized = candidates.mapNotNull { HostUrlPolicy.normalizeHostOrigin(it) }.distinct()
         if (normalized.isEmpty()) return null
         val probes = LanPrefetcher(nowMs = nowMs, probeFn = probeFn)
-        return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, verify)
+        return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, prefer, verify)
     }
 
     internal suspend fun probeWithSingleRetry(
@@ -111,8 +114,10 @@ internal class ParallelPrefetchHandle internal constructor(
      */
     suspend fun awaitFirstMatch(
         expectedFingerprint: String?,
+        prefer: (String) -> Boolean = { true },
         verify: suspend (String) -> Boolean = { true },
     ): ParallelProbeMatch? {
+        var deferred: ParallelProbeMatch? = null
         return try {
             for (item in slot.results) {
                 val matched = if (expectedFingerprint != null) {
@@ -120,9 +125,11 @@ internal class ParallelPrefetchHandle internal constructor(
                 } else {
                     item.result.online
                 }
-                if (matched && verify(item.origin)) return item
+                if (!matched || !verify(item.origin)) continue
+                if (prefer(item.origin)) return item
+                if (deferred == null) deferred = item
             }
-            null
+            deferred
         } finally {
             slot.cancel()
         }

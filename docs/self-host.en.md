@@ -108,6 +108,8 @@ Your existing `data` volume (`node-identity.json` and SQLite database) and `cadd
 
 **Upgrading to 1.1.0:** the relay tunnel protocol is now v2 and pairing claims require a device possession proof. Upgrade the `dsh-carry` plugin and `remote-server` to `1.1.0` or later together and rebuild the container; old plugins or old relays are not interoperable (connections fail or report an unsupported protocol). Existing `node-identity.json`, `pairing-key.json`, and `remote-server.sqlite` stay in the data volume, so node fingerprints, pairings, and settings are preserved.
 
+**Newer relays and older plugins:** once a relay requires signed host registration, an older desktop plugin's first registration attempt may only show a generic `HTTP 426` error (already released clients cannot display a more specific upgrade message). Update the `dsh-carry` plugin on the computer and retry. Existing valid credentials keep working, and phones need no action.
+
 ## 7. Revoking Devices & Unregistering
 
 - **Revoke a phone**: On the phone, open **Remote Control → This Phone**, tap **Disconnect & unpair this phone**, then **Unpair**; or on the computer, open **Devices** in Remote Control and click the revoke action for that device. Revoking immediately disconnects the device and notifies the self-hosted server to drop the corresponding node relationship. The node API `DELETE /v1/hosts/:hostId/devices/:deviceId` (device cookie) lets a device revoke its own relationship with a Host.

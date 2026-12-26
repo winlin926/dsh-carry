@@ -189,6 +189,23 @@ internal object SessionLoadingCopy {
 
     fun returnToHostsHint(chinese: Boolean): String =
         if (chinese) "再滑一次返回主机列表" else "Swipe again to return to hosts"
+
+    /** Non-blocking copy for a route switch whose page-state restore was not confirmed. */
+    fun routeRestoreNotice(notice: RouteSwitchConfirmation.Notice, chinese: Boolean): String = when {
+        notice.rolledBack && notice.originalRestored == null ->
+            if (chinese) "已切回原线路，正在恢复页面内容…" else "Returned to the previous route. Restoring the page…"
+        notice.rolledBack && notice.originalRestored == true ->
+            if (chinese) "已切回原线路，未发送的内容已恢复。" else "Returned to the previous route. Your unsent content was restored."
+        notice.rolledBack ->
+            if (chinese) "已切回原线路，但未发送的内容可能未恢复，请检查输入框。"
+            else "Returned to the previous route, but your unsent content may not be restored. Check the composer."
+        notice.originalRestored == null ->
+            if (chinese) "切换后未能确认页面恢复，正在重试恢复内容…" else "Could not confirm the page restored after switching. Retrying the restore…"
+        notice.originalRestored ->
+            if (chinese) "切换后未能恢复页面，当前页面内容已恢复。" else "The switch could not restore the page. Your content was restored on this page."
+        else ->
+            if (chinese) "切换后未能恢复页面内容，请检查草稿是否仍在。" else "The page could not be restored after switching. Check that your draft is still here."
+    }
 }
 
 /** Snapshot of active conversation UI state reported by the WebExtension bridge before a route reload. */
@@ -264,6 +281,157 @@ internal object RouteSwitchPolicy {
         if (raw.isEmpty() || !raw.startsWith("/") || raw.startsWith("//")) return "$origin/"
         val candidate = "$origin$raw"
         return if (SessionPagePolicy.isWorkspaceHome(candidate, origin)) candidate else "$origin/"
+    }
+}
+
+/** A page-state transfer that native is waiting to see restored on the target document. */
+data class PendingPageStateRestore(val id: String, val snapshot: PageStateSnapshot)
+
+/** Outcome of a page-state transfer reported by the WebExtension or the native engine. */
+data class PageStateRestoreResult(
+    val id: String,
+    val ok: Boolean = false,
+    val draftRestored: Boolean = false,
+    val scrollRestored: Boolean = false,
+    /** False when the document is not a workspace page (error/denied/pairing), so nothing was restored. */
+    val workspace: Boolean = true,
+    val timedOut: Boolean = false,
+)
+
+/**
+ * Confirmation state machine for a cross-origin route reload that carries page state.
+ *
+ * The switch is only confirmed by a successful restore on the target workspace document. Any other
+ * outcome keeps the snapshot: the original page is recovered through history when possible and the
+ * snapshot is re-armed there, otherwise the snapshot stays armed for the next document on the
+ * current origin. An error page therefore never consumes the pending restore.
+ */
+internal class RouteSwitchConfirmation {
+    data class Pending(
+        val id: String,
+        val fromOrigin: String,
+        val fromUrl: String,
+        val toOrigin: String,
+        val snapshot: PageStateSnapshot,
+    )
+
+    /** Non-blocking hint shown while the original page restores, or after the outcome is known. */
+    data class Notice(
+        val rolledBack: Boolean,
+        val offerPublic: Boolean,
+        /** Null while the original/current page is still restoring, otherwise whether it succeeded. */
+        val originalRestored: Boolean? = null,
+    )
+
+    sealed interface Outcome {
+        data object None : Outcome
+        data class Confirmed(val pending: Pending) : Outcome
+        data class RollBack(val pending: Pending, val rollbackId: String, val notice: Notice) : Outcome
+        data class Stay(val pending: Pending, val retryId: String, val notice: Notice) : Outcome
+        data class OriginalRestored(val restored: Boolean, val notice: Notice) : Outcome
+    }
+
+    var pending: Pending? = null
+        private set
+    var rollbackId: String? = null
+        private set
+    var notice: Notice? = null
+        private set
+
+    /** Arms a new switch. Any previous unconfirmed switch is superseded. */
+    fun begin(pending: Pending) {
+        this.pending = pending
+        rollbackId = null
+        notice = null
+    }
+
+    fun reset() {
+        pending = null
+        rollbackId = null
+        notice = null
+    }
+
+    fun dismissNotice() {
+        notice = null
+    }
+
+    /**
+     * A manual retry abandons confirmation of the pending switch but keeps the snapshot armed for the
+     * next document on whichever origin the retry picks.
+     */
+    fun abandonForRetry(nextId: () -> String): String? {
+        val hadPending = pending != null
+        pending = null
+        if (hadPending) rollbackId = nextId()
+        if (rollbackId != null) {
+            // The retry may pick another origin; the hint now describes the page that receives the snapshot.
+            notice = Notice(rolledBack = false, offerPublic = false, originalRestored = null)
+        } else {
+            notice = null
+        }
+        return rollbackId
+    }
+
+    fun onRestoreResult(
+        result: PageStateRestoreResult,
+        canGoBack: Boolean,
+        activeOrigin: String,
+        publicFallbackFor: (String) -> String?,
+        nextId: () -> String,
+    ): Outcome {
+        val current = pending
+        if (current != null && result.id == current.id) {
+            // A result for a document that is no longer the active target is stale: keep the switch armed.
+            if (activeOrigin != current.toOrigin) return Outcome.None
+            if (result.ok && result.workspace) {
+                pending = null
+                rollbackId = null
+                notice = null
+                return Outcome.Confirmed(current)
+            }
+            return fail(current, canGoBack, activeOrigin, publicFallbackFor, nextId)
+        }
+        val rollback = rollbackId
+        if (rollback != null && result.id == rollback) {
+            rollbackId = null
+            val updated = (notice ?: Notice(rolledBack = false, offerPublic = false)).copy(originalRestored = result.ok && result.workspace)
+            notice = updated
+            return Outcome.OriginalRestored(result.ok && result.workspace, updated)
+        }
+        return Outcome.None
+    }
+
+    /** A load error, SSL failure, non-workspace page title or timeout interrupted the pending switch. */
+    fun onInterrupted(
+        activeOrigin: String,
+        canGoBack: Boolean,
+        publicFallbackFor: (String) -> String?,
+        nextId: () -> String,
+    ): Outcome {
+        val current = pending ?: return Outcome.None
+        return fail(current, canGoBack, activeOrigin, publicFallbackFor, nextId)
+    }
+
+    private fun fail(
+        current: Pending,
+        canGoBack: Boolean,
+        activeOrigin: String,
+        publicFallbackFor: (String) -> String?,
+        nextId: () -> String,
+    ): Outcome {
+        pending = null
+        val id = nextId()
+        rollbackId = id
+        if (activeOrigin == current.toOrigin && canGoBack && current.fromOrigin != current.toOrigin) {
+            val offer = publicFallbackFor(current.fromOrigin)?.let { it != current.fromOrigin } == true
+            val notice = Notice(rolledBack = true, offerPublic = offer, originalRestored = null)
+            this.notice = notice
+            return Outcome.RollBack(current, id, notice)
+        }
+        val offer = publicFallbackFor(activeOrigin)?.let { it != activeOrigin } == true
+        val notice = Notice(rolledBack = false, offerPublic = offer, originalRestored = null)
+        this.notice = notice
+        return Outcome.Stay(current, id, notice)
     }
 }
 

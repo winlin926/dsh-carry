@@ -4,6 +4,7 @@ import {
   hostMessage,
   nodeHost,
   publicDomainHealth,
+  resolveActivePublicChannel,
   shortHostLabel,
   type ClientLocale,
   type PublicNode,
@@ -169,13 +170,13 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   const hasQr = Boolean(state.enabled && state.qr)
   const refreshing = workingAction === 'refresh'
   const isPublicActive = state.enabled && state.activeMode === 'public' && !identityChangePending
-  const domainHealth =
-    isPublicActive && (state.activePublicChannel === 'domain' || (!state.activePublicChannel && state.publicUrl))
-      ? publicDomainHealth(state.publicUrlCheck)
-      : 'ok'
+  // The channel the Host reports is the truth: a leftover `currentNode.kind === 'service'` from a previous
+  // relay selection must not turn a running quick tunnel (or a custom domain) into a relay card.
+  const activeChannel = isPublicActive ? resolveActivePublicChannel(state, currentNode, locale)?.id : undefined
+  const domainHealth = activeChannel === 'domain' ? publicDomainHealth(state.publicUrlCheck) : 'ok'
   const confirmedDomainFailure = domainHealth === 'confirmed-failure'
   const tempDomainUnreachable = domainHealth === 'unverified'
-  const isRelayMode = isPublicActive && (state.activePublicChannel === 'relay' || currentNode?.kind === 'service')
+  const isRelayMode = activeChannel === 'relay'
   const relayDisconnected = Boolean(
     isRelayMode && state.serviceNode && !state.serviceNode.connected && state.serviceNode.lastError,
   )

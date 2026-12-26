@@ -83,43 +83,40 @@ async function handleRequest(
             bound = onlyHostId
           }
 
-          // Proxy `/rc/pwa-sw.js` to the Host when online so the unified Web Push + Preview SW is served.
-          // When a bound Host is offline, return 503 no-store instead of a 200 stub SW so the browser
-          // keeps the previously installed unified SW (preserving Web Push and preview routing).
+          // Proxy `/rc/pwa-sw.js` to the Host when a bound Host is online so the unified Web Push + Preview SW is served.
+          // For every other paired session (offline bound Host or an unbound multi-Host session), return 503 no-store
+          // instead of a 200 stub SW so the browser keeps the previously installed unified SW.
           if ((method === 'GET' || method === 'HEAD') && url.pathname === '/rc/pwa-sw.js') {
-            if (bound) {
-              if (services.tunnel.isHostOnline(bound)) {
-                await services.tunnelProxy.handleRequest(req, res, url, session)
-                return
-              }
-              res.writeHead(503, {
-                ...baseHeaders(),
-                'content-type': 'text/plain; charset=utf-8',
-                'cache-control': 'no-store',
-              })
-              res.end(head ? undefined : 'Host offline')
+            if (bound && services.tunnel.isHostOnline(bound)) {
+              await services.tunnelProxy.handleRequest(req, res, url, session)
               return
             }
-          } else {
-            if ((method === 'GET' || method === 'HEAD') && url.pathname === '/') {
-              const unbound = !bound
-              const boundOffline =
-                Boolean(bound) &&
-                !services.tunnel.isHostOnline(bound!) &&
-                (req.headers.accept?.includes('text/html') ?? false)
-              if ((relationships.length >= 2 && unbound) || boundOffline) {
-                res.writeHead(302, {
-                  ...baseHeaders(),
-                  location: '/hosts',
-                  'cache-control': 'no-store',
-                })
-                res.end()
-                return
-              }
-            }
-            await services.tunnelProxy.handleRequest(req, res, url, session)
+            res.writeHead(503, {
+              ...baseHeaders(),
+              'content-type': 'text/plain; charset=utf-8',
+              'cache-control': 'no-store',
+            })
+            res.end(head ? undefined : 'Host offline')
             return
           }
+          if ((method === 'GET' || method === 'HEAD') && url.pathname === '/') {
+            const unbound = !bound
+            const boundOffline =
+              Boolean(bound) &&
+              !services.tunnel.isHostOnline(bound!) &&
+              (req.headers.accept?.includes('text/html') ?? false)
+            if ((relationships.length >= 2 && unbound) || boundOffline) {
+              res.writeHead(302, {
+                ...baseHeaders(),
+                location: '/hosts',
+                'cache-control': 'no-store',
+              })
+              res.end()
+              return
+            }
+          }
+          await services.tunnelProxy.handleRequest(req, res, url, session)
+          return
         }
       }
     }

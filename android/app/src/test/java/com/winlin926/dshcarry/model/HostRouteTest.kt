@@ -71,7 +71,9 @@ class HostRouteTest {
             ),
         )
         assertEquals(pub.origin, bothOnline.activeOrigin)
-        assertNull(LanEntryPolicy.select(preferredPublic, pub.origin, networkType = "wifi"))
+        // A manual public preference keeps LAN available as the temporary fallback candidate.
+        assertEquals(lan.origin, LanEntryPolicy.select(preferredPublic, pub.origin, networkType = "wifi"))
+        assertEquals(pub.origin, preferredPublic.preferredRouteOrigin)
 
         val preferredOffline = preferredPublic.routeView(
             mapOf(

@@ -1,5 +1,34 @@
 import { hostMessage, localizedMessage, type ClientLocale, type Status } from './model.js'
 
+const urlOrigin = (raw: string | null | undefined): string => {
+  if (!raw) return ''
+  try {
+    return new URL(raw).origin
+  } catch {
+    return raw.trim()
+  }
+}
+
+/** The domain a manual public-URL check targeted, normalized to an origin for comparing with status. */
+export function manualCheckTarget(fields: Record<string, unknown>, data: Status): string {
+  const raw =
+    typeof fields.publicUrl === 'string' && fields.publicUrl
+      ? fields.publicUrl
+      : (data.publicUrl ?? data.savedPublicUrl ?? '')
+  return urlOrigin(raw)
+}
+
+/**
+ * A failed manual check is stale once the Host reports that same entry healthy again: the periodic
+ * probe refreshes `publicUrlCheck` for the active entry, and route probes record every domain.
+ * A stale node-check flag is deliberately not a recovery signal: it may predate the failed check.
+ */
+export function manualCheckRecovered(data: Status, target: string): boolean {
+  if (!target) return false
+  if (urlOrigin(data.publicUrl) === target && data.publicUrlCheck?.reachable === true) return true
+  return data.routeProbes?.domainResults?.[target]?.ok === true
+}
+
 /** Map successful commands to user feedback independently of polling and revision ownership. */
 export function panelFeedback(
   action: string,

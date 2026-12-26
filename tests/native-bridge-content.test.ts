@@ -1,5 +1,5 @@
 import { bridgeScript } from '../scripts/build-bridge.mjs'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 const source = bridgeScript()
 
@@ -530,4 +530,100 @@ it('inspects and restores composer draft, attachments, uploads, and scroll posit
   content.window.location.origin = 'https://evil.example'
   content.message({ type: 'inspectPageState', id: 'ps-3' })
   expect(content.posted).toHaveLength(postedBeforeDrift)
+})
+
+it('reports restore results under the native id, never confirms an error page, and honours cancel', async () => {
+  vi.useFakeTimers()
+  // The restore deadline uses performance.now(); tie it to the fake clock the timers advance.
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+  try {
+    const observers: Array<{ disconnected: boolean }> = []
+    class FakeMutationObserver {
+      record = { disconnected: false }
+      constructor() {
+        observers.push(this.record)
+      }
+      observe(): void {}
+      disconnect(): void {
+        this.record.disconnected = true
+      }
+    }
+    const input = { tagName: 'TEXTAREA', value: '', disabled: false, readOnly: false, dispatchEvent: () => true }
+    const flow = { scrollTop: 0, scrollHeight: 1600, clientHeight: 600, parentElement: null as unknown }
+    const composer = {
+      querySelector: (selector: string) => (selector.includes('[data-composer-input]') ? input : null),
+      querySelectorAll: () => [],
+    }
+    const main = {
+      getAttribute: (name: string) => (name === 'data-conversation-session' ? 'sess-1' : null),
+      querySelector: (selector: string) => {
+        if (selector.includes('[data-composer-card]')) return composer
+        if (selector.includes('[data-composer-input]')) return input
+        if (selector.includes('[data-chat-flow]')) return flow
+        return null
+      },
+    }
+    let workspace = false
+    const doc = {
+      body: { nodeName: 'BODY' },
+      head: { appendChild: () => {} },
+      documentElement: { nodeName: 'HTML' },
+      getElementById: () => null,
+      createElement: () => ({ id: '', textContent: '' }),
+      addEventListener: () => {},
+      querySelector: (selector: string) => {
+        if (selector.includes('[data-conversation-content]')) return workspace ? main : null
+        return null
+      },
+      querySelectorAll: () => [],
+    }
+    const content = loadContentScript({ document: doc, MutationObserver: FakeMutationObserver })
+    content.window.location = { origin: 'https://rc.example', pathname: '/chat/sess-1', search: '', hash: '' }
+    content.init()
+    const state = { sessionId: 'sess-1', draftText: 'keep me', scrollTop: 300, atBottom: false }
+
+    // A same-origin denied/error page has no workspace shell: its result is a failure, never ok.
+    content.message({ type: 'restorePageState', id: 'restore-error', state })
+    // The attempt loop polls every 180ms, so the 6s deadline is observed on the next tick.
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(content.posted.at(-1)).toEqual({
+      type: 'restorePageStateResult',
+      id: 'restore-error',
+      ok: false,
+      draftRestored: false,
+      scrollRestored: false,
+      workspace: false,
+    })
+    expect(input.value).toBe('')
+
+    // The real workspace document confirms the restore under the id native sent.
+    workspace = true
+    content.message({ type: 'restorePageState', id: 'restore-ok', state })
+    expect(content.posted.at(-1)).toEqual({
+      type: 'restorePageStateResult',
+      id: 'restore-ok',
+      ok: true,
+      draftRestored: true,
+      scrollRestored: true,
+      workspace: true,
+    })
+    expect(input.value).toBe('keep me')
+    expect(flow.scrollTop).toBe(300)
+
+    // Cancelling stops an in-flight attempt without posting a result for that id.
+    workspace = false
+    input.value = ''
+    const postedBeforeCancel = content.posted.length
+    content.message({ type: 'restorePageState', id: 'restore-cancel', state })
+    content.message({ type: 'cancelPageStateRestore', id: 'restore-other' })
+    expect(observers.at(-1)?.disconnected).toBe(false)
+    content.message({ type: 'cancelPageStateRestore', id: 'restore-cancel' })
+    expect(observers.at(-1)?.disconnected).toBe(true)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(content.posted).toHaveLength(postedBeforeCancel)
+    expect(input.value).toBe('')
+  } finally {
+    clock.mockRestore()
+    vi.useRealTimers()
+  }
 })

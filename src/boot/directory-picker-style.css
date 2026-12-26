@@ -41,6 +41,7 @@
   overflow: visible;
 }
 
+/* Pure system preference: fallback for hosts that publish no resolved theme. */
 @media (prefers-color-scheme: dark) {
   #dsh-rc-dir-picker {
     color-scheme: dark;
@@ -71,7 +72,10 @@
   }
 }
 
-:is([data-theme="dark"], .dark, [data-ds-dark-theme]) #dsh-rc-dir-picker {
+/* DSH publishes the resolved theme on body[data-ds-dark-theme] (dark alias tokens) and
+   html[data-ds-theme-source] (light, dark or system). These marker rules outrank the
+   system media query, so an explicit DSH light theme stays light on a dark OS. */
+:is(body[data-ds-dark-theme], html[data-ds-theme-source="dark"], [data-theme="dark"], .dark) #dsh-rc-dir-picker {
   color-scheme: dark;
   --dp-bg: var(--dsw-alias-bg-layer-2, #202124);
   --dp-surface: var(--dsw-alias-bg-module-platform, #2b2d31);
@@ -99,7 +103,7 @@
   --dp-modal-shadow: 0 28px 72px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.11);
 }
 
-[data-theme="light"] #dsh-rc-dir-picker {
+:is(html[data-ds-theme-source="light"], [data-theme="light"]) #dsh-rc-dir-picker {
   color-scheme: light;
   --dp-bg: var(--dsw-alias-bg-layer-2, #ffffff);
   --dp-surface: var(--dsw-alias-bg-module-platform, #f4f5f7);

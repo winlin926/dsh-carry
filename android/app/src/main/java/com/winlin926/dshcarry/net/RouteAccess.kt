@@ -68,13 +68,36 @@ internal object RouteAccess {
         val existing = credential(cookies(target), relay)
         if (existing != null) {
             if (target.startsWith("http://") && target != record.origin) {
+                // Plain HTTP LAN keeps its independent pairing. A public credential is never mirrored there.
                 val source = cookies(record.origin) ?: return AuthCheckResult.UNAUTHORIZED
                 if (existing == credential(source, false)) return AuthCheckResult.UNAUTHORIZED
+                return check(target, existing)
             }
-            return check(target, existing)
+            val result = check(target, existing)
+            if (result == AuthCheckResult.AUTHORIZED || result == AuthCheckResult.TRANSIENT_ERROR) return result
+            if (!mayMirror(record, target)) return result
+            val source = credential(cookies(record.origin), false) ?: return result
+            // Re-pairing rotates the gateway credential. An HTTPS LAN mirror still holding the previous
+            // value may be replaced by the fresh public credential once the gateway vouches for it.
+            if (source == existing) return result
+            return mirrorAndAuthorize(record, target, source, result, advertised, mirror, check)
         }
-        if (!mayMirror(record, target) || !advertised(record, target)) return AuthCheckResult.UNAUTHORIZED
+        if (!mayMirror(record, target)) return AuthCheckResult.UNAUTHORIZED
         val source = credential(cookies(record.origin), false) ?: return AuthCheckResult.UNAUTHORIZED
+        return mirrorAndAuthorize(record, target, source, AuthCheckResult.UNAUTHORIZED, advertised, mirror, check)
+    }
+
+    /** Verifies the public credential against [target] before copying it; [fallback] applies otherwise. */
+    private fun mirrorAndAuthorize(
+        record: HostRecord,
+        target: String,
+        source: String,
+        fallback: AuthCheckResult,
+        advertised: (HostRecord, String) -> Boolean,
+        mirror: (String, String) -> Boolean,
+        check: (String, String) -> AuthCheckResult,
+    ): AuthCheckResult {
+        if (!advertised(record, target)) return fallback
         val result = check(target, source)
         if (result != AuthCheckResult.AUTHORIZED) return result
         return if (mirror(record.origin, target)) result else AuthCheckResult.TRANSIENT_ERROR

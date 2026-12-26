@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { HostIdentity } from '../host-identity.js'
 import type { PairingService } from '../pairing.js'
 import type { PublicNodeRecord } from '../public-node-config.js'
+import { SERVICE_NODE_REVOCATIONS_FILE, updatePendingRevocations } from '../service-node/credentials.js'
 import {
   ServiceNode,
   forgetServiceNode,
@@ -39,6 +41,7 @@ export class ServiceNodeCoordinator {
   private relayScope?: string
   private readonly relayDevices = new Set<string>()
   private readonly relayClientIds = new Map<string, string>()
+  private readonly knownRelayOrigins = new Set<string>()
   private serviceQr: { url: string; expiresAt: number } | undefined
   private serviceQrInflight: Promise<void> | undefined
   private unregisterNotice: { origin: string; message: string } | undefined
@@ -79,18 +82,39 @@ export class ServiceNodeCoordinator {
 
   /** Notify the active service node when a relay-paired device is revoked on the Host. */
   notifyDeviceRevoked(relayDeviceId: string, knownClientId?: string): void {
-    const clientId = knownClientId ?? this.relayClientIds.get(relayDeviceId)
+    const owner = this.deps.pairing.relayOwnerOf(relayDeviceId)
+    const clientId = knownClientId ?? this.relayClientIds.get(relayDeviceId) ?? owner?.clientId
     this.relayDevices.delete(relayDeviceId)
     this.relayClientIds.delete(relayDeviceId)
-    if (clientId && this.relayScope && this.deps.pairing.relayId(this.relayScope, clientId) === relayDeviceId)
+    if (!clientId) return
+    if (this.relayScope && this.deps.pairing.relayId(this.relayScope, clientId) === relayDeviceId)
       this.serviceNode?.notifyDeviceRevoked(clientId)
+    if (owner?.origin) {
+      this.knownRelayOrigins.add(owner.origin)
+      this.persistRelayRevocation(owner.origin, clientId)
+    }
   }
 
   /** Notify the active service node that all devices for this Host were revoked (wildcard '*'). */
   notifyAllRevoked(): void {
     this.relayDevices.clear()
     this.relayClientIds.clear()
+    const activeOrigin = this.serviceNode?.status().origin
     this.serviceNode?.notifyDeviceRevoked('*')
+    for (const origin of this.knownRelayOrigins) {
+      if (origin !== activeOrigin) this.persistRelayRevocation(origin, '*')
+    }
+    this.knownRelayOrigins.clear()
+  }
+
+  /** Queue a revocation in the owning relay's durable file; its ServiceNode replays it on activation and clears it on ack. */
+  private persistRelayRevocation(origin: string, clientDeviceId: string): void {
+    const file = join(this.deps.storage, SERVICE_NODE_REVOCATIONS_FILE)
+    void updatePendingRevocations(file, origin, this.deps.hostIdentity.hostId, (devices) => {
+      if (devices.has(clientDeviceId)) return false
+      devices.add(clientDeviceId)
+      return true
+    }).catch(() => undefined)
   }
 
   /** Reconnect the active service node so updated outbound proxy settings take effect immediately. */
@@ -225,6 +249,8 @@ export class ServiceNodeCoordinator {
 
   async removeServiceNode(origin: string, wasActive: boolean, stopHost: () => Promise<void>): Promise<void> {
     this.unregisterNotice = undefined
+    this.knownRelayOrigins.delete(origin)
+    this.deps.pairing.forgetRelayOrigin(origin)
     const live = this.serviceNode?.status().origin === origin ? this.serviceNode : undefined
     if (live) {
       this.serviceNode = undefined
@@ -271,6 +297,8 @@ export class ServiceNodeCoordinator {
   }
 
   async forgetOrigin(origin: string): Promise<void> {
+    this.knownRelayOrigins.delete(origin)
+    this.deps.pairing.forgetRelayOrigin(origin)
     if (this.serviceNode) await this.serviceNode.forget(origin)
     else await forgetServiceNode(this.deps.storage, origin)
   }

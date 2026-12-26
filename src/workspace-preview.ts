@@ -584,20 +584,27 @@ export class WorkspacePreviews {
           'access-control-allow-origin': 'null',
         }
         // Navigating to any other document (including XML) starts a fresh sandbox.
+        // WebKit does not match 'self' against a sandboxed document's opaque origin, so the
+        // preview's own gateway origin is named explicitly. Public HTTPS/WSS resources are always
+        // reachable; plain HTTP/WS only on an HTTP preview (HTTPS pages leave mixed content to the browser).
+        const origin = previewOrigin(req)
+        const local = origin ? `'self' ${origin}` : "'self'"
+        const external = origin?.startsWith('https:') ? 'https:' : 'https: http:'
+        const sockets = origin?.startsWith('https:') ? 'https: wss:' : 'https: wss: http: ws:'
         headers['content-security-policy'] = mime.startsWith('text/html')
           ? [
               'sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads',
               "default-src 'none'",
-              "base-uri 'self'",
+              `base-uri ${local}`,
               "form-action 'none'",
-              "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https: blob: data:",
-              "style-src 'self' 'unsafe-inline' https: data:",
-              "connect-src 'self' https: data: blob:",
-              "img-src 'self' https: data: blob:",
-              "font-src 'self' https: data:",
-              "media-src 'self' https: blob: data:",
-              "worker-src 'self' blob:",
-              "frame-src 'self' https:",
+              `script-src ${local} 'unsafe-inline' 'wasm-unsafe-eval' ${external} blob: data:`,
+              `style-src ${local} 'unsafe-inline' ${external} data:`,
+              `connect-src ${local} ${sockets} data: blob:`,
+              `img-src ${local} ${external} data: blob:`,
+              `font-src ${local} ${external} data:`,
+              `media-src ${local} ${external} blob: data:`,
+              `worker-src ${local} blob:`,
+              `frame-src ${local} ${external}`,
             ].join('; ')
           : 'sandbox'
         if (range) {
@@ -636,4 +643,16 @@ export class WorkspacePreviews {
 
 export function previewEntry(path: string): string {
   return encodeURIComponent(basename(path))
+}
+
+/** The origin the preview is being served from, or undefined when the Host header is unusable. */
+function previewOrigin(req: IncomingMessage): string | undefined {
+  const host = req.headers.host
+  if (!host || !/^(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::\d{1,5})?$/i.test(host)) return undefined
+  const encrypted = Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted)
+  const forwarded = String(req.headers['x-forwarded-proto'] ?? '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase()
+  return `${encrypted || forwarded === 'https' ? 'https' : 'http'}://${host}`
 }

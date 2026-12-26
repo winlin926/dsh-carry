@@ -1,13 +1,12 @@
 import { posix } from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 
-// Data and code outside the site's asset tree need a narrower rule than "anything next to the page".
-const media = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp|eot|[ot]tf|woff2?|m4a|mov|mp[34]|ogg|wav|webm)$/i
-const web = /\.(?:css|m?js|wasm|webmanifest|html?)$/i
-const data = /\.(?:json|geojson|csv|xml|tsv|txt)$/i
-const assetTree =
-  /^(?:assets?|static|dist|public|images?|img|media|fonts?|styles?|css|scripts?|js|modules?|data|datasets?|sounds?|audio|video)\//i
+// What a page may load as part of the work itself: code, markup, styles, images, fonts, media
+// and data. Files outside these types stay behind per-file approval.
+const resource =
+  /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp|eot|[ot]tf|woff2?|m4a|mov|mp[34]|ogg|wav|webm|css|m?js|wasm|webmanifest|html?|json|geojson|csv|xml|tsv|txt)$/i
 const maxReferences = 4096
+const maxDynamicDirectories = 64
 
 export class PreviewResources {
   private readonly allowed = new Set<string>()
@@ -20,8 +19,7 @@ export class PreviewResources {
 
   permits(path: string): boolean {
     if (this.allowed.has(path)) return true
-    if (this.dynamicDirectories.has(posix.dirname(path)) && (media.test(path) || web.test(path) || data.test(path)))
-      return true
+    if (this.dynamicDirectories.has(posix.dirname(path)) && resource.test(path)) return true
     if (this.requested.size < 32 && path.length < 320) this.requested.add(path)
     return false
   }
@@ -32,8 +30,9 @@ export class PreviewResources {
     }
   }
 
-  // Discover literal local references in each served document, module or stylesheet. A generated
-  // filename outside an asset tree can still be approved by the paired user in the original chat.
+  // Discover local references in each served document, module or stylesheet. A referenced
+  // resource is part of the work and is served; a name the page builds at runtime grants its
+  // directory (resource types only, checked per file). Anything else needs paired-user approval.
   async discover(path: string, file: FileHandle, size: number): Promise<void> {
     if (!/\.(?:html?|m?js|css)$/i.test(path) || this.allowed.size >= maxReferences) return
     const buffer = Buffer.alloc(Math.min(size, 2 * 1024 * 1024))
@@ -49,30 +48,37 @@ export class PreviewResources {
       } catch {
         continue
       }
-      if (!value || value.startsWith('/') || /[:\\\0]/.test(value)) continue
-      // fetch() in a module resolves against the document; imports resolve against the module.
-      const base = posix.dirname(path)
-      for (const dir of /\.m?js$/i.test(path) && base !== '.' ? [base, '.'] : [base]) {
-        const name = posix.join(dir, value)
-        if (name.split('/').some((part) => part.startsWith('.'))) continue
-        // A generated asset name may use a literal directory plus a variable or a template.
-        // Limit that grant to the named directory, not its entire subtree.
-        const prefix = name.split('${', 1)[0]!
-        if (prefix.endsWith('/') && assetTree.test(prefix) && this.dynamicDirectories.size < 64) {
-          this.dynamicDirectories.add(prefix.slice(0, -1))
-          continue
-        }
-        // Keep arbitrary sibling documents, settings and source trees outside the default grant.
-        const companion =
-          /^(?:data|dataset|chart|points|items|content|translations?|config-data|results?)[._-]/i.test(
-            posix.basename(name),
-          ) ||
-          /[.-](?:data|dataset)\./i.test(posix.basename(name)) ||
-          name.startsWith(this.entry.replace(/\.html?$/i, '') + '.')
-        if (web.test(name) || media.test(name) || (data.test(name) && (companion || assetTree.test(name)))) {
-          this.allowed.add(name)
-        }
+      if (!value) continue
+      // A literal followed by `+` names a generated file, not the literal itself.
+      const end = (match.index ?? 0) + match[0].length
+      const concatenated = /^\s*\+/.test(source.slice(end, end + 8))
+      // srcset and other lists pack several candidates ("a.png 1x, b.png 2x") into one value.
+      for (const candidate of new Set([value, ...value.split(/[\s,]+/)])) {
+        if (candidate) this.consider(path, candidate, concatenated)
       }
+    }
+  }
+
+  private consider(page: string, value: string, concatenated: boolean): void {
+    if (!value || value.startsWith('/') || /[:\\\0]/.test(value)) return
+    const base = posix.dirname(page)
+    // fetch() in a module resolves against the document; imports resolve against the module.
+    const dirs = /\.m?js$/i.test(page) && base !== '.' ? [base, '.'] : [base]
+    const generated = concatenated || value.includes('${') || value.endsWith('/')
+    for (const dir of dirs) {
+      const name = posix.join(dir, value)
+      // Hidden files and directories, and anything above the site root, stay outside the grant.
+      if (name.split('/').some((part) => part.startsWith('.'))) continue
+      if (generated) {
+        // Grant the named directory only, never the site root and never its whole subtree.
+        const prefix = name.split('${', 1)[0]!
+        const literal = prefix.endsWith('/') ? prefix : prefix.replace(/[^/]*$/, '')
+        const directory = literal.replace(/\/$/, '')
+        if (directory && directory !== '.' && this.dynamicDirectories.size < maxDynamicDirectories)
+          this.dynamicDirectories.add(directory)
+        continue
+      }
+      if (resource.test(name)) this.allowed.add(name)
     }
   }
 }

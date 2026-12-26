@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import com.winlin926.dshcarry.ui.PageStateSnapshot
+import com.winlin926.dshcarry.ui.PageStateRestoreResult
+import com.winlin926.dshcarry.ui.PendingPageStateRestore
 import java.util.Locale
 
 /** Callbacks from a [SessionBrowserEngine] back to the hosting activity. */
@@ -71,8 +73,20 @@ interface SessionEngineHost {
     /** Called on the main thread after debounced network state changes (with VPN LAN probe outcome when applicable). */
     fun onNetworkStateChanged(state: NetworkState, lanReachableOverVpn: Boolean?) {}
 
-    /** Optional pending page-state transfer to restore once the switched origin connects its bridge. */
-    fun consumePendingPageStateRestore(): PageStateSnapshot? = null
+    /**
+     * Pending page-state transfer to restore once the switched origin connects its bridge.
+     * It is a peek: the host only drops the snapshot after a confirmed restore or a settled rollback.
+     */
+    fun pendingPageStateRestore(): PendingPageStateRestore? = null
+
+    /** Called on the main thread when the pending restore settled on the target document. */
+    fun onPageStateRestoreResult(result: PageStateRestoreResult) {}
+
+    /** Reachable alternate entry that lacked authorization, when no authorized alternate was found. */
+    fun consumeUnauthorizedAlternateEntry(): String? = null
+
+    /** Called on the main thread right after the session switched to a reachable but unauthorized entry. */
+    fun onAlternateEntryUnauthorized(origin: String) {}
 }
 
 /** Boot stages shared with the web boot script (`reportBootState` payload). */
@@ -132,6 +146,8 @@ interface SessionBrowserEngine {
     fun inspectPageState(timeoutMs: Long = 1_500L, onResult: (PageStateSnapshot?) -> Unit) {
         onResult(null)
     }
+    /** Stops an in-flight page-state restore on the current document without a result. */
+    fun cancelPageStateRestore() {}
     fun notifyStateChanged()
     fun onResume()
     fun onPause()

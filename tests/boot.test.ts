@@ -895,6 +895,80 @@ it('never replays a write after the selected line loses its response', async () 
   expect(f.requests.map((row) => row.method)).toEqual(['POST', 'POST'])
 })
 
+it('warns that a write outcome is unknown when its response body fails after the headers arrived', async () => {
+  const streamed = (fail: boolean) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('partial'))
+        },
+        pull(controller) {
+          if (fail) controller.error(new Error('channel lost'))
+          else controller.close()
+        },
+      }),
+      { status: 200 },
+    )
+  const link = {
+    ready: true,
+    line: 'direct',
+    preferDirectForWrite: vi.fn(async () => true),
+    fetch: vi.fn(async () => streamed(false)),
+    invalidateUpstream: vi.fn(),
+  }
+  const f = bootPage(undefined, {}, { context: { direct: { signal: '/rc/direct/signal', preference: 'lan' } }, link })
+  const host = connectionFor(f)
+  host.ready()
+  expect(host.runtime.getSnapshot().phase).toBe('connected')
+
+  // A healthy streamed write and a safe read that fails mid-body keep their behaviour and never warn.
+  const ok = await f.window.fetch('/api/write', { method: 'POST', body: 'a' })
+  expect(await ok.text()).toBe('partial')
+  expect(announcement(f)).toBeUndefined()
+  link.fetch.mockResolvedValueOnce(streamed(true))
+  const read = await f.window.fetch('/api/read')
+  await expect(read.text()).rejects.toThrow('channel lost')
+  expect(announcement(f)).toBeUndefined()
+
+  // 200 headers arrived, then the body died: the write may have landed, so warn once and never resend it.
+  link.fetch.mockResolvedValueOnce(streamed(true))
+  const write = await f.window.fetch('/api/write', { method: 'POST', body: 'b' })
+  expect(write.status).toBe(200)
+  await expect(write.text()).rejects.toThrow('channel lost')
+  expect(announcement(f)).toBe('提交结果未知，请先核对再重试。')
+  expect(link.fetch).toHaveBeenCalledTimes(3)
+})
+
+it('warns for a write whose unread response body fails after the headers arrived', async () => {
+  let breakBody: (error: Error) => void = () => {}
+  const link = {
+    ready: true,
+    line: 'direct',
+    preferDirectForWrite: vi.fn(async () => true),
+    fetch: vi.fn(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              breakBody = (error) => controller.error(error)
+            },
+          }),
+          { status: 200 },
+        ),
+    ),
+    invalidateUpstream: vi.fn(),
+  }
+  const f = bootPage(undefined, {}, { context: { direct: { signal: '/rc/direct/signal', preference: 'lan' } }, link })
+  const host = connectionFor(f)
+  host.ready()
+  const write = await f.window.fetch('/api/write', { method: 'POST', body: 'once' })
+  expect(write.status).toBe(200)
+  breakBody(new Error('channel lost'))
+  await settle()
+  expect(announcement(f)).toBe('提交结果未知，请先核对再重试。')
+  await expect(write.text()).rejects.toThrow('channel lost')
+})
+
 it('invalidates the entry sample on network changes and when the phone returns to the foreground', () => {
   const link = {
     start: vi.fn(async () => {}),

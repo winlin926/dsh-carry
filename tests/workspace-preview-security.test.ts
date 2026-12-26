@@ -324,4 +324,70 @@ describe('workspace preview security, MIME, CSP, and HTTP Range', () => {
     expect(viaPreview.status).toBe(404)
     expect(await viaPreview.text()).not.toContain('TOP_SECRET_TOKEN')
   })
+
+  it('serves referenced data, generated and responsive assets while naming the preview origin for WebKit CSP', async () => {
+    const { workDir, base, cookie } = await createPreviewFixture()
+    writeFileSync(
+      join(workDir, 'index.html'),
+      [
+        '<script type="module" src="app.js"></script>',
+        '<img src="cover.png" srcset="cover-1x.png 1x, cover-2x.png 2x">',
+        '<picture><source srcset="hero.webp 1x, hero@2x.webp 2x" type="image/webp"><img src="hero.jpg"></picture>',
+      ].join('\n'),
+    )
+    writeFileSync(
+      join(workDir, 'app.js'),
+      ["fetch('users.json')", 'fetch(`data/item-' + '$' + '{id}.json`)', "fetch('./items/' + id + '.json')"].join('\n'),
+    )
+    mkdirSync(join(workDir, 'data'), { recursive: true })
+    mkdirSync(join(workDir, 'items'), { recursive: true })
+    writeFileSync(join(workDir, 'users.json'), '[{"id":1}]')
+    writeFileSync(join(workDir, 'data', 'item-1.json'), '{"id":1}')
+    writeFileSync(join(workDir, 'items', '1.json'), '{"id":1}')
+    const images = ['cover.png', 'cover-1x.png', 'cover-2x.png', 'hero.webp', 'hero@2x.webp', 'hero.jpg']
+    for (const image of images) writeFileSync(join(workDir, image), 'image')
+    writeFileSync(join(workDir, 'notes.txt'), 'not referenced by the page')
+    writeFileSync(join(workDir, 'private.json'), '{"private":true}')
+
+    const opened = await fetch(`${base}/rc/workspace-file?p=${encodeURIComponent(join(workDir, 'index.html'))}`, {
+      headers: { cookie },
+      redirect: 'manual',
+    })
+    expect(opened.status).toBe(303)
+    const location = opened.headers.get('location')!
+    const previewBase = location.slice(0, location.lastIndexOf('/'))
+    const page = await fetch(`${base}${location}`, { headers: { origin: 'null' } })
+    expect(page.status).toBe(200)
+    const csp = page.headers.get('content-security-policy') ?? ''
+    expect(csp).toContain('sandbox allow-scripts')
+    expect(csp).not.toContain('allow-same-origin')
+    expect(csp).toContain("default-src 'none'")
+    expect(csp).toContain("form-action 'none'")
+    // Safari/WebKit ignores 'self' for an opaque sandbox origin, so the preview names its gateway origin.
+    expect(csp).toContain(`connect-src 'self' ${base} https: wss: http: ws: data: blob:`)
+    expect(csp).toContain(`img-src 'self' ${base} https: http: data: blob:`)
+
+    const resource = (name: string) => fetch(`${base}${previewBase}/${name}`, { headers: { origin: 'null' } })
+    // The module script is served (and scanned for references) before the data it fetches.
+    expect((await resource('app.js')).status).toBe(200)
+    for (const name of ['users.json', 'data/item-1.json', 'items/1.json', ...images]) {
+      expect((await resource(name)).status, name).toBe(200)
+    }
+    // Files the work never references stay unserved until the paired user approves them.
+    for (const name of ['notes.txt', 'private.json']) expect((await resource(name)).status, name).toBe(404)
+    const pending = await (
+      await fetch(`${base}/rc/preview-access?p=${encodeURIComponent(join(workDir, 'index.html'))}`, {
+        headers: { cookie },
+      })
+    ).json()
+    expect(pending.files).toEqual(['notes.txt', 'private.json'])
+
+    // An HTTPS preview keeps external sources HTTPS/WSS-only; plain HTTP/WS opens only for HTTP previews.
+    const secure = await fetch(`${base}${location}`, { headers: { 'x-forwarded-proto': 'https' } })
+    const secureCsp = secure.headers.get('content-security-policy') ?? ''
+    expect(secureCsp).toContain(`connect-src 'self' https://127.0.0.1`)
+    expect(secureCsp).toContain('https: wss: data: blob:')
+    expect(secureCsp).not.toMatch(/connect-src[^;]*\bhttp:/)
+    expect(secureCsp).not.toMatch(/connect-src[^;]*\bws:/)
+  })
 })

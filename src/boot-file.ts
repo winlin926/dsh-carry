@@ -85,12 +85,22 @@ export async function openRemoteFile(
     view.documentElement.lang = en ? 'en' : 'zh-CN'
     view.documentElement.style.colorScheme = 'light dark'
     if (typeof getComputedStyle === 'function') {
-      const theme = getComputedStyle(document.documentElement)
+      // DSH puts the resolved scheme on <html>, but publishes its palette on <body>
+      // (dark under body[data-ds-dark-theme], custom themes inline on body).
+      const scheme = getComputedStyle(document.documentElement).colorScheme
+      view.documentElement.style.colorScheme =
+        scheme === 'dark' || scheme === 'light'
+          ? scheme
+          : document.body?.hasAttribute('data-ds-dark-theme')
+            ? 'dark'
+            : 'light dark'
+      const theme = getComputedStyle(document.body ?? document.documentElement)
       for (const token of [
         '--dsw-alias-bg-base',
         '--dsw-alias-bg-layer-2',
         '--dsw-alias-label-primary',
         '--dsw-alias-label-secondary',
+        '--dsw-alias-border-l2',
       ]) {
         const value = theme.getPropertyValue(token)
         if (value) view.documentElement.style.setProperty(token, value)

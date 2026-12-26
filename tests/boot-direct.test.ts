@@ -2,7 +2,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChannelSocket, DirectUnsentError, LineSelector, remoteDirect } from '../src/boot-direct.js'
 import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
-import { createDirectControl } from '../src/boot/direct-transport.js'
+import { createDirectControl, createRoutedFetch } from '../src/boot/direct-transport.js'
 import { UPSTREAM_WIFI_MEMORY_TTL_MS, createLocalRouteMemory } from '../src/boot/route-cache.js'
 import { DIRECT_PROTOCOL } from '../src/direct/protocol.js'
 import { prioritizeAnswerCandidates } from '../src/direct/peer.js'
@@ -2120,4 +2120,82 @@ it('ignores an old offer rejection after a network change starts a replacement p
   } finally {
     link.stop()
   }
+})
+
+describe('manual route preference reprobe', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).RTCPeerConnection
+  })
+
+  /** An open direct peer whose selected line follows `pref`, plus a routed fetch that routes by `link.line`. */
+  const phone = async (initial: 'lan' | 'public') => {
+    const pref = { value: initial }
+    const { channel, sent } = fakePeer()
+    const get = vi.fn(async () => healthy())
+    const link = remoteDirect({
+      signalPath: '/rc/direct/signal',
+      baseUrl: () => 'https://phone.test/',
+      preference: () => pref.value,
+      localPreference: () => pref.value,
+      fetch: async (_input, init) => (init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : get()),
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      clearInterval() {},
+    })
+    await link.start()
+    channel.readyState = 'open'
+    channel.onopen?.()
+    const ping = sent.find((frame) => readType(frame.payload) === 'ping')!
+    channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+    expect(link.ready).toBe(true)
+    const originalFetch = vi.fn(async () => healthy())
+    const routed = createRoutedFetch(
+      link,
+      originalFetch as unknown as typeof fetch,
+      new URL('https://phone.test/'),
+      () => ({ type: 'wifi', entry: 'public' }),
+    )
+    return { pref, channel, sent, get, link, originalFetch, routed }
+  }
+
+  it('measures the public entry right after switching away from LAN with an open peer', async () => {
+    const { pref, sent, link, originalFetch, routed } = await phone('lan')
+    try {
+      expect(link.line).toBe('direct')
+      pref.value = 'public'
+      link.reprobe('public')
+      // The new preference is on the live line before any probe settles, and the open peer is kept.
+      expect(link.line).toBe('upstream')
+      expect(link.ready).toBe(true)
+      expect(link.state().icePaused).toBe(false)
+      const before = sent.length
+      const response = await routed('/rc/ping', { cache: 'no-store', redirect: 'error' })
+      expect(response.status).toBe(204)
+      expect(originalFetch).toHaveBeenCalledOnce()
+      expect(sent.slice(before).filter((frame) => readType(frame.payload) === 'open')).toHaveLength(0)
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('measures the LAN direct line right after switching away from public with an open peer', async () => {
+    const { pref, channel, sent, link, originalFetch, routed } = await phone('public')
+    try {
+      expect(link.line).toBe('upstream')
+      pref.value = 'lan'
+      link.reprobe('lan')
+      expect(link.line).toBe('direct')
+      expect(link.ready).toBe(true)
+      const pending = routed('/rc/ping', { cache: 'no-store', redirect: 'error' })
+      await settle()
+      const id = readId(sent.map((frame) => frame.payload).find((bytes) => readType(bytes) === 'open')!)
+      channel.onmessage?.({ data: encode('result', id, control({ status: 204, headers: {} })).buffer as ArrayBuffer })
+      channel.onmessage?.({ data: encode('done', id, new Uint8Array()).buffer as ArrayBuffer })
+      expect((await pending).status).toBe(204)
+      expect(originalFetch).not.toHaveBeenCalled()
+    } finally {
+      link.stop()
+    }
+  })
 })

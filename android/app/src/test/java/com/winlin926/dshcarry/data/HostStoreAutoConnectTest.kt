@@ -66,4 +66,29 @@ class HostStoreAutoConnectTest {
         assertFalse(HostStore.shouldStopNotificationsOnDelete(other.origin, cleanup))
         assertFalse(HostStore.shouldStopNotificationsOnDelete(null, cleanup))
     }
+
+    @Test
+    fun successfulRecoveryOrRePairingClearsRevokedMarkersForEveryHostRoute() {
+        val pub = "https://pc.example.com"
+        val lanHttp = "http://192.168.1.10:43128"
+        val lanTls = "https://lan.example.com"
+        val record = HostRecord(
+            id = "h1",
+            name = "Home PC",
+            origin = pub,
+            kind = HostRecord.KIND_GATEWAY,
+            fingerprint = "fp1",
+            routes = listOf(
+                HostRoute(HostRouteType.PUBLIC, pub),
+                HostRoute(HostRouteType.LAN, lanHttp),
+                HostRoute(HostRouteType.LAN, lanTls),
+            ),
+        )
+        // Re-pairing via the public origin also clears the old revoked LAN mirror marker.
+        assertEquals(setOf(pub, lanHttp, lanTls), HostStore.revokedOriginsToClear(pub, record))
+        assertEquals(setOf(pub, lanHttp, lanTls), HostStore.revokedOriginsToClear(lanHttp, record))
+        assertEquals(setOf(lanHttp), HostStore.revokedOriginsToClear(lanHttp, null))
+        assertEquals(setOf(lanHttp), HostStore.revokedOriginsToClear("$lanHttp/", null))
+        assertEquals(emptySet<String>(), HostStore.revokedOriginsToClear("not an origin", null))
+    }
 }

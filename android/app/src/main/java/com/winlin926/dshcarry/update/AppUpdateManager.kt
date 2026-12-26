@@ -20,6 +20,8 @@ sealed interface AppUpdatePhase {
     data class Available(
         val manifest: UpdateManifest,
         val partialBytes: Long = 0L,
+        /** True when the user cancelled this download: HostList keeps a visible retry entry. */
+        val cancelled: Boolean = false,
     ) : AppUpdatePhase
 
     data class Downloading(
@@ -378,7 +380,7 @@ object AppUpdateManager {
         }
         ApkUpdateDownloadService.stopAndClear(appContext)
         ApkUpdateInstaller(appContext).deletePartialFor(job.manifest)
-        updateSnapshot { it.copy(availableManifest = job.manifest, phase = AppUpdatePhase.Available(job.manifest)) }
+        updateSnapshot { it.copy(availableManifest = job.manifest, phase = AppUpdatePhase.Available(job.manifest, cancelled = true)) }
     }
 
     /** A late service start or callback must not acquire or overwrite the next download. */
@@ -439,7 +441,7 @@ object AppUpdateManager {
                     if (foreground) launchReadyApkAsync(appContext, manifest, prepared.apkFile, job.method)
                 }
                 PreparedApkResult.Cancelled -> {
-                    updateSnapshot { it.copy(phase = AppUpdatePhase.Available(manifest)) }
+                    updateSnapshot { it.copy(phase = AppUpdatePhase.Available(manifest, cancelled = true)) }
                     onFinished?.invoke(null, false)
                 }
                 is PreparedApkResult.Failed -> {

@@ -281,6 +281,8 @@
     <string name="update_banner_ready">DSH Carry v%1$s is ready</string>
     <string name="update_banner_view">View</string>
     <string name="update_banner_install">Install</string>
+    <string name="update_banner_cancelled">Update cancelled · v%1$s</string>
+    <string name="update_banner_retry">Retry now</string>
     <string name="update_notify_channel_progress_name">Update download progress</string>
     <string name="update_notify_channel_ready_name">Update ready to install</string>
     <string name="update_notify_downloading_title">Downloading DSH Carry v%1$s</string>

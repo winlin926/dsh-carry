@@ -7,7 +7,7 @@ import {
 } from '../src/client/components/MainConnectionCard.js'
 import { InlineNotice } from '../src/client/components/Primitives.js'
 import { CSS } from '../src/client/style.js'
-import type { Status } from '../src/client/model.js'
+import type { PublicNode, Status } from '../src/client/model.js'
 
 const disclosure = vi.hoisted(() => ({ open: false }))
 
@@ -316,5 +316,130 @@ it.each(['zh', 'en'] as const)(
     expect(elements(noLanFailureTree).find(({ type }) => type === 'img')).toBeUndefined()
     const failureText = textContent(noLanFailureTree)
     expect(failureText).toContain(language === 'zh' ? '已停用外网二维码' : 'QR was withdrawn')
+  },
+)
+
+it.each(['zh', 'en'] as const)(
+  'follows the active public channel instead of a leftover service currentNode (%s)',
+  (language) => {
+    disclosure.open = false
+    const noop = () => {}
+    const locale = {
+      resolveText: (pair: { zh: string; en: string }) => pair[language],
+      getSnapshot: () => ({ revision: 0 }),
+      subscribe: () => noop,
+    }
+    const quickUrl = 'https://calm-river-1234.trycloudflare.com'
+    const staleServiceNode: PublicNode = {
+      id: 'svc-node',
+      url: 'https://relay.example.com',
+      kind: 'service',
+      name: 'Relay',
+      version: '1.3.5',
+      protocol: 2,
+      capabilities: ['pairing', 'official-ui'],
+      node: null,
+      hostId: null,
+      fingerprint: null,
+      addedAt: 1,
+      lastCheckAt: 1,
+      lastCheckOk: true,
+      lastCheckError: null,
+      pending: false,
+      identityChange: null,
+    }
+    const baseState: Status = {
+      enabled: true,
+      busy: false,
+      mode: 'public',
+      activeMode: 'public',
+      activePublicChannel: 'cloudflared',
+      entry: 'lan',
+      quickPublic: { phase: 'ready', provider: 'cloudflared', url: quickUrl },
+      publicUrl: quickUrl,
+      lanAvailable: true,
+      manualLanQr: false,
+      keepAwake: false,
+      proxyConfigured: false,
+      publicPort: 43128,
+      node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
+      repairRequired: 0,
+      phase: 'ready',
+      gatewayPort: 43128,
+      local: true,
+      links: [{ base: 'http://192.168.1.5:43128', url: 'http://192.168.1.5:43128/pair#pair=tok' }],
+      requests: [],
+      devices: [],
+      lanHint: '',
+      publicNodes: { current: staleServiceNode.id, list: [staleServiceNode], pendingReview: false },
+    }
+    const renderText = (override: Partial<Status>) =>
+      textContent(
+        MainConnectionCard({
+          state: { ...baseState, ...override },
+          act: async () => true,
+          copy: async () => {},
+          workingAction: '',
+          disabled: false,
+          expired: false,
+          domainBlocked: false,
+          connectionState: 'ready',
+          currentNode: staleServiceNode,
+          refreshCode: noop,
+          openPublic: noop,
+          locale,
+        }),
+      )
+
+    // A running quick tunnel with a stale currentNode.kind=service is not a relay connection.
+    const quickText = renderText({})
+    expect(quickText).toContain(language === 'zh' ? '正在检测外网入口…' : 'Checking public access…')
+    expect(quickText).not.toContain(language === 'zh' ? '正在连接自建服务器…' : 'Connecting to the relay…')
+    expect(quickText).not.toContain(language === 'zh' ? '自建服务器已断开' : 'Relay disconnected')
+    const quickWithRelayError = renderText({
+      serviceNode: {
+        origin: staleServiceNode.url,
+        connected: false,
+        lastError: 'relay tunnel closed',
+        pendingPairings: [],
+      },
+    })
+    expect(quickWithRelayError).not.toContain(language === 'zh' ? '自建服务器已断开' : 'Relay disconnected')
+    expect(quickWithRelayError).toContain(language === 'zh' ? '正在检测外网入口…' : 'Checking public access…')
+
+    // A custom domain keeps its own failure notice even when the old relay record is still around.
+    const domainText = renderText({
+      activePublicChannel: 'domain',
+      quickPublic: undefined,
+      publicUrl: 'https://home.example.com',
+      publicUrlCheck: { at: 2, reachable: false, status: null, failure: 'tls', error: 'cert mismatch' },
+    })
+    expect(domainText).toContain(
+      language === 'zh' ? '外网验证失败，正在重试。' : 'Public verification failed. Retrying…',
+    )
+    expect(domainText).not.toContain(language === 'zh' ? '正在连接自建服务器…' : 'Connecting to the relay…')
+
+    // Only the relay channel itself reports relay progress and relay failures.
+    const relayConnecting = renderText({
+      activePublicChannel: 'relay',
+      quickPublic: undefined,
+      publicUrl: null,
+      serviceNode: { origin: staleServiceNode.url, connected: false, pendingPairings: [] },
+    })
+    expect(relayConnecting).toContain(language === 'zh' ? '正在连接自建服务器…' : 'Connecting to the relay…')
+    const relayFailed = renderText({
+      activePublicChannel: 'relay',
+      quickPublic: undefined,
+      publicUrl: null,
+      serviceNode: {
+        origin: staleServiceNode.url,
+        connected: false,
+        lastError: 'relay tunnel closed',
+        pendingPairings: [],
+      },
+    })
+    expect(relayFailed).toContain(
+      language === 'zh' ? '自建服务器已断开，正在重连。' : 'Relay disconnected. Reconnecting…',
+    )
   },
 )

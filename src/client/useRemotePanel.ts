@@ -1,4 +1,4 @@
-import { panelFeedback } from './panel-feedback.js'
+import { manualCheckRecovered, manualCheckTarget, panelFeedback } from './panel-feedback.js'
 import * as React from 'react'
 import { useText } from './components/Primitives.js'
 import {
@@ -121,6 +121,8 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     return true
   }, [])
   const [error, setError] = React.useState('')
+  /** Target of a failed manual public-URL check; its red notice is dropped as soon as status shows it healthy. */
+  const manualCheck = React.useRef<string | null>(null)
   const [workingAction, setWorkingAction] = React.useState('')
   const [workingNode, setWorkingNode] = React.useState('')
   const [toast, setToast] = React.useState('')
@@ -202,7 +204,13 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     try {
       const data = await command({ action: 'status' }, localeRef.current)
       // An unchanged poll still retries an expired QR code if a previous renewal failed.
-      if (mounted.current && ticket === revision.current && !updateStatus(data, '')) renewExpired(data)
+      if (mounted.current && ticket === revision.current) {
+        if (manualCheck.current && manualCheckRecovered(data, manualCheck.current)) {
+          manualCheck.current = null
+          clearError()
+        }
+        if (!updateStatus(data, '')) renewExpired(data)
+      }
     } catch (failure) {
       if (mounted.current && ticket === revision.current) {
         updateStatus(
@@ -213,7 +221,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     } finally {
       if (pending.current === ticket) pending.current = null
     }
-  }, [renewExpired, updateStatus])
+  }, [clearError, renewExpired, updateStatus])
 
   const schedulePoll = React.useCallback(() => {
     clearTimeout(pollTimer.current)
@@ -331,6 +339,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     )
     setCopyFallback(null)
     setError('')
+    manualCheck.current = null
     try {
       const data = await command({ action, ...fields }, locale)
       if (!mounted.current || ticket !== revision.current) return false
@@ -349,6 +358,10 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
         })
       }
       panelFeedback(action, fields, data, previous, { text, locale, showToast, setError, refreshSoon })
+      manualCheck.current =
+        action === 'checkPublicUrl' && (data.checkedPublicUrl ?? data.publicUrlCheck)?.reachable === false
+          ? manualCheckTarget(fields, data)
+          : null
       return true
     } catch (failure) {
       if (!mounted.current || ticket !== revision.current) return false

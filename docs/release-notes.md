@@ -22,8 +22,9 @@ DSH Carry v1.3.5 修复了手机与电脑处于同一局域网时仍长时间使
 
 ### 升级与兼容性
 
-- 更新电脑端插件后请重启 DSH。原有配对和配置将保留，无需重新扫码。
+- 更新电脑端插件后，仅在面板提示「重启 DSH 后生效」时重启 DSH。原有配对和配置将保留，无需重新扫码。
 - 建议将电脑端插件和 Android 客户端一并升级至 v1.3.5，以获得完整的连接和启动优化。
+- 自建服务器：旧版电脑端插件首次向新版自建中继注册时若只看到通用的 HTTP 426，请更新电脑端插件后重试；已有有效凭据可继续使用，手机端无需处理。
 
 ## English
 
@@ -47,5 +48,6 @@ DSH Carry v1.3.5 fixes an issue where phones could remain on a public route even
 
 ### Upgrade and Compatibility
 
-- Restart DSH after updating the desktop plugin. Existing pairings and settings are preserved.
+- After updating the desktop plugin, restart DSH only when the panel says “Restart DSH to apply”. Existing pairings and settings are preserved.
 - We recommend updating both the desktop plugin and Android app to v1.3.5 to benefit from all connection and startup improvements.
+- Self-hosted relays: if an older desktop plugin only shows a generic HTTP 426 when first registering with a newer relay, update the desktop plugin and retry. Existing valid credentials keep working, and phones need no action.

@@ -7,17 +7,30 @@ it('refuses plaintext mirroring before reading any credential', async () => {
   expect(result.set).not.toHaveBeenCalled()
 })
 
-it('keeps HTTPS cookies secure without copying relay access or overwriting a separate pairing', async () => {
+it('mirrors HTTPS cookies securely without copying relay access and refreshes a stale mirror value', async () => {
   const result = await mirror('https://lan.example')
   expect(result.ok).toBe(true)
   expect(result.set).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       name: 'dsh_rc',
+      value: 'fixture',
+      url: 'https://lan.example/',
       secure: true,
       httpOnly: true,
     }),
   )
-  expect((await mirror('https://lan.example', true)).set).not.toHaveBeenCalled()
+  // A re-paired gateway rotates dsh_rc; the old LAN mirror value must be replaced by the fresh one.
+  const refreshed = await mirror('https://lan.example', true)
+  expect(refreshed.ok).toBe(true)
+  expect(refreshed.set).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      name: 'dsh_rc',
+      value: 'fixture',
+      url: 'https://lan.example/',
+      secure: true,
+      httpOnly: true,
+    }),
+  )
   const unavailable = await mirror('https://lan.example', 'unavailable')
   expect(unavailable.ok).toBe(false)
   expect(unavailable.set).not.toHaveBeenCalled()

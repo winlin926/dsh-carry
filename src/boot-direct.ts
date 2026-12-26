@@ -714,11 +714,23 @@ export function remoteDirect(options: RemoteDirectOptions) {
     reprobe(nextPreference?: RoutePreference) {
       resetIceBackoff(nextPreference !== 'public')
       resetUpstreamBackoff()
-      if (nextPreference === 'lan' || nextPreference === 'public') {
+      const manual = nextPreference === 'lan' || nextPreference === 'public'
+      if (manual) {
         selector.setPreference(nextPreference)
         if (nextPreference === 'public') rememberLine('upstream')
       }
       invalidateUpstream()
+      // A manual preference must be on the live line before the reprobe request is routed and measured.
+      // Waiting for the next pong or upstream probe left an open peer on the old line, so the caller
+      // measured the previous line. The peer itself stays alive; only the selected line moves.
+      if (manual && selector.ready) {
+        const target: DirectRouteLine = selector.preference === 'public' ? 'upstream' : 'direct'
+        if (selector.line !== target) {
+          selector.line = target
+          if (target === 'direct') rememberLine('direct')
+          report()
+        }
+      }
       if (peer && channel?.readyState === 'open') {
         probe({ urgent: true })
         return

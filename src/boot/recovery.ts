@@ -311,6 +311,47 @@ export function installRecovery(options: {
     )
   }
 
+  // Headers can arrive and the body still fail mid-read (a dropped direct channel or upstream socket).
+  // Observe the failure without buffering, retrying or altering what the caller reads.
+  function watchWriteBody(response: Response, onFailure: () => void): Response {
+    const body = response.body
+    if (!body) return response
+    const reader = body.getReader()
+    let open = true
+    let failed = false
+    const fail = () => {
+      if (failed) return
+      failed = true
+      onFailure()
+    }
+    const watched = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read()
+          if (!open) return
+          if (done) {
+            open = false
+            controller.close()
+          } else controller.enqueue(value)
+        } catch (error) {
+          if (!open) return
+          open = false
+          fail()
+          controller.error(error)
+        }
+      },
+      cancel(reason) {
+        open = false
+        return reader.cancel(reason)
+      },
+    })
+    // Also catch a body that dies before anyone reads it, e.g. a write whose response is never consumed.
+    void reader.closed.catch(() => {
+      if (open) fail()
+    })
+    return new Response(watched, response)
+  }
+
   window.fetch = async (...args) => {
     const request = args[0] instanceof Request ? args[0] : undefined
     let url: URL | undefined
@@ -321,15 +362,13 @@ export function installRecovery(options: {
     }
     const local = url?.origin === location.origin
     const method = (args[1]?.method ?? request?.method ?? 'GET').toUpperCase()
+    const tracked =
+      local &&
+      !!url?.pathname.startsWith('/api/') &&
+      url.pathname !== '/api/dsh-remote-connect/manage' &&
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
     const uncertain = () => {
-      if (
-        !local ||
-        !url?.pathname.startsWith('/api/') ||
-        url.pathname === '/api/dsh-remote-connect/manage' ||
-        !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
-        (args[1]?.signal ?? request?.signal)?.aborted
-      )
-        return
+      if (!tracked || (args[1]?.signal ?? request?.signal)?.aborted) return
       if (runtime.api.getSnapshot().phase === 'connected') showWriteReminder()
       else uncertainWrite = true
     }
@@ -342,7 +381,7 @@ export function installRecovery(options: {
     }
     if ([502, 503, 504].includes(response.status)) uncertain()
     if (local && (await isUnpairedResponse(response))) revoke(response)
-    return response
+    return tracked ? watchWriteBody(response, uncertain) : response
   }
 
   // Failed reconnects can reveal a revoked session after the initial network failure.

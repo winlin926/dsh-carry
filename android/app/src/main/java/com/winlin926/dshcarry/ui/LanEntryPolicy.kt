@@ -2,6 +2,7 @@ package com.winlin926.dshcarry.ui
 
 import com.winlin926.dshcarry.engine.NetworkState
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
@@ -49,15 +50,78 @@ internal object LanEntryPolicy {
             }
             for (lan in lanCandidates) addIfEligible(lan)
         }
-        // If canonical itself is a LAN address and we are off local Wi-Fi/Ethernet, also consider public routes.
+        // A LAN canonical always keeps its public routes as fallbacks: off local networks they are the
+        // only way in, on local Wi-Fi they wait behind LAN candidates via [lanFirstPreference].
         val canonicalIsLan = record.effectiveRoutes().firstOrNull { it.origin == canonical }?.type == HostRouteType.LAN ||
             HostUrlPolicy.isPrivateOrLoopbackHost(runCatching { URI(canonical).host }.getOrNull().orEmpty())
-        if (canonicalIsLan && !networkState.isLocalPhysical()) {
+        // Public routes stay behind LAN candidates on local networks: they are fallbacks for a dead or
+        // unauthorized LAN entry, never a reason to skip LAN when it works (see [lanFirstPreference]).
+        if (canonicalIsLan) {
             for (pub in publicCandidates(record, canonical, isRevoked)) {
                 addIfEligible(pub)
             }
         }
         return ordered
+    }
+
+    /**
+     * The saved manual preference, but only while it still names a route of this host.
+     * A stale value (route removed or re-advertised under another origin) is ignored.
+     */
+    fun livePreference(record: HostRecord?): HostRoute? {
+        val host = record ?: return null
+        val preferred = host.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return null
+        return host.effectiveRoutes().firstOrNull { it.origin == preferred }
+    }
+
+    /**
+     * True when the saved preference is a live non-LAN route that is also the canonical upstream
+     * origin and no explicit entry was requested. That origin is tried first; LAN only serves as
+     * the fallback after it fails, without overwriting the saved preference.
+     */
+    fun prefersUpstreamEntry(record: HostRecord?, canonical: String, requestedEntryOrigin: String?): Boolean {
+        if (!requestedEntryOrigin.isNullOrBlank()) return false
+        val preferred = livePreference(record) ?: return false
+        if (preferred.type == HostRouteType.LAN) return false
+        return preferred.origin == HostUrlPolicy.normalizeHostOrigin(canonical)
+    }
+
+    /** True when [origin] is a LAN route of [record] (or a private address when no route is known). */
+    fun isLanOrigin(record: HostRecord?, origin: String): Boolean {
+        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return false
+        val route = record?.effectiveRoutes()?.firstOrNull { it.origin == normalized }
+        if (route != null) return route.type == HostRouteType.LAN
+        return HostUrlPolicy.isPrivateOrLoopbackHost(runCatching { URI(normalized).host }.getOrNull().orEmpty())
+    }
+
+    /**
+     * Probe winner preference on a local physical network. A live manual preference for a public route
+     * that is being probed wins first and LAN is only its fallback. Otherwise an authorized LAN entry
+     * outranks a public fallback that merely answered its probe first. Off local networks, or when only
+     * one kind is present, arrival order wins.
+     */
+    fun lanFirstPreference(record: HostRecord?, candidates: List<String>, networkState: NetworkState): (String) -> Boolean {
+        if (!networkState.isLocalPhysical()) return { true }
+        val preferred = livePreference(record)
+        if (preferred != null && preferred.type != HostRouteType.LAN && preferred.origin in candidates) {
+            return { it == preferred.origin }
+        }
+        val lan = candidates.filter { isLanOrigin(record, it) }.toSet()
+        if (lan.isEmpty() || lan.size == candidates.size) return { true }
+        return { it in lan }
+    }
+
+    /** Definite authorization rejections only: transient probe/auth errors are not missing pairing. */
+    fun isAuthorizationRejection(result: RouteAccess.AuthCheckResult): Boolean =
+        result == RouteAccess.AuthCheckResult.UNAUTHORIZED || result == RouteAccess.AuthCheckResult.REVOKED
+
+    /**
+     * Reachable-but-unauthorized alternate to keep on screen instead of a dead canonical LAN page.
+     * Probe failures never reach [rejected]; a public canonical stays authoritative.
+     */
+    fun unauthorizedFallback(canonicalIsLan: Boolean, rejected: List<String>, requestedEntryOrigin: String?): String? {
+        if (!canonicalIsLan) return null
+        return rejected.firstOrNull { it == requestedEntryOrigin } ?: rejected.firstOrNull()
     }
 
     /**
@@ -81,17 +145,17 @@ internal object LanEntryPolicy {
         val host = record ?: return emptyList()
         val routes = host.effectiveRoutes()
         if (routes.none { it.origin == current }) return emptyList()
-        val preferred = host.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+        // Only a live LAN preference reorders candidates. A public preference or a stale value keeps the
+        // default order: LAN routes remain available as temporary fallbacks and are never saved back.
+        val preferredLan = livePreference(host)?.takeIf { it.type == HostRouteType.LAN }?.origin
         val lanRoutes = routes
             .filter { it.type == HostRouteType.LAN }
             .mapNotNull { HostUrlPolicy.normalizeHostOrigin(it.origin) }
             .distinct()
         if (lanRoutes.isEmpty()) return emptyList()
-        // Respect an explicit manual preference for a non-LAN route on the fast path.
-        if (preferred != null && preferred !in lanRoutes) return emptyList()
         val ordered = ArrayList<String>(lanRoutes.size)
-        if (preferred != null && preferred != current) {
-            ordered.add(preferred)
+        if (preferredLan != null && preferredLan != current) {
+            ordered.add(preferredLan)
         }
         for (lan in lanRoutes) {
             if (lan != current && lan.startsWith("https://") && lan !in ordered) ordered.add(lan)

@@ -824,9 +824,10 @@ export class HostController {
     return this.access.addDomain(rawUrl)
   }
 
-  private saveModePreference(mode: Mode): void {
+  private saveModePreference(mode: Mode, keepQuick = false): void {
     const next: Preferences = { ...this.preferences, mode }
-    delete next.quickProvider
+    if (!keepQuick) delete next.quickProvider
+    if (next.mode === this.preferences.mode && next.quickProvider === this.preferences.quickProvider) return
     savePreferencesFile(this.prefsFile, next)
     this.preferences = next
   }
@@ -848,6 +849,13 @@ export class HostController {
   }
 
   private async afterPublicRemoval(active: boolean, selected: boolean): Promise<void> {
+    if (!active && this.activePlan?.kind === 'quick') {
+      // A running one-click tunnel keeps its connection and its persisted on/off state. Only the saved
+      // mode falls back to LAN once nothing fixed is left, so ending or restarting the tunnel is not stuck
+      // in public mode without a config. The tunnel's own saved address is not a fixed fallback.
+      if (this.preferences.mode === 'public' && !this.hasFixedPublicFallback()) this.saveModePreference('lan', true)
+      return
+    }
     if (!active) {
       if (this.enabled || this.preferences.mode !== 'public') return
       if (!selected && (this.access.savedDomain || this.currentNode()?.kind === 'service')) return
@@ -856,6 +864,15 @@ export class HostController {
     if (active) await this.stop({ persist: false })
     this.saveModePreference('lan')
     if (active) await this.start()
+  }
+
+  /** Whether a saved fixed entry (another custom domain or the current self-hosted server) can still be restored. */
+  private hasFixedPublicFallback(): boolean {
+    const quickOrigin = this.activePlan?.kind === 'quick' ? this.activePlan.origin : undefined
+    const domain = this.access.savedDomain
+    if (domain && domain !== quickOrigin) return true
+    const node = this.currentNode()
+    return node?.kind === 'service' && !node.identityChange
   }
 
   /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */

@@ -46,6 +46,8 @@ export interface Device {
   ephemeral?: boolean
   /** Raw clientDeviceId from a self-hosted service node, used to send `pair.revoked` back on revoke. */
   relayClientId?: string
+  /** Exact relay origin this device paired through; revocations are persisted for that origin. */
+  relayOrigin?: string
 }
 interface Pending {
   id: string
@@ -202,6 +204,8 @@ export class PairingService {
   private readonly revokedRelays = new Set<string>()
   // Persist expiry until the owning relay acknowledges it, even if this Host starts offline.
   private readonly expiredRelays = new Map<string, string>()
+  // Relay ownership outlives the device entry (e.g. deferred self-unpair), so revocations can reach their own relay.
+  private readonly relayOwners = new Map<string, { clientId: string; origin?: string }>()
   private readonly pending = new Map<string, Pending>()
   /** One pending request per (ticket, client retry key), so an ambiguous timeout can be retried safely. */
   private readonly requestKeys = new Map<string, string>()
@@ -227,10 +231,17 @@ export class PairingService {
           (row.host !== undefined && typeof row.host !== 'string') ||
           (row.via !== undefined && row.via !== 'lan' && row.via !== 'public') ||
           (row.requiresRepair !== undefined && typeof row.requiresRepair !== 'boolean') ||
-          (row.relayClientId !== undefined && typeof row.relayClientId !== 'string')
+          (row.relayClientId !== undefined && typeof row.relayClientId !== 'string') ||
+          (row.relayOrigin !== undefined && typeof row.relayOrigin !== 'string')
         )
           throw new Error('设备授权记录损坏。')
         this.devices.set(row.id, row)
+        if (typeof row.relayClientId === 'string' && /^relay-[a-f0-9]{64}$/.test(row.id)) {
+          this.relayOwners.set(row.id, {
+            clientId: row.relayClientId,
+            ...(typeof row.relayOrigin === 'string' && row.relayOrigin ? { origin: row.relayOrigin } : {}),
+          })
+        }
       }
       if ('revokedRelays' in input) {
         if (
@@ -285,7 +296,11 @@ export class PairingService {
           }
           throw error
         }
-      for (const device of expired) this.disconnectDevice(device.id, device.relayClientId)
+      for (const device of expired) {
+        // Expiry already persists in expiredRelays; drop ownership so a removed relay is never queued again.
+        this.relayOwners.delete(device.id)
+        this.disconnectDevice(device.id, device.relayClientId)
+      }
     }
     for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.forgetPending(id)
   }
@@ -392,6 +407,7 @@ export class PairingService {
     deviceId: string = randomUUID(),
     ephemeral = false,
     relayClientId?: string,
+    relayOrigin?: string,
   ): string {
     let replaced: Device | undefined
     if (ephemeral) {
@@ -417,6 +433,7 @@ export class PairingService {
       ...(via ? { via } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
       ...(relayClientId ? { relayClientId } : {}),
+      ...(relayOrigin ? { relayOrigin } : {}),
     }
     if (replaced) this.devices.delete(replaced.id)
     this.devices.set(deviceId, device)
@@ -457,6 +474,15 @@ export class PairingService {
   relayId(scope: string, clientId: string): string {
     return 'relay-' + hash(JSON.stringify([scope, clientId]))
   }
+  /** Which relay a device belonged to, retained after the device is removed so revocations reach that origin. */
+  relayOwnerOf(deviceId: string): { clientId: string; origin?: string } | undefined {
+    const owner = this.relayOwners.get(deviceId)
+    return owner ? { ...owner } : undefined
+  }
+  /** Forget relay ownership for a node the user removed; its persisted revocation queue is cleared separately. */
+  forgetRelayOrigin(origin: string): void {
+    for (const [id, owner] of this.relayOwners) if (owner.origin === origin) this.relayOwners.delete(id)
+  }
   admitRelay(scope: string, input: { id: string; name: string }, origin?: string): string | undefined {
     if (
       typeof input?.id !== 'string' ||
@@ -471,11 +497,12 @@ export class PairingService {
     const host = origin ? hostKey(origin) : undefined
     const existing = this.devices.get(id)
     if (!existing) {
-      this.registerDevice(input.name.trim().slice(0, 80), host, 'public', id, false, input.id)
+      this.registerDevice(input.name.trim().slice(0, 80), host, 'public', id, false, input.id, origin)
     } else {
       let dirty = false
       const prevHost = existing.host
       const prevRelayClientId = existing.relayClientId
+      const prevRelayOrigin = existing.relayOrigin
       if (host && !existing.host) {
         existing.host = host
         dirty = true
@@ -484,15 +511,22 @@ export class PairingService {
         existing.relayClientId = input.id
         dirty = true
       }
+      if (origin && !existing.relayOrigin) {
+        existing.relayOrigin = origin
+        dirty = true
+      }
       if (dirty && !existing.ephemeral) {
         try {
           this.save()
         } catch {
           existing.host = prevHost
           existing.relayClientId = prevRelayClientId
+          existing.relayOrigin = prevRelayOrigin
         }
       }
     }
+    const relayOrigin = origin ?? existing?.relayOrigin ?? this.relayOwners.get(id)?.origin
+    this.relayOwners.set(id, relayOrigin ? { clientId: input.id, origin: relayOrigin } : { clientId: input.id })
     return id
   }
   revokeRelay(scope: string, clientId: string): void {
@@ -628,9 +662,13 @@ export class PairingService {
   prune(gone: (device: Omit<Device, 'hash'>) => boolean): void {
     for (const device of [...this.devices.values()])
       if (gone(device)) {
+        const owner = this.relayOwners.get(device.id)
+        // Pruning happens when the node or address is removed: do not recreate a revocation queue for it.
+        this.relayOwners.delete(device.id)
         try {
           this.revoke(device.id)
         } catch {
+          if (owner) this.relayOwners.set(device.id, owner)
           /* kept until the next start */
         }
       }

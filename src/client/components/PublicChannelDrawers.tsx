@@ -273,6 +273,9 @@ export function CustomDomainDrawer({
   const domainResults = state.routeProbes?.domainResults
   const bestDomain = state.routeProbes?.bestDomain ?? null
   const activeDomainHealth = isActive ? publicDomainHealth(state.publicUrlCheck) : 'ok'
+  // Removing a backup entry leaves the running public connection alone; only the active domain falls back to LAN.
+  const removingActiveDomain = !!confirmRemove && confirmRemove === activeUrl
+  const otherDomainsLeft = confirmRemove ? domains.filter((item) => item !== confirmRemove).length > 0 : false
 
   const certLabel = cert?.pending
     ? text('证书申请中…', 'Renewing cert…')
@@ -558,13 +561,27 @@ export function CustomDomainDrawer({
 
       <ConfirmDialog
         open={!!confirmRemove}
-        title={text('删除当前启用域名？', 'Remove active domain?')}
+        title={
+          removingActiveDomain
+            ? text('删除当前启用域名？', 'Remove active domain?')
+            : text('删除自定义域名？', 'Remove custom domain?')
+        }
         description={
           confirmRemove
-            ? text(
-                `删除 ${confirmRemove} 会停止当前外网连接并切回局域网模式。`,
-                `Removing ${confirmRemove} will turn off public access and switch back to LAN.`,
-              )
+            ? removingActiveDomain
+              ? text(
+                  `删除 ${confirmRemove} 会停止当前外网连接并切回局域网模式。`,
+                  `Removing ${confirmRemove} will turn off public access and switch back to LAN.`,
+                )
+              : otherDomainsLeft
+                ? text(
+                    `删除 ${confirmRemove}？其他已保存的域名和当前外网连接都不受影响。`,
+                    `Remove ${confirmRemove}? Other saved domains and the current public connection are unaffected.`,
+                  )
+                : text(
+                    `删除 ${confirmRemove}？当前外网连接不受影响。`,
+                    `Remove ${confirmRemove}? The current public connection is unaffected.`,
+                  )
             : ''
         }
         confirmLabel={text('删除', 'Remove')}

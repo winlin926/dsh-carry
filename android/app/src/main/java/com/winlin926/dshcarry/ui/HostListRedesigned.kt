@@ -190,7 +190,8 @@ internal fun HostListRedesigned(
                 val showInlineBanner = !showUpdateSheet && (
                     updateSnapshot.phase is AppUpdatePhase.Downloading ||
                         updateSnapshot.phase is AppUpdatePhase.Verifying ||
-                        updateSnapshot.phase is AppUpdatePhase.ReadyToInstall
+                        updateSnapshot.phase is AppUpdatePhase.ReadyToInstall ||
+                        (updateSnapshot.phase as? AppUpdatePhase.Available)?.cancelled == true
                     )
                 if (showInlineBanner) {
                     UpdateStatusBanner(

@@ -138,12 +138,12 @@ async function waitForQueuedBytes(writer: { writableLength: number }, bytes: num
   }
 }
 
-test('host registration accepts a 43-character Base64URL device id', async () => {
+test('host registration accepts the 43-character Base64URL device id derived from its identity key', async () => {
   const node = await startNode()
   try {
     const identityKey = randomIdentityKey()
     const expected = hostIdentityFromKey(identityKey)
-    const deviceId = randomBytes(32).toString('base64url')
+    const deviceId = expected.hostId
     assert.equal(deviceId.length, 43)
 
     const result = await api(node.baseUrl, 'POST', '/v1/hosts', {
@@ -820,6 +820,54 @@ test('/assets/* proxies directly to the Host and /rc/pwa-sw.js proxies when onli
     const unpairedSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js')
     assert.equal(unpairedSw.status, 200)
     assert.equal(unpairedSw.headers.get('service-worker-allowed'), '/')
+  } finally {
+    await node.stop()
+  }
+})
+
+test('/rc/pwa-sw.js returns 503 no-store for an authenticated unbound multi-Host session and proxies after selecting an online Host', async () => {
+  const node = await startNode()
+  try {
+    const phoneKey = randomIdentityKey()
+    const phoneDeviceId = randomDeviceId()
+    const a = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    const b = await completePairing(node, {
+      clientOverrides: { deviceId: phoneDeviceId, identityKey: phoneKey },
+    })
+    node.app.db.prepare('UPDATE device_sessions SET bound_host_id = NULL WHERE device_id = ?').run(phoneDeviceId)
+    assert.equal(node.app.services.tunnel.isHostOnline(b.hostId), true)
+
+    // No Host is bound, so there is nothing to proxy to: never serve the 200 stub SW over a paired session.
+    const unboundSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js', { cookie: a.cookie })
+    assert.equal(unboundSw.status, 503)
+    assert.equal(unboundSw.headers.get('cache-control'), 'no-store')
+    assert.doesNotMatch(unboundSw.text, /skipWaiting/u)
+    const unboundHead = await api(node.baseUrl, 'HEAD', '/rc/pwa-sw.js', { cookie: a.cookie })
+    assert.equal(unboundHead.status, 503)
+    assert.equal(unboundHead.headers.get('cache-control'), 'no-store')
+    assert.equal(unboundHead.text, '')
+
+    // Selecting an online Host restores the online proxy path.
+    const selected = await api(node.baseUrl, 'POST', `/v1/hosts/${b.hostId}/select`, { cookie: a.cookie, body: {} })
+    assert.equal(selected.status, 200)
+    const pendingSw = api(node.baseUrl, 'GET', '/rc/pwa-sw.js', { cookie: a.cookie })
+    const swReq = requestFrame(await b.hostClient.nextOfType('http.request'))
+    assert.equal(swReq.path, '/rc/pwa-sw.js')
+    sendResponse(b.hostClient, swReq.id, {
+      status: 200,
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'service-worker-allowed': '/' },
+      body: '// host unified sw',
+    })
+    const proxiedSw = await pendingSw
+    assert.equal(proxiedSw.status, 200)
+    assert.equal(proxiedSw.text, '// host unified sw')
+
+    // Unpaired browsers still receive the node's static fallback.
+    const anonymousSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js')
+    assert.equal(anonymousSw.status, 200)
+    assert.equal(anonymousSw.headers.get('service-worker-allowed'), '/')
   } finally {
     await node.stop()
   }

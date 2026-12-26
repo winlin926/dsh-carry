@@ -87,8 +87,9 @@
       for (const item of fromList) {
         if (item?.name !== 'dsh_rc' || typeof item.value !== 'string') continue
         const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/'
-        if (!item.secure || toList.some((existing) => existing.name === 'dsh_rc' && existing.value !== item.value))
-          continue
+        // Only a secure public credential may seed an HTTPS LAN mirror. A previous mirror value is
+        // stale after re-pairing and is overwritten below; plain HTTP LAN never reaches this code.
+        if (!item.secure) continue
         const expectedHttpOnly = Boolean(item.httpOnly)
         const matched =
           Array.isArray(toList) &&

@@ -334,6 +334,71 @@ test('host registration needs no registration token and ignores a stray token he
   }
 })
 
+test('host registration binds host-id-shaped device ids to the identity key and still accepts legacy ids', async () => {
+  const node = await startNode()
+  try {
+    const victim = keyPairIdentity('ed25519')
+    const attacker = keyPairIdentity('ed25519')
+    const victimHostId = hostIdentityFromKey(victim.identityKey).hostId
+    const attackerHostId = hostIdentityFromKey(attacker.identityKey).hostId
+    assert.notEqual(victimHostId, attackerHostId)
+
+    // A valid attacker PoP over the victim's derived host id must not reserve the victim's namespace.
+    const borrowed = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: hostRegistration({ deviceId: victimHostId, identityKey: attacker.identityKey, name: 'Squatter' }),
+    })
+    assert.equal(borrowed.status, 400)
+    assert.equal(borrowed.json.error.code, 'HOST_DEVICE_ID_MISMATCH')
+    assert.equal(node.app.services.repos.findHostByDeviceId(victimHostId), undefined)
+    assert.equal(node.app.services.repos.findHostByIdentityKey(attacker.identityKey), undefined)
+
+    // Missing proof still reports the upgrade-required 426 and a wrong signature still reports 401.
+    const unsigned = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: { deviceId: victimHostId, name: 'Victim', identityKey: victim.identityKey, clientVersion: '1.5.0' },
+    })
+    assert.equal(unsigned.status, 426)
+    assert.equal(unsigned.json.error.code, 'CLIENT_UPGRADE_REQUIRED')
+    const forgedFields = {
+      deviceId: victimHostId,
+      name: 'Victim',
+      identityKey: victim.identityKey,
+      clientVersion: '1.5.0',
+    }
+    const wrongProof = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: { ...forgedFields, proof: makeHostRegistrationProof(forgedFields, attacker.privateKey) },
+    })
+    assert.equal(wrongProof.status, 401)
+    assert.equal(wrongProof.json.error.code, 'HOST_PROOF_INVALID')
+
+    // The victim can still register with its own derived id, and its credential reconnects normally.
+    const registered = await registerHost(
+      node,
+      hostRegistration({ deviceId: victimHostId, identityKey: victim.identityKey }),
+    )
+    assert.equal(registered.host.hostId, victimHostId)
+    assert.equal(registered.host.deviceId, victimHostId)
+    const hostClient = await TestHost.connect(node, registered)
+    assert.equal(node.app.services.tunnel.isHostOnline(victimHostId), true)
+    hostClient.close()
+    await hostClient.waitOffline()
+
+    // The attacker may only register its own derived host id.
+    const own = await registerHost(
+      node,
+      hostRegistration({ deviceId: attackerHostId, identityKey: attacker.identityKey }),
+    )
+    assert.equal(own.host.hostId, attackerHostId)
+
+    // Older plugins using a UUID device id remain compatible and keep their own device id.
+    const legacyRegistration = hostRegistration()
+    const legacy = await registerHost(node, legacyRegistration)
+    assert.equal(legacy.host.hostId, hostIdentityFromKey(String(legacyRegistration.identityKey)).hostId)
+    assert.equal(legacy.host.deviceId, legacyRegistration.deviceId)
+  } finally {
+    await node.stop()
+  }
+})
+
 test('two registered Hosts are isolated from each other', async () => {
   const node = await startNode()
   const sockets: WebSocket[] = []

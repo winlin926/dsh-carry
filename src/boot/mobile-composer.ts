@@ -75,6 +75,11 @@ function installMessageActions(say: SayFn) {
       return
     }
     if (existing) return fitActions(row)
+    // User rows keep every action a plugin adds; the stylesheet wraps them instead of folding into More.
+    if (row.getAttribute('data-clock') === 'start') {
+      row.setAttribute('data-carry-actions', '')
+      return
+    }
     const more = pickerButton(
       say('更多操作', 'More actions'),
       'M5 12h.01M12 12h.01M19 12h.01',

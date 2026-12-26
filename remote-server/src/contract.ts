@@ -88,6 +88,8 @@ const deviceIdSchema = z.string().regex(DEVICE_ID_PATTERN, 'Device ID must be a 
 /**
  * A Host registers with `deviceId === hostId`, so its device id is either a
  * regular ULID/UUID (older clients) or the 43-character Base64URL Host id.
+ * A host-id-shaped value must equal the id derived from `identityKey`; the
+ * route enforces that binding once the proof is verified.
  */
 const hostDeviceIdSchema = z
   .string()

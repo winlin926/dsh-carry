@@ -3,6 +3,8 @@ import { resolveForwardTarget } from '../src/service-node/forward-shared.js'
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
 import { HostController } from '../src/host/controller.js'
+import { ServiceNodeCoordinator } from '../src/host/service-node-coordinator.js'
+import type { LaunchPlan } from '../src/host/types.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPairSync, randomBytes, verify as verifySignature } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
@@ -1352,6 +1354,113 @@ describe('service node tunnel', () => {
       revocations: Record<string, unknown>
     }
     expect(afterForget.revocations[fake.origin]).toBeUndefined()
+  })
+
+  it('persists revocations for inactive relays and replays each queue when that relay is activated', async () => {
+    const storage = await folder()
+    const fakeA = await startFakeNode()
+    const fakeB = await startFakeNode()
+    const upstream = await startUpstream()
+    const keyPair = generateKeyPairSync('ed25519')
+    const publicKey = keyPair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
+    const hostIdentity = {
+      ...identityOfPublicKey(Buffer.from(publicKey, 'base64url')),
+      publicKey,
+      privateKey: keyPair.privateKey,
+    }
+    let coordinator: ServiceNodeCoordinator | undefined
+    const pairing = new PairingService({
+      file: join(storage, 'devices.json'),
+      onRevoke: (id, relayClientId, fromRelay) => {
+        if (!fromRelay && id.startsWith('relay-')) coordinator?.notifyDeviceRevoked(id, relayClientId)
+      },
+      onRevokeAll: () => coordinator?.notifyAllRevoked(),
+    })
+    let plan: LaunchPlan | undefined
+    coordinator = new ServiceNodeCoordinator({
+      storage,
+      hostIdentity,
+      nodeVersion: '0.9.0',
+      upstreamOrigin: loopbackOrigin(upstream.port),
+      upstreamCookie: () => 'session=host-cookie-secret',
+      pairing,
+      hostAlias: () => 'Test Host',
+      resolveProxy: async () => undefined,
+      isDisposed: () => false,
+      currentPlan: () => plan,
+      planNode: (value) =>
+        value?.kind === 'service'
+          ? ({ url: value.origin, identityChange: null, node: { id: value.nodeId } } as never)
+          : undefined,
+      revokeGatewayDevice: () => {},
+      log: () => {},
+    })
+    cleanups.push(async () => {
+      await (coordinator as unknown as { serviceNode?: ServiceNode }).serviceNode?.stop()
+    })
+    const clientA = 'relay_client_inactive_a_1234'
+    const clientB = 'relay_client_inactive_b_1234'
+    const relayA = pairing.admitRelay('scope-a', { id: clientA, name: 'Phone A' }, fakeA.origin)!
+    const relayB = pairing.admitRelay('scope-b', { id: clientB, name: 'Phone B' }, fakeB.origin)!
+    expect(relayA).not.toBe(relayB)
+    const revocationsFile = join(storage, SERVICE_NODE_REVOCATIONS_FILE)
+    const readRevocations = () => {
+      try {
+        return JSON.parse(readFileSync(revocationsFile, 'utf8')) as {
+          revocations: Record<string, { hostId: string; devices: string[] }>
+        }
+      } catch {
+        return { revocations: {} as Record<string, { hostId: string; devices: string[] }> }
+      }
+    }
+
+    // Revoking a device of an inactive relay keeps local admission denied at once and queues it for that origin.
+    pairing.revoke(relayA)
+    expect(pairing.admitRelay('scope-a', { id: clientA, name: 'Phone A' }, fakeA.origin)).toBeUndefined()
+    await waitFor(
+      () => readRevocations().revocations[fakeA.origin]?.devices.includes(clientA),
+      '非活跃中继的单设备撤销写入持久队列',
+    )
+    expect(readRevocations().revocations[fakeA.origin]?.hostId).toBe(hostIdentity.hostId)
+    expect(readRevocations().revocations[fakeB.origin]).toBeUndefined()
+
+    // revokeAll queues the wildcard for every relay origin that owned a revoked device.
+    pairing.revokeAll()
+    await waitFor(() => {
+      const entries = readRevocations().revocations
+      return Boolean(entries[fakeA.origin]?.devices.includes('*') && entries[fakeB.origin]?.devices.includes('*'))
+    }, '非活跃中继的 revokeAll 通配撤销写入持久队列')
+    expect(readRevocations().revocations[fakeA.origin]?.devices).toEqual(expect.arrayContaining([clientA, '*']))
+    expect(readRevocations().revocations[fakeB.origin]?.devices).toEqual(expect.arrayContaining([clientB, '*']))
+
+    // Activating relay A replays its queued revocations; acknowledging them clears only relay A's entry.
+    plan = { kind: 'service', origin: fakeA.origin, nodeId: 'scope-a', port: 43128 }
+    await coordinator.reconcile()
+    await waitFor(() => coordinator!.isConnected, '中继 A 已激活')
+    const tunnelA = await fakeA.waitTunnel()
+    const ackedA = new Set<string>()
+    for (let i = 0; i < 2; i++) {
+      const revoked = (await tunnelA.waitFrame('pair.revoked')).frame
+      ackedA.add(revoked.clientDeviceId)
+      tunnelA.send({ t: 'pair.revoked', clientDeviceId: revoked.clientDeviceId })
+    }
+    expect(ackedA).toEqual(new Set([clientA, '*']))
+    await waitFor(() => readRevocations().revocations[fakeA.origin] === undefined, '中继 A 确认后清理持久记录')
+    expect(readRevocations().revocations[fakeB.origin]?.devices).toEqual(expect.arrayContaining([clientB, '*']))
+
+    // Switching to relay B replays its own queue and clears it after acknowledgement.
+    plan = { kind: 'service', origin: fakeB.origin, nodeId: 'scope-b', port: 43128 }
+    await coordinator.reconcile()
+    await waitFor(() => coordinator!.isConnected, '中继 B 已激活')
+    const tunnelB = await fakeB.waitTunnel()
+    const ackedB = new Set<string>()
+    for (let i = 0; i < 2; i++) {
+      const revoked = (await tunnelB.waitFrame('pair.revoked')).frame
+      ackedB.add(revoked.clientDeviceId)
+      tunnelB.send({ t: 'pair.revoked', clientDeviceId: revoked.clientDeviceId })
+    }
+    expect(ackedB).toEqual(new Set([clientB, '*']))
+    await waitFor(() => readRevocations().revocations[fakeB.origin] === undefined, '中继 B 确认后清理持久记录')
   })
 
   it('preserves local credentials on transient 403/404/opaque-401 and only forgets on confirmed node 401', async () => {
