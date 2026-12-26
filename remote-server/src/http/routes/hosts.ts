@@ -1,7 +1,7 @@
 import { NODE_API, type HostRegistrationResult } from '../../../../src/remote/node-api.js'
 import { hostRegistrationSchema } from '../../contract.js'
 import { ApiError, rateLimited } from '../../errors.js'
-import { createToken, deriveHostIdentity, hashToken } from '../../identity.js'
+import { createToken, deriveHostIdentity, hashToken, verifyHostRegistrationProof } from '../../identity.js'
 import type { AppServices } from '../../services.js'
 import type { Router } from '../router.js'
 import { baseHeaders, readJsonBody, sendJson } from '../util.js'
@@ -23,9 +23,19 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
     if (!parsed.success) {
       throw ApiError.badRequest('INVALID_REQUEST', parsed.error.issues[0]?.message ?? 'Invalid Host registration body.')
     }
-    const { deviceId, name, identityKey, clientVersion } = parsed.data
+    const { deviceId, name, identityKey, clientVersion, proof } = parsed.data
     // Throws 400 INVALID_IDENTITY_KEY when the DER is not a valid SPKI public key.
     const identity = deriveHostIdentity(identityKey)
+    if (proof === undefined) {
+      throw new ApiError(
+        426,
+        'CLIENT_UPGRADE_REQUIRED',
+        'This relay requires signed host registration. Please update the DSH Carry desktop plugin and retry.',
+      )
+    }
+    if (!verifyHostRegistrationProof({ deviceId, name, identityKey, clientVersion, proof })) {
+      throw ApiError.unauthorized('HOST_PROOF_INVALID', 'The host registration proof is not valid.')
+    }
     const existing = repos.findHostByDeviceId(deviceId)
     if (existing) throw ApiError.conflict('HOST_ALREADY_REGISTERED', 'This device id is already registered.')
     if (repos.findHostByIdentityKey(identityKey)) {

@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, verify as verifySignature } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
@@ -9,9 +9,11 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import { ServiceNode } from '../src/service-node.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
+import { hostRegistrationTranscript } from '../src/remote/node-api.js'
 import {
   SERVICE_NODES_FILE,
   ServiceNodeError,
+  issueNodePairingTicket,
   readNodes,
   registerHostOnNode,
   type ResolveOutboundProxy,
@@ -32,9 +34,14 @@ async function listen(server: Server): Promise<number> {
 }
 
 function hostIdentity() {
-  const { publicKey } = generateKeyPairSync('ed25519')
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   const der = publicKey.export({ format: 'der', type: 'spki' })
-  return { identityKey: Buffer.from(der).toString('base64url'), hostId: identityOfPublicKey(Buffer.from(der)).hostId }
+  return {
+    identityKey: Buffer.from(der).toString('base64url'),
+    hostId: identityOfPublicKey(Buffer.from(der)).hostId,
+    publicKey,
+    privateKey,
+  }
 }
 
 /** Local HTTP proxy: tunnels CONNECT upgrades and forwards absolute-form requests. */
@@ -123,11 +130,26 @@ describe('service-node credentials', () => {
       origin: target.origin,
       hostId: identity.hostId,
       identityKey: identity.identityKey,
+      privateKey: identity.privateKey,
       clientVersion: '1.0.0',
       resolveProxy,
     })
     expect(credential).toBe('credential-via-proxy')
     expect(target.registrations).toHaveLength(1)
+    const reg = target.registrations[0]!
+    expect(typeof reg.proof).toBe('string')
+    const transcript = Buffer.from(
+      hostRegistrationTranscript({
+        deviceId: String(reg.deviceId),
+        name: String(reg.name),
+        identityKey: String(reg.identityKey),
+        clientVersion: String(reg.clientVersion),
+      }),
+      'utf8',
+    )
+    expect(verifySignature(null, transcript, identity.publicKey, Buffer.from(String(reg.proof), 'base64url'))).toBe(
+      true,
+    )
   })
 
   it('keeps the non-proxy registration path working', async () => {
@@ -137,6 +159,7 @@ describe('service-node credentials', () => {
       origin: target.origin,
       hostId: identity.hostId,
       identityKey: identity.identityKey,
+      privateKey: identity.privateKey,
       clientVersion: '1.0.0',
     })
     expect(credential).toBe('credential-via-proxy')
@@ -248,9 +271,104 @@ describe('service-node credentials', () => {
           origin: `http://127.0.0.1:${port}`,
           hostId: identity.hostId,
           identityKey: identity.identityKey,
+          privateKey: identity.privateKey,
           clientVersion: '1.0.0',
         }),
       ).rejects.toThrow(expected)
+    }
+  })
+
+  it('distinguishes old-relay proof rejection, old-plugin rejection, and transient server/network errors', async () => {
+    const identity = hostIdentity()
+
+    // New plugin -> Old relay (rejects unknown `proof` field with 400 INVALID_REQUEST): tells user to update relay.
+    const oldRelay = createServer((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: { code: 'INVALID_REQUEST', message: 'Unrecognized key: "proof"' },
+        }),
+      )
+    })
+    const oldRelayPort = await listen(oldRelay)
+    await expect(
+      registerHostOnNode({
+        origin: `http://127.0.0.1:${oldRelayPort}`,
+        hostId: identity.hostId,
+        identityKey: identity.identityKey,
+        privateKey: identity.privateKey,
+        clientVersion: '1.4.0',
+      }),
+    ).rejects.toThrow(/更新自建中继/)
+
+    // Old plugin (no proof) -> New relay (426 CLIENT_UPGRADE_REQUIRED): tells user to update desktop plugin.
+    const newRelay = createServer((_req, res) => {
+      res.writeHead(426, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: { code: 'CLIENT_UPGRADE_REQUIRED', message: 'Please update desktop plugin.' },
+        }),
+      )
+    })
+    const newRelayPort = await listen(newRelay)
+    await expect(
+      registerHostOnNode({
+        origin: `http://127.0.0.1:${newRelayPort}`,
+        hostId: identity.hostId,
+        identityKey: identity.identityKey,
+        clientVersion: '1.3.5',
+      }),
+    ).rejects.toThrow(/更新电脑端插件/)
+
+    // Transient 502 / generic 400 / proxy 403 must NEVER be misclassified as version incompatibility.
+    for (const [status, body] of [
+      [502, 'Bad Gateway'],
+      [403, 'WAF Forbidden'],
+      [400, JSON.stringify({ error: { code: 'INVALID_REQUEST', message: 'Device name is required.' } })],
+    ] as const) {
+      const server = createServer((_req, res) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(body)
+      })
+      const port = await listen(server)
+      await expect(
+        registerHostOnNode({
+          origin: `http://127.0.0.1:${port}`,
+          hostId: identity.hostId,
+          identityKey: identity.identityKey,
+          privateKey: identity.privateKey,
+          clientVersion: '1.4.0',
+        }),
+      ).rejects.toThrow(`节点注册失败（HTTP ${status}）。`)
+    }
+  })
+
+  it('issueNodePairingTicket only invokes onUnauthorized on confirmed 401 AUTH_INVALID/AUTH_REQUIRED', async () => {
+    const identity = hostIdentity()
+    for (const [status, body, shouldForget] of [
+      [403, JSON.stringify({ error: { code: 'FORBIDDEN' } }), false],
+      [404, JSON.stringify({ error: { code: 'NOT_FOUND' } }), false],
+      [401, 'Proxy Auth Required', false],
+      [401, JSON.stringify({ error: { code: 'AUTH_INVALID', message: 'invalid' } }), true],
+      [401, JSON.stringify({ error: { code: 'AUTH_REQUIRED', message: 'required' } }), true],
+    ] as const) {
+      let unauthorizedCalls = 0
+      const server = createServer((_req, res) => {
+        res.writeHead(status, { 'content-type': 'application/json' })
+        res.end(body)
+      })
+      const port = await listen(server)
+      await expect(
+        issueNodePairingTicket({
+          origin: `http://127.0.0.1:${port}`,
+          credential: 'cred-1',
+          identityKey: identity.identityKey,
+          onUnauthorized: () => {
+            unauthorizedCalls += 1
+          },
+        }),
+      ).rejects.toBeInstanceOf(ServiceNodeError)
+      expect(unauthorizedCalls, `status=${status} body=${body}`).toBe(shouldForget ? 1 : 0)
     }
   })
 })

@@ -17,7 +17,7 @@ import { loadOrCreatePairingKey } from './pairing-key.js'
 import { PairingService } from './pairing.js'
 import { RateLimiter } from './rate-limit.js'
 import { Repositories } from './repositories.js'
-import { clientIp, isWriteMethod, originAllowed } from './security.js'
+import { clientIp, isWriteMethod, originAllowed, resolveDeploymentOrigin } from './security.js'
 import type { AppServices } from './services.js'
 import { SessionService } from './sessions.js'
 import { TunnelHub } from './tunnel/hub.js'
@@ -83,11 +83,21 @@ async function handleRequest(
             bound = onlyHostId
           }
 
-          // Proxy `/rc/pwa-sw.js` to the Host when online so the unified Web Push + Preview SW is served;
-          // when offline or unbound, fall through to the node's built-in static SW fallback.
+          // Proxy `/rc/pwa-sw.js` to the Host when online so the unified Web Push + Preview SW is served.
+          // When a bound Host is offline, return 503 no-store instead of a 200 stub SW so the browser
+          // keeps the previously installed unified SW (preserving Web Push and preview routing).
           if ((method === 'GET' || method === 'HEAD') && url.pathname === '/rc/pwa-sw.js') {
-            if (bound && services.tunnel.isHostOnline(bound)) {
-              await services.tunnelProxy.handleRequest(req, res, url, session)
+            if (bound) {
+              if (services.tunnel.isHostOnline(bound)) {
+                await services.tunnelProxy.handleRequest(req, res, url, session)
+                return
+              }
+              res.writeHead(503, {
+                ...baseHeaders(),
+                'content-type': 'text/plain; charset=utf-8',
+                'cache-control': 'no-store',
+              })
+              res.end(head ? undefined : 'Host offline')
               return
             }
           } else {
@@ -152,6 +162,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<RemoteS
   const pairingKey = loadOrCreatePairingKey(config.dataDir)
   const db = new Database(config.databasePath)
   const repos = new Repositories(db)
+  const originResolution = resolveDeploymentOrigin(config, repos.listDistinctBoundOrigins())
+  if (!config.publicOrigin && originResolution.origin) {
+    config.fallbackOrigin = originResolution.origin
+    logger.info({
+      event: 'origin.fallback.resolved',
+      source: originResolution.source,
+      origin: originResolution.origin,
+    })
+  } else if (originResolution.guidance) {
+    logger.warn({
+      event: 'origin.public_origin.unset',
+      message: originResolution.guidance,
+    })
+  }
   const sessions = new SessionService(repos, config)
   const auth = new AuthService(repos, config, sessions)
   const pairing = new PairingService(repos, config, sessions, pairingKey)

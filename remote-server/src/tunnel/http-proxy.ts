@@ -67,7 +67,8 @@ function sanitizeResponseHeaders(headers: TunnelHeaders): Record<string, string 
   const result: Record<string, string | string[]> = {}
   for (const [name, value] of Object.entries(headers)) {
     const lower = name.toLowerCase()
-    if (HOP_BY_HOP_HEADERS.has(lower)) continue
+    // Strip hop-by-hop headers and Set-Cookie so a tunneled Host can never overwrite or fixate dsh_session.
+    if (HOP_BY_HOP_HEADERS.has(lower) || lower === 'set-cookie') continue
     result[lower] = value
   }
   return result
@@ -275,13 +276,9 @@ export class HttpTunnelProxy {
   private writeResponseHead(exchange: HttpExchange, frame: TunnelHttpResponseFrame): void {
     if (exchange.done || exchange.headersSent) return
     const status = Number.isInteger(frame.status) && frame.status >= 200 && frame.status <= 599 ? frame.status : 502
+    // Any relay-managed Set-Cookie (e.g. sliding dsh_session renewal) set via res.setHeader is preserved
+    // automatically because sanitizeResponseHeaders strips upstream set-cookie from `headers`.
     const headers = sanitizeResponseHeaders(asTunnelHeaders(frame.headers))
-    const existingCookie = exchange.res.getHeader('set-cookie')
-    if (existingCookie !== undefined && headers['set-cookie'] !== undefined) {
-      const existing = Array.isArray(existingCookie) ? existingCookie.map(String) : [String(existingCookie)]
-      const upstream = Array.isArray(headers['set-cookie']) ? headers['set-cookie'] : [headers['set-cookie']]
-      headers['set-cookie'] = [...existing, ...upstream]
-    }
     exchange.res.writeHead(status, headers)
     exchange.headersSent = true
     exchange.res.flushHeaders()

@@ -128,12 +128,13 @@ export class TunnelHub {
         host = this.deps.auth.authenticateHostRequest(req)
       } catch (error) {
         const status = error instanceof ApiError ? error.status : 401
+        const code = error instanceof ApiError ? error.code : 'AUTH_FAILED'
         this.deps.logger.warn({
           event: 'tunnel.upgrade.rejected',
           status,
-          reason: error instanceof ApiError ? error.code : 'AUTH_FAILED',
+          reason: code,
         })
-        this.rejectSocket(socket, status)
+        this.rejectSocket(socket, status, code)
         return
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
@@ -551,13 +552,9 @@ export class TunnelHub {
     }
   }
 
-  private rejectSocket(socket: Duplex, status: number): void {
-    const body = JSON.stringify(
-      errorBody(
-        status === 401 ? 'AUTH_REQUIRED' : status === 429 ? 'RATE_LIMITED' : 'UPGRADE_REJECTED',
-        'The tunnel upgrade was rejected.',
-      ),
-    )
+  private rejectSocket(socket: Duplex, status: number, code?: string): void {
+    const errorCode = code ?? (status === 401 ? 'AUTH_REQUIRED' : status === 429 ? 'RATE_LIMITED' : 'UPGRADE_REJECTED')
+    const body = JSON.stringify(errorBody(errorCode, 'The tunnel upgrade was rejected.'))
     const head = [
       `HTTP/1.1 ${status} ${STATUS_TEXT[status] ?? 'Error'}`,
       'content-type: application/json; charset=utf-8',

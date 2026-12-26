@@ -125,6 +125,8 @@ export function registerLandingRoutes(router: Router, services: AppServices): vo
   router.add('GET', '/rc/icon-512.png', serveIcon)
   router.add('GET', '/apple-touch-icon.png', serveIcon)
 
+  // Unpaired / unbound static SW fallback only; authenticated requests targeting an offline bound Host
+  // are answered with 503 no-store in app.ts so an installed unified SW is never overwritten.
   const swPayload = Buffer.from(
     "self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));\n" +
       "self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));\n" +

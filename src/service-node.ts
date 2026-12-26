@@ -28,17 +28,22 @@ import {
 } from './remote/tunnel-protocol.js'
 import {
   SERVICE_NODES_FILE,
+  SERVICE_NODE_REVOCATIONS_FILE,
   ServiceNodeError,
   type ResolveOutboundProxy,
   type ServiceNodeIdentity,
   type StoredNode,
+  clearPendingRevocations,
   deleteHostRegistration,
   forgetServiceNode,
+  isConfirmedNodeAuthRejection,
   issueNodePairingTicket,
   readNodes,
+  readPendingRevocations,
   registerHostOnNode,
   unregisterServiceNode,
   updateNodes,
+  updatePendingRevocations,
 } from './service-node/credentials.js'
 import { bytesOf, resolveForwardTarget, type ServiceTunnelIo } from './service-node/forward-shared.js'
 import { ServiceHttpForwarder } from './service-node/http-forwarder.js'
@@ -123,6 +128,7 @@ export class ServiceNode {
   private readonly clientVersion: string
   private readonly storage: string
   private readonly file: string
+  private readonly revocationsFile: string
   private readonly log: ServiceNodeLogger
   private readonly onConnected: (() => void) | undefined
   private readonly now: () => number
@@ -153,6 +159,7 @@ export class ServiceNode {
   private readonly pendingDecisions = new Map<string, { decision: 'approve' | 'reject'; expiresAt: number }>()
   private readonly decidedRequests = new Map<string, number>()
   private readonly pendingRevocations = new Set<string>()
+  private pendingRevocationsWrite?: Promise<void>
   private handshakeAccept?: () => void
 
   constructor(private readonly options: ServiceNodeOptions) {
@@ -162,6 +169,7 @@ export class ServiceNode {
     this.clientVersion = options.clientVersion
     this.storage = options.storage
     this.file = join(options.storage, SERVICE_NODES_FILE)
+    this.revocationsFile = join(options.storage, SERVICE_NODE_REVOCATIONS_FILE)
     this.log = options.log ?? (() => {})
     this.onConnected = options.onConnected
     this.now = options.now ?? Date.now
@@ -181,7 +189,6 @@ export class ServiceNode {
 
   /** Load saved credentials, then open the tunnel; a first failure only schedules a retry. */
   async start(options?: { wait?: boolean }): Promise<void> {
-    void options
     if (this.active) return
     this.active = true
     this.generation += 1
@@ -199,15 +206,12 @@ export class ServiceNode {
       this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
       return
     }
+    const persistedRevocations = await readPendingRevocations(this.revocationsFile, this.origin, this.hostId)
     if (!this.active || generation !== this.generation) return
-    try {
-      await this.connect()
-    } catch (failure) {
-      if (!this.active || generation !== this.generation) return
-      this.lastError = this.describe(failure)
-      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
-      this.scheduleReconnect()
-    }
+    for (const deviceId of persistedRevocations) this.pendingRevocations.add(deviceId)
+    const attempt = this.connectAndSchedule(generation)
+    if (options?.wait === false) return
+    await attempt
   }
 
   /** Close the tunnel and every timer; no automatic reconnect happens afterwards. */
@@ -242,11 +246,43 @@ export class ServiceNode {
     this.pendingDecisions.clear()
     this.decidedRequests.clear()
     this.handshakeAccept = undefined
+    if (this.pendingRevocationsWrite) {
+      await this.pendingRevocationsWrite.catch(() => undefined)
+    }
   }
 
   /** Force reconnect using current outbound proxy settings when active. */
   reconnect(): void {
-    // Implemented by relay-tunnel track.
+    if (!this.active) return
+    this.generation += 1
+    const generation = this.generation
+    this.connected = false
+    this.attempts = 0
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = undefined
+    }
+    if (this.drainTimer) {
+      clearTimeout(this.drainTimer)
+      this.drainTimer = undefined
+    }
+    this.stopHeartbeat()
+    if (this.proxyAgent) {
+      this.proxyAgent.agent.destroy()
+      this.proxyAgent = undefined
+    }
+    const socket = this.socket
+    this.socket = undefined
+    if (socket) {
+      try {
+        socket.terminate()
+      } catch {
+        /* already gone */
+      }
+    }
+    this.failAll()
+    this.handshakeAccept = undefined
+    void this.connectAndSchedule(generation)
   }
 
   status(): ServiceNodeStatus {
@@ -280,10 +316,15 @@ export class ServiceNode {
     this.flushControlFrames()
   }
 
-  /** Inform the service node that a paired client device was revoked on this Host. */
+  /** Inform the service node that a paired client device (or `'*'` for all) was revoked on this Host. */
   notifyDeviceRevoked(clientDeviceId: string): void {
     if (!clientDeviceId) return
     this.pendingRevocations.add(clientDeviceId)
+    this.mutatePersistedRevocations((devices) => {
+      if (devices.has(clientDeviceId)) return false
+      devices.add(clientDeviceId)
+      return true
+    })
     this.flushControlFrames()
   }
 
@@ -315,6 +356,10 @@ export class ServiceNode {
 
   /** Forget one origin's credential (atomic rewrite); a missing entry is a no-op. */
   async forget(origin: string): Promise<void> {
+    if (origin === this.origin) {
+      this.pendingRevocations.clear()
+    }
+    await clearPendingRevocations(this.revocationsFile, origin).catch(() => undefined)
     if (origin in this.nodes) {
       const updated = await updateNodes(this.file, (nodes) => {
         if (!(origin in nodes)) return false
@@ -381,8 +426,27 @@ export class ServiceNode {
     return this.wsModule
   }
 
-  private async connect(): Promise<void> {
-    const generation = this.generation
+  private mutatePersistedRevocations(update: (devices: Set<string>) => boolean): void {
+    const writing = updatePendingRevocations(this.revocationsFile, this.origin, this.hostId, update)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.pendingRevocationsWrite === writing) this.pendingRevocationsWrite = undefined
+      })
+    this.pendingRevocationsWrite = writing
+  }
+
+  private async connectAndSchedule(generation: number): Promise<void> {
+    try {
+      await this.connect(generation)
+    } catch (failure) {
+      if (!this.active || generation !== this.generation) return
+      this.lastError = this.describe(failure)
+      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
+      this.scheduleReconnect(generation)
+    }
+  }
+
+  private async connect(generation = this.generation): Promise<void> {
     const current = (): boolean => this.active && generation === this.generation
     if (!current()) throw new ServiceNodeError('隧道已停止。')
     if (this.pendingForget) {
@@ -459,20 +523,51 @@ export class ServiceNode {
       })
       socket.on('unexpected-response', (request, response) => {
         const status = response.statusCode ?? 0
-        response.resume()
-        request.destroy()
-        const authFailure = status === 401 || status === 403 || status === 404
-        if (authFailure && current()) {
-          const forgetting = this.forgetCredential(credential).finally(() => {
-            if (this.pendingForget === forgetting) this.pendingForget = undefined
-          })
-          this.pendingForget = forgetting
+        if (status !== 401) {
+          response.resume()
+          request.destroy()
+          handshake = new ServiceNodeError(`节点拒绝了隧道连接（HTTP ${status}）。`)
+          socket.terminate()
+          return
         }
-        const message = authFailure
-          ? `节点拒绝了本机凭据（HTTP ${status}），将重新注册。`
-          : `节点拒绝了隧道连接（HTTP ${status}）。`
-        handshake = new ServiceNodeError(message)
-        socket.terminate()
+        const chunks: Buffer[] = []
+        let total = 0
+        let finished = false
+        let bodyTimer: ReturnType<typeof setTimeout> | undefined
+        const finalize = (): void => {
+          if (finished) return
+          finished = true
+          if (bodyTimer) {
+            clearTimeout(bodyTimer)
+            bodyTimer = undefined
+          }
+          const bodyText = Buffer.concat(chunks).toString('utf8')
+          const authFailure = isConfirmedNodeAuthRejection(status, bodyText)
+          if (authFailure && current()) {
+            const forgetting = this.forgetCredential(credential).finally(() => {
+              if (this.pendingForget === forgetting) this.pendingForget = undefined
+            })
+            this.pendingForget = forgetting
+          }
+          const message = authFailure
+            ? `节点拒绝了本机凭据（HTTP ${status}），将重新注册。`
+            : `节点拒绝了隧道连接（HTTP ${status}）。`
+          handshake = new ServiceNodeError(message)
+          request.destroy()
+          socket.terminate()
+        }
+        response.on('data', (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          if (total < 4096) {
+            chunks.push(buf.subarray(0, 4096 - total))
+            total += buf.byteLength
+          }
+        })
+        response.once('end', finalize)
+        response.once('close', finalize)
+        response.once('error', finalize)
+        bodyTimer = setTimeout(finalize, 2_000)
+        bodyTimer.unref?.()
       })
       socket.on('close', (code: number, reason: Buffer) => {
         const text = closeReason(reason)
@@ -492,26 +587,21 @@ export class ServiceNode {
           settle(handshake ?? new ServiceNodeError(message))
           return
         }
-        if (current()) this.scheduleReconnect()
+        if (current()) this.scheduleReconnect(generation)
       })
     })
   }
 
-  private scheduleReconnect(): void {
-    if (!this.active || this.reconnectTimer) return
+  private scheduleReconnect(generation = this.generation): void {
+    if (!this.active || generation !== this.generation || this.reconnectTimer) return
     const raw = Math.min(this.reconnectMax, this.reconnectBase * 2 ** Math.min(this.attempts, 30))
     const factor = 1 + Math.min(0.2, Math.max(0, this.jitter()))
     this.attempts += 1
     this.reconnectTimer = setTimeout(
       () => {
         this.reconnectTimer = undefined
-        if (!this.active) return
-        void this.connect().catch((failure) => {
-          if (!this.active) return
-          this.lastError = this.describe(failure)
-          this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
-          this.scheduleReconnect()
-        })
+        if (!this.active || generation !== this.generation) return
+        void this.connectAndSchedule(generation)
       },
       Math.max(0, Math.round(raw * factor)),
     )
@@ -559,6 +649,7 @@ export class ServiceNode {
       origin: this.origin,
       hostId: this.hostId,
       identityKey: this.identityKey,
+      privateKey: this.options.privateKey,
       clientVersion: this.clientVersion,
       hostName: this.options.hostName,
       resolveProxy: this.options.resolveProxy,
@@ -775,11 +866,17 @@ export class ServiceNode {
         this.addPairing(frame.requestId, frame.clientName, frame.expiresAt)
         break
       case 'pair.revoked':
-        this.pendingRevocations.delete(frame.clientDeviceId)
-        this.options.relayPairRevoked?.(frame.clientDeviceId)
+        if (this.pendingRevocations.delete(frame.clientDeviceId)) {
+          this.mutatePersistedRevocations((devices) => devices.delete(frame.clientDeviceId))
+        }
+        if (frame.clientDeviceId !== '*') {
+          this.options.relayPairRevoked?.(frame.clientDeviceId)
+        }
         break
       case 'pair.complete':
-        this.pendingRevocations.delete(frame.clientDeviceId)
+        if (this.pendingRevocations.delete(frame.clientDeviceId)) {
+          this.mutatePersistedRevocations((devices) => devices.delete(frame.clientDeviceId))
+        }
         this.pendingDecisions.delete(frame.requestId)
         this.options.relayPairComplete?.(frame.clientDeviceId)
         this.pairings.delete(frame.requestId)

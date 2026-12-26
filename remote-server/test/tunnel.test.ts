@@ -802,13 +802,23 @@ test('/assets/* proxies directly to the Host and /rc/pwa-sw.js proxies when onli
     assert.equal(hostSw.status, 200)
     assert.equal(hostSw.text, '// host unified sw')
 
-    // Paired + offline Host: /rc/pwa-sw.js falls back to the node's built-in static SW.
+    // Paired + offline Host: /rc/pwa-sw.js returns 503 no-store so the installed unified SW is not overwritten.
     host.close()
     await host.waitOffline()
-    const fallbackSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js', { cookie: paired.cookie })
-    assert.equal(fallbackSw.status, 200)
-    assert.equal(fallbackSw.headers.get('service-worker-allowed'), '/')
-    assert.match(fallbackSw.text, /skipWaiting/u)
+    const offlineSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js', { cookie: paired.cookie })
+    assert.equal(offlineSw.status, 503)
+    assert.equal(offlineSw.headers.get('cache-control'), 'no-store')
+    assert.doesNotMatch(offlineSw.text, /skipWaiting/u)
+
+    const offlineSwHead = await api(node.baseUrl, 'HEAD', '/rc/pwa-sw.js', { cookie: paired.cookie })
+    assert.equal(offlineSwHead.status, 503)
+    assert.equal(offlineSwHead.headers.get('cache-control'), 'no-store')
+    assert.equal(offlineSwHead.text, '')
+
+    // Unpaired client still receives the node's static SW fallback.
+    const unpairedSw = await api(node.baseUrl, 'GET', '/rc/pwa-sw.js')
+    assert.equal(unpairedSw.status, 200)
+    assert.equal(unpairedSw.headers.get('service-worker-allowed'), '/')
   } finally {
     await node.stop()
   }
@@ -1168,14 +1178,152 @@ test('Host -> Node pair.revoked deletes only that host relationship, rebinds cle
     b.hostClient.send({ t: 'ws.frame', id: wsB.id, binary: false }, Buffer.from('still-alive'))
     assert.equal(String((await msgPromise)[0]), 'still-alive')
 
-    // Wildcard revocation (`*`) from Host B removes all pairings on Host B without destroying the session.
+    // Wildcard revocation (`*`) from Host B revokes the device's last relationship and deletes its session.
     const bClosed = once(wsB.ws, 'close', { signal: AbortSignal.timeout(5_000) })
     b.hostClient.send({ t: 'pair.revoked', clientDeviceId: '*' })
+    const bAck = await b.hostClient.nextOfType('pair.revoked')
+    assert.deepEqual(bAck.frame, { t: 'pair.revoked', clientDeviceId: '*' })
     assert.equal((await bClosed)[0], 4004)
 
-    const hostsEmpty = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
-    assert.equal(hostsEmpty.status, 200)
-    assert.deepEqual(hostsEmpty.json.hosts, [])
+    const afterLast = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: a.cookie })
+    assert.equal(afterLast.status, 401)
+    assert.equal(afterLast.json.error.code, 'AUTH_REQUIRED')
+    const remainingSessions = node.app.db
+      .prepare('SELECT COUNT(*) AS count FROM device_sessions WHERE device_id = ?')
+      .get(phoneDeviceId) as { count: number }
+    assert.equal(remainingSessions.count, 0, 'revoking the last host relationship must delete orphaned device_sessions')
+  } finally {
+    for (const s of sockets) s.terminate()
+    await node.stop()
+  }
+})
+
+test('HTTP tunnel strips upstream Set-Cookie while preserving relay-managed dsh_session renewal', async () => {
+  const node = await startNode()
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    // Backdate expires_at (< 20 days left) so the relay emits a renewed dsh_session cookie.
+    const tenDaysFromNow = Date.now() + 10 * 86_400_000
+    node.app.db
+      .prepare('UPDATE device_sessions SET expires_at = ? WHERE device_id = ?')
+      .run(tenDaysFromNow, paired.client.deviceId)
+
+    const pending = api(node.baseUrl, 'GET', '/api/hijack-cookie', { cookie: paired.cookie })
+    const req = requestFrame(await host.nextOfType('http.request'))
+    sendResponse(host, req.id, {
+      status: 200,
+      headers: {
+        'content-type': 'text/plain',
+        'Set-Cookie': ['dsh_session=attacker-fixation; Path=/', 'evil=1'],
+      },
+      body: 'ok',
+    })
+    const res = await pending
+    assert.equal(res.status, 200)
+    assert.equal(res.text, 'ok')
+    assert.equal(res.setCookies.length, 1, 'only the relay-managed dsh_session cookie may be emitted')
+    assert.match(res.setCookies[0]!, new RegExp(`^dsh_session=${encodeURIComponent(paired.sessionToken)};`))
+    assert.doesNotMatch(res.setCookies.join('\n'), /attacker-fixation|evil=1/)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('WS upgrade does not silently advance SQLite expires_at without emitting Set-Cookie', async () => {
+  const node = await startNode()
+  const sockets: WebSocket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const tenDaysFromNow = Date.now() + 10 * 86_400_000
+    node.app.db
+      .prepare('UPDATE device_sessions SET expires_at = ? WHERE device_id = ?')
+      .run(tenDaysFromNow, paired.client.deviceId)
+
+    const ws = await openDeviceSocket(node, host, paired.cookie, '/api/ws/no-silent-renew')
+    sockets.push(ws.ws)
+
+    const afterWs = node.app.db
+      .prepare('SELECT expires_at FROM device_sessions WHERE device_id = ?')
+      .get(paired.client.deviceId) as { expires_at: number }
+    assert.equal(afterWs.expires_at, tenDaysFromNow, 'WS upgrade must not silently slide expires_at')
+
+    // Subsequent HTTP request still sees the expiring session and emits the renewed Set-Cookie.
+    const httpRes = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: paired.cookie })
+    assert.equal(httpRes.status, 200)
+    assert.equal(httpRes.setCookies.length, 1)
+    const afterHttp = node.app.db
+      .prepare('SELECT expires_at FROM device_sessions WHERE device_id = ?')
+      .get(paired.client.deviceId) as { expires_at: number }
+    assert.ok(afterHttp.expires_at > tenDaysFromNow + 15 * 86_400_000)
+  } finally {
+    for (const s of sockets) s.terminate()
+    await node.stop()
+  }
+})
+
+test('WS proxy truncates multi-byte UTF-8 close reasons <= 123 bytes and closes duplicate failed ws.ack', async () => {
+  const node = await startNode()
+  const sockets: WebSocket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+
+    // P2-11: Chinese + emoji close reason > 123 bytes must NOT trigger 1006 RangeError.
+    const ws1 = await openDeviceSocket(node, host, paired.cookie, '/api/ws/utf8-reason')
+    sockets.push(ws1.ws)
+    const closed1 = once(ws1.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    const longReason = `${'中文断开原因'.repeat(15)}${'🚀'.repeat(10)}`
+    host.send({ t: 'ws.close', id: ws1.id, code: 4002, reason: longReason })
+    const [code1, reasonBuf] = (await closed1) as [number, Buffer]
+    const reasonText = reasonBuf.toString('utf8')
+    assert.equal(code1, 4002, 'UTF-8 close reason must deliver clean close code instead of 1006')
+    assert.ok(Buffer.byteLength(reasonText, 'utf8') <= 123)
+    assert.ok(reasonText.length > 0)
+    assert.equal(reasonText.includes('\uFFFD'), false)
+    assert.equal(longReason.startsWith(reasonText), true)
+
+    // B-8 defense-in-depth: duplicate ws.ack with ok:false closes an already-open socket cleanly.
+    const ws2 = await openDeviceSocket(node, host, paired.cookie, '/api/ws/dup-fail-ack')
+    sockets.push(ws2.ws)
+    const closed2 = once(ws2.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    host.send({ t: 'ws.ack', id: ws2.id, ok: false, status: 502, message: 'upstream error' })
+    const [code2] = (await closed2) as [number, Buffer]
+    assert.equal(code2, 1011)
+  } finally {
+    for (const s of sockets) s.terminate()
+    await node.stop()
+  }
+})
+
+test('WS proxy enforces client.bufferedAmount hard cap and skips idle refresh while backpressured', async () => {
+  const node = await startNode()
+  const sockets: WebSocket[] = []
+  try {
+    const { paired, host } = await pairAndConnect(node)
+    const ws = await openDeviceSocket(node, host, paired.cookie, '/api/ws/backpressure-cap')
+    sockets.push(ws.ws)
+
+    const wsProxy = (node.app.services.tunnelProxy as any).ws
+    const exchange = wsProxy.exchanges.get(ws.id)
+    assert.ok(exchange && exchange.client)
+
+    // Simulate a backpressured client above high-water mark: Host frames and client ping/pong must NOT re-arm idle timer.
+    const originalTimer = exchange.timer
+    exchange.hostPaused = true
+    Object.defineProperty(exchange.client, 'bufferedAmount', { value: 2 * 1024 * 1024, configurable: true })
+    host.send({ t: 'ws.frame', id: ws.id, binary: false }, Buffer.from('while-backpressured'))
+    exchange.client.emit('pong')
+    exchange.client.emit('ping')
+    await delay(40)
+    assert.equal(exchange.timer, originalTimer, 'idle timer must not refresh while client is backpressured')
+
+    // Exceeding the 32 MiB hard cap closes the stalled client with 1013 and notifies the Host.
+    const closed = once(ws.ws, 'close', { signal: AbortSignal.timeout(5_000) })
+    Object.defineProperty(exchange.client, 'bufferedAmount', { value: 33 * 1024 * 1024, configurable: true })
+    host.send({ t: 'ws.frame', id: ws.id, binary: false }, Buffer.from('overflow'))
+    const closeFrame = await host.next((frame) => frame.t === 'ws.close' && frame.id === ws.id)
+    assert.equal((closeFrame.frame as Extract<TunnelFrame, { t: 'ws.close' }>).code, 1013)
+    const [clientCode] = (await closed) as [number, Buffer]
+    assert.equal(clientCode, 1013)
   } finally {
     for (const s of sockets) s.terminate()
     await node.stop()
