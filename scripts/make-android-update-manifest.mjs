@@ -146,6 +146,7 @@ function languageOf(label) {
   const key = label
     .trim()
     .toLowerCase()
+    .replace(/^\*+|\*+$/g, '')
     .replace(/[\s_]+/g, '-')
   if (['zh', 'zh-cn', 'zh-hans', 'cn', 'chinese', '中文', '简体中文'].includes(key)) return 'zh'
   if (['en', 'en-us', 'en-gb', 'english', '英文', '英语'].includes(key)) return 'en'

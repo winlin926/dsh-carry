@@ -12,6 +12,8 @@
     "nativeMessagingFromContent",
     "geckoViewAddons",
     "cookies",
+    "webRequest",
+    "webRequestBlocking",
     "<all_urls>"
   ],
   "background": {

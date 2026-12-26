@@ -120,6 +120,9 @@ class StandInElement {
   setAttribute(name: string, value: string): void {
     this.attributes[name] = value
   }
+  getAttribute(name: string): string | null {
+    return this.attributes[name] ?? null
+  }
   append(...nodes: StandInElement[]): void {
     for (const node of nodes) {
       node.remove()
@@ -291,6 +294,24 @@ function bootPage(
     addEventListener: window.addEventListener,
     removeEventListener: window.removeEventListener,
     querySelector: (selector: string) => root.querySelector(selector),
+    querySelectorAll: (selector: string) => {
+      const parts = selector.split(',').map((part) => part.trim())
+      const found: StandInElement[] = []
+      const walk = (node: StandInElement) => {
+        for (const child of node.children) {
+          const attribute = parts
+            .map((part) => part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/))
+            .find((match) => {
+              if (!match) return false
+              return child.getAttribute(match[1]!) === (match[2] ?? '')
+            })
+          if (attribute || parts.includes(child.tagName.toLowerCase())) found.push(child)
+          walk(child)
+        }
+      }
+      walk(document.documentElement)
+      return found
+    },
     getElementById: (id: string) => elements.find((node) => node.id === id && node.parentElement) ?? null,
     createElement,
     body: createElement('body'),
@@ -2193,4 +2214,44 @@ it('refreshes Waiting for LAN banner on Wi-Fi return and skips doomed LAN probeA
   const vpnMux = host.openMux()
   vpnMux.fire('close')
   expect(f.requests.filter((r) => r.url.endsWith('/manage'))).toHaveLength(1)
+})
+it('handles SW shell revocation and silent shell updates without interrupting drafts or a live session', () => {
+  let swListener: ((event: any) => void) | undefined
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      navigator: {
+        serviceWorker: {
+          addEventListener: (_type: string, listener: (event: any) => void) => {
+            swListener = listener
+          },
+        },
+      },
+    },
+  )
+  const emit = (type: string) => swListener?.({ data: { type } })
+  expect(swListener).toBeTypeOf('function')
+  expect(f.reloads()).toBe(0)
+  emit('dsh-shell-revoked')
+  expect(f.reloads()).toBe(1)
+  emit('dsh-shell-updated')
+  expect(f.reloads()).toBe(2)
+
+  const draft = f.createElement('textarea')
+  ;(draft as any).value = 'unfinished message'
+  f.document.body.append(draft)
+  emit('dsh-shell-updated')
+  expect(f.reloads()).toBe(2)
+  emit('dsh-shell-revoked')
+  expect(f.reloads()).toBe(3)
+
+  draft.remove()
+  const host = connectionFor(f)
+  host.ready()
+  emit('dsh-shell-updated')
+  expect(f.reloads()).toBe(3)
+  host.lost()
+  emit('dsh-shell-updated')
+  expect(f.reloads()).toBe(4)
 })

@@ -329,6 +329,11 @@ describe('release notes extraction', () => {
     })
   })
 
+  it('accepts emphasized language headings', () => {
+    const markdown = ['# v1.2.3', '', '### *中文*', '', '中文说明', '', '### English', '', 'English notes'].join('\n')
+    expect(extractReleaseNotes(markdown, { version: '1.2.3' })).toEqual({ zh: '中文说明', en: 'English notes' })
+  })
+
   it('handles English-only notes with a Chinese fallback', () => {
     const markdown = '# v1.2.3\n\nAdds automatic updates.\n'
     expect(extractReleaseNotes(markdown, { version: '1.2.3' })).toEqual({

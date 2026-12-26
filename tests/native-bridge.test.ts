@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { getNativeBridge, getNativeNetworkState, type DshCarryNativeBridge } from '../src/shared/native-bridge.js'
+import { source as backgroundSource } from './fixtures/cookie-bridge.js'
 
 function bridge(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -159,4 +160,114 @@ it('parses getNetworkState JSON and falls back cleanly to legacy getNetworkType'
   // Client with neither method returns null.
   withWindow({ dshCarryNative: bridge() })
   expect(getNativeNetworkState()).toBeNull()
+})
+
+function loadBackground() {
+  let receive!: (message: unknown) => void
+  const postMessage = vi.fn()
+  const cookies = {
+    getAll: vi.fn(async () => []),
+    set: vi.fn(async () => undefined),
+    onChanged: { addListener: vi.fn() },
+  }
+  const webRequest = { onBeforeRequest: { addListener: vi.fn() } }
+  new Function('browser', backgroundSource)({
+    runtime: {
+      connectNative: () => ({
+        postMessage,
+        onMessage: {
+          addListener: (fn: typeof receive) => {
+            receive = fn
+          },
+        },
+        onDisconnect: { addListener: vi.fn() },
+      }),
+    },
+    cookies,
+    webRequest,
+  })
+  return { receive, postMessage, cookies, webRequest }
+}
+
+const credential = '11111111-2222-3333-4444-555555555555.abcdefghijklmnopqrstuvwxyz0123456789'
+
+it('writes an independent scoped dsh_rc cookie for http and https origins', async () => {
+  for (const [origin, secure] of [
+    ['http://192.168.8.176:43128', false],
+    ['https://dsh.example.com', true],
+  ] as const) {
+    const bg = loadBackground()
+    bg.receive({ type: 'setOriginCookie', origin, credential, id: 'set-1' })
+    await vi.waitFor(() =>
+      expect(bg.postMessage).toHaveBeenCalledWith({ type: 'setOriginCookieResult', id: 'set-1', ok: true }),
+    )
+    expect(bg.cookies.set).toHaveBeenCalledExactlyOnceWith({
+      url: origin + '/',
+      name: 'dsh_rc',
+      value: credential,
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure,
+    })
+  }
+})
+
+it.each([
+  ['http://192.168.1.10/path', credential],
+  ['https://user@192.168.1.10', credential],
+  ['javascript:alert(1)', credential],
+  ['http://192.168.1.10', 'short.secret'],
+  ['http://192.168.1.10', 'bad id.with space secret 12345678'],
+  ['http://192.168.1.10', ''],
+])('refuses setOriginCookie for invalid origin or credential %s %s', async (origin, value) => {
+  const bg = loadBackground()
+  bg.receive({ type: 'setOriginCookie', origin, credential: value, id: 'set-bad' })
+  await vi.waitFor(() =>
+    expect(bg.postMessage).toHaveBeenCalledWith({ type: 'setOriginCookieResult', id: 'set-bad', ok: false }),
+  )
+  expect(bg.cookies.set).not.toHaveBeenCalled()
+})
+
+it('keeps mirrorCookie strictly HTTPS-to-HTTPS', async () => {
+  const bg = loadBackground()
+  bg.receive({ type: 'mirrorCookie', origin: 'https://dsh.example.com', toOrigin: 'http://192.168.1.10', id: 'm-1' })
+  await vi.waitFor(() =>
+    expect(bg.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'cookieMirrorResult', id: 'm-1', ok: false }),
+    ),
+  )
+  expect(bg.cookies.getAll).not.toHaveBeenCalled()
+  expect(bg.cookies.set).not.toHaveBeenCalled()
+})
+
+it('injects the one-time bootstrap public key only into plain HTTP LAN pairing requests', async () => {
+  const bg = loadBackground()
+  const listener = bg.webRequest.onBeforeRequest.addListener.mock.calls[0]?.[0] as (details: unknown) => unknown
+  expect(typeof listener).toBe('function')
+  expect(
+    listener({
+      method: 'POST',
+      url: 'http://192.168.1.10/rc/pair/request',
+      requestBody: { raw: [{ bytes: new TextEncoder().encode('{"token":"abc"}') }] },
+    }),
+  ).toBeUndefined()
+
+  bg.receive({ type: 'setPairingBootstrapKey', origin: 'https://dsh.example.com', key: 'A'.repeat(128) })
+  const modified = listener({
+    method: 'POST',
+    url: 'http://192.168.1.10/rc/pair/request',
+    requestBody: { raw: [{ bytes: new TextEncoder().encode('{"token":"abc"}') }] },
+  }) as { requestBody: { raw: Array<{ bytes: Uint8Array }> } }
+  expect(JSON.parse(new TextDecoder().decode(modified.requestBody.raw[0]!.bytes))).toEqual({
+    token: 'abc',
+    publicBootstrapKey: 'A'.repeat(128),
+  })
+  expect(
+    listener({
+      method: 'POST',
+      url: 'https://dsh.example.com/rc/pair/request',
+      requestBody: { raw: [{ bytes: new TextEncoder().encode('{"token":"abc"}') }] },
+    }),
+  ).toBeUndefined()
 })

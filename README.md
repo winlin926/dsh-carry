@@ -103,9 +103,9 @@ Test over cellular data before leaving your desk. In **Remote Access**, click **
 | Your own domain | [Custom domain](docs/public-access-caddy.en.md), compatible with [SakuraFrp](docs/public-access-sakura.en.md) and [Cloudflare Tunnel](docs/public-access-cloudflare.en.md). |
 | Self-managed relay | [Self-hosted server](docs/self-host.en.md) with `/hosts` multi-host switching (requires `1.1.0+` on both sides). |
 
-If the computer cannot verify a public address, try mobile data or select **Use LAN QR** to pair on the same Wi-Fi. A failed certificate or fingerprint check disables the public QR until verification succeeds.
+When remote access is on, there is only one unified QR code: its anchor silently carries a LAN candidate, so phones on the same Wi-Fi pick the faster route automatically and switch back to the public address when away—no QR switching needed. If the computer cannot verify a public address, try mobile data or select **Use LAN QR** to pair on the same Wi-Fi. A failed certificate or fingerprint check disables the public QR until verification succeeds.
 
-With multiple routes configured, click **Test latency** in the panel to compare speeds. Removing the active or last public configuration returns to LAN mode and keeps the connection switch in its previous state. If an old configuration leaves you at **Set domain**, select **Use LAN only**.
+With multiple routes configured, click **Test latency** in the panel to compare speeds. The **Fastest** badge appears only when at least two routes have real measurements, and latency is tiered at <300 ms, 300–999 ms, and ≥1000 ms. Mobile browsers silently cache the authenticated app shell and race uncached versioned scripts against the WebRTC direct link for automatic LAN acceleration. Removing the active or last public configuration returns to LAN mode and keeps the connection switch in its previous state. If an old configuration leaves you at **Set domain**, select **Use LAN only**.
 
 Android checks the computer's identity and access before switching addresses. It keeps public credentials off HTTP and supports independently paired LAN addresses. Retry a temporary failure or press Back to return to your computers. An explicit revocation pauses automatic connection to that address and keeps the computer's details.
 

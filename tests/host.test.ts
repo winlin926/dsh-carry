@@ -343,7 +343,7 @@ it('confirms the public node on both ends before issuing a device cookie', async
     // The flat fields stay as compatibility aliases for clients up to 0.5.0; they repeat the node identity.
     expect(discovery.body.hostId).toBe(discovery.body.node.id)
     expect(discovery.body.fingerprint).toBe(state.node.fingerprint)
-    const token = new URL(state.links[0].url).hash.slice(6)
+    const token = new URLSearchParams(new URL(state.links[0].url).hash.slice(1)).get('pair')
     // A page that did not confirm this host's fingerprint cannot even ask for a ticket.
     const mismatched = await send('/rc/pair/request', { token, fingerprint: '0'.repeat(32) })
     expect(mismatched.status).toBe(403)

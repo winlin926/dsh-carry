@@ -158,12 +158,16 @@ export class Gateway {
   port = 0
   constructor(private readonly options: GatewayOptions) {
     this.lanTls = options.lanTls
-    this.auth = new GatewayAuth(options)
+    this.auth = new GatewayAuth({ ...options, isLanDirect: (req) => this.isLanDirectRequest(req) })
     this.localRoutes = new GatewayRoutes(
       options,
       this.auth,
       () => !!this.lanTls,
       (bucket, subject, limit) => this.rate(bucket, subject, limit),
+      () =>
+        this.lanTls
+          ? [this.lanTls.origin]
+          : (this.options.addresses?.() ?? []).map((address) => `http://${address}:${this.port}`),
     )
     this.proxy = new GatewayProxy(
       options,
@@ -280,6 +284,9 @@ export class Gateway {
     } catch {
       return false
     }
+  }
+  private isLanDirectRequest(req: IncomingMessage): boolean {
+    return !this.publicRequest(req) && !this.publicDomainRequest(req) && !hasForwardingHeaders(req)
   }
   private track(deviceId: string, cancel: () => void): () => void {
     let set = this.active.get(deviceId)
@@ -407,6 +414,17 @@ export class Gateway {
       }
       return this.localRoutes.pair(req, res, url, publicRequest)
     }
+    if (url.pathname === '/rc/public-credential') {
+      if (req.method !== 'POST' || !publicRequest) {
+        json(res, 403, { error: '仅允许通过公网 HTTPS 兑换凭据。' })
+        return
+      }
+      if (!this.rate('public-credential', req.socket.remoteAddress ?? 'unknown', 20)) {
+        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
+        return
+      }
+      return this.localRoutes.redeemPublicCredential(req, res)
+    }
     // A boot that only fails on the phone would otherwise be undebuggable: accept one small
     // diagnostic report per page load even from unpaired devices, and note who did report.
     if (url.pathname === '/rc/boot-report') {
@@ -439,7 +457,7 @@ export class Gateway {
       await this.previews.serve(preview, req, res)
       return
     }
-    const authorization = this.auth.authenticate(req, true)
+    const authorization = this.auth.authenticate(req, true, { allowLanScoped: this.isLanDirectRequest(req) })
     if (!authorization) {
       this.localRoutes.deny(req, res, url)
       return
@@ -464,6 +482,20 @@ export class Gateway {
         req.headers['user-agent'] ?? '',
         Array.isArray(reported) ? reported[0] : reported,
       )
+    }
+    if (url.pathname === '/rc/lan-credential') {
+      if (
+        req.method !== 'POST' ||
+        !((source === 'cookie' && authorization.scope === 'primary') || source === 'relay')
+      ) {
+        json(res, 403, { error: '需要主凭据或中继会话才能签发局域网凭据。' })
+        return
+      }
+      if (!this.rate('lan-credential', device.id, 20)) {
+        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
+        return
+      }
+      return this.localRoutes.issueLanCredential(req, res, device.id)
     }
     if (url.pathname === '/rc/ping' && req.method === 'GET') {
       res.writeHead(204, { 'cache-control': 'no-store' })
@@ -546,7 +578,7 @@ export class Gateway {
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    const device = this.auth.authenticate(req)?.device
+    const device = this.auth.authenticate(req, false, { allowLanScoped: this.isLanDirectRequest(req) })?.device
     if (!device || !this.validHost(req) || !this.sameOrigin(req) || !safePath(req.url ?? '/')) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return

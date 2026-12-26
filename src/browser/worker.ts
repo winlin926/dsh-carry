@@ -7,6 +7,7 @@ export default function installWorker(
   BOOT_VERSION: RegExp,
   ASSET_HASHED_NAME: RegExp,
   PACKAGE_HASHED_ASSET: RegExp,
+  SHELL_CACHE: string,
 ) {
   const ASSET_CACHE_LIMIT = 400
   function cacheStore() {
@@ -58,6 +59,154 @@ export default function installWorker(
     const headers = response.headers
     const value = headers && typeof headers.get === 'function' ? headers.get('cache-control') || '' : ''
     return /(?:^|,)\s*immutable\s*(?:,|$)/i.test(value)
+  }
+  function isShellHeader(response: Response) {
+    const headers = response.headers
+    return !!(headers && typeof headers.get === 'function' && headers.get('x-dsh-shell') === '1')
+  }
+  function shellSignature(html: string) {
+    const boot = html.match(/boot\.js\?v=([A-Za-z0-9_-]+)/)?.[1] ?? ''
+    const revs = [...html.matchAll(/[?&]rev=([A-Za-z0-9_-]+)/g)].map((match) => match[1]).join(',')
+    return boot + '|' + revs
+  }
+  async function notifyClients(type: 'dsh-shell-revoked' | 'dsh-shell-updated') {
+    try {
+      const pages = self.clients?.matchAll ? await self.clients.matchAll({ type: 'window' }) : []
+      for (const page of pages ?? []) {
+        try {
+          page.postMessage({ type })
+        } catch {}
+      }
+    } catch {}
+  }
+  async function applyShellResponse(response: Response, event: FetchEvent, fromRevalidation = false) {
+    if (response.status === 401 || response.status === 403) {
+      try {
+        await clearAssetCaches()
+      } catch {}
+      if (!fromRevalidation) return
+      const work = notifyClients('dsh-shell-revoked')
+      if (typeof event.waitUntil === 'function') event.waitUntil(work)
+      await work
+      return
+    }
+    if (response.status !== 200 || !isShellHeader(response)) return
+    const store = cacheStore()
+    if (!store) return
+    let cache: Cache | null = null
+    try {
+      cache = await store.open(SHELL_CACHE)
+    } catch {
+      return
+    }
+    if (!cache) return
+    const signature = shellSignature(await response.clone().text())
+    const key = self.location.origin + '/'
+    let previous: Response | undefined
+    try {
+      previous = await cache.match(key, { ignoreVary: true })
+    } catch {}
+    let changed = false
+    if (previous) {
+      try {
+        changed = shellSignature(await previous.text()) !== signature
+      } catch {
+        changed = true
+      }
+    }
+    if (previous && !changed) return
+    try {
+      await cache.put(key, response.clone())
+    } catch {
+      return
+    }
+    if (changed) {
+      const work = notifyClients('dsh-shell-updated')
+      if (typeof event.waitUntil === 'function') event.waitUntil(work)
+      await work
+    }
+  }
+  async function requestDirectAsset(event: FetchEvent, url: URL, signal: AbortSignal): Promise<Response | null> {
+    if (typeof MessageChannel === 'undefined' || !self.clients?.matchAll) return null
+    const owner = event.clientId && self.clients.get ? await self.clients.get(event.clientId).catch(() => null) : null
+    const pages = await self.clients.matchAll({ type: 'window' }).catch(() => [])
+    for (const page of new Set([owner, ...(pages ?? [])])) {
+      if (signal.aborted) return null
+      if (!page) continue
+      const result = await new Promise<any>((resolve) => {
+        const pipe = new MessageChannel()
+        let done = false
+        const end = (value: any) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          signal.removeEventListener?.('abort', onAbort)
+          pipe.port1.close()
+          resolve(value)
+        }
+        const onAbort = () => end(null)
+        const timer = setTimeout(() => end(null), 6000)
+        signal.addEventListener?.('abort', onAbort, { once: true })
+        pipe.port1.onmessage = ({ data }) => end(data)
+        try {
+          page.postMessage({ type: 'dsh-direct-asset', url: url.href }, [pipe.port2])
+        } catch {
+          end(null)
+        }
+      })
+      if (result && result.status === 200) {
+        try {
+          return new Response(result.body, { status: result.status, headers: result.headers })
+        } catch {
+          return null
+        }
+      }
+      if (result === null) return null
+    }
+    return null
+  }
+  async function raceAssetFetch(event: FetchEvent, request: Request, url: URL): Promise<Response> {
+    const netAbort = new AbortController()
+    const directAbort = new AbortController()
+    let directDone = false
+    let networkDone = false
+    let directResult: Response | null = null
+    let rawNetwork: Response | null = null
+    let networkError: unknown
+    let resolveWinner!: (response: Response | null) => void
+    const winner = new Promise<Response | null>((resolve) => {
+      resolveWinner = resolve
+    })
+    const settle = (from: 'direct' | 'network', response: Response | null) => {
+      const valid = response && response.status === 200 && response.type !== 'error' ? response : null
+      if (from === 'direct') {
+        directDone = true
+        directResult = valid
+      } else {
+        networkDone = true
+        rawNetwork = response
+      }
+      if (valid) resolveWinner(valid)
+      else if (directDone && networkDone) resolveWinner(null)
+    }
+    void requestDirectAsset(event, url, directAbort.signal).then(
+      (response) => settle('direct', response),
+      () => settle('direct', null),
+    )
+    void fetch(request, { signal: netAbort.signal }).then(
+      (response) => settle('network', response),
+      (error) => {
+        if (!netAbort.signal.aborted) networkError = error
+        settle('network', null)
+      },
+    )
+    const response = await winner
+    if (response === directResult) netAbort.abort()
+    else directAbort.abort()
+    if (response) return response
+    if (rawNetwork) return rawNetwork
+    if (networkError) throw networkError
+    return fetch(request)
   }
   async function resolvePreload(event: FetchEvent) {
     if (!event.preloadResponse) return null
@@ -119,7 +268,7 @@ export default function installWorker(
             const names = await store.keys()
             await Promise.all(
               names
-                .filter((name) => name.startsWith(ASSET_CACHE_PREFIX) && name !== ASSET_CACHE)
+                .filter((name) => name.startsWith(ASSET_CACHE_PREFIX) && name !== ASSET_CACHE && name !== SHELL_CACHE)
                 .map((name) => store.delete(name)),
             )
           }
@@ -193,7 +342,7 @@ export default function installWorker(
       return
     }
     const isClearCacheNav =
-      url.searchParams.has(CACHE_CLEAR_QUERY) &&
+      (url.searchParams.has(CACHE_CLEAR_QUERY) || url.searchParams.has('dsh-clear-asset-cache')) &&
       (request.mode === 'navigate' ||
         (!isCacheableAsset(url) && !/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/i.test(url.pathname)))
     if (isClearCacheNav) {
@@ -205,6 +354,40 @@ export default function installWorker(
           const preloaded = await resolvePreload(event)
           if (preloaded) return preloaded
           return fetch(request)
+        })(),
+      )
+      return
+    }
+    if (request.mode === 'navigate' && url.pathname === '/') {
+      event.respondWith(
+        (async () => {
+          const store = cacheStore()
+          let cache = null
+          if (store) {
+            try {
+              cache = await store.open(SHELL_CACHE)
+            } catch {}
+          }
+          let cached = null
+          if (cache) {
+            try {
+              cached = await cache.match(self.location.origin + '/', { ignoreVary: true })
+            } catch {}
+          }
+          if (cached) {
+            const revalidate = (async () => {
+              try {
+                await applyShellResponse(await fetch(request), event, true)
+              } catch {}
+            })()
+            if (typeof event.waitUntil === 'function') event.waitUntil(revalidate)
+            else await revalidate
+            return cached
+          }
+          const preloaded = await resolvePreload(event)
+          const fresh = preloaded ?? (await fetch(request))
+          await applyShellResponse(fresh, event)
+          return fresh
         })(),
       )
       return
@@ -235,7 +418,7 @@ export default function installWorker(
             if (hit) return hit
           } catch {}
         }
-        const response = await fetch(request)
+        const response = await raceAssetFetch(event, request, url)
         const requireImmutable = bootVer(url) !== null
         if (cache && response.status === 200 && !isNoStore(response) && (!requireImmutable || isImmutable(response))) {
           try {

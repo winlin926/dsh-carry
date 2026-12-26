@@ -58,6 +58,33 @@ internal object LanFastProbe {
         return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, prefer, verify)
     }
 
+    /**
+     * First-scan race for a unified QR: probes the private LAN hint and the public origin
+     * concurrently and returns the faster reachable pairing URL, with no user prompt.
+     */
+    suspend fun racePairing(
+        link: HostUrlPolicy.PairingUrl,
+        budgetMs: Long = 450L,
+        probeFn: suspend (String, Long) -> ProbeResult = LanFastProbe::probe,
+    ): PairingRaceWinner {
+        val lan = link.lanHint?.takeIf { HostUrlPolicy.lanPairingUrl(link) != null }
+        val lanUrl = lan?.let { HostUrlPolicy.lanPairingUrl(link) }
+        if (lan == null || lanUrl == null) return PairingRaceWinner(link.url, null, false, null)
+        val match = probeParallel(
+            candidates = listOf(lan, link.origin),
+            expectedFingerprint = null,
+            budgetMs = budgetMs,
+            probeFn = probeFn,
+        )
+        val lanWon = match?.origin == lan
+        return PairingRaceWinner(
+            url = if (lanWon) lanUrl else link.url,
+            hostOrigin = link.origin,
+            lanWon = lanWon,
+            fingerprint = match?.result?.fingerprint,
+        )
+    }
+
     internal suspend fun probeWithSingleRetry(
         origin: String,
         budgetMs: Long,
@@ -82,6 +109,14 @@ internal data class ParallelProbeMatch(
     val origin: String,
     val result: ProbeResult,
     val elapsedMs: Long,
+)
+
+/** Outcome of the first-scan LAN vs public race. */
+internal data class PairingRaceWinner(
+    val url: String,
+    val hostOrigin: String?,
+    val lanWon: Boolean,
+    val fingerprint: String?,
 )
 
 /** Result of an early LAN liveness prefetch started during launch routing. */

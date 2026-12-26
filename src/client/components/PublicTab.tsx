@@ -104,6 +104,9 @@ export function PublicTab({
 
   const probes = state.routeProbes
   const probing = workingAction === 'probeRoutes'
+  const realOkCount = Object.values(probes?.results ?? {}).filter(
+    (result) => result?.ok && result.kind === 'real',
+  ).length
   const savedDomains = state.savedPublicDomains?.length
     ? state.savedPublicDomains
     : state.savedPublicUrl
@@ -155,7 +158,13 @@ export function PublicTab({
     const open = activeMethod === id
     const channelId = id === 'proxy' ? null : id
     const probeRes = channelId ? probes?.results[channelId] : undefined
-    const isBest = !probing && tone !== 'error' && tone !== 'warn' && channelId !== null && probes?.bestId === channelId
+    const isBest =
+      !probing &&
+      tone !== 'error' &&
+      tone !== 'warn' &&
+      realOkCount >= 2 &&
+      channelId !== null &&
+      probes?.bestId === channelId
     const fasterDomain = channelId === 'domain' && domReady && probes?.bestDomain && probes.bestDomain !== chosen.url
     const isCurrent = channelId !== null && chosen?.id === channelId && !fasterDomain
     const isOk = tone === 'ok'
@@ -181,7 +190,7 @@ export function PublicTab({
       } else {
         rightText = `${stateLabel.split(' · ')[0]} · ${probeRes.ms} ms`
       }
-      rightTone = probeRes.ms < 60 || isCurrent ? 'is-ok' : 'is-fair'
+      rightTone = probeRes.ms < 300 ? 'is-ok' : probeRes.ms < 1000 ? 'is-fair' : 'is-warn'
     }
 
     return (

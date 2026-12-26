@@ -2018,7 +2018,7 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     }
   })
 
-  it('aborts doomed blind negotiation when dsh-rc-native-ready arrives after 350ms on cellular', async () => {
+  it('starts direct negotiation immediately and aborts doomed blind negotiation on cellular when native-ready arrives', async () => {
     vi.useFakeTimers()
     const docTarget = new EventTarget()
     const winTarget = new EventTarget()
@@ -2064,11 +2064,11 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
         onMuxLost: () => {},
       })
 
-      // Before 350ms, waiting for native bridge: no peer started yet.
+      // Before the first timer tick, waiting for native bridge: no peer started yet.
       expect(peers).toHaveLength(0)
 
-      // At 350ms fallback fires blind negotiation with network=unknown.
-      await vi.advanceTimersByTimeAsync(350)
+      // The fallback starts blind negotiation on the next tick with network=unknown.
+      await vi.advanceTimersByTimeAsync(0)
       expect(peers).toHaveLength(1)
       expect(offerSignal?.aborted).toBe(false)
 
@@ -2086,6 +2086,162 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
       expect(control.link!.state().icePaused).toBe(true)
       control.link!.stop()
     } finally {
+      vi.unstubAllGlobals()
+      ;(globalThis as any).document = prevDoc
+      ;(globalThis as any).window = prevWin
+      ;(globalThis as any).location = prevLoc
+    }
+  })
+  it('serves whitelisted /plugins/ assets over the WebRTC direct link and rejects non-static paths', async () => {
+    const docTarget = new EventTarget()
+    const winTarget = new EventTarget()
+    const swTarget = new EventTarget()
+    const prevDoc = globalThis.document
+    const prevWin = globalThis.window
+    const prevLoc = globalThis.location
+    try {
+      ;(globalThis as any).document = {
+        hidden: false,
+        addEventListener: docTarget.addEventListener.bind(docTarget),
+        removeEventListener: docTarget.removeEventListener.bind(docTarget),
+      }
+      ;(globalThis as any).window = {
+        WebSocket: class {
+          addEventListener() {}
+          close() {}
+        },
+        isSecureContext: true,
+        addEventListener: winTarget.addEventListener.bind(winTarget),
+        removeEventListener: winTarget.removeEventListener.bind(winTarget),
+      }
+      ;(globalThis as any).location = new URL('https://example.test/')
+      vi.stubGlobal('navigator', {
+        userAgent: 'Mozilla/5.0 Phone',
+        onLine: true,
+        serviceWorker: {
+          addEventListener: swTarget.addEventListener.bind(swTarget),
+          register: vi.fn(async () => ({})),
+        },
+      })
+      const { channel, sent } = fakePeer()
+      const control = createDirectControl({
+        globals: { EventSource: class {} },
+        context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+        originalFetch: (async (_input: RequestInfo | URL, init?: RequestInit) =>
+          init?.method === 'POST' ? Response.json({ sessionId: 's-asset', sdp: 'v=0' }) : healthy()) as typeof fetch,
+        runtime: createRemoteRuntime('public'),
+        onMuxLost: () => {},
+      })
+      await settle()
+      channel.readyState = 'open'
+      channel.onopen?.()
+      const ping = sent.find((f) => readType(f.payload) === 'ping')!
+      channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+      await settle()
+      expect(control.link!.line).toBe('direct')
+      const fetchSpy = vi
+        .spyOn(control.link!, 'fetch')
+        .mockResolvedValue(new Response('direct-plugin', { status: 200 }))
+      const ask = (url: string) =>
+        new Promise<any>((resolve) => {
+          const event = Object.assign(new Event('message'), {
+            data: { type: 'dsh-direct-asset', url },
+            ports: [{ postMessage: (value: any) => resolve(value) }],
+            source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
+          })
+          swTarget.dispatchEvent(event)
+        })
+      const assetUrl = 'https://example.test/plugins/??a/client.js&rev=r2'
+      const result = await ask(assetUrl)
+      expect(result.status).toBe(200)
+      expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(new URL(assetUrl))
+      fetchSpy.mockClear()
+      for (const url of [
+        'https://evil.test/plugins/??a/client.js&rev=r2',
+        'https://example.test/api/state?rev=r2',
+        'https://example.test/rc/pair?rev=r2',
+        'https://example.test/rc/direct/signal?rev=r2',
+        'https://example.test/plugins/plain.js',
+      ]) {
+        expect(await ask(url), url).toBeNull()
+      }
+      expect(fetchSpy).not.toHaveBeenCalled()
+      control.link!.stop()
+    } finally {
+      vi.unstubAllGlobals()
+      ;(globalThis as any).document = prevDoc
+      ;(globalThis as any).window = prevWin
+      ;(globalThis as any).location = prevLoc
+    }
+  })
+
+  it('waits briefly for a connecting direct link and returns null when the 5s window expires', async () => {
+    vi.useFakeTimers()
+    const docTarget = new EventTarget()
+    const winTarget = new EventTarget()
+    const swTarget = new EventTarget()
+    const prevDoc = globalThis.document
+    const prevWin = globalThis.window
+    const prevLoc = globalThis.location
+    try {
+      ;(globalThis as any).document = {
+        hidden: false,
+        addEventListener: docTarget.addEventListener.bind(docTarget),
+        removeEventListener: docTarget.removeEventListener.bind(docTarget),
+      }
+      ;(globalThis as any).window = {
+        WebSocket: class {
+          addEventListener() {}
+          close() {}
+        },
+        isSecureContext: true,
+        addEventListener: winTarget.addEventListener.bind(winTarget),
+        removeEventListener: winTarget.removeEventListener.bind(winTarget),
+      }
+      ;(globalThis as any).location = new URL('https://example.test/')
+      vi.stubGlobal('navigator', {
+        userAgent: 'Mozilla/5.0 Phone',
+        onLine: true,
+        serviceWorker: {
+          addEventListener: swTarget.addEventListener.bind(swTarget),
+          register: vi.fn(async () => ({})),
+        },
+      })
+      const stub = {
+        line: 'upstream' as const,
+        ready: false,
+        fetch: vi.fn(async () => new Response('direct', { status: 200 })),
+        state: () => ({ ready: false, line: 'upstream' }),
+        reconnectSockets: () => {},
+        invalidateUpstream: () => {},
+        checkLines: () => {},
+      }
+      const control = createDirectControl({
+        globals: { __DSH_TEST_DIRECT__: stub, EventSource: class {} },
+        context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'public' } },
+        originalFetch: (async () => healthy()) as typeof fetch,
+        runtime: createRemoteRuntime('public'),
+        onMuxLost: () => {},
+      })
+      const ask = () =>
+        new Promise<any>((resolve) => {
+          const event = Object.assign(new Event('message'), {
+            data: { type: 'dsh-direct-asset', url: 'https://example.test/plugins/??a/client.js&rev=r2' },
+            ports: [{ postMessage: (value: any) => resolve(value) }],
+            source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
+          })
+          swTarget.dispatchEvent(event)
+        })
+      let expired: any = 'pending'
+      void ask().then((value) => {
+        expired = value
+      })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(expired).toBeNull()
+      expect(stub.fetch).not.toHaveBeenCalled()
+      expect(control.link).toBe(stub)
+    } finally {
+      vi.useRealTimers()
       vi.unstubAllGlobals()
       ;(globalThis as any).document = prevDoc
       ;(globalThis as any).window = prevWin

@@ -1849,7 +1849,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     await controller.refresh()
     expect(tickets).toHaveBeenCalledTimes(2)
     const refreshed = await controller.status(true)
-    expect(refreshed.links[0]?.url).toBe(`${origin}/pair#fresh`)
+    expect(refreshed.links[0]?.url).toMatch(/^https:\/\/relay\.example\.com\/pair#fresh&lan=/)
     expect(refreshed.expiresAt).toBeGreaterThan(Date.now())
 
     const pairing = controller['pairing']

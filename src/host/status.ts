@@ -43,12 +43,19 @@ export function pairingEntryStatus(
   const entry: Mode = usePublic ? 'public' : 'lan'
   if (!local) return { entry, expiresAt: undefined, links: [] }
 
-  const pairingUrl = (base: string) => (qr ? `${base}/pair#pair=${qr.token}` : undefined)
-  const publicUrl = usePublic ? (ticket?.url ?? (gateway && pairingUrl(gateway.base))) : undefined
+  const lan = lanUrls()
+  const lanHint = lan[0] ? `&lan=${encodeURIComponent(lan[0])}` : ''
+  const pairingUrl = (base: string, hint = false) =>
+    qr ? `${base}/pair#pair=${qr.token}${hint ? lanHint : ''}` : undefined
+  const publicUrl = usePublic
+    ? ticket?.url
+      ? `${ticket.url}${lanHint}`
+      : gateway && pairingUrl(gateway.base, true)
+    : undefined
   const links =
     usePublic && publicEntry && publicUrl
       ? [{ base: publicEntry.base, url: publicUrl }]
-      : lanUrls().map((base) => ({ base, url: pairingUrl(base) }))
+      : lan.map((base) => ({ base, url: pairingUrl(base) }))
   return { entry, expiresAt: usePublic ? (ticket?.expiresAt ?? qr?.expiresAt) : qr?.expiresAt, links }
 }
 

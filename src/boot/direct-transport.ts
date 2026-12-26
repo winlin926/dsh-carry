@@ -4,6 +4,12 @@ import { installRouteProbe } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
+import {
+  ASSET_REV,
+  BOOT_VERSION_PATTERN,
+  HASHED_ASSET_PATH,
+  PACKAGE_HASHED_ASSET_PATH,
+} from '../shared/asset-patterns.js'
 import { getNativeNetworkState, getNativeRoutePreference } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
@@ -12,6 +18,33 @@ import type { BootContext } from './types.js'
 
 function isUnsentDirectError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'directUnsent' in error && error.directUnsent === true
+}
+
+function isAllowedDirectAsset(url: URL, origin: string): boolean {
+  if (url.origin !== origin) return false
+  let pathname = url.pathname
+  for (let i = 0; i < 3; i++) {
+    let next: string
+    try {
+      next = decodeURIComponent(pathname)
+    } catch {
+      return false
+    }
+    if (next === pathname) break
+    pathname = next
+  }
+  if (/[\\\x00-\x1f]/.test(pathname) || pathname.startsWith('//')) return false
+  if (pathname.split('/').some((part) => part === '.' || part === '..')) return false
+  const lower = pathname.toLowerCase()
+  if (/^\/(?:api|v1|\.well-known|pair)(?:\/|$)/.test(lower)) return false
+  if (/^\/rc(?:\/|$)/.test(lower)) {
+    if (lower !== '/rc/boot.js') return false
+    const v = url.searchParams.get('v')
+    return !!v && BOOT_VERSION_PATTERN.test(v)
+  }
+  const rev = url.searchParams.get('rev')
+  if (rev && ASSET_REV.test(rev)) return true
+  return HASHED_ASSET_PATH.test(pathname) || PACKAGE_HASHED_ASSET_PATH.test(pathname)
 }
 
 export function createRoutedFetch(
@@ -93,6 +126,7 @@ export function createDirectControl(options: {
   const upstream = new Set<WebSocket>()
   let hadMux = false
   let lastDirectTiming = ''
+  const directReadyWaiters = new Set<(ready: boolean) => void>()
 
   const networkHint = (): NetworkHint => {
     const nativeState = getNativeNetworkState()
@@ -150,6 +184,10 @@ export function createDirectControl(options: {
             directLatencyMs: state.directLatencyMs,
             upstreamLatencyMs: state.upstreamLatencyMs,
           })
+          if (state.line === 'direct') {
+            for (const wake of directReadyWaiters) wake(true)
+            directReadyWaiters.clear()
+          }
           if (timing) {
             const key = `${state.ready}|${state.line}|${state.reason ?? ''}`
             if (key !== lastDirectTiming) {
@@ -211,6 +249,23 @@ export function createDirectControl(options: {
         /* start() reports its own failures */
       }
     }
+    const waitDirectReady = (timeoutMs = 5000): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (link.line === 'direct' && link.ready) {
+          resolve(true)
+          return
+        }
+        let done = false
+        const finish = (ready: boolean) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          directReadyWaiters.delete(finish)
+          resolve(ready)
+        }
+        directReadyWaiters.add(finish)
+        const timer = setTimeout(() => finish(link.line === 'direct' && link.ready), timeoutMs)
+      })
     let previous = localPreference() ?? direct?.preference
     const syncPreference = () => {
       const next = localPreference() ?? direct?.preference
@@ -235,7 +290,7 @@ export function createDirectControl(options: {
           startDirect()
           return
         }
-        // Native bridge arrived after the 350ms fallback started blind negotiation:
+        // Native bridge arrived after the fallback started blind negotiation:
         // re-evaluate network policy now and abort doomed ICE on cellular/offline.
         if (typeof link.reconcileNetworkPolicy === 'function') {
           link.reconcileNetworkPolicy()
@@ -249,7 +304,7 @@ export function createDirectControl(options: {
         if (started) return
         started = true
         startDirect()
-      }, 350)
+      }, 0)
     }
     const checkNetwork = (wakeIce = false) => {
       link.invalidateUpstream()
@@ -271,6 +326,28 @@ export function createDirectControl(options: {
       navigator.serviceWorker.addEventListener('message', (event) => {
         const port = event.ports[0]
         const source = event.source as ServiceWorker | null
+        if (!port || (source?.scriptURL !== pwaWorkerUrl && source?.scriptURL !== previewWorkerUrl)) return
+        if (event.data?.type === 'dsh-direct-asset') {
+          void (async () => {
+            const target = new URL(String(event.data.url), location.href)
+            if (!isAllowedDirectAsset(target, location.origin)) return null
+            const ready = link.line === 'direct' && link.ready ? true : await waitDirectReady(5000)
+            if (!ready || link.line !== 'direct') return null
+            const response = await link.fetch(target)
+            if (response.status !== 200) return null
+            return { status: response.status, headers: [...response.headers], body: response.body }
+          })().then(
+            (result) => {
+              try {
+                port.postMessage(result, result?.body ? [result.body] : [])
+              } catch {
+                port.postMessage(null)
+              }
+            },
+            () => port.postMessage(null),
+          )
+          return
+        }
         if (
           !port ||
           (source?.scriptURL !== pwaWorkerUrl && source?.scriptURL !== previewWorkerUrl) ||

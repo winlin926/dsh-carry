@@ -88,6 +88,7 @@ internal object GeckoRuntimeHolder {
     private const val EXTENSION_ID = "dsh-carry-bridge@winlin926.local"
     private const val COOKIE_NATIVE_APP = "dshCarryCookies"
     private const val COOKIE_FETCH_TIMEOUT_MS = 3_500L
+    private val CREDENTIAL_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}\\.[A-Za-z0-9_-]{16,128}$")
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
@@ -117,6 +118,8 @@ internal object GeckoRuntimeHolder {
     private val pendingCookieCommands = ArrayDeque<JSONObject>()
     private val pendingMirrorWaiters = ConcurrentHashMap<String, CountDownLatch>()
     private val pendingMirrorResults = ConcurrentHashMap<String, Boolean>()
+    private val pendingSetOriginWaiters = ConcurrentHashMap<String, CountDownLatch>()
+    private val pendingSetOriginResults = ConcurrentHashMap<String, Boolean>()
     private val trackedOrigins = ConcurrentHashMap.newKeySet<String>()
 
     // A built-in extension update can deliver two ports in the same main-loop turn.
@@ -144,6 +147,15 @@ internal object GeckoRuntimeHolder {
                     pendingMirrorResults[id] = json.optBoolean("ok", false)
                     if (pendingMirrorWaiters.remove(id, waiter)) waiter.countDown()
                     else pendingMirrorResults.remove(id)
+                }
+                return
+            }
+            if (type == "setOriginCookieResult") {
+                val id = json.optString("id", "")
+                pendingSetOriginWaiters[id]?.let { waiter ->
+                    pendingSetOriginResults[id] = json.optBoolean("ok", false)
+                    if (pendingSetOriginWaiters.remove(id, waiter)) waiter.countDown()
+                    else pendingSetOriginResults.remove(id)
                 }
                 return
             }
@@ -425,6 +437,47 @@ internal object GeckoRuntimeHolder {
             pendingMirrorResults.remove(id)
             synchronized(cookieCommandLock) { pendingCookieCommands.remove(message) }
         }
+    }
+
+    /** Writes an independent scoped credential to one exact origin; never logs the credential. */
+    fun setOriginCookie(originRaw: String, credential: String, timeoutMs: Long = 1800L): Boolean {
+        val origin = HostUrlPolicy.normalizeHostOrigin(originRaw) ?: return false
+        if (!CREDENTIAL_PATTERN.matches(credential)) return false
+        val id = UUID.randomUUID().toString()
+        val latch = CountDownLatch(1)
+        pendingSetOriginWaiters[id] = latch
+        val message = JSONObject()
+            .put("type", "setOriginCookie")
+            .put("origin", origin)
+            .put("credential", credential)
+            .put("id", id)
+        if (!postCookieMessage(message)) {
+            pendingSetOriginWaiters.remove(id)
+            return false
+        }
+        return try {
+            latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+            val ok = pendingSetOriginResults[id] == true
+            if (ok) cookieCache.remove(origin)
+            ok
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } finally {
+            pendingSetOriginWaiters.remove(id)
+            pendingSetOriginResults.remove(id)
+            synchronized(cookieCommandLock) { pendingCookieCommands.remove(message) }
+        }
+    }
+
+    /** Arms or clears the one-time LAN pairing bootstrap public key in the bridge extension. */
+    fun setPairingBootstrapKey(publicOrigin: String, spkiBase64: String?) {
+        val origin = HostUrlPolicy.normalizeHostOrigin(publicOrigin) ?: return
+        val message = JSONObject()
+            .put("type", "setPairingBootstrapKey")
+            .put("origin", origin)
+            .put("key", spkiBase64 ?: JSONObject.NULL)
+        postCookieMessage(message)
     }
 
     private fun postCookieMessage(message: JSONObject): Boolean {

@@ -8,6 +8,8 @@ import { PUBLIC_PORT } from '../src/public-access.js'
 import { ServiceNode } from '../src/service-node.js'
 import { TUNNEL_PATH, decodeTunnelFrame, encodeTunnelFrame, type TunnelFrame } from '../src/remote/tunnel-protocol.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
+import { lanOrigins } from '../src/host/discovery.js'
+import { pairingEntryStatus } from '../src/host/status.js'
 import type { PublicNodeIdentity } from '../src/public-node.js'
 import { randomBytes, generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -952,6 +954,7 @@ it('shows a service-node pairing QR from the ticket the node signs', async () =>
         expect(hash.get('ticket')).toBe(fake.tickets[0])
         const identity = JSON.parse(readFileSync(join(storage, 'host-identity.json'), 'utf8')) as { publicKey: string }
         expect(hash.get('key')).toBe(identity.publicKey)
+        expect(hash.get('lan')).toBe(lanOrigins(45871, undefined, undefined)[0])
         expect(state.expiresAt).toEqual(expect.any(Number))
         expect(state.qr).toMatch(/^data:image\/png;base64,/)
         expect(fake.pairings).toHaveLength(1)
@@ -962,6 +965,9 @@ it('shows a service-node pairing QR from the ticket the node signs', async () =>
         expect(refreshed.status).toBe(200)
         expect(fake.pairings).toHaveLength(2)
         expect(new URLSearchParams(new URL(refreshed.links[0].url).hash.slice(1)).get('ticket')).toBe(fake.tickets[1])
+        expect(new URLSearchParams(new URL(refreshed.links[0].url).hash.slice(1)).get('lan')).toBe(
+          lanOrigins(45871, undefined, undefined)[0],
+        )
         await command('stop')
       } finally {
         await command('stop').catch(() => undefined)
@@ -1631,4 +1637,35 @@ it('keeps a running quick tunnel when the current self-hosted node is removed an
     tunnel.opening = undefined
     tunnel.stopped = 0
   }
+})
+
+it('appends the primary LAN origin to the single public QR anchor', () => {
+  const qr = { token: 'qr-token-1', expiresAt: Date.now() + 60_000 },
+    lan = ['http://192.168.8.176:43128', 'http://10.0.0.2:43128']
+  const gateway = pairingEntryStatus(true, qr, () => lan, {
+    kind: 'gateway',
+    base: 'https://dsh.example.com',
+    reachable: true,
+  })
+  expect(gateway.entry).toBe('public')
+  expect(gateway.links).toEqual([
+    {
+      base: 'https://dsh.example.com',
+      url: `https://dsh.example.com/pair#pair=qr-token-1&lan=${encodeURIComponent(lan[0]!)}`,
+    },
+  ])
+  const service = pairingEntryStatus(true, qr, () => lan, {
+    kind: 'service',
+    base: 'https://relay.example.com',
+    connected: true,
+    ticket: { url: 'https://relay.example.com/pair#v=1&ticket=t1&key=k1', expiresAt: Date.now() + 60_000 },
+  })
+  expect(service.links[0]?.url).toBe(
+    `https://relay.example.com/pair#v=1&ticket=t1&key=k1&lan=${encodeURIComponent(lan[0]!)}`,
+  )
+  expect(
+    pairingEntryStatus(true, qr, () => [], { kind: 'gateway', base: 'https://dsh.example.com', reachable: true })
+      .links[0]?.url,
+  ).toBe('https://dsh.example.com/pair#pair=qr-token-1')
+  expect(pairingEntryStatus(true, qr, () => lan).links[0]?.url).toBe('http://192.168.8.176:43128/pair#pair=qr-token-1')
 })

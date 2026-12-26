@@ -80,6 +80,7 @@ import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.PairingLaunch
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.update.ApkInstallPolicy
@@ -259,10 +260,9 @@ class HostListActivity : ComponentActivity() {
                     },
                     onOpenOrigin = { origin -> openOrigin(origin) },
                     onOpenPairing = { url ->
-                        startActivity(
-                            Intent(this@HostListActivity, SessionWebViewActivity::class.java)
-                                .putExtra(SessionWebViewActivity.EXTRA_PAIRING_URL, url),
-                        )
+                        HostUrlPolicy.parsePairingUrl(url)?.let { link ->
+                            PairingLaunch.start(this@HostListActivity, link)
+                        }
                     },
                     onOpenUpdateSheet = {
                         if (updateSnapshot.phase !is AppUpdatePhase.Idle) {
@@ -790,7 +790,7 @@ private fun submitManualInput(
         val link = HostUrlPolicy.parsePairingUrl(raw)
             ?: return resources.getString(R.string.hostlist_error_invalid_pairing)
         onOpenPairing(link.url)
-        return null
+    return null
     }
     val candidate = if (raw.contains("://")) raw else {
         val guessedHost = runCatching { URI("http://$raw").host }.getOrNull()

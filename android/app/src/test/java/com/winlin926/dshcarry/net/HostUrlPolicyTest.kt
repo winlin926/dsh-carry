@@ -182,6 +182,31 @@ class HostUrlPolicyTest {
     }
 
     @Test
+    fun unifiedPairingUrlKeepsOnlyPrivateLanHintAndPairToken() {
+        val gateway = HostUrlPolicy.parsePairingUrl(
+            "https://dsh.example.com/pair#pair=tok_123&lan=http%3A%2F%2F192.168.8.176%3A43128",
+        )
+        assertEquals("https://dsh.example.com", gateway?.origin)
+        assertEquals("http://192.168.8.176:43128", gateway?.lanHint)
+        assertEquals("tok_123", gateway?.pairToken)
+        assertEquals("http://192.168.8.176:43128/pair#pair=tok_123", gateway?.let { HostUrlPolicy.lanPairingUrl(it) })
+
+        val relay = HostUrlPolicy.parsePairingUrl(
+            "https://relay.example.com/pair#v=1&ticket=tkt_1&key=spki_1&lan=http%3A%2F%2F10.0.0.7%3A43128",
+        )
+        assertEquals("http://10.0.0.7:43128", relay?.lanHint)
+        assertNull(relay?.pairToken)
+        assertNull(relay?.let { HostUrlPolicy.lanPairingUrl(it) })
+
+        for (badLan in listOf("https%3A%2F%2Fevil.example", "http%3A%2F%2F8.8.8.8%3A80", "http%3A%2F%2F172.32.0.1")) {
+            val ignored = HostUrlPolicy.parsePairingUrl("https://dsh.example.com/pair#pair=tok_123&lan=$badLan")
+            assertEquals("https://dsh.example.com", ignored?.origin)
+            assertNull("expected non-private lan hint dropped: $badLan", ignored?.lanHint)
+            assertEquals("tok_123", ignored?.pairToken)
+        }
+    }
+
+    @Test
     fun pairingMaliciousSchemesAndUserInfoAreRejected() {
         val invalid = listOf(
             "javascript:alert(1)//pair#pair=abc",

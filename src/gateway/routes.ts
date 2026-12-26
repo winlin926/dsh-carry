@@ -41,6 +41,7 @@ export class GatewayRoutes {
     private readonly auth: GatewayAuth,
     private readonly hasLanTls: () => boolean,
     private readonly rate: (bucket: string, subject: string, limit: number) => boolean,
+    private readonly lanOrigins: () => string[],
   ) {}
 
   private digest(value: string): string {
@@ -240,6 +241,7 @@ export class GatewayRoutes {
             publicRequest,
             publicRequest && this.options.ephemeral?.() === true,
             typeof input.retryKey === 'string' ? input.retryKey : undefined,
+            !publicRequest && typeof input.publicBootstrapKey === 'string' ? input.publicBootstrapKey : undefined,
           ),
         )
       } else {
@@ -260,6 +262,63 @@ export class GatewayRoutes {
         ...(error instanceof PairingError ? { code: error.code } : {}),
       })
     }
+  }
+
+  /** Issues an independent LAN-scoped credential; the caller must not attach a Set-Cookie header. */
+  issueLanCredential(req: IncomingMessage, res: ServerResponse, deviceId: string): void {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'POST only' })
+      return
+    }
+    const credential = this.options.pairing.issueLanCredential(deviceId)
+    if (!credential) {
+      json(res, 403, { error: '设备尚未配对或授权已撤销。' })
+      return
+    }
+    json(res, 200, { credential, lanOrigins: this.lanOrigins() })
+  }
+
+  /** Redeems the one-time EC P-256 bootstrap key over HTTPS for the primary credential. */
+  async redeemPublicCredential(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'POST only' })
+      return
+    }
+    const fingerprint = this.hostIdentity()?.fingerprint
+    let publicOrigin: string
+    try {
+      publicOrigin = new URL(this.options.public?.()?.domain ?? '').origin
+    } catch {
+      publicOrigin = ''
+    }
+    if (!fingerprint || !publicOrigin) {
+      json(res, 403, { error: '无法确认主机身份或公网入口。' })
+      return
+    }
+    let input: Record<string, unknown>
+    try {
+      input = await body(req)
+    } catch {
+      json(res, 400, { error: '请求格式不正确。' })
+      return
+    }
+    const { deviceId, timestamp, nonce, signature } = input
+    if (
+      typeof deviceId !== 'string' ||
+      typeof timestamp !== 'number' ||
+      typeof nonce !== 'string' ||
+      typeof signature !== 'string'
+    ) {
+      json(res, 403, { error: '凭据兑换校验失败。' })
+      return
+    }
+    const message = `v1\n${fingerprint}\n${publicOrigin}\n${deviceId}\n${timestamp}\n${nonce}`
+    const credential = this.options.pairing.redeemPublicCredential(deviceId, { timestamp, nonce, signature }, message)
+    if (!credential) {
+      json(res, 403, { error: '凭据兑换校验失败。' })
+      return
+    }
+    json(res, 200, { credential })
   }
 
   async bootReport(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -609,6 +668,7 @@ export class GatewayRoutes {
       'content-type': 'text/html; charset=utf-8',
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
+      'x-dsh-shell': '1',
       link: `<${BOOT_PATH}?v=${version}>; rel=preload; as=script`,
       vary: 'accept-encoding',
       ...(useGzip ? { 'content-encoding': 'gzip' } : {}),

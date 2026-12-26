@@ -25,7 +25,7 @@ class SessionRouteIntegrationTest {
     @Test fun returnsHomeOnlyAfterFingerprintAdvertisementAndAuthenticatedPing() = runBlocking {
         val candidates = LanEntryPolicy.alternateEntries(host, public, NetworkState("wifi", false), null,
             RouteReachabilityCache.Entry.Reachable(other), { false }, { null })
-        assertEquals(listOf(home, other), candidates)
+        assertEquals(listOf(home, other, lan), candidates)
         val steps = mutableListOf<String>()
         val winner = LanFastProbe.probeParallel(candidates, host.fingerprint, probeFn = { origin, _ ->
             ProbeResult(true, 1L, fingerprint = if (origin == home) "known" else "foreign")
@@ -63,6 +63,7 @@ class SessionRouteIntegrationTest {
         fun authorize(local: String) = RouteAccess.authorize(host, lan, host.copy(origin = lan),
             cookies = { if (it == lan) local else "dsh_rc=public" },
             mirror = { _, _ -> error("plaintext mirror") },
+            advertised = { _, _ -> false },
             check = { _, cookie -> assertEquals("dsh_rc=independent", cookie); AuthCheckResult.AUTHORIZED })
         assertEquals(AuthCheckResult.UNAUTHORIZED, authorize("dsh_rc=public"))
         assertEquals(AuthCheckResult.AUTHORIZED, authorize("dsh_rc=independent"))
@@ -118,14 +119,20 @@ class SessionRouteIntegrationTest {
         assertEquals(AuthCheckResult.UNAUTHORIZED, result)
     }
 
-    @Test fun httpLanIndependentPairingIsNeverReplacedByPublicCredentials() {
-        var mirrored = false
+    @Test fun httpLanIndependentPairingIsReplacedOnlyByAnIssuedLanCredential() {
+        val issued = "11111111-2222-3333-4444-555555555555.abcdefghijklmnopqrstuvwxyz0123456789"
+        val written = mutableListOf<Pair<String, String>>()
         val result = RouteAccess.authorize(host, lan, host.copy(origin = lan, routes = emptyList()),
             cookies = { if (it == lan) "dsh_rc=local-old" else "dsh_rc=public-new" },
-            mirror = { _, _ -> mirrored = true; true },
-            advertised = { _, _ -> error("plaintext advertisement") },
-            check = { _, _ -> AuthCheckResult.UNAUTHORIZED })
-        assertEquals(AuthCheckResult.UNAUTHORIZED, result)
-        assertFalse(mirrored)
+            mirror = { _, _ -> error("plaintext mirror") },
+            advertised = { _, _ -> true },
+            check = { _, cookie -> if (cookie == "dsh_rc=$issued") AuthCheckResult.AUTHORIZED else AuthCheckResult.UNAUTHORIZED },
+            setOriginCookie = { origin, credential -> written.add(origin to credential); true },
+            requestLan = { _, _, header ->
+                assertEquals("dsh_rc=public-new", header)
+                issued
+            })
+        assertEquals(AuthCheckResult.AUTHORIZED, result)
+        assertEquals(listOf(lan to issued), written)
     }
 }

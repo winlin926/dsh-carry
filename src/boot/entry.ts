@@ -132,12 +132,15 @@ export function runRemoteBoot(context: BootContext | null): void {
   // and drops it from the address bar so subsequent reloads do not re-trigger it.
   const initialQuery = new URLSearchParams(location.search || '')
   const announceLan = initialQuery.get('rc') === 'lan'
-  const clearAssetCache = initialQuery.has(CACHE_CLEAR_QUERY)
+  const clearAssetCache = initialQuery.has(CACHE_CLEAR_QUERY) || initialQuery.has('dsh-clear-asset-cache')
   if (announceLan || clearAssetCache) {
     try {
       const clean = new URL(location.href)
       if (announceLan) clean.searchParams.delete('rc')
-      if (clearAssetCache) clean.searchParams.delete(CACHE_CLEAR_QUERY)
+      if (clearAssetCache) {
+        clean.searchParams.delete(CACHE_CLEAR_QUERY)
+        clean.searchParams.delete('dsh-clear-asset-cache')
+      }
       window.history?.replaceState?.(null, '', clean.pathname + clean.search + clean.hash)
     } catch {
       /* The marker may stay if the address cannot be rewritten. */
@@ -477,4 +480,26 @@ export function runRemoteBoot(context: BootContext | null): void {
   installMobileGestures()
   installMobileComposer(say)
   installBootProgress({ globals, transport, originalFetch, language, say, timing })
+
+  if (navigator.serviceWorker?.addEventListener) {
+    navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+      const type = (event.data as { type?: string } | null)?.type
+      if (type === 'dsh-shell-revoked') {
+        location.reload()
+        return
+      }
+      if (type !== 'dsh-shell-updated' || runtime.api.getSnapshot().phase === 'connected') return
+      try {
+        for (const field of document.querySelectorAll('textarea, input')) {
+          if ((field as HTMLInputElement).value) return
+        }
+        for (const field of document.querySelectorAll('[contenteditable="true"]')) {
+          if (field.textContent?.trim()) return
+        }
+      } catch {
+        /* An unavailable DOM must not block a silent refresh. */
+      }
+      location.reload()
+    })
+  }
 }

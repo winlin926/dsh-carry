@@ -71,6 +71,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.PairingLaunch
 
 private enum class QrModalKind { PERMISSION, INVALID, UNAVAILABLE }
 
@@ -171,11 +172,7 @@ class QrScanActivity : ComponentActivity() {
             modalKind = QrModalKind.INVALID
             return
         }
-        startActivity(
-            Intent(this, SessionWebViewActivity::class.java)
-                .putExtra(SessionWebViewActivity.EXTRA_PAIRING_URL, link.url),
-        )
-        finish()
+        PairingLaunch.start(this, link)
     }
 
     private fun returnManualInput() {

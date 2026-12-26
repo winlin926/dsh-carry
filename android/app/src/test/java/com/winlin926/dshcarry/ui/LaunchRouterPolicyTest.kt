@@ -4,6 +4,7 @@ import com.winlin926.dshcarry.engine.NetworkState
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanPrefetcher
 import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.net.ProbeOutcome
@@ -17,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -258,7 +260,7 @@ class LaunchRouterPolicyTest {
         )
         assertTrue(!LanEntryPolicy.prefersUpstreamEntry(preferredRelay, pub, null))
         assertEquals(
-            listOf(relay, lanHttps),
+            listOf(relay, lanHttps, lan),
             LanEntryPolicy.alternateEntries(preferredRelay, pub, NetworkState("wifi", false), null, null, { false }, { null }),
         )
         // While probing, the manual public preference wins over LAN; LAN stays the deferred fallback.
@@ -342,9 +344,13 @@ class LaunchRouterPolicyTest {
             listOf(otherLan, pub),
             LanEntryPolicy.alternateEntries(record, lan, wifi, null, null, { false }, { null }),
         )
-        val preferLan = LanEntryPolicy.lanFirstPreference(record, listOf(otherLan, pub), wifi)
-        assertTrue(preferLan(otherLan))
-        assertTrue(!preferLan(pub))
+        // No manual pin: concurrent LAN and PUBLIC probes race by real latency, arrival order wins.
+        val fastest = LanEntryPolicy.lanFirstPreference(record, listOf(otherLan, pub), wifi)
+        assertTrue(fastest(otherLan))
+        assertTrue(fastest(pub))
+        val pinnedLan = LanEntryPolicy.lanFirstPreference(record.copy(preferredRouteOrigin = otherLan), listOf(otherLan, pub), wifi)
+        assertTrue(pinnedLan(otherLan))
+        assertTrue(!pinnedLan(pub))
         val cellular = LanEntryPolicy.lanFirstPreference(record, listOf(otherLan, pub), NetworkState("cellular", false))
         assertTrue(cellular(pub))
     }
@@ -394,5 +400,32 @@ class LaunchRouterPolicyTest {
         val pubHandle = second.consumeCandidates(pub, listOf(lan, pub))!!
         val winner = pubHandle.awaitFirstMatch(expectedFingerprint = "fp-1", prefer = { it == lan }) { it == pub }
         assertEquals(pub, winner?.origin)
+    }
+
+    @Test
+    fun unifiedQrRacesLanAgainstPublicByRealLatency() = runBlocking {
+        val link = HostUrlPolicy.parsePairingUrl(
+            "https://dsh.example/pair#pair=tok_123&lan=http%3A%2F%2F192.168.1.10%3A43128",
+        )!!
+        val lanWins = LanFastProbe.racePairing(link, budgetMs = 400L) { origin, _ ->
+            if (origin == link.lanHint) ProbeResult(true, 5L, fingerprint = "fp")
+            else {
+                delay(80L)
+                ProbeResult(true, 90L, fingerprint = "fp")
+            }
+        }
+        assertTrue(lanWins.lanWon)
+        assertEquals("http://192.168.1.10:43128/pair#pair=tok_123", lanWins.url)
+        assertEquals("https://dsh.example", lanWins.hostOrigin)
+
+        val publicWins = LanFastProbe.racePairing(link, budgetMs = 400L) { origin, _ ->
+            if (origin == link.origin) ProbeResult(true, 3L, fingerprint = "fp")
+            else {
+                delay(80L)
+                ProbeResult(true, 90L, fingerprint = "fp")
+            }
+        }
+        assertFalse(publicWins.lanWon)
+        assertEquals(link.url, publicWins.url)
     }
 }

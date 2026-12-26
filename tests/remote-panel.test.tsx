@@ -741,7 +741,10 @@ it('switches to the fastest saved domain and restores the default port', () => {
       testedAt: now,
       bestId: 'domain',
       bestDomain: 'https://zn.example.com',
-      results: { domain: { ok: true, ms: 19, kind: 'real' } },
+      results: {
+        tailscale: { ok: true, ms: 65, kind: 'real' },
+        domain: { ok: true, ms: 19, kind: 'real' },
+      },
       domainResults: {
         'https://frp.example.com': { ok: true, ms: 65, kind: 'real' },
         'https://zn.example.com': { ok: true, ms: 19, kind: 'real' },
@@ -750,6 +753,7 @@ it('switches to the fastest saved domain and restores the default port', () => {
   }
 
   const { rerender, container } = render(<PublicTab {...props} locale={zh} state={multiStatus} />)
+  expect(within(container.querySelector<HTMLElement>('[data-net-row="domain"]')!).getByText('最快')).toBeTruthy()
   fireEvent.click(button('切换'))
   expect(props.act).toHaveBeenCalledWith('activatePublicDomain', { publicUrl: 'https://zn.example.com' })
   props.act.mockClear()
@@ -900,4 +904,45 @@ it.each(['zh', 'en'] as const)('warns about stopping public access only for the 
     language === 'zh' ? '当前外网连接不受影响' : 'current public connection is unaffected',
   )
   expect(loneDialog.description).not.toContain(language === 'zh' ? '其他已保存的域名' : 'Other saved domains')
+})
+it('hides the fastest badge for a single high-latency route and tiers latency colors', () => {
+  const props = controls()
+  const single: Status = {
+    ...status,
+    mode: 'public',
+    activeMode: 'public',
+    activePublicChannel: 'domain',
+    publicUrl: 'https://frp.example.com',
+    savedPublicUrl: 'https://frp.example.com',
+    savedPublicDomains: ['https://frp.example.com'],
+    routeProbes: {
+      testedAt: now,
+      bestId: 'domain',
+      results: { domain: { ok: true, ms: 2521, kind: 'real' } },
+    },
+  }
+  const { container, rerender } = render(<PublicTab {...props} locale={zh} state={single} />)
+  const right = (id: string) => container.querySelector(`[data-net-row="${id}"] .dsrc-net-row-right`)?.className ?? ''
+  expect(within(container.querySelector<HTMLElement>('[data-net-row="domain"]')!).queryByText('最快')).toBeNull()
+  expect(right('domain')).toContain('is-warn')
+
+  const tiers: Status = {
+    ...single,
+    routeProbes: {
+      testedAt: now,
+      bestId: 'tailscale',
+      results: {
+        tailscale: { ok: true, ms: 120, kind: 'real' },
+        cloudflared: { ok: true, ms: 650, kind: 'real' },
+        domain: { ok: true, ms: 2521, kind: 'real' },
+        relay: { ok: true, ms: 1000, kind: 'real' },
+      },
+    },
+  }
+  rerender(<PublicTab {...props} locale={en} state={tiers} />)
+  expect(right('tailscale')).toContain('is-ok')
+  expect(right('cloudflared')).toContain('is-fair')
+  expect(right('domain')).toContain('is-warn')
+  expect(right('relay')).toContain('is-warn')
+  expect(within(container.querySelector<HTMLElement>('[data-net-row="tailscale"]')!).getByText('Fastest')).toBeTruthy()
 })

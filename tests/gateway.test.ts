@@ -1,6 +1,7 @@
 import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { closeSync, ftruncateSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
@@ -12,11 +13,29 @@ import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
 import type { PublicAccess } from '../src/public-access.js'
+import type { PublicNodeDiscovery } from '../src/public-node.js'
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
-async function fixture(options: { publicDomain?: string } = {}) {
+const TEST_FINGERPRINT = 'a'.repeat(32)
+const TEST_DISCOVERY = {
+  protocol: 1,
+  name: 'Test Host',
+  kind: 'gateway',
+  hostId: 'b'.repeat(43),
+  fingerprint: TEST_FINGERPRINT,
+} as unknown as PublicNodeDiscovery
+
+async function fixture(
+  options: {
+    publicDomain?: string
+    discovery?: PublicNodeDiscovery
+    addresses?: string[]
+    directResolve?: (mark: string) => string | undefined
+    relayDevice?: (mark: string) => string | undefined
+  } = {},
+) {
   const folder = tempDir('dsh-rc-gateway-')
   let gateway: Gateway
   let calls = 0
@@ -99,6 +118,12 @@ async function fixture(options: { publicDomain?: string } = {}) {
       reports.push({ report, device })
     },
     ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
+    ...(options.discovery ? { discovery: () => options.discovery! } : {}),
+    ...(options.addresses ? { addresses: () => options.addresses! } : {}),
+    ...(options.directResolve
+      ? { direct: { resolve: options.directResolve, offer: async () => ({ sessionId: '', sdp: '' }) } }
+      : {}),
+    ...(options.relayDevice ? { relayDevice: options.relayDevice } : {}),
   })
   await gateway.listen('127.0.0.1')
   cleanup.push(() => gateway.close())
@@ -764,7 +789,7 @@ describe('gateway admission and transport', () => {
     })
     cleanup.push(() => ws2.terminate())
     await once(ws2, 'open')
-    vi.spyOn(f.pairing, 'authenticate').mockReturnValue(undefined)
+    vi.spyOn(f.pairing, 'authenticateScoped').mockReturnValue(undefined)
     const closed2 = once(ws2, 'close')
     vi.advanceTimersByTime(30_000)
     await closed2
@@ -1513,5 +1538,207 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       body: JSON.stringify({ action: 'status' }),
     })
     expect(manageRes.status).toBe(429)
+  })
+})
+
+function rawRequest(
+  port: number,
+  path: string,
+  headers: Record<string, string> = {},
+  method = 'GET',
+  body?: string,
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ hostname: '127.0.0.1', port, path, method, headers }, (res) => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => (text += chunk))
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }))
+    })
+    req.on('error', reject)
+    if (body) req.write(body)
+    req.end()
+  })
+}
+
+describe('dual independent LAN and public credentials', () => {
+  it('limits lanHash to direct LAN HTTP/WS and marks both credentials revoked', async () => {
+    const f = await fixture({ publicDomain: 'https://dsh.example', addresses: ['192.168.1.8'] }),
+      deviceId = f.pairing.list()[0]!.id,
+      lanCredential = f.pairing.issueLanCredential(deviceId)!,
+      lanCookie = `dsh_rc=${lanCredential}`
+    expect((await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie } })).status).toBe(200)
+    const shell = await fetch(f.base, { headers: { cookie: lanCookie } })
+    expect(shell.status).toBe(200)
+    expect(shell.headers.get('x-dsh-shell')).toBe('1')
+    // Public domain, loopback reverse proxy, and forwarding headers can never use a lanHash.
+    expect((await rawRequest(f.gateway.port, '/api/data', { host: 'dsh.example', cookie: lanCookie })).status).toBe(403)
+    expect(
+      (await rawRequest(f.gateway.port, '/api/data', { cookie: lanCookie, 'x-forwarded-for': '203.0.113.9' })).status,
+    ).toBe(403)
+    expect(
+      (
+        await rawRequest(f.gateway.port, '/api/data', {
+          host: `127.0.0.1:${f.gateway.port}`,
+          cookie: lanCookie,
+          'x-forwarded-for': '203.0.113.9',
+        })
+      ).status,
+    ).toBe(403)
+
+    const wsUrl = f.base.replace('http:', 'ws:') + '/api/echo'
+    const lanWs = new WebSocket(wsUrl, { headers: { cookie: lanCookie, origin: f.base } })
+    await once(lanWs, 'open')
+    lanWs.close()
+    for (const headers of [
+      { cookie: lanCookie, origin: 'https://dsh.example', host: 'dsh.example' },
+      { cookie: lanCookie, origin: f.base, 'x-forwarded-for': '203.0.113.9' },
+    ]) {
+      const denied = new WebSocket(wsUrl, { headers })
+      const [error] = await once(denied, 'error')
+      expect(String(error.message)).toContain('403')
+    }
+    f.pairing.revoke(deviceId)
+    for (const cookie of [f.cookie, lanCookie]) {
+      const denied = await fetch(`${f.base}/api/data`, { headers: { cookie } })
+      expect(denied.status).toBe(403)
+      expect(denied.headers.get('x-dsh-access')).toBe('revoked')
+    }
+  })
+
+  it('issues LAN credentials only to primary cookies or relay sessions, with its own rate limit', async () => {
+    const f = await fixture({
+      addresses: ['192.168.1.8'],
+      directResolve: (mark) => (mark === 'direct-mark' ? f.pairing.list()[0]!.id : undefined),
+      relayDevice: (mark) => (mark === 'relay-mark' ? f.pairing.list()[0]!.id : undefined),
+    })
+    const deviceId = f.pairing.list()[0]!.id,
+      post = (headers: Record<string, string>) =>
+        fetch(`${f.base}/rc/lan-credential`, {
+          method: 'POST',
+          headers: { origin: f.base, 'content-type': 'application/json', ...headers },
+          body: '{}',
+        })
+    expect((await fetch(`${f.base}/rc/lan-credential`, { headers: { cookie: f.cookie } })).status).toBe(403)
+    expect((await post({ cookie: f.cookie, origin: 'https://evil.example' })).status).toBe(403)
+    expect((await post({ [DIRECT_MARK]: 'direct-mark' })).status).toBe(403)
+
+    const issued = await post({ cookie: f.cookie })
+    expect(issued.status).toBe(200)
+    expect(issued.headers.get('cache-control')).toBe('no-store')
+    expect(issued.headers.get('set-cookie')).toBeNull()
+    const { credential, lanOrigins } = await issued.json()
+    expect(credential.startsWith(`${deviceId}.`)).toBe(true)
+    expect(lanOrigins).toEqual([`http://192.168.1.8:${f.gateway.port}`])
+    expect((await fetch(`${f.base}/api/data`, { headers: { cookie: `dsh_rc=${credential}` } })).status).toBe(200)
+    expect((await post({ cookie: `dsh_rc=${credential}` })).status).toBe(403)
+    expect((await post({ [RELAY_MARK]: 'relay-mark' })).status).toBe(200)
+    for (let i = 0; i < 18; i += 1) expect((await post({ cookie: f.cookie })).status).toBe(200)
+    expect((await post({ cookie: f.cookie })).status).toBe(429)
+  })
+
+  it('redeems a signed EC P-256 bootstrap key only over publicRequest and consumes it once', async () => {
+    const f = await fixture({ publicDomain: 'https://dsh.example', discovery: TEST_DISCOVERY }),
+      { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }),
+      publicBootstrapKey = publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
+      qr = f.pairing.issue().token
+    const pairRes = await fetch(`${f.base}/rc/pair/request`, {
+      method: 'POST',
+      headers: { origin: f.base, 'content-type': 'application/json' },
+      body: JSON.stringify({ token: qr, publicBootstrapKey }),
+    })
+    expect(pairRes.status).toBe(200)
+    const pair = await pairRes.json()
+    f.pairing.approve(pair.id)
+    const claimRes = await fetch(`${f.base}/rc/pair/claim`, {
+      method: 'POST',
+      headers: { origin: f.base, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: pair.id, key: pair.key }),
+    })
+    const lanCookie = claimRes.headers.get('set-cookie')!.split(';')[0]!,
+      deviceId = lanCookie.slice('dsh_rc='.length).split('.')[0]!
+    expect((await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie } })).status).toBe(200)
+    expect(
+      (await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie, 'x-forwarded-for': '203.0.113.9' } })).status,
+    ).toBe(403)
+
+    const timestamp = Date.now(),
+      nonce = 'nonce-0001',
+      message = `v1\n${TEST_FINGERPRINT}\nhttps://dsh.example\n${deviceId}\n${timestamp}\n${nonce}`,
+      signature = sign('sha256', Buffer.from(message), privateKey).toString('base64'),
+      payload = JSON.stringify({ deviceId, timestamp, nonce, signature }),
+      publicPost = (body: string) =>
+        rawRequest(
+          f.gateway.port,
+          '/rc/public-credential',
+          {
+            host: 'dsh.example',
+            origin: 'https://dsh.example',
+            'content-type': 'application/json',
+          },
+          'POST',
+          body,
+        )
+    // LAN plaintext call is refused before signature verification.
+    expect(
+      (
+        await rawRequest(
+          f.gateway.port,
+          '/rc/public-credential',
+          { 'content-type': 'application/json' },
+          'POST',
+          payload,
+        )
+      ).status,
+    ).toBe(403)
+    expect(
+      (await publicPost(JSON.stringify({ ...JSON.parse(payload), signature: Buffer.from('bad').toString('base64') })))
+        .status,
+    ).toBe(403)
+    const expiredTimestamp = timestamp - 6 * 60_000,
+      expiredMessage = `v1\n${TEST_FINGERPRINT}\nhttps://dsh.example\n${deviceId}\n${expiredTimestamp}\n${nonce}`
+    expect(
+      (
+        await publicPost(
+          JSON.stringify({
+            deviceId,
+            timestamp: expiredTimestamp,
+            nonce,
+            signature: sign('sha256', Buffer.from(expiredMessage), privateKey).toString('base64'),
+          }),
+        )
+      ).status,
+    ).toBe(403)
+
+    const redeemed = await publicPost(payload)
+    expect(redeemed.status).toBe(200)
+    expect(redeemed.headers['cache-control']).toBe('no-store')
+    expect(redeemed.headers['set-cookie']).toBeUndefined()
+    const { credential } = JSON.parse(redeemed.body) as { credential: string }
+    expect(credential.startsWith(`${deviceId}.`)).toBe(true)
+    // Replay and second redemption with a fresh nonce are both rejected: the key is consumed.
+    expect((await publicPost(payload)).status).toBe(403)
+    expect(
+      (
+        await publicPost(
+          JSON.stringify({
+            deviceId,
+            timestamp,
+            nonce: 'nonce-0002',
+            signature: sign(
+              'sha256',
+              Buffer.from(`v1\n${TEST_FINGERPRINT}\nhttps://dsh.example\n${deviceId}\n${timestamp}\nnonce-0002`),
+              privateKey,
+            ).toString('base64'),
+          }),
+        )
+      ).status,
+    ).toBe(403)
+    expect(
+      (await rawRequest(f.gateway.port, '/api/data', { host: 'dsh.example', cookie: `dsh_rc=${credential}` })).status,
+    ).toBe(200)
+    expect((await rawRequest(f.gateway.port, '/api/data', { host: 'dsh.example', cookie: lanCookie })).status).toBe(403)
+    expect((await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie } })).status).toBe(200)
+    expect((await fetch(`${f.base}/api/data`, { headers: { cookie: `dsh_rc=${credential}` } })).status).toBe(200)
   })
 })

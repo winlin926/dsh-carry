@@ -11,6 +11,7 @@ import { loopbackOrigin } from '../src/upstream-http.js'
 
 const ORIGIN = 'https://dsh.example'
 const ASSET_CACHE = 'dsh-rc-assets-v1'
+const SHELL_CACHE = 'dsh-rc-assets-shell-v1'
 
 class MemoryCache {
   private readonly entries = new Map<string, { request: Request; response: Response }>()
@@ -72,22 +73,45 @@ class MemoryCacheStorage {
 function createWorker(
   options: {
     storage?: MemoryCacheStorage
-    fetchImpl?: (request: Request) => Promise<Response>
+    fetchImpl?: (request: Request, init?: RequestInit) => Promise<Response>
     navigationPreload?: { enable: () => Promise<void> }
+    clients?: Array<{ id?: string; postMessage?: (data: any, transfer?: any[]) => void }>
+    directAsset?: (url: string) => unknown
   } = {},
 ) {
   const listeners = new Map<string, (event: any) => void>()
   const storage = options.storage ?? new MemoryCacheStorage()
   const calls: string[] = []
-  const fetchImpl = vi.fn(async (input: Request) => {
+  const fetchImpl = vi.fn(async (input: Request, init?: RequestInit) => {
     calls.push(input.url)
-    if (options.fetchImpl) return options.fetchImpl(input)
+    if (options.fetchImpl) return options.fetchImpl(input, init)
     return new Response(`network:${input.url}`, {
       status: 200,
       headers: { 'content-type': 'text/javascript; charset=utf-8' },
     })
   })
   let claimed = 0
+  const posted: unknown[] = []
+  const pages = (options.clients ?? []).map((client) => ({
+    ...client,
+    postMessage: (data: any, transfer?: any[]) => {
+      if (data?.type === 'dsh-shell-revoked' || data?.type === 'dsh-shell-updated') posted.push(data)
+      if (data?.type === 'dsh-direct-asset') {
+        Promise.resolve(options.directAsset?.(data.url))
+          .then((result) => transfer?.[0]?.postMessage(result ?? null))
+          .catch(() => transfer?.[0]?.postMessage(null))
+      } else {
+        client.postMessage?.(data, transfer)
+      }
+    },
+  }))
+  class FakeMessageChannel {
+    port1: any = { onmessage: null as any, close() {} }
+    port2: any
+    constructor() {
+      this.port2 = { postMessage: (data: any) => this.port1.onmessage?.({ data }) }
+    }
+  }
   const mockSelf = {
     location: { origin: ORIGIN },
     caches: storage,
@@ -100,14 +124,14 @@ function createWorker(
       claim: async () => {
         claimed++
       },
-      get: async () => null,
-      matchAll: async () => [],
+      get: async (id: string) => pages.find((page) => page.id === id) ?? null,
+      matchAll: async () => pages,
     },
   }
-  new Function('self', 'fetch', unifiedWorkerScript())(mockSelf, fetchImpl)
+  new Function('self', 'fetch', 'MessageChannel', unifiedWorkerScript())(mockSelf, fetchImpl, FakeMessageChannel)
   const dispatchFetch = async (
     request: Request | { url: string; method: string; mode?: string },
-    extra: { preloadResponse?: Promise<Response | undefined> } = {},
+    extra: { preloadResponse?: Promise<Response | undefined>; awaitPending?: boolean } = {},
   ) => {
     let responded: Promise<Response> | undefined
     const pending: Promise<unknown>[] = []
@@ -124,8 +148,8 @@ function createWorker(
     })
     if (!responded) return { intercepted: false as const, response: undefined }
     const response = await responded
-    await Promise.all(pending)
-    return { intercepted: true as const, response }
+    if (extra.awaitPending !== false) await Promise.all(pending)
+    return { intercepted: true as const, response, pending }
   }
   const activate = async () => {
     const pending: Promise<unknown>[] = []
@@ -136,7 +160,7 @@ function createWorker(
     })
     await Promise.all(pending)
   }
-  return { listeners, storage, calls, fetchImpl, dispatchFetch, activate, claimed: () => claimed }
+  return { listeners, storage, calls, fetchImpl, dispatchFetch, activate, claimed: () => claimed, posted }
 }
 
 const get = (path: string, init?: RequestInit) => new Request(ORIGIN + path, init)
@@ -637,6 +661,136 @@ describe('unified service worker versioned asset cache', () => {
     expect(worker.storage.buckets.get(ASSET_CACHE)).toBeUndefined()
     await worker.dispatchFetch(get(path))
     expect(worker.calls).toHaveLength(2)
+  })
+  const nav = (path: string) => ({ url: ORIGIN + path, method: 'GET', mode: 'navigate' })
+  const shell = (boot: string, rev: string) =>
+    `<!doctype html><html><head><script src="/rc/boot.js?v=${boot}"></script><script src="/plugins/?rev=${rev}"></script></head></html>`
+  const shellResponse = (html: string) => new Response(html, { status: 200, headers: { 'x-dsh-shell': '1' } })
+
+  it('caches only x-dsh-shell: 1 root shells and serves the cached shell immediately during silent SWR', async () => {
+    const storage = new MemoryCacheStorage()
+    let html = shell('bootVersionOne1234', 'rev1')
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let gated = false
+    let withHeader = false
+    const worker = createWorker({
+      storage,
+      clients: [{ id: 'page-1' }],
+      fetchImpl: async () => {
+        if (gated) await gate
+        return withHeader ? shellResponse(html) : new Response(html, { status: 200 })
+      },
+    })
+    const plain = await worker.dispatchFetch(nav('/'))
+    expect(plain.response!.status).toBe(200)
+    expect((await storage.open(SHELL_CACHE)).urls()).toEqual([])
+
+    withHeader = true
+    const first = await worker.dispatchFetch(nav('/'))
+    expect(await first.response!.text()).toBe(shell('bootVersionOne1234', 'rev1'))
+    expect((await storage.open(SHELL_CACHE)).urls()).toEqual([ORIGIN + '/'])
+    expect(worker.posted).toEqual([])
+
+    html = shell('bootVersionTwo5678', 'rev2')
+    gated = true
+    const second = await worker.dispatchFetch(nav('/'), { awaitPending: false })
+    expect(await second.response!.text()).toBe(shell('bootVersionOne1234', 'rev1'))
+    expect(worker.calls).toHaveLength(3)
+    expect(worker.posted).toEqual([])
+    release()
+    await Promise.all(second.pending ?? [])
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-updated' }])
+    expect(await (await storage.open(SHELL_CACHE)).match(ORIGIN + '/').then((r) => r!.text())).toBe(html)
+  })
+
+  it('clears shell and asset caches and notifies pages on 403 during background shell revalidation', async () => {
+    const storage = new MemoryCacheStorage()
+    const shellCache = await storage.open(SHELL_CACHE)
+    await shellCache.put(ORIGIN + '/', shellResponse(shell('bootVersionOne1234', 'rev1')))
+    const assetCache = await storage.open(ASSET_CACHE)
+    await assetCache.put(ORIGIN + '/plugins/??a/client.js&rev=r1', new Response('old', { status: 200 }))
+    const worker = createWorker({
+      storage,
+      clients: [{ id: 'page-1' }],
+      fetchImpl: async () => new Response('forbidden', { status: 403 }),
+    })
+    const result = await worker.dispatchFetch(nav('/'))
+    expect(result.response!.status).toBe(200)
+    expect(await storage.has(SHELL_CACHE)).toBe(false)
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-revoked' }])
+  })
+
+  it('clears shell and asset caches via dsh-clear-asset-cache message and navigation query', async () => {
+    const storage = new MemoryCacheStorage()
+    const seed = async () => {
+      const shellCache = await storage.open(SHELL_CACHE)
+      await shellCache.put(ORIGIN + '/', shellResponse(shell('bootVersionOne1234', 'rev1')))
+      const assetCache = await storage.open(ASSET_CACHE)
+      await assetCache.put(ORIGIN + '/plugins/??a/client.js&rev=r1', new Response('old', { status: 200 }))
+    }
+    await seed()
+    const worker = createWorker({ storage })
+    const posted: unknown[] = []
+    const pending: Promise<unknown>[] = []
+    worker.listeners.get('message')!({
+      data: { type: 'dsh-clear-asset-cache' },
+      ports: [{ postMessage: (msg: unknown) => posted.push(msg) }],
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    })
+    await Promise.all(pending)
+    expect(posted).toEqual([{ ok: true, cleared: 2 }])
+    expect(await storage.has(SHELL_CACHE)).toBe(false)
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    await seed()
+    const cleared = await worker.dispatchFetch(nav('/?dsh-clear-asset-cache=1'))
+    expect(cleared.response!.status).toBe(200)
+    expect(await storage.has(SHELL_CACHE)).toBe(false)
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+  })
+
+  it('races uncached /plugins/ assets against WebRTC direct and falls back to the network', async () => {
+    const immutable = { 'cache-control': 'public, max-age=31536000, immutable' }
+    let aborted = false
+    const racing = createWorker({
+      clients: [{ id: 'page-1' }],
+      directAsset: (url) => ({
+        status: 200,
+        headers: url.includes('/rc/boot.js') ? { 'cache-control': 'private, no-cache' } : immutable,
+        body: 'direct-body',
+      }),
+      fetchImpl: async (_request, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              aborted = true
+              reject(new DOMException('aborted', 'AbortError'))
+            },
+            { once: true },
+          )
+        }),
+    })
+    const path = '/plugins/??a/client.js&rev=r2'
+    const winner = await racing.dispatchFetch(get(path))
+    expect(await winner.response!.text()).toBe('direct-body')
+    expect(aborted).toBe(true)
+    expect(racing.storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([ORIGIN + path])
+    // boot.js still requires immutable even when the direct line wins.
+    const boot = await racing.dispatchFetch(get('/rc/boot.js?v=versionOne1234'))
+    expect(await boot.response!.text()).toBe('direct-body')
+    expect(racing.storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([ORIGIN + path])
+
+    const fallback = createWorker({
+      clients: [{ id: 'page-1' }],
+      directAsset: () => null,
+    })
+    const network = await fallback.dispatchFetch(get(path))
+    expect(await network.response!.text()).toBe(`network:${ORIGIN}${path}`)
+    expect(fallback.storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([ORIGIN + path])
   })
 })
 

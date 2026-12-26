@@ -12,6 +12,7 @@ export const APPLE_TOUCH_ICON_PATH = '/apple-touch-icon.png'
 export const PWA_WORKER_PATH = '/rc/pwa-sw.js'
 export const PREVIEW_WORKER_PATH = '/rc/preview-worker.js'
 export const ASSET_CACHE_PREFIX = 'dsh-rc-assets'
+export const SHELL_CACHE = ASSET_CACHE_PREFIX + '-shell-v1'
 export const CACHE_CLEAR_QUERY = 'rc_clear_cache'
 
 /**
@@ -21,5 +22,5 @@ export const CACHE_CLEAR_QUERY = 'rc_clear_cache'
  */
 export function unifiedWorkerScript(): string {
   const patterns = [ASSET_REV, BOOT_VERSION_PATTERN, HASHED_ASSET_PATH, PACKAGE_HASHED_ASSET_PATH]
-  return `;(${worker})(self,${JSON.stringify(ASSET_CACHE_PREFIX + '-v1')},${JSON.stringify(ASSET_CACHE_PREFIX)},${JSON.stringify(CACHE_CLEAR_QUERY)},${patterns.join(',')})`
+  return `;(${worker})(self,${JSON.stringify(ASSET_CACHE_PREFIX + '-v1')},${JSON.stringify(ASSET_CACHE_PREFIX)},${JSON.stringify(CACHE_CLEAR_QUERY)},${patterns.join(',')},${JSON.stringify(SHELL_CACHE)})`
 }

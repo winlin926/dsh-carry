@@ -172,7 +172,15 @@ it('uses the tunnel port and entry when a relay was selected, then restores that
     await command('setCurrentPublicNode', { id: added.node.id })
     await command('preferences', { mode: 'public', proxyMode: 'off' })
     const relay = await command('start')
-    expect(relay).toMatchObject({ entry: 'public', links: [{ base: relayOrigin, url: relayUrl }] })
+    expect(relay).toMatchObject({
+      entry: 'public',
+      links: [
+        {
+          base: relayOrigin,
+          url: expect.stringMatching(/^https:\/\/relay\.example\.com\/pair#v=1&ticket=test-ticket&key=test-key&lan=/),
+        },
+      ],
+    })
     await ownDocument(relay.gatewayPort)
 
     let tunnelPort = 0

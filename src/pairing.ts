@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFileAtomicSync } from './shared/atomic-file.js'
 import { DEVICE_NAME_MAX_LENGTH } from './shared/manage-contract.js'
@@ -9,6 +9,21 @@ const matches = (value: string, expected: string) => {
   const a = Buffer.from(hash(value), 'hex'),
     b = Buffer.from(expected, 'hex')
   return a.length === b.length && timingSafeEqual(a, b)
+}
+/** Canonical SPKI Base64 of an EC P-256 public key; rejects other curves, DER encodings and lengths. */
+function isValidBootstrapKey(value: string): boolean {
+  if (typeof value !== 'string' || value.length !== 124 || !/^[A-Za-z0-9+/]{122}==$/.test(value)) return false
+  try {
+    const der = Buffer.from(value, 'base64')
+    const key = createPublicKey({ key: der, format: 'der', type: 'spki' })
+    return (
+      key.asymmetricKeyType === 'ec' &&
+      key.asymmetricKeyDetails?.namedCurve === 'prime256v1' &&
+      key.export({ format: 'der', type: 'spki' }).equals(der)
+    )
+  } catch {
+    return false
+  }
 }
 export const IDLE_MS = 30 * 24 * 3600_000
 /** The entry a device was paired through. A public entry needs both ends' confirmation. */
@@ -30,6 +45,10 @@ export interface Device {
   createdAt: number
   lastSeenAt: number
   hash: string
+  /** 64-hex SHA-256 of a credential usable only on direct LAN HTTP/WS requests. */
+  lanHash?: string
+  /** One-time EC P-256 SPKI public key to redeem the primary credential over HTTPS after LAN pairing. */
+  publicBootstrapKey?: string
   /** The address the device paired through, shown in the panel; the browser scopes its cookie to that origin. */
   host?: string
   /** Which entry paired it; absent on records written before the public double-confirmation flow. */
@@ -65,6 +84,8 @@ interface Pending {
   nodeConfirmed: boolean
   /** A temporary public entry issues a memory-only authorization. */
   ephemeral: boolean
+  /** Provided by a LAN pairing request to later redeem the primary credential over HTTPS. */
+  publicBootstrapKey?: string
 }
 /** A refused confirmation, kept in memory for the panel; never persisted. */
 export interface PairingFailure {
@@ -187,18 +208,19 @@ function hostName(value: string): string | undefined {
 export class PairingService {
   private readonly devices = new Map<string, Device>()
   // Only an explicitly revoked credential can produce an affirmative signal to the phone.
-  private readonly removedDevices = new Map<string, string>()
+  private readonly removedDevices = new Map<string, string[]>()
+  private readonly usedNonces = new Map<string, number>()
 
   wasRevoked(credential?: string): boolean {
     if (!credential || credential.length > 128) return false
     const [id, secret, extra] = credential.split('.')
-    const digest = id && this.removedDevices.get(id)
-    return !!digest && !!secret && extra === undefined && matches(secret, digest)
+    const digests = id && this.removedDevices.get(id)
+    return !!digests && !!secret && extra === undefined && digests.some((digest) => matches(secret, digest))
   }
 
   private rememberRemoval(device: Device): void {
     if (device.ephemeral || device.relayClientId) return
-    this.removedDevices.set(device.id, device.hash)
+    this.removedDevices.set(device.id, [device.hash, ...(device.lanHash ? [device.lanHash] : [])])
     if (this.removedDevices.size > 256) this.removedDevices.delete(this.removedDevices.keys().next().value!)
   }
 
@@ -233,7 +255,10 @@ export class PairingService {
           (row.via !== undefined && row.via !== 'lan' && row.via !== 'public') ||
           (row.requiresRepair !== undefined && typeof row.requiresRepair !== 'boolean') ||
           (row.relayClientId !== undefined && typeof row.relayClientId !== 'string') ||
-          (row.relayOrigin !== undefined && typeof row.relayOrigin !== 'string')
+          (row.relayOrigin !== undefined && typeof row.relayOrigin !== 'string') ||
+          (row.lanHash !== undefined && (typeof row.lanHash !== 'string' || !/^[a-f0-9]{64}$/.test(row.lanHash))) ||
+          (row.publicBootstrapKey !== undefined &&
+            (typeof row.publicBootstrapKey !== 'string' || !isValidBootstrapKey(row.publicBootstrapKey)))
         )
           throw new Error('设备授权记录损坏。')
         this.devices.set(row.id, row)
@@ -333,10 +358,13 @@ export class PairingService {
     nodeConfirmed = false,
     ephemeral = false,
     retryKey?: string,
+    publicBootstrapKey?: string,
   ): { id: string; key: string; expiresAt: number } {
     this.expire()
     if (!this.token || this.now() >= this.token.expiresAt || !matches(token, this.token.hash))
       throw new PairingError('qr_invalid', '二维码已过期或已刷新，请重新扫码。')
+    if (publicBootstrapKey !== undefined && (via !== 'lan' || !isValidBootstrapKey(publicBootstrapKey)))
+      throw new PairingError('qr_invalid', '公钥格式不正确。')
     const retry = typeof retryKey === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(retryKey) ? retryKey : undefined
     const retryMapKey = retry ? `${this.token.hash}:${retry}` : undefined
     if (retryMapKey) {
@@ -360,6 +388,7 @@ export class PairingService {
       state: 'pending',
       nodeConfirmed: via === 'lan' || nodeConfirmed,
       ephemeral: ephemeral && via === 'public',
+      ...(publicBootstrapKey ? { publicBootstrapKey } : {}),
     })
     if (retryMapKey) this.requestKeys.set(retryMapKey, id)
     this.failureState = undefined
@@ -397,7 +426,16 @@ export class PairingService {
     // computer's panel confirms the same device and the same fingerprint before a cookie is issued.
     if (claim.via === 'public' && !claim.nodeConfirmed)
       throw new Error('浏览器还没有确认本机指纹，请重新打开配对页确认。')
-    const credential = this.registerDevice(claim.name, claim.host, claim.via, undefined, claim.ephemeral)
+    const credential = this.registerDevice(
+      claim.name,
+      claim.host,
+      claim.via,
+      undefined,
+      claim.ephemeral,
+      undefined,
+      undefined,
+      claim.publicBootstrapKey,
+    )
     claim.state = 'approved'
     claim.credential = credential
     this.failureState = undefined
@@ -410,6 +448,7 @@ export class PairingService {
     ephemeral = false,
     relayClientId?: string,
     relayOrigin?: string,
+    publicBootstrapKey?: string,
   ): string {
     let replaced: Device | undefined
     if (ephemeral) {
@@ -424,11 +463,16 @@ export class PairingService {
       }
     }
     const secret = random(),
+      lanSecret = publicBootstrapKey ? random() : undefined,
       now = this.now()
     const device: Device = {
       id: deviceId,
       name,
-      hash: hash(secret),
+      // The LAN-first credential is never valid on the public entry; its primary slot stays an unissued placeholder
+      // until the phone redeems the primary credential over HTTPS with the bootstrap private key.
+      hash: hash(publicBootstrapKey ? random() : secret),
+      ...(lanSecret ? { lanHash: hash(lanSecret) } : {}),
+      ...(publicBootstrapKey ? { publicBootstrapKey } : {}),
       createdAt: now,
       lastSeenAt: now,
       ...(host ? { host: host.toLowerCase() } : {}),
@@ -448,7 +492,7 @@ export class PairingService {
         throw error
       }
     if (replaced) this.disconnectDevice(replaced.id, replaced.relayClientId)
-    return `${deviceId}.${secret}`
+    return `${deviceId}.${lanSecret ?? secret}`
   }
   reject(id: string): void {
     const claim = this.pending.get(id)
@@ -560,14 +604,99 @@ export class PairingService {
     return this.touch(this.devices.get(id))
   }
   authenticate(credential: string | undefined): Device | undefined {
+    return this.authenticateScoped(credential)?.device
+  }
+  authenticateScoped(
+    credential: string | undefined,
+    options?: { allowLanScoped?: boolean },
+  ): { device: Device; scope: 'primary' | 'lan' } | undefined {
     this.expire()
     if (!credential || credential.length > 128) return undefined
     const [id, secret, extra] = credential.split('.')
     if (!id || !secret || extra) return undefined
     const device = this.devices.get(id)
     // An old public-entry authorization is readable in the panel but never lets the browser in.
-    if (!device || device.requiresRepair || !matches(secret, device.hash)) return undefined
-    return this.touch(device)
+    if (!device || device.requiresRepair) return undefined
+    const primary = matches(secret, device.hash)
+    const lan = !primary && options?.allowLanScoped && !!device.lanHash && matches(secret, device.lanHash)
+    if (primary || lan) {
+      const active = this.touch(device)
+      if (!active) return undefined
+      return { device: active, scope: primary ? 'primary' : 'lan' }
+    }
+    return undefined
+  }
+  /** Issues an independent LAN-only credential for an existing device. */
+  issueLanCredential(deviceId: string): string | undefined {
+    this.expire()
+    const device = this.devices.get(deviceId)
+    if (!device || device.requiresRepair) return undefined
+    const secret = random(),
+      previous = device.lanHash
+    device.lanHash = hash(secret)
+    if (!device.ephemeral)
+      try {
+        this.save()
+      } catch (error) {
+        if (previous === undefined) delete device.lanHash
+        else device.lanHash = previous
+        throw error
+      }
+    return `${device.id}.${secret}`
+  }
+  /** Consumes a LAN pairing's bootstrap public key and issues the primary credential over HTTPS. */
+  redeemPublicCredential(
+    deviceId: string,
+    payload: { timestamp: number; nonce: string; signature: string },
+    expectedMessage: string,
+  ): string | undefined {
+    this.expire()
+    const device = this.devices.get(deviceId)
+    if (
+      !device ||
+      device.requiresRepair ||
+      !device.publicBootstrapKey ||
+      !isValidBootstrapKey(device.publicBootstrapKey)
+    )
+      return undefined
+    const { timestamp, nonce, signature } = payload
+    const now = this.now()
+    if (!Number.isFinite(timestamp) || Math.abs(now - timestamp) > 5 * 60_000) return undefined
+    if (typeof nonce !== 'string' || !nonce || nonce.length > 128) return undefined
+    if (typeof signature !== 'string' || !/^[A-Za-z0-9+/]{1,256}={0,2}$/.test(signature)) return undefined
+    const nonceKey = `${deviceId}:${nonce}`
+    const seen = this.usedNonces.get(nonceKey)
+    if (seen !== undefined && now - seen < 10 * 60_000) return undefined
+    let valid = false
+    try {
+      valid = verify(
+        'sha256',
+        Buffer.from(expectedMessage, 'utf8'),
+        createPublicKey({ key: Buffer.from(device.publicBootstrapKey, 'base64'), format: 'der', type: 'spki' }),
+        Buffer.from(signature, 'base64'),
+      )
+    } catch {
+      valid = false
+    }
+    if (!valid) return undefined
+    this.usedNonces.set(nonceKey, now)
+    if (this.usedNonces.size > 1024)
+      for (const [key, at] of this.usedNonces) if (now - at >= 10 * 60_000) this.usedNonces.delete(key)
+    const secret = random(),
+      previousHash = device.hash,
+      previousKey = device.publicBootstrapKey
+    device.hash = hash(secret)
+    delete device.publicBootstrapKey
+    if (!device.ephemeral)
+      try {
+        this.save()
+      } catch (error) {
+        device.hash = previousHash
+        device.publicBootstrapKey = previousKey
+        this.usedNonces.delete(nonceKey)
+        throw error
+      }
+    return `${device.id}.${secret}`
   }
   private touch(device: Device | undefined): Device | undefined {
     if (!device || device.requiresRepair) return undefined
@@ -584,9 +713,12 @@ export class PairingService {
     }
     return device
   }
-  list(): Array<Omit<Device, 'hash' | 'relayClientId'>> {
+  list(): Array<Omit<Device, 'hash' | 'lanHash' | 'relayClientId' | 'publicBootstrapKey'>> {
     this.expire()
-    return [...this.devices.values()].map(({ hash: _hash, relayClientId: _relayClientId, ...device }) => device)
+    return [...this.devices.values()].map(
+      ({ hash: _hash, lanHash: _lanHash, relayClientId: _relayClientId, publicBootstrapKey: _key, ...device }) =>
+        device,
+    )
   }
   relayClientIdOf(id: string): string | undefined {
     return this.devices.get(id)?.relayClientId

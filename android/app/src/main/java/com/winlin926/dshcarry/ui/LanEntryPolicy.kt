@@ -95,20 +95,17 @@ internal object LanEntryPolicy {
     }
 
     /**
-     * Probe winner preference on a local physical network. A live manual preference for a public route
-     * that is being probed wins first and LAN is only its fallback. Otherwise an authorized LAN entry
-     * outranks a public fallback that merely answered its probe first. Off local networks, or when only
-     * one kind is present, arrival order wins.
+     * Probe winner preference on a local physical network. A live manual preference pins that exact
+     * route. Without a manual pin, concurrent LAN and PUBLIC probes race by real latency: the first
+     * verified candidate wins, so a slow public tunnel never makes the app wait for LAN and vice versa.
      */
     fun lanFirstPreference(record: HostRecord?, candidates: List<String>, networkState: NetworkState): (String) -> Boolean {
         if (!networkState.isLocalPhysical()) return { true }
         val preferred = livePreference(record)
-        if (preferred != null && preferred.type != HostRouteType.LAN && preferred.origin in candidates) {
+        if (preferred != null && preferred.origin in candidates) {
             return { it == preferred.origin }
         }
-        val lan = candidates.filter { isLanOrigin(record, it) }.toSet()
-        if (lan.isEmpty() || lan.size == candidates.size) return { true }
-        return { it in lan }
+        return { true }
     }
 
     /** Definite authorization rejections only: transient probe/auth errors are not missing pairing. */

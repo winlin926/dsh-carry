@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createHash, generateKeyPairSync, webcrypto } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign, webcrypto } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -870,4 +870,115 @@ it('fires onRevokeAll even with zero recorded devices and skips it when persiste
   mkdirSync(file)
   expect(() => service.revokeAll()).toThrow()
   expect(onRevokeAll).toHaveBeenCalledTimes(1)
+})
+
+function bootstrapKey() {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+  return { privateKey, spki: publicKey.export({ format: 'der', type: 'spki' }).toString('base64') }
+}
+
+describe('independent LAN and public credentials', () => {
+  it('rejects malformed bootstrap keys, redeems a signed key once, and revokes both credentials', () => {
+    const { service, file, now } = fixture(),
+      key = bootstrapKey(),
+      qr = service.issue()
+    expect(() =>
+      service.request(qr.token, 'Android', undefined, undefined, 'lan', false, false, undefined, 'x'.repeat(124)),
+    ).toThrow()
+    expect(() =>
+      service.request(qr.token, 'Android', undefined, undefined, 'public', true, false, undefined, key.spki),
+    ).toThrow()
+    const claim = service.request(qr.token, 'Android', undefined, undefined, 'lan', false, false, undefined, key.spki)
+    service.approve(claim.id)
+    const lanCredential = service.claim(claim.id, claim.key).credential!,
+      id = lanCredential.split('.')[0]!
+    expect(service.authenticate(lanCredential)).toBeUndefined()
+    expect(service.authenticateScoped(lanCredential)).toBeUndefined()
+    expect(service.authenticateScoped(lanCredential, { allowLanScoped: true })).toMatchObject({
+      device: { id },
+      scope: 'lan',
+    })
+    const listed = service.list()
+    expect(listed).toHaveLength(1)
+    for (const field of ['hash', 'lanHash', 'publicBootstrapKey', 'relayClientId'])
+      expect(listed[0]).not.toHaveProperty(field)
+    const stored = JSON.parse(readFileSync(file, 'utf8')).devices[0]
+    expect(stored.publicBootstrapKey).toBe(key.spki)
+    expect(stored.hash).toMatch(/^[a-f0-9]{64}$/)
+    expect(stored.lanHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(readFileSync(file, 'utf8')).not.toContain(lanCredential.split('.')[1])
+
+    const message = `v1\nfingerprint\nhttps://dsh.example\n${id}\n${now()}\nnonce-1234`
+    const signature = sign('sha256', Buffer.from(message), key.privateKey).toString('base64')
+    expect(
+      service.redeemPublicCredential(
+        id,
+        { timestamp: now(), nonce: 'bad', signature: Buffer.from('bad').toString('base64') },
+        message,
+      ),
+    ).toBeUndefined()
+    expect(
+      service.redeemPublicCredential(id, { timestamp: now() - 6 * 60_000, nonce: 'expired', signature }, message),
+    ).toBeUndefined()
+    expect(
+      service.redeemPublicCredential(id, { timestamp: now(), nonce: 'wrong', signature }, message + 'x'),
+    ).toBeUndefined()
+    const publicCredential = service.redeemPublicCredential(
+      id,
+      { timestamp: now(), nonce: 'nonce-1234', signature },
+      message,
+    )!
+    expect(publicCredential.startsWith(`${id}.`)).toBe(true)
+    expect(service.authenticate(publicCredential)?.id).toBe(id)
+    expect(service.authenticateScoped(publicCredential, { allowLanScoped: true })?.scope).toBe('primary')
+    // Redeemed key is consumed; no second public credential can be minted from it.
+    expect(
+      service.redeemPublicCredential(id, { timestamp: now(), nonce: 'nonce-5678', signature }, message),
+    ).toBeUndefined()
+    expect(JSON.parse(readFileSync(file, 'utf8')).devices[0].publicBootstrapKey).toBeUndefined()
+
+    const reopened = new PairingService({ file, now })
+    expect(reopened.authenticate(publicCredential)?.id).toBe(id)
+    expect(reopened.authenticateScoped(lanCredential, { allowLanScoped: true })?.scope).toBe('lan')
+    reopened.revoke(id)
+    expect(reopened.wasRevoked(publicCredential)).toBe(true)
+    expect(reopened.wasRevoked(lanCredential)).toBe(true)
+    expect(reopened.authenticate(publicCredential)).toBeUndefined()
+    expect(reopened.authenticateScoped(lanCredential, { allowLanScoped: true })).toBeUndefined()
+  })
+
+  it('issues an independent LAN credential for existing devices and stays compatible with old records', () => {
+    const { file, now } = fixture(),
+      secret = 'old-secret',
+      oldCredential = 'old-device.' + secret
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        devices: [
+          {
+            id: 'old-device',
+            name: '我的手机',
+            createdAt: now(),
+            lastSeenAt: now(),
+            hash: createHash('sha256').update(secret).digest('hex'),
+          },
+        ],
+      }),
+    )
+    const reopened = new PairingService({ file, now })
+    expect(reopened.authenticate(oldCredential)?.name).toBe('我的手机')
+    const lanCredential = reopened.issueLanCredential('old-device')!
+    expect(lanCredential.startsWith('old-device.')).toBe(true)
+    expect(reopened.authenticate(oldCredential)?.id).toBe('old-device')
+    expect(reopened.authenticate(lanCredential)).toBeUndefined()
+    expect(reopened.authenticateScoped(lanCredential, { allowLanScoped: true })?.scope).toBe('lan')
+    const rotated = reopened.issueLanCredential('old-device')!
+    expect(reopened.authenticateScoped(lanCredential, { allowLanScoped: true })).toBeUndefined()
+    expect(reopened.authenticateScoped(rotated, { allowLanScoped: true })?.scope).toBe('lan')
+    expect(new PairingService({ file, now }).authenticateScoped(rotated, { allowLanScoped: true })?.scope).toBe('lan')
+    reopened.revoke('old-device')
+    expect(reopened.wasRevoked(oldCredential)).toBe(true)
+    expect(reopened.wasRevoked(rotated)).toBe(true)
+  })
 })

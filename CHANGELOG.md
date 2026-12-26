@@ -1,15 +1,69 @@
 # 更新日志
 
-dsh-carry 的版本变更记录，按版本号从新到旧排列。`v0.3.0` – `v0.8.0` 的内容取自各版本的 GitHub Release 正文，未做改写。
+## v1.4.0
 
-- `v0.8.0`、`v0.7.2`：GitHub Release 正文与标签内 `docs/release-notes.md` 完全一致。
-- `v0.6.0` – `v0.7.1`：以 GitHub Release 正文为准。这些标签内的 `docs/release-notes.md` 是另一份更长的草稿文案，措辞与本文件不同。
-- `v0.3.0` – `v0.5.0`：这些标签内没有 `docs/release-notes.md`，仅有 GitHub Release。
-- `v0.1.0` – `v0.2.11`：既无 GitHub Release 也无发布说明，仅列版本号与日期，见文末「早期版本」。
+### *中文*
 
-已发布版本的日期取各标签指向提交的日期（`git log -1 --date=short <tag>`）；尚未打标签的准备版本暂不填写日期。
+DSH Carry v1.4.0 新增了 Android 客户端切换线路时的会话恢复和首选线路设置，优化了扫码配对、文件预览和局域网连接体验，并适配了 DSH 0.4.0-rc.1。
 
-## v1.3.5
+#### 新增
+
+- 新增了线路切换时的会话恢复功能，在局域网和公网之间切换时，尽可能保留当前对话、输入草稿和阅读位置，减少切换后重新查找内容的麻烦。
+- 新增了「首选线路」设置，可为每台电脑选择优先使用局域网或公网连接，首选线路不可用时会自动尝试其他线路。
+- 新增了手机端网页文件访问确认功能，网页需要读取本地文件时，可查看文件列表并选择允许或拒绝。
+
+#### 优化与变更
+
+- 优化了外网连接状态提示，方便判断是尚未验证还是连接异常。
+- 优化了局域网连接，自动检查电脑的多个网络地址，减少连接等待。
+- 优化了手机端消息操作按钮布局，空间不足时自动收起次要操作。
+- 优化了 Android 客户端局域网更新的进度提示，支持取消后重新尝试。
+
+#### 修复
+
+- 修复了点击任务或审批通知时，可能导致当前会话重新加载、草稿和阅读位置丢失的问题。
+- 修复了手机横向滑动表格或代码块时，可能误触发侧栏手势的问题。
+- 修复了清除网页缓存时，可能误删尚未上传文件的问题。
+- 修复了删除公网配置后，电脑端无法正常切回局域网的问题。
+
+#### 升级与兼容性
+
+- 新增对 DSH 0.4.0-rc.1 的支持，继续兼容 DSH 0.2.x、0.3.x 和 0.4.0-alpha.1。
+- 建议将电脑端插件和 Android 客户端一并升级至 v1.4.0，原有配对和配置将保留，无需重新扫码。
+- 仅在面板提示「重启 DSH 后生效」时重启 DSH。
+- 切换到未授权的新地址时，需要重新扫码配对。
+
+### English
+
+DSH Carry v1.4.0 adds conversation recovery when switching connections on Android, improves QR pairing and mobile file previews, and adds support for DSH 0.4.0-rc.1.
+
+#### Added
+
+- Added conversation recovery when switching between local and public connections on Android. The app tries to restore your conversation, unsent text, and reading position. If an upload is in progress or a draft or attachment might be lost, the app asks whether you want to switch.
+- Added a preferred connection setting to each computer’s details page on Android. You can change it even when the computer is offline. If your preferred connection is unavailable, the app tries another one without changing your preference.
+- Added a file access prompt for web pages previewed on mobile. When a page requests additional local files, you can review the list in the original conversation and allow access once or deny it.
+
+#### Improvements and Changes
+
+- Improved desktop connection messages to distinguish an unverified public address from a failed check. If the computer can’t verify the address yet, you can try connecting over cellular data or use the LAN QR code on the same Wi-Fi network.
+- Improved local address selection on Android. The app checks multiple addresses in parallel and connects as soon as it finds one that’s reachable and authorized.
+- Improved the layout of message actions on mobile. Buttons adapt to screen width and font size, with secondary actions grouped under “More actions” when space is limited.
+- Improved progress messages for Android updates over the local network. The app shows when the computer is preparing the installer and displays download progress once the transfer starts. If you cancel, you can retry from the computer list.
+
+#### Fixed
+
+- Fixed an issue where tapping a task or approval notification for the same computer on Android could reload the conversation and lose your draft or reading position.
+- Fixed an issue where scrolling sideways to the edge of a wide table or code block on mobile could trigger a sidebar gesture.
+- Fixed an issue where clearing the web cache on Android could delete files selected for upload.
+- Fixed an issue where removing the active public connection could leave the desktop plugin on the domain setup screen. The plugin now switches back to the local network without changing whether connections are enabled.
+
+#### Upgrade and Compatibility
+
+- Added support for DSH 0.4.0-rc.1 while retaining compatibility with previously supported versions of DSH 0.2.x, 0.3.x, and 0.4.0-alpha.1.
+- We recommend updating both the desktop plugin and Android app to v1.4.0. Existing pairings and settings are preserved. Restart DSH only when the panel says “Restart DSH to apply”.
+- Before switching connections, the Android app checks the computer’s identity and pairing authorization. If the new address isn’t authorized, the app keeps the current page open and prompts you to scan a QR code to pair.
+
+## v1.3.5 — 2026-12-25
 
 ### 中文
 

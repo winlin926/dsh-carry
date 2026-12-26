@@ -13,7 +13,12 @@ import java.util.Locale
  * public HTTP pages lose some secure-context browser APIs, but they remain usable.
  */
 object HostUrlPolicy {
-    data class PairingUrl(val origin: String, val url: String)
+    data class PairingUrl(
+        val origin: String,
+        val url: String,
+        val lanHint: String? = null,
+        val pairToken: String? = null,
+    )
 
     private data class OriginParts(val scheme: String, val host: String, val port: Int)
 
@@ -76,7 +81,20 @@ object HostUrlPolicy {
             if (!isValidTokenValue(params.getValue("ticket"))) return null
             if (!isValidTokenValue(params.getValue("key"))) return null
         }
-        return PairingUrl(origin, "$origin/pair#$rawFragment")
+        val lanHint = params["lan"]?.let { rawLan ->
+            normalizeHostOrigin(rawLan)?.takeIf { lan ->
+                val host = runCatching { URI(lan).host }.getOrNull().orEmpty()
+                isPrivateOrLoopbackHost(host)
+            }
+        }
+        return PairingUrl(origin, "$origin/pair#$rawFragment", lanHint, params["pair"])
+    }
+
+    /** Gateway LAN pairing URL rewritten from a unified public QR; null when no pair token or LAN hint. */
+    fun lanPairingUrl(link: PairingUrl): String? {
+        val lan = link.lanHint ?: return null
+        val token = link.pairToken ?: return null
+        return "$lan/pair#pair=$token"
     }
 
     /** Compares scheme + canonical host + effective port; paths/queries/fragments are ignored. */

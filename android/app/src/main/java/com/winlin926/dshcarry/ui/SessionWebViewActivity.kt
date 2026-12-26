@@ -73,6 +73,7 @@ import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.net.DiscoveryClient
+import com.winlin926.dshcarry.net.BootstrapKeyStore
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.net.LanPrefetch
@@ -488,8 +489,9 @@ class SessionWebViewActivity : ComponentActivity() {
                     invalidLaunchMessage = getString(R.string.session_error_invalid_pairing)
                     invalidLaunchKind = SessionErrorKind.PAIRING
                 } else {
+                    hostOrigin = intent?.getStringExtra(EXTRA_HOST_ORIGIN)
+                        ?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: link.origin
                     expectedOrigin = link.origin
-                    hostOrigin = link.origin
                     initialUrlValue = link.url
                     isNewHostLaunch = true
                 }
@@ -641,6 +643,7 @@ class SessionWebViewActivity : ComponentActivity() {
             record, origin, store.findByOrigin(origin),
             cookies = { GeckoRuntimeHolder.getCookieHeader(it) },
             mirror = { from, to -> GeckoRuntimeHolder.mirrorCookie(from, to, 1800L) },
+            setOriginCookie = { target, credential -> GeckoRuntimeHolder.setOriginCookie(target, credential, 1800L) },
         )
         when (result) {
             RouteAccess.AuthCheckResult.REVOKED -> store.setRevoked(origin, true)
@@ -1665,6 +1668,7 @@ class SessionWebViewActivity : ComponentActivity() {
             if (lastDiscoveryAt != 0L && now - lastDiscoveryAt < DISCOVERY_THROTTLE_MS) return
             lastDiscoveryAt = now
         }
+        redeemPublicCredentialInBackground()
         val appContext = applicationContext
         Thread({
             try {
@@ -1714,6 +1718,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 ?: hostOrigin.takeIf { it.isNotEmpty() }?.let { store.findByOrigin(it) }
             evaluateHostCompatibility(activeRecord)
         }
+        if (::store.isInitialized) redeemPublicCredentialInBackground()
         checkForUpdatesSilently(force = false)
     }
 
@@ -1755,6 +1760,27 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
+    /** Silently retries a LAN-first pairing's HTTPS credential redemption when offline networks recover. */
+    private fun redeemPublicCredentialInBackground() {
+        val canonical = hostOrigin.ifEmpty { expectedOrigin }
+        val record = store.findByOriginOrRoute(canonical) ?: return
+        val publicOrigin = record.effectiveRoutes()
+            .firstOrNull { it.type != HostRouteType.LAN && it.origin.startsWith("https://") }?.origin ?: return
+        if (!BootstrapKeyStore.hasPendingKey(publicOrigin)) return
+        lanProbeScope.launch {
+            val result = RouteAccess.redeemPublicCredentialIfPending(
+                record = record,
+                publicOrigin = publicOrigin,
+                cookies = { GeckoRuntimeHolder.getCookieHeader(it) },
+                setOriginCookie = { target, credential -> GeckoRuntimeHolder.setOriginCookie(target, credential, 1800L) },
+            )
+            if (result == RouteAccess.AuthCheckResult.AUTHORIZED) {
+                GeckoRuntimeHolder.setPairingBootstrapKey(publicOrigin, null)
+                RouteReachabilityCache.shared.invalidateHost(publicOrigin)
+            }
+        }
+    }
+
     private fun checkForUpdatesSilently(force: Boolean = false) {
         if ((!force && autoUpdateChecked) || BuildConfig.DEBUG) return
         autoUpdateChecked = true
@@ -1780,6 +1806,7 @@ class SessionWebViewActivity : ComponentActivity() {
         private const val STATE_NEXT_HOST = "next_host"
         const val EXTRA_PAIRING_URL = "pairing_url"
         const val EXTRA_ORIGIN = "origin"
+        const val EXTRA_HOST_ORIGIN = "host_origin"
         const val EXTRA_ENTRY_ORIGIN = "entry_origin"
         const val EXTRA_NEW_HOST = "new_host"
         const val EXTRA_FROM_NOTIFICATION = "from_notification"
