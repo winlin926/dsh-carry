@@ -27,6 +27,8 @@ const FLOW_POLL_MS = 25
 
 interface WsCall {
   socket: TunnelSocket
+  /** Set once the upstream loopback WebSocket emits `open`; distinguishes handshake failures from post-open errors. */
+  opened: boolean
   timer?: ReturnType<typeof setTimeout>
   /** Suppresses the close notification when the node itself asked for the close. */
   remoteClosed: boolean
@@ -112,10 +114,19 @@ export class ServiceWsForwarder {
       this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 服务没有接受连接。' })
       return
     }
-    const call: WsCall = { socket, remoteClosed: false, pausedByTunnel: false, pausedByNode: false, flowPaused: false }
+    const call: WsCall = {
+      socket,
+      opened: false,
+      remoteClosed: false,
+      pausedByTunnel: false,
+      pausedByNode: false,
+      flowPaused: false,
+    }
     this.calls.set(id, call)
     this.touch(id, call)
     socket.on('open', () => {
+      if (this.calls.get(id) !== call) return
+      call.opened = true
       const negotiated = socket.protocol
       this.io.send({ t: 'ws.ack', id, ok: true, ...(negotiated ? { protocol: negotiated } : {}) })
     })
@@ -144,22 +155,29 @@ export class ServiceWsForwarder {
       clearTimeout(call.timer)
       this.stopFlowTimer(call)
       if (call.remoteClosed) return
+      if (!call.opened) {
+        this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 服务没有接受连接。' })
+        return
+      }
       const text = closeReason(reason)
       this.io.send({ t: 'ws.close', id, code: code || 1005, ...(text ? { reason: text } : {}) })
     })
     socket.on('error', () => {
       if (this.calls.get(id) !== call) return
-      // A failed local handshake gets a refusal; an established socket's error is reported by close.
-      if (socket.readyState !== socket.OPEN) {
-        this.calls.delete(id)
-        clearTimeout(call.timer)
-        this.stopFlowTimer(call)
+      // A failed local handshake gets a ws.ack refusal; once open, ws@8 may transition to CLOSING
+      // before emitting 'error', so post-open errors must always close the tunneled socket via ws.close.
+      this.calls.delete(id)
+      clearTimeout(call.timer)
+      this.stopFlowTimer(call)
+      if (!call.opened) {
         this.io.send({ t: 'ws.ack', id, ok: false, status: 502, message: '本机 WebSocket 服务没有接受连接。' })
-        try {
-          socket.terminate()
-        } catch {
-          /* already gone */
-        }
+      } else if (!call.remoteClosed) {
+        this.io.send({ t: 'ws.close', id, code: 1011, reason: '本机 WebSocket 连接发生错误。' })
+      }
+      try {
+        socket.terminate()
+      } catch {
+        /* already gone */
       }
     })
   }

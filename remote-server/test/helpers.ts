@@ -20,6 +20,7 @@ import {
   type TunnelFrame,
   type TunnelHelloFrame,
 } from '../dist/src/remote/tunnel-protocol.js'
+import { hostRegistrationTranscript } from '../dist/src/remote/node-api.js'
 import { createApp } from '../dist/remote-server/src/app.js'
 
 export interface TestNode {
@@ -200,14 +201,47 @@ export function verificationCodeFor(ticket: string, hostKey: string, clientKey: 
   return String(digest.readUInt32BE(0) % 100_000_000).padStart(8, '0')
 }
 
+/** Compute the Ed25519 Proof-of-Possession signature for `POST /v1/hosts`. */
+export function makeHostRegistrationProof(
+  registration: { deviceId: string; name: string; identityKey: string; clientVersion: string },
+  privateKey: KeyObject,
+): string {
+  const transcript = Buffer.from(hostRegistrationTranscript(registration), 'utf8')
+  return signBytes(null, transcript, privateKey).toString('base64url')
+}
+
 export function hostRegistration(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
+  const base: Record<string, unknown> = {
     deviceId: randomDeviceId(),
     name: '测试 Host',
     identityKey: randomIdentityKey(),
     clientVersion: '0.6.0-test',
     ...overrides,
   }
+  if (!Object.prototype.hasOwnProperty.call(overrides, 'proof')) {
+    const key = typeof base.identityKey === 'string' ? privateKeyForIdentity(base.identityKey) : undefined
+    if (
+      key &&
+      key.asymmetricKeyType === 'ed25519' &&
+      typeof base.deviceId === 'string' &&
+      typeof base.name === 'string' &&
+      typeof base.identityKey === 'string' &&
+      typeof base.clientVersion === 'string'
+    ) {
+      base.proof = makeHostRegistrationProof(
+        {
+          deviceId: base.deviceId,
+          name: base.name,
+          identityKey: base.identityKey,
+          clientVersion: base.clientVersion,
+        },
+        key,
+      )
+    }
+  } else if (base.proof === undefined) {
+    delete base.proof
+  }
+  return base
 }
 
 export interface RegisteredHost {

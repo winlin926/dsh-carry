@@ -148,8 +148,257 @@ test('X-Forwarded-* is trusted only when TRUST_PROXY is enabled', async () => {
       body: JSON.stringify(hostRegistration()),
     })
     assert.equal(forwarded.status, 201, 'the canonical origin must come from X-Forwarded-* when trusted')
+
+    // Rightmost entry wins: a client-spoofed leftmost X-Forwarded-Host/Proto must be rejected.
+    const spoofed = await rawRequest(proxied.app.server.address().port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        host: '127.0.0.1',
+        origin: 'https://evil.example',
+        'x-forwarded-proto': 'https, https',
+        'x-forwarded-host': 'evil.example, public.example',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(spoofed.status, 403, 'spoofed leftmost X-Forwarded-Host must not satisfy origin check')
+
+    const rightmostAllowed = await rawRequest(proxied.app.server.address().port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        host: '127.0.0.1',
+        origin: 'https://public.example',
+        'x-forwarded-proto': 'http, https',
+        'x-forwarded-host': 'evil.example, public.example',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(rightmostAllowed.status, 201, 'rightmost trusted proxy header must determine the canonical origin')
   } finally {
     await proxied.stop()
+  }
+})
+
+test('empty Origin and cross-site Sec-Fetch-Site headers are rejected on state-changing requests', async () => {
+  const node = await startNode({ ALLOWED_ORIGINS: 'https://app.example, https://alt.example' })
+  try {
+    const port = node.app.server.address().port
+    const emptyOrigin = await rawRequest(port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        origin: '',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(emptyOrigin.status, 403, 'empty Origin header must be rejected')
+
+    const crossSiteFetch = await rawRequest(port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        'sec-fetch-site': 'cross-site',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(crossSiteFetch.status, 403, 'Sec-Fetch-Site: cross-site without Origin must be rejected')
+
+    const sameSiteFetch = await rawRequest(port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        'sec-fetch-site': 'same-site',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(sameSiteFetch.status, 403, 'Sec-Fetch-Site: same-site without Origin must be rejected')
+
+    const sameOriginFetch = await rawRequest(port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        'sec-fetch-site': 'same-origin',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(sameOriginFetch.status, 201, 'Sec-Fetch-Site: same-origin must be allowed')
+
+    const allowedWithCrossSite = await rawRequest(port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://app.example',
+        'sec-fetch-site': 'cross-site',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(
+      allowedWithCrossSite.status,
+      201,
+      'explicitly allowed Origin passes even with cross-site Sec-Fetch-Site',
+    )
+  } finally {
+    await node.stop()
+  }
+})
+
+test('legacy deployments without PUBLIC_ORIGIN still start, reuse trusted origins, and emit guidance when undeterminable', async () => {
+  const { createApp } = await import('../dist/remote-server/src/app.js')
+  const makeLogger = () => {
+    const warnings: Array<Record<string, unknown>> = []
+    const infos: Array<Record<string, unknown>> = []
+    return {
+      warnings,
+      infos,
+      logger: {
+        debug: () => {},
+        info: (fields: Record<string, unknown>) => infos.push(fields),
+        warn: (fields: Record<string, unknown>) => warnings.push(fields),
+        error: () => {},
+      },
+    }
+  }
+
+  // 1. Undeterminable under TRUST_PROXY=1: starts cleanly and emits admin guidance with PUBLIC_ORIGIN example.
+  const dir1 = await mkdtemp(join(tmpdir(), 'dsh-origin-guidance-'))
+  const log1 = makeLogger()
+  const app1 = await createApp({
+    env: { PORT: '0', BIND_HOST: '127.0.0.1', DATA_DIR: dir1, TRUST_PROXY: '1', LOG_LEVEL: 'info' },
+    logger: log1.logger as any,
+  })
+  try {
+    await app1.listen()
+    assert.equal(app1.config.publicOrigin, null)
+    assert.equal(app1.config.fallbackOrigin ?? null, null)
+    assert.ok(
+      log1.warnings.some((entry) => String(entry.message ?? '').includes('PUBLIC_ORIGIN=https://relay.example.com')),
+      'must emit clear admin guidance when public origin cannot be determined under TRUST_PROXY=1',
+    )
+  } finally {
+    await app1.close()
+    await rm(dir1, { recursive: true, force: true })
+  }
+
+  // 2. Single ALLOWED_ORIGINS under TRUST_PROXY=1 is reused reliably without warning.
+  const dir2 = await mkdtemp(join(tmpdir(), 'dsh-origin-allowed-'))
+  const log2 = makeLogger()
+  const app2 = await createApp({
+    env: {
+      PORT: '0',
+      BIND_HOST: '127.0.0.1',
+      DATA_DIR: dir2,
+      TRUST_PROXY: '1',
+      ALLOWED_ORIGINS: 'https://legacy.example.com',
+      LOG_LEVEL: 'info',
+    },
+    logger: log2.logger as any,
+  })
+  try {
+    const address = await app2.listen()
+    assert.equal(app2.config.fallbackOrigin, 'https://legacy.example.com')
+    assert.equal(log2.warnings.length, 0)
+    const ok = await rawRequest(address.port, {
+      method: 'POST',
+      path: '/v1/hosts',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://legacy.example.com',
+        'x-forwarded-host': 'evil.example',
+        'x-forwarded-proto': 'https',
+      },
+      body: JSON.stringify(hostRegistration()),
+    })
+    assert.equal(ok.status, 201)
+  } finally {
+    await app2.close()
+    await rm(dir2, { recursive: true, force: true })
+  }
+
+  // 3. Existing persisted session bound_origin is reused across restart without PUBLIC_ORIGIN.
+  const dir3 = await mkdtemp(join(tmpdir(), 'dsh-origin-persisted-'))
+  const seed = await createApp({
+    env: { PORT: '0', BIND_HOST: '127.0.0.1', DATA_DIR: dir3, LOG_LEVEL: 'error' },
+  })
+  const deviceId = randomUUID()
+  seed.services.repos.upsertDevice({
+    deviceId,
+    name: 'Legacy Phone',
+    platform: 'ios',
+    identityKey: hostRegistration().identityKey as string,
+    now: Date.now(),
+  })
+  const host = hostRegistration()
+  const hostIdentity = (await import('../dist/remote-server/src/identity.js')).deriveHostIdentity(
+    host.identityKey as string,
+  )
+  seed.services.repos.insertHost({
+    hostId: hostIdentity.hostId,
+    deviceId: host.deviceId as string,
+    name: 'Legacy Host',
+    identityKey: host.identityKey as string,
+    fingerprint: hostIdentity.fingerprint,
+    clientVersion: '1.3.5',
+    credentialHash: 'a'.repeat(64),
+    createdAt: Date.now(),
+  })
+  const issued = seed.services.sessions.issue(deviceId, 'https://persisted.example.com', hostIdentity.hostId)
+  await seed.close()
+
+  const log3 = makeLogger()
+  const app3 = await createApp({
+    env: { PORT: '0', BIND_HOST: '127.0.0.1', DATA_DIR: dir3, TRUST_PROXY: '1', LOG_LEVEL: 'info' },
+    logger: log3.logger as any,
+  })
+  try {
+    const address = await app3.listen()
+    assert.equal(app3.config.fallbackOrigin, 'https://persisted.example.com')
+    assert.equal(log3.warnings.length, 0)
+    // Existing session still validates even if forwarded headers are absent or altered.
+    const hostsRes = await rawRequest(address.port, {
+      method: 'GET',
+      path: '/v1/hosts',
+      headers: {
+        cookie: `dsh_session=${encodeURIComponent(issued.token)}`,
+        'x-forwarded-host': 'spoofed.example',
+        'x-forwarded-proto': 'https',
+      },
+    })
+    assert.equal(hostsRes.status, 200)
+  } finally {
+    await app3.close()
+    await rm(dir3, { recursive: true, force: true })
+  }
+
+  // 4. Explicit PUBLIC_ORIGIN always overrides ALLOWED_ORIGINS and persisted bound_origin.
+  const dir4 = await mkdtemp(join(tmpdir(), 'dsh-origin-explicit-'))
+  const log4 = makeLogger()
+  const app4 = await createApp({
+    env: {
+      PORT: '0',
+      BIND_HOST: '127.0.0.1',
+      DATA_DIR: dir4,
+      TRUST_PROXY: '1',
+      PUBLIC_ORIGIN: 'https://explicit.example.com',
+      ALLOWED_ORIGINS: 'https://other.example.com',
+      LOG_LEVEL: 'info',
+    },
+    logger: log4.logger as any,
+  })
+  try {
+    assert.equal(app4.config.publicOrigin, 'https://explicit.example.com')
+    assert.equal(app4.config.fallbackOrigin ?? null, null)
+    assert.equal(log4.warnings.length, 0)
+  } finally {
+    await app4.close()
+    await rm(dir4, { recursive: true, force: true })
   }
 })
 

@@ -17,6 +17,8 @@ import {
   completePairing,
   hostIdentityFromKey,
   hostRegistration,
+  keyPairIdentity,
+  makeHostRegistrationProof,
   randomDeviceId,
   randomIdentityKey,
   registerHost,
@@ -252,6 +254,64 @@ test('writes from a foreign origin are rejected', async () => {
       origin: node.baseUrl,
     })
     assert.equal(allowed.status, 201)
+  } finally {
+    await node.stop()
+  }
+})
+
+test('host registration enforces Ed25519 PoP with clear upgrade errors and keeps existing tunnels working', async () => {
+  const node = await startNode()
+  try {
+    // Old desktop plugin omitting `proof`: clear 426 CLIENT_UPGRADE_REQUIRED telling user to update desktop plugin.
+    const unsigned = hostRegistration({ proof: undefined })
+    const missingProof = await api(node.baseUrl, 'POST', '/v1/hosts', { body: unsigned })
+    assert.equal(missingProof.status, 426)
+    assert.equal(missingProof.json.error.code, 'CLIENT_UPGRADE_REQUIRED')
+    assert.match(missingProof.json.error.message, /update.*desktop plugin/iu)
+    assert.doesNotMatch(missingProof.json.error.message, /delete|clear pairing|phone/iu)
+
+    // Tampered or wrong-key proof: 401 HOST_PROOF_INVALID.
+    const victim = keyPairIdentity('ed25519')
+    const attacker = keyPairIdentity('ed25519')
+    const forgedFields = {
+      deviceId: randomDeviceId(),
+      name: 'Spoofed Host',
+      identityKey: victim.identityKey,
+      clientVersion: '1.4.0',
+    }
+    const wrongKey = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: { ...forgedFields, proof: makeHostRegistrationProof(forgedFields, attacker.privateKey) },
+    })
+    assert.equal(wrongKey.status, 401)
+    assert.equal(wrongKey.json.error.code, 'HOST_PROOF_INVALID')
+
+    const emptyProof = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: hostRegistration({ proof: '' }),
+    })
+    assert.equal(emptyProof.status, 401)
+    assert.equal(emptyProof.json.error.code, 'HOST_PROOF_INVALID')
+
+    // Legitimate owner registers with valid PoP, and an attacker still cannot probe/hijack with wrong proof.
+    const registered = await registerHost(node, hostRegistration({ identityKey: victim.identityKey }))
+    assert.equal(registered.host.hostId, hostIdentityFromKey(victim.identityKey).hostId)
+
+    const hijackAttempt = await api(node.baseUrl, 'POST', '/v1/hosts', {
+      body: {
+        deviceId: randomDeviceId(),
+        name: 'Hijack',
+        identityKey: victim.identityKey,
+        clientVersion: '1.4.0',
+        proof: makeHostRegistrationProof(forgedFields, attacker.privateKey),
+      },
+    })
+    assert.equal(hijackAttempt.status, 401)
+    assert.equal(hijackAttempt.json.error.code, 'HOST_PROOF_INVALID')
+
+    // Existing valid credential connects to /v1/tunnel directly without re-registering.
+    const hostClient = await TestHost.connect(node, registered)
+    assert.equal(node.app.services.tunnel.isHostOnline(registered.host.hostId), true)
+    hostClient.close()
+    await hostClient.waitOffline()
   } finally {
     await node.stop()
   }

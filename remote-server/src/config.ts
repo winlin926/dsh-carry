@@ -26,6 +26,8 @@ export interface Config {
   databasePath: string
   webDir: string
   publicOrigin: string | null
+  /** Derived fallback origin from trusted deployment state when PUBLIC_ORIGIN is unset. */
+  fallbackOrigin?: string | null
   allowedOrigins: string[]
   trustProxy: boolean
   nodeName: string

@@ -28,7 +28,16 @@ export class AuthService {
 
   sessionFromRequest(req: Parameters<typeof bearerToken>[0], res?: ServerResponse): SessionContext | null {
     const cookies = parseCookies(req)
-    const context = this.sessions.resolve(cookies['dsh_session'] ?? null, canonicalOrigin(req, this.config))
+    // Only slide session expiry when an HTTP response is available to emit the renewed Set-Cookie.
+    const allowRenew = Boolean(res && !res.headersSent)
+    const context = this.sessions.resolve(
+      cookies['dsh_session'] ?? null,
+      canonicalOrigin(req, this.config),
+      Date.now(),
+      {
+        allowRenew,
+      },
+    )
     if (context?.refreshedCookie && res && !res.headersSent) {
       res.setHeader('set-cookie', context.refreshedCookie)
     }

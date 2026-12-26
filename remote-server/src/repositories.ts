@@ -404,8 +404,9 @@ export class Repositories {
 
   /**
    * Handle a Host-initiated revocation (`pair.revoked`). Deletes ONLY the `(host_id, client_device_id)`
-   * relationship(s) for this Host (supporting `'*'` to revoke all devices on this Host) without
-   * destroying device sessions or relationships with other Hosts; cleanly rebinds or clears `bound_host_id`.
+   * relationship(s) for this Host (supporting `'*'` to revoke all devices on this Host). When a device
+   * still has relationships with other Hosts, its session survives and rebinds cleanly; when its last
+   * host relationship is revoked, its orphaned `device_sessions` rows are deleted.
    */
   deleteHostRelationship(hostId: string, clientDeviceId: string): string[] {
     return this.transaction(() => {
@@ -428,6 +429,10 @@ export class Repositories {
 
       for (const deviceId of deviceIds) {
         const remaining = this.listRelationshipsForDevice(deviceId)
+        if (remaining.length === 0) {
+          this.db.prepare('DELETE FROM device_sessions WHERE device_id = ?').run(deviceId)
+          continue
+        }
         const nextHostId = remaining.length === 1 ? (remaining[0]?.host_id ?? null) : null
         this.db
           .prepare('UPDATE device_sessions SET bound_host_id = ? WHERE device_id = ? AND bound_host_id = ?')
@@ -468,6 +473,14 @@ export class Repositories {
     return this.db.prepare('SELECT * FROM device_sessions WHERE credential_hash = ?').get(credentialHash) as
       | DeviceSessionRow
       | undefined
+  }
+
+  /** Distinct non-expired session bound origins, used to preserve legacy deployments without PUBLIC_ORIGIN. */
+  listDistinctBoundOrigins(now = Date.now()): string[] {
+    const rows = this.db
+      .prepare('SELECT DISTINCT bound_origin FROM device_sessions WHERE expires_at > ? ORDER BY bound_origin ASC')
+      .all(now) as unknown as Array<{ bound_origin: string }>
+    return rows.map((row) => row.bound_origin).filter((value) => typeof value === 'string' && value.length > 0)
   }
 
   touchSession(credentialHash: string, now: number): void {

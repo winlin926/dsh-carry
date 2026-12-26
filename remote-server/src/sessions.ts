@@ -46,7 +46,12 @@ export class SessionService {
   }
 
   /** Resolve a session token for a request originating from `boundOrigin`. */
-  resolve(token: string | null, boundOrigin: string, now = Date.now()): SessionContext | null {
+  resolve(
+    token: string | null,
+    boundOrigin: string,
+    now = Date.now(),
+    options: { allowRenew?: boolean } = {},
+  ): SessionContext | null {
     if (!token) return null
     const hash = hashToken(token)
     const session = this.repos.findSession(hash)
@@ -61,8 +66,9 @@ export class SessionService {
 
     let refreshedCookie: string | undefined
     let resolvedSession = session
+    const allowRenew = options.allowRenew ?? true
     const extended = now + this.config.sessionTtlMs
-    if (session.expires_at - now < SESSION_RENEWAL_THRESHOLD_MS && extended > session.expires_at) {
+    if (allowRenew && session.expires_at - now < SESSION_RENEWAL_THRESHOLD_MS && extended > session.expires_at) {
       this.repos.extendSession(hash, extended, now)
       resolvedSession = { ...session, expires_at: extended, last_seen_at: now }
       refreshedCookie = formatSessionCookie(token, extended, now)

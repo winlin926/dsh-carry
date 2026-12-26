@@ -4,7 +4,7 @@ import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
 import { HostController } from '../src/host/controller.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { generateKeyPairSync, randomBytes } from 'node:crypto'
+import { generateKeyPairSync, randomBytes, verify as verifySignature } from 'node:crypto'
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
@@ -18,6 +18,8 @@ import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { RELAY_MARK } from '../src/direct/protocol.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
+import { hostRegistrationTranscript } from '../src/remote/node-api.js'
+import { SERVICE_NODE_REVOCATIONS_FILE } from '../src/service-node/credentials.js'
 import { SERVICE_NODES_FILE, ServiceNode, unregisterServiceNode, type ServiceNodeOptions } from '../src/service-node.js'
 import {
   TUNNEL_FRAME_PAYLOAD_MAX,
@@ -230,7 +232,10 @@ async function startFakeNode(options: FakeNodeOptions = {}) {
     }
     if (options.authorize && !options.authorize(req)) {
       refusals += 1
-      socket.end('HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')
+      const body = JSON.stringify({ error: { code: 'AUTH_INVALID', message: 'The Host credential is not valid.' } })
+      socket.end(
+        `HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`,
+      )
       return
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
@@ -337,10 +342,10 @@ async function startUpstream(options: UpstreamOptions = {}) {
 }
 
 function hostIdentity() {
-  const { publicKey } = generateKeyPairSync('ed25519')
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
   const der = publicKey.export({ format: 'der', type: 'spki' })
   const parsed = identityOfPublicKey(Buffer.from(der))
-  return { identityKey: Buffer.from(der).toString('base64url'), hostId: parsed.hostId }
+  return { identityKey: Buffer.from(der).toString('base64url'), hostId: parsed.hostId, publicKey, privateKey }
 }
 
 interface ServiceFixture {
@@ -363,6 +368,7 @@ function serviceNode(
     upstreamOrigin: loopbackOrigin(upstreamPort),
     hostId: identity.hostId,
     identityKey: identity.identityKey,
+    privateKey: identity.privateKey,
     clientVersion: '9.9.9',
     upstreamCookie: () => 'session=host-cookie-secret',
     reconnect: { baseDelayMs: 20, maxDelayMs: 60, jitter: () => 0 },
@@ -390,12 +396,26 @@ describe('service node tunnel', () => {
 
     await waitFor(() => fixture.node.status().connected, '隧道已连接')
     expect(fake.registrations).toHaveLength(1)
-    expect(fake.registrations[0]?.body).toEqual({
+    const regBody = fake.registrations[0]?.body ?? {}
+    expect(regBody).toMatchObject({
       deviceId: fixture.identity.hostId,
       name: hostname().trim() || 'DeepSeek Harness',
       identityKey: fixture.identity.identityKey,
       clientVersion: '9.9.9',
     })
+    expect(typeof regBody.proof).toBe('string')
+    const transcript = Buffer.from(
+      hostRegistrationTranscript({
+        deviceId: String(regBody.deviceId),
+        name: String(regBody.name),
+        identityKey: String(regBody.identityKey),
+        clientVersion: String(regBody.clientVersion),
+      }),
+      'utf8',
+    )
+    expect(
+      verifySignature(null, transcript, fixture.identity.publicKey, Buffer.from(String(regBody.proof), 'base64url')),
+    ).toBe(true)
     expect(fake.registrations[0]?.authorization).toBeUndefined()
 
     const tunnel = await fake.waitTunnel()
@@ -761,7 +781,8 @@ describe('service node tunnel', () => {
     tunnel.send({ t: 'http.body.end', id: 'big' })
     const response = await tunnel.waitFrame('http.response')
     expect(response.frame).toMatchObject({ id: 'big', status: 200 })
-    expect(response.frame.headers['set-cookie']).toEqual(['a=1', 'b=2'])
+    // B-3: tunneled Host responses must never forward Set-Cookie into the relay's browser jar.
+    expect(response.frame.headers['set-cookie']).toBeUndefined()
     expect(response.frame.headers['transfer-encoding']).toBeUndefined()
     await tunnel.waitFrame('http.end')
     const chunks = tunnel.framesOf('http.chunk').filter((entry) => entry.frame.id === 'big')
@@ -1266,6 +1287,237 @@ describe('service node tunnel', () => {
     fixture.node.notifyDeviceRevoked('client-device-xyz')
     const revoked = await tunnel.waitFrame('pair.revoked')
     expect(revoked.frame).toEqual({ t: 'pair.revoked', clientDeviceId: 'client-device-xyz' })
+  })
+
+  it('persists offline pending revocations (including wildcard *) across restarts and clears after ack', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    const revocationsFile = join(storage, SERVICE_NODE_REVOCATIONS_FILE)
+
+    const first = serviceNode(fake.origin, storage, upstream.port)
+    first.node.notifyDeviceRevoked('offline-client-1')
+    first.node.notifyDeviceRevoked('*')
+    await first.node.stop()
+
+    const persisted = JSON.parse(await readFile(revocationsFile, 'utf8')) as {
+      revocations: Record<string, { hostId: string; devices: string[] }>
+    }
+    expect(persisted.revocations[fake.origin]?.devices).toEqual(['offline-client-1', '*'])
+
+    // Fresh ServiceNode instance after restart loads persisted revocations and flushes them on connect.
+    const second = serviceNode(fake.origin, storage, upstream.port, {
+      hostId: first.identity.hostId,
+      identityKey: first.identity.identityKey,
+      privateKey: first.identity.privateKey,
+    })
+    await second.start()
+    await waitFor(() => second.node.status().connected, '重启后隧道已连接')
+    const tunnel = await fake.waitTunnel(1)
+    const sentDevices: string[] = []
+    sentDevices.push((await tunnel.waitFrame('pair.revoked')).frame.clientDeviceId)
+    sentDevices.push((await tunnel.waitFrame('pair.revoked')).frame.clientDeviceId)
+    expect(sentDevices.sort()).toEqual(['*', 'offline-client-1'])
+
+    // Acknowledge both revocations from the node; persisted queue must clear cleanly.
+    tunnel.send({ t: 'pair.revoked', clientDeviceId: 'offline-client-1' })
+    tunnel.send({ t: 'pair.revoked', clientDeviceId: '*' })
+    await waitFor(() => {
+      try {
+        const current = JSON.parse(readFileSync(revocationsFile, 'utf8')) as {
+          revocations: Record<string, unknown>
+        }
+        return current.revocations[fake.origin] === undefined
+      } catch {
+        return false
+      }
+    }, '确认撤销后清理持久化记录')
+  })
+
+  it('preserves local credentials on transient 403/404/opaque-401 and only forgets on confirmed node 401', async () => {
+    const storage = await folder()
+    const upstream = await startUpstream()
+    const identity = hostIdentity()
+    let upgradeMode: 'ok' | '403' | '404' | 'proxy-401' | 'node-401' = 'ok'
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/hosts') {
+        req.resume()
+        req.on('end', () => {
+          res.writeHead(201, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ credential: 'cred-keep', host: { hostId: identity.hostId } }))
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ noServer: true })
+    server.on('upgrade', (req, socket, head) => {
+      socket.on('error', () => {})
+      if (upgradeMode === '403') {
+        socket.end('HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')
+        return
+      }
+      if (upgradeMode === '404') {
+        socket.end('HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n')
+        return
+      }
+      if (upgradeMode === 'proxy-401') {
+        const body = 'Proxy Authentication Required'
+        socket.end(
+          `HTTP/1.1 401 Unauthorized\r\ncontent-type: text/plain\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+        )
+        return
+      }
+      if (upgradeMode === 'node-401') {
+        const body = JSON.stringify({ error: { code: 'AUTH_INVALID', message: 'Invalid host credential.' } })
+        socket.end(
+          `HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+        )
+        return
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on('message', (data: unknown, isBinary: boolean) => {
+          if (!isBinary) return
+          const decoded = decodeTunnelFrame(toBuffer(data))
+          if (decoded.frame.t === 'ping') ws.send(encodeTunnelFrame({ t: 'pong', at: decoded.frame.at }))
+        })
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => {
+      wss.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const file = join(storage, SERVICE_NODES_FILE)
+    const node = new ServiceNode({
+      origin,
+      storage,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      privateKey: identity.privateKey,
+      clientVersion: '9.9.9',
+      upstreamOrigin: loopbackOrigin(upstream.port),
+      upstreamCookie: () => '',
+      reconnect: { baseDelayMs: 5_000, maxDelayMs: 5_000, jitter: () => 0 },
+    })
+    cleanups.push(() => node.stop())
+
+    await node.start()
+    await waitFor(() => node.status().connected, '首次连接')
+    await node.stop()
+
+    // 403, 404, and non-DSH proxy 401 must ALL preserve the saved credential.
+    for (const mode of ['403', '404', 'proxy-401'] as const) {
+      upgradeMode = mode
+      await node.start()
+      await node.stop()
+      const saved = JSON.parse(await readFile(file, 'utf8')) as { nodes: Record<string, { credential: string }> }
+      expect(saved.nodes[origin]?.credential, `credential must survive ${mode}`).toBe('cred-keep')
+    }
+
+    // Confirmed relay 401 AUTH_INVALID forgets the credential so the Host can re-register.
+    upgradeMode = 'node-401'
+    await node.start()
+    await waitFor(() => {
+      try {
+        const saved = JSON.parse(readFileSync(file, 'utf8')) as { nodes: Record<string, unknown> }
+        return saved.nodes[origin] === undefined
+      } catch {
+        return false
+      }
+    }, '确认 AUTH_INVALID 后删除本地凭据')
+    expect(node.status().lastError).toContain('节点拒绝了本机凭据')
+  })
+
+  it('supports non-blocking start({ wait: false }) and immediate reconnect() with refreshed proxy settings', async () => {
+    const storage = await folder()
+    const upstream = await startUpstream()
+    const identity = hostIdentity()
+    const releaseReg = Promise.withResolvers<void>()
+    let tunnelCount = 0
+    const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/hosts') {
+        req.resume()
+        req.on('end', () => {
+          void releaseReg.promise.then(() => {
+            res.writeHead(201, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ credential: 'cred-nonblock', host: { hostId: identity.hostId } }))
+          })
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    const wss = new WebSocketServer({ noServer: true })
+    server.on('upgrade', (req, socket, head) => {
+      socket.on('error', () => {})
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        tunnelCount += 1
+        ws.on('message', (data: unknown, isBinary: boolean) => {
+          if (!isBinary) return
+          const decoded = decodeTunnelFrame(toBuffer(data))
+          if (decoded.frame.t === 'ping') ws.send(encodeTunnelFrame({ t: 'pong', at: decoded.frame.at }))
+        })
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => {
+      wss.close()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    })
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+
+    let proxyCalls = 0
+    let currentProxy: string | undefined
+    const node = new ServiceNode({
+      origin,
+      storage,
+      hostId: identity.hostId,
+      identityKey: identity.identityKey,
+      privateKey: identity.privateKey,
+      clientVersion: '9.9.9',
+      upstreamOrigin: loopbackOrigin(upstream.port),
+      upstreamCookie: () => '',
+      resolveProxy: async () => {
+        proxyCalls += 1
+        return currentProxy
+      },
+      reconnect: { baseDelayMs: 60_000, maxDelayMs: 60_000, jitter: () => 0 },
+    })
+    cleanups.push(() => node.stop())
+
+    // start({ wait: false }) returns promptly while registration is still blocked.
+    const startedAt = Date.now()
+    await node.start({ wait: false })
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    expect(node.status().connected).toBe(false)
+
+    releaseReg.resolve()
+    await waitFor(() => node.status().connected, '后台启动完成连接')
+    expect(tunnelCount).toBe(1)
+    const callsBeforeReconnect = proxyCalls
+
+    // Inject a fake cached proxyAgent and verify reconnect() destroys it and re-resolves proxy immediately.
+    let agentDestroyed = false
+    ;(node as any).proxyAgent = {
+      url: 'http://127.0.0.1:9999',
+      agent: {
+        destroy: () => {
+          agentDestroyed = true
+        },
+      },
+    }
+    currentProxy = undefined
+    node.reconnect()
+    expect(agentDestroyed).toBe(true)
+    expect((node as any).proxyAgent).toBeUndefined()
+    await waitFor(() => tunnelCount === 2 && node.status().connected, 'reconnect() 立即重连成功')
+    expect(proxyCalls).toBeGreaterThan(callsBeforeReconnect)
   })
 })
 
@@ -2030,6 +2282,64 @@ describe('Track A tunnel compression & forwarding', () => {
     forwarder.end('gz-reset')
     await waitFor(() => sent.some((f) => f.t === 'http.error' && f.id === 'gz-reset'), 'gz-reset error')
     expect(sent.some((f) => f.t === 'http.end' && f.id === 'gz-reset')).toBe(false)
+  })
+
+  it('sends ws.close (not ws.ack failure) when ws@8 emits error in CLOSING state after open', async () => {
+    class FakeSocket extends EventEmitter {
+      static readonly OPEN = 1
+      readonly OPEN = 1
+      readyState = 0
+      protocol = ''
+      bufferedAmount = 0
+      terminated = false
+      send(): void {}
+      pause(): void {}
+      resume(): void {}
+      close(): void {}
+      terminate(): void {
+        this.terminated = true
+        this.readyState = 3
+      }
+    }
+    const sockets: FakeSocket[] = []
+    class FakeWebSocket extends FakeSocket {
+      constructor() {
+        super()
+        sockets.push(this)
+      }
+    }
+    const sent: TunnelFrame[] = []
+    const forwarder = new ServiceWsForwarder(
+      {
+        send: (frame) => sent.push(frame),
+        resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
+        outboundBuffered: () => 0,
+        armDrain: () => {},
+      },
+      async () => ({ WebSocket: FakeWebSocket }) as unknown as typeof import('ws'),
+    )
+    cleanups.push(() => forwarder.failAll())
+
+    // Case 1: error BEFORE open -> ws.ack { ok: false, status: 502 }.
+    await forwarder.open('ws-pre-open', '/api/remote.mux', {})
+    sockets[0]!.readyState = 2 // CLOSING
+    sockets[0]!.emit('error', new Error('handshake failed'))
+    expect(sent.find((f) => f.t === 'ws.ack' && f.id === 'ws-pre-open')).toMatchObject({ ok: false, status: 502 })
+    expect(sent.some((f) => f.t === 'ws.close' && f.id === 'ws-pre-open')).toBe(false)
+
+    // Case 2: error AFTER open while ws@8 already set readyState = CLOSING (2) -> ws.close (never ws.ack).
+    await forwarder.open('ws-post-open', '/api/remote.mux', {})
+    sockets[1]!.readyState = 1 // OPEN
+    sockets[1]!.emit('open')
+    expect(sent.filter((f) => f.t === 'ws.ack' && f.id === 'ws-post-open')).toHaveLength(1)
+
+    sockets[1]!.readyState = 2 // CLOSING (ws@8 behavior on error)
+    sockets[1]!.emit('error', new Error('protocol error in CLOSING'))
+    sockets[1]!.emit('close', 1006, Buffer.alloc(0))
+    expect(sent.filter((f) => f.t === 'ws.ack' && f.id === 'ws-post-open')).toHaveLength(1)
+    expect(sent.filter((f) => f.t === 'ws.close' && f.id === 'ws-post-open')).toHaveLength(1)
+    expect(sent.find((f) => f.t === 'ws.close' && f.id === 'ws-post-open')).toMatchObject({ code: 1011 })
+    expect(sockets[1]!.terminated).toBe(true)
   })
 
   it('disables perMessageDeflate on ServiceWsForwarder loopback upstream WebSockets', async () => {

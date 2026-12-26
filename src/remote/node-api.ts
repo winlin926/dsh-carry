@@ -71,12 +71,26 @@ export interface NodePublicIdentity {
   publicKey: string
 }
 
-/** Body of `POST /v1/hosts`. A Host registers with `deviceId === hostId`. */
+/** Version of the `POST /v1/hosts` Ed25519 proof-of-possession transcript. */
+export const HOST_REGISTRATION_PROOF_VERSION = 1
+
+/** Body of `POST /v1/hosts`. A Host registers with `deviceId === hostId` and signs a PoP proof. */
 export interface HostRegistration {
   deviceId: string
   name: string
   identityKey: string
   clientVersion: string
+  proof?: string
+}
+
+/**
+ * Canonical transcript signed with the Host's Ed25519 private key for `POST /v1/hosts`.
+ * Pure string helper so `node-api.ts` stays browser-safe.
+ */
+export function hostRegistrationTranscript(
+  input: Pick<HostRegistration, 'deviceId' | 'name' | 'identityKey' | 'clientVersion'>,
+): string {
+  return `DSH-RELAY-HOST-REGISTER\0v=${HOST_REGISTRATION_PROOF_VERSION}\0${input.deviceId}\0${input.identityKey}\0${input.name.length}:${input.name}\0${input.clientVersion.length}:${input.clientVersion}`
 }
 
 export interface RegisteredHost {

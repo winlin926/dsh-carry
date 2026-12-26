@@ -113,7 +113,9 @@ const clientVersionSchema = z.string().refine((value) => {
 /**
  * Body of `POST /v1/hosts`. `identityKey` is Base64URL(SPKI DER) of the Host
  * public key — the same encoding as `host-identity.publicKey` in the Host
- * plugin (Ed25519 SPKI DER, 44 bytes / 59 characters).
+ * plugin (Ed25519 SPKI DER, 44 bytes / 59 characters). `proof` is checked
+ * immediately in the route handler so a legacy plugin omitting it gets a clear
+ * upgrade-required error instead of a generic schema error.
  */
 export const hostRegistrationSchema = z
   .object({
@@ -121,6 +123,7 @@ export const hostRegistrationSchema = z
     name: deviceNameSchema,
     identityKey: identityKeySchema,
     clientVersion: clientVersionSchema,
+    proof: z.string().max(512).optional(),
   })
   .strict()
 

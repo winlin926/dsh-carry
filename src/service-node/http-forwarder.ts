@@ -16,6 +16,8 @@ import type { ServiceTunnelIo } from './forward-shared.js'
 
 /** Connection response headers that describe the Host<->node hop, never the response itself. */
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection'])
+/** Headers that must never cross from a tunneled Host into the relay's browser cookie jar. */
+const STRIPPED_RESPONSE_HEADERS = new Set(['set-cookie'])
 /** Ask the node to stop sending request body frames above this much queued upstream data. */
 const REQUEST_QUEUE_HIGH_WATER = 1024 * 1024
 /** Defensive ceiling: an upload that queues more than this is aborted. */
@@ -94,7 +96,8 @@ export class ServiceHttpForwarder {
       rewriteLocation(response.headers, origin)
       const outgoing: TunnelHeaders = {}
       for (const [name, value] of Object.entries(response.headers)) {
-        if (value === undefined || HOP_BY_HOP.has(name)) continue
+        const lower = name.toLowerCase()
+        if (value === undefined || HOP_BY_HOP.has(lower) || STRIPPED_RESPONSE_HEADERS.has(lower)) continue
         outgoing[name] = value
       }
       const rawAcceptEncoding = headers['accept-encoding']

@@ -1,5 +1,6 @@
-import { createHash, createPublicKey, timingSafeEqual } from 'node:crypto'
+import { createHash, createPublicKey, timingSafeEqual, verify as verifySignature } from 'node:crypto'
 import { decodeEd25519SpkiBase64Url, deriveIdentityFromSpki } from '../../src/remote/identity.js'
+import { hostRegistrationTranscript } from '../../src/remote/node-api.js'
 import { ApiError } from './errors.js'
 
 /** Version prefix of the desktop<->server pairing transcript; bump only with a format change. */
@@ -89,6 +90,26 @@ export function deriveHostIdentity(identityKey: string): HostIdentity {
   return {
     hostId: derived.hostId,
     fingerprint: derived.fingerprint,
+  }
+}
+
+/** Verify the Host's Ed25519 Proof-of-Possession signature for `POST /v1/hosts`. */
+export function verifyHostRegistrationProof(input: {
+  deviceId: string
+  name: string
+  identityKey: string
+  clientVersion: string
+  proof: string
+}): boolean {
+  const signature = decodeCanonicalBase64Url(input.proof, 64)
+  const der = decodeEd25519SpkiBase64Url(input.identityKey)
+  if (signature === null || der === null) return false
+  try {
+    const publicKey = createPublicKey({ key: der, format: 'der', type: 'spki' })
+    const transcript = Buffer.from(hostRegistrationTranscript(input), 'utf8')
+    return verifySignature(null, transcript, publicKey, signature)
+  } catch {
+    return false
   }
 }
 

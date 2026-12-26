@@ -31,6 +31,10 @@ import { isNodeOwnedPath } from './paths.js'
 import { HOST_OFFLINE_MESSAGE, SESSION_REQUIRED_MESSAGE, stripSessionCookie, type TunnelCapacity } from './shared.js'
 
 const INBOUND_QUEUE_LIMIT = TUNNEL_WS_MESSAGE_MAX + TUNNEL_BACKPRESSURE_HIGH_WATER
+/** Hard cap on unsent bytes queued toward a browser client before closing the stalled socket. */
+export const CLIENT_SEND_HARD_LIMIT = 32 * 1024 * 1024
+/** WebSocket close reasons are capped at 123 bytes of UTF-8 per RFC 6455. */
+const CLOSE_REASON_MAX_BYTES = 123
 const MIN_QUEUED_MESSAGE_BYTES = 1024
 const CLIENT_PING_INTERVAL_MS = 30_000
 const CLIENT_FLOW_POLL_MS = 20
@@ -91,6 +95,27 @@ function sendableCloseCode(code: number | undefined, fallback = 1000): number {
   if (code >= 3000 && code <= 4999) return code
   if (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) return code
   return fallback
+}
+
+/** Truncate a WebSocket close reason to at most 123 UTF-8 bytes without splitting multi-byte code points. */
+export function truncateCloseReason(reason: unknown): string | undefined {
+  const text =
+    typeof reason === 'string'
+      ? reason.trim()
+      : reason instanceof Uint8Array
+        ? Buffer.from(reason).toString('utf8').trim()
+        : ''
+  if (!text) return undefined
+  if (Buffer.byteLength(text, 'utf8') <= CLOSE_REASON_MAX_BYTES) return text
+  let out = ''
+  let bytes = 0
+  for (const char of text) {
+    const size = Buffer.byteLength(char, 'utf8')
+    if (bytes + size > CLOSE_REASON_MAX_BYTES) break
+    out += char
+    bytes += size
+  }
+  return out || undefined
 }
 
 function readProtocols(raw: string | string[] | undefined): string[] {
@@ -273,6 +298,9 @@ export class WsTunnelProxy {
     if (exchange.done) return
     if (exchange.acked) {
       this.deps.logger.debug({ event: 'tunnel.ws.ack.duplicate', hostId, id: frame.id })
+      if (!frame.ok) {
+        this.closeExchange(exchange, 1011, truncateCloseReason(frame.message) ?? 'upstream websocket failed')
+      }
       return
     }
     exchange.acked = true
@@ -312,7 +340,15 @@ export class WsTunnelProxy {
     }
     const client = exchange.client
     if (!client || client.readyState !== client.OPEN || exchange.done) return
-    this.touch(exchange)
+    if (client.bufferedAmount > CLIENT_SEND_HARD_LIMIT) {
+      this.deps.logger.warn({ event: 'tunnel.ws.backpressure', hostId: exchange.hostId, id: exchange.id })
+      this.closeExchange(exchange, 1013, 'client send queue full')
+      return
+    }
+    // Do not refresh the idle timeout while the client socket is backpressured/stalled.
+    if (!exchange.hostPaused && client.bufferedAmount <= TUNNEL_BACKPRESSURE_HIGH_WATER) {
+      this.touch(exchange)
+    }
     const assembled = assembleTunnelWsFrame(exchange.pendingMessage, frame, payload)
     if (assembled.status === 'error') {
       this.closeExchange(exchange, assembled.code, assembled.reason)
@@ -320,8 +356,13 @@ export class WsTunnelProxy {
     }
     exchange.pendingMessage = assembled.pending
     if (assembled.status !== 'message') return
+    const data = assembled.data === payload ? Buffer.from(payload) : assembled.data
+    if (client.bufferedAmount + data.byteLength > CLIENT_SEND_HARD_LIMIT) {
+      this.deps.logger.warn({ event: 'tunnel.ws.backpressure', hostId: exchange.hostId, id: exchange.id })
+      this.closeExchange(exchange, 1013, 'client send queue full')
+      return
+    }
     try {
-      const data = assembled.data === payload ? Buffer.from(payload) : assembled.data
       client.send(
         data,
         { binary: assembled.binary, compress: data.byteLength >= TUNNEL_WS_COMPRESS_THRESHOLD },
@@ -341,7 +382,7 @@ export class WsTunnelProxy {
     if (!exchange || exchange.hostId !== hostId || exchange.done) return
     const client = exchange.client
     this.settle(exchange)
-    closeEndpoint(client, exchange.socket, sendableCloseCode(frame.code, 1000), frame.reason?.slice(0, 120))
+    closeEndpoint(client, exchange.socket, sendableCloseCode(frame.code, 1000), truncateCloseReason(frame.reason))
   }
 
   /** Host paused reading the browser's messages (its upload buffer is full). */
@@ -406,12 +447,14 @@ export class WsTunnelProxy {
     exchange.pingTimer.unref()
     client.on('message', (data, isBinary) => this.queueClientMessage(exchange, client, toBuffer(data), isBinary))
     client.on('close', (code, reason) => {
-      const close = () => this.closeExchange(exchange, sendableCloseCode(code, 1000), reason.toString().slice(0, 120))
+      const safeReason = truncateCloseReason(reason) ?? ''
+      const close = () => this.closeExchange(exchange, sendableCloseCode(code, 1000), safeReason)
       if (code !== 1006 && exchange.queuedBytes) void exchange.sendQueue.then(close)
       else close()
     })
     client.on('error', () => {
-      // A socket error is always followed by close.
+      // Tear down post-open socket errors cleanly rather than leaving the exchange open.
+      if (!exchange.done) this.closeExchange(exchange, 1011, 'client socket error')
     })
     client.on('pong', () => this.touch(exchange))
     client.on('ping', () => this.touch(exchange))
@@ -450,7 +493,13 @@ export class WsTunnelProxy {
   }
 
   private maybePauseHost(exchange: WsExchange, client: WebSocket): void {
-    if (exchange.done || exchange.hostPaused) return
+    if (exchange.done) return
+    if (client.bufferedAmount > CLIENT_SEND_HARD_LIMIT) {
+      this.deps.logger.warn({ event: 'tunnel.ws.backpressure', hostId: exchange.hostId, id: exchange.id })
+      this.closeExchange(exchange, 1013, 'client send queue full')
+      return
+    }
+    if (exchange.hostPaused) return
     if (client.bufferedAmount <= TUNNEL_BACKPRESSURE_HIGH_WATER) return
     exchange.hostPaused = true
     this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.pause', id: exchange.id })
@@ -460,9 +509,15 @@ export class WsTunnelProxy {
         this.clearFlowTimer(exchange)
         return
       }
+      if (client.bufferedAmount > CLIENT_SEND_HARD_LIMIT) {
+        this.deps.logger.warn({ event: 'tunnel.ws.backpressure', hostId: exchange.hostId, id: exchange.id })
+        this.closeExchange(exchange, 1013, 'client send queue full')
+        return
+      }
       if (client.bufferedAmount > TUNNEL_BACKPRESSURE_LOW_WATER) return
       exchange.hostPaused = false
       this.clearFlowTimer(exchange)
+      this.touch(exchange)
       this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.resume', id: exchange.id })
     }, CLIENT_FLOW_POLL_MS)
     exchange.flowTimer.unref()
@@ -490,9 +545,10 @@ export class WsTunnelProxy {
   private closeExchange(exchange: WsExchange, code: number, reason: string): void {
     if (exchange.done) return
     const safeCode = sendableCloseCode(code, 1000)
+    const safeReason = truncateCloseReason(reason) ?? ''
     this.settle(exchange)
-    this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code: safeCode, reason })
-    closeEndpoint(exchange.client, exchange.socket, safeCode, reason)
+    this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code: safeCode, reason: safeReason })
+    closeEndpoint(exchange.client, exchange.socket, safeCode, safeReason || undefined)
   }
 
   private settle(exchange: WsExchange): void {

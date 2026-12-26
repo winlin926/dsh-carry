@@ -1,13 +1,17 @@
+import { sign, type KeyObject } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { createOutboundProxy } from '../outbound-proxy.js'
-import { NODE_API, type HostRegistration } from '../remote/node-api.js'
+import { NODE_API, hostRegistrationTranscript, type HostRegistration } from '../remote/node-api.js'
 import { writeFileAtomic } from '../shared/atomic-file.js'
 
 /** The durable per-node credential file inside the plugin storage directory. */
 export const SERVICE_NODES_FILE = 'service-nodes.json'
+/** Durable per-node queued device revocations (`pair.revoked`) inside the plugin storage directory. */
+export const SERVICE_NODE_REVOCATIONS_FILE = 'service-node-revocations.json'
 const SERVICE_NODES_VERSION = 1
+const SERVICE_NODE_REVOCATIONS_VERSION = 1
 /** Fallback name when neither hostAlias nor OS hostname is available. */
 const REGISTER_NAME = 'DeepSeek Harness'
 const REGISTER_TIMEOUT_MS = 20_000
@@ -110,6 +114,129 @@ export async function readNodes(file: string): Promise<Record<string, StoredNode
 
 export async function writeNodes(file: string, nodes: Record<string, StoredNode>): Promise<void> {
   await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODES_VERSION, nodes }), { mode: 0o600 })
+}
+
+interface StoredRevocationEntry {
+  hostId: string
+  devices: string[]
+}
+
+const revocationFileQueues = new Map<string, Promise<void>>()
+
+async function readRevocationMap(file: string): Promise<Record<string, StoredRevocationEntry>> {
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (failure) {
+    if ((failure as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    return {}
+  }
+  try {
+    const parsed: unknown = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const row = parsed as Record<string, unknown>
+    if (row.version !== SERVICE_NODE_REVOCATIONS_VERSION) return {}
+    if (!row.revocations || typeof row.revocations !== 'object' || Array.isArray(row.revocations)) return {}
+    const out: Record<string, StoredRevocationEntry> = {}
+    for (const [origin, entry] of Object.entries(row.revocations as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const record = entry as Record<string, unknown>
+      if (typeof record.hostId !== 'string' || !record.hostId) continue
+      if (!Array.isArray(record.devices)) continue
+      const devices = [
+        ...new Set(record.devices.filter((item): item is string => typeof item === 'string' && item.length > 0)),
+      ]
+      if (devices.length > 0) out[origin] = { hostId: record.hostId, devices }
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+/** Load persisted queued device revocations for one `(origin, hostId)` pair. */
+export async function readPendingRevocations(file: string, origin: string, hostId: string): Promise<string[]> {
+  const map = await readRevocationMap(file)
+  const entry = map[origin]
+  if (!entry || entry.hostId !== hostId) return []
+  return entry.devices
+}
+
+/** Atomically update persisted queued device revocations for one `(origin, hostId)` pair. */
+export function writePendingRevocations(
+  file: string,
+  origin: string,
+  hostId: string,
+  devices: readonly string[],
+): Promise<void> {
+  const unique = [...new Set(devices.filter((item) => item.length > 0))]
+  const previous = revocationFileQueues.get(file) ?? Promise.resolve()
+  const run = previous.then(
+    async () => {
+      const map = await readRevocationMap(file)
+      if (unique.length === 0) {
+        if (!(origin in map)) return
+        delete map[origin]
+      } else {
+        map[origin] = { hostId, devices: unique }
+      }
+      await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODE_REVOCATIONS_VERSION, revocations: map }), {
+        mode: 0o600,
+      })
+    },
+    async () => {
+      const map = await readRevocationMap(file)
+      if (unique.length === 0) {
+        if (!(origin in map)) return
+        delete map[origin]
+      } else {
+        map[origin] = { hostId, devices: unique }
+      }
+      await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODE_REVOCATIONS_VERSION, revocations: map }), {
+        mode: 0o600,
+      })
+    },
+  )
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  revocationFileQueues.set(file, tail)
+  void tail.then(() => {
+    if (revocationFileQueues.get(file) === tail) revocationFileQueues.delete(file)
+  })
+  return run
+}
+
+/** Parse `{ error: { code, message } }` or flat `{ code, message }` from a relay JSON error body. */
+export function parseRelayErrorBody(bodyText: string): { code?: string; message?: string } {
+  if (!bodyText) return {}
+  try {
+    const parsed: unknown = JSON.parse(bodyText)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const row = parsed as Record<string, unknown>
+    const nested =
+      row.error && typeof row.error === 'object' && !Array.isArray(row.error)
+        ? (row.error as Record<string, unknown>)
+        : undefined
+    const code = typeof nested?.code === 'string' ? nested.code : typeof row.code === 'string' ? row.code : undefined
+    const message =
+      typeof nested?.message === 'string' ? nested.message : typeof row.message === 'string' ? row.message : undefined
+    return { ...(code ? { code } : {}), ...(message ? { message } : {}) }
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * True only when the relay itself confirmed the Host credential is invalid/missing (`401` with
+ * `AUTH_INVALID` or `AUTH_REQUIRED`). Transient proxy/WAF `403`, `404`, or opaque `401` responses
+ * must never wipe local Host credentials.
+ */
+export function isConfirmedNodeAuthRejection(status: number, bodyText: string): boolean {
+  if (status !== 401) return false
+  const { code } = parseRelayErrorBody(bodyText)
+  return code === 'AUTH_INVALID' || code === 'AUTH_REQUIRED'
 }
 
 const nodeFileQueues = new Map<string, Promise<void>>()
@@ -223,11 +350,22 @@ export async function registerHostOnNode(options: {
   origin: string
   hostId: string
   identityKey: string
+  privateKey?: KeyObject
   clientVersion: string
   hostName?: string
   resolveProxy?: ResolveOutboundProxy
 }): Promise<string> {
   const name = options.hostName?.trim() || hostname().trim() || REGISTER_NAME
+  const registration: HostRegistration = {
+    deviceId: options.hostId,
+    name,
+    identityKey: options.identityKey,
+    clientVersion: options.clientVersion,
+  }
+  if (options.privateKey) {
+    const transcript = Buffer.from(hostRegistrationTranscript(registration), 'utf8')
+    registration.proof = sign(null, transcript, options.privateKey).toString('base64url')
+  }
   let response: Response
   try {
     response = await proxyFetch(
@@ -235,12 +373,7 @@ export async function registerHostOnNode(options: {
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          deviceId: options.hostId,
-          name,
-          identityKey: options.identityKey,
-          clientVersion: options.clientVersion,
-        } satisfies HostRegistration),
+        body: JSON.stringify(registration),
         signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
       },
       options.resolveProxy,
@@ -251,24 +384,39 @@ export async function registerHostOnNode(options: {
   }
   if (response.status === 409) {
     const body = await response.text().catch(() => '')
-    let code = ''
-    try {
-      const parsed: unknown = JSON.parse(body)
-      if (parsed && typeof parsed === 'object') {
-        const row = parsed as Record<string, unknown>
-        const nested = row.error && typeof row.error === 'object' ? (row.error as Record<string, unknown>) : undefined
-        const value = nested?.code ?? row.code
-        if (typeof value === 'string') code = value
-      }
-    } catch {
-      /* the message below covers an opaque 409 */
-    }
+    const { code } = parseRelayErrorBody(body)
     if (code === 'IDENTITY_IN_USE') throw new ServiceNodeError('该主机身份已被其他注册占用，请检查节点配置。')
     if (code === 'HOST_ALREADY_REGISTERED')
       throw new ServiceNodeError(
         '节点上已存在该主机的注册记录，但本机没有保存凭据。请在节点上重置该主机，或恢复本机的服务节点凭据文件。',
       )
     throw new ServiceNodeError('节点拒绝了本机注册（HTTP 409）。')
+  }
+  if (response.status === 426) {
+    response.body?.cancel().catch(() => undefined)
+    throw new ServiceNodeError('该自建中继需要新版主机签名注册，请更新电脑端插件后重试。')
+  }
+  if (response.status === 400 || response.status === 401) {
+    const body = await response.text().catch(() => '')
+    const { code, message } = parseRelayErrorBody(body)
+    if (code === 'CLIENT_UPGRADE_REQUIRED') {
+      throw new ServiceNodeError('该自建中继需要新版主机签名注册，请更新电脑端插件后重试。')
+    }
+    if (code === 'HOST_PROOF_INVALID') {
+      throw new ServiceNodeError('本机注册签名校验失败，请检查主机身份文件后重试。')
+    }
+    // Legacy relay nodes use strict schema validation and reject the new `proof` field with 400 INVALID_REQUEST.
+    if (
+      response.status === 400 &&
+      registration.proof !== undefined &&
+      code === 'INVALID_REQUEST' &&
+      typeof message === 'string' &&
+      /unrecognized key/iu.test(message) &&
+      /\bproof\b/iu.test(message)
+    ) {
+      throw new ServiceNodeError('该自建中继版本过旧，不支持新版主机签名注册，请更新自建中继后重试。')
+    }
+    throw new ServiceNodeError(`节点注册失败（HTTP ${response.status}）。`)
   }
   if (response.status !== 201) {
     response.body?.cancel().catch(() => undefined)
@@ -314,9 +462,13 @@ export async function issueNodePairingTicket(options: {
     const code = (failure as NodeJS.ErrnoException).code
     throw new ServiceNodeError(code ? `无法连接服务节点的配对接口（${code}）。` : '无法连接服务节点的配对接口。')
   }
-  if (response.status === 401 || response.status === 403) options.onUnauthorized()
   if (response.status !== 201) {
-    response.body?.cancel().catch(() => undefined)
+    if (response.status === 401) {
+      const body = await response.text().catch(() => '')
+      if (isConfirmedNodeAuthRejection(response.status, body)) options.onUnauthorized()
+    } else {
+      response.body?.cancel().catch(() => undefined)
+    }
     throw new ServiceNodeError(`节点没有签发配对票据（HTTP ${response.status}）。`)
   }
   let body: unknown

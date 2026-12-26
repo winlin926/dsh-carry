@@ -13,12 +13,20 @@ export function clientIp(req: IncomingMessage, config: Config): string {
   return req.socket.remoteAddress ?? 'unknown'
 }
 
-/** Rightmost X-Forwarded-For entry: the address appended by the trusted proxy nearest to us. */
-function lastForwardedFor(value: string | string[] | undefined): string | null {
+/** Rightmost X-Forwarded-* entry: the value appended by the trusted proxy nearest to us. */
+function lastForwardedValue(value: string | string[] | undefined): string | null {
   if (value === undefined) return null
   const raw = Array.isArray(value) ? value.join(',') : value
-  const parts = raw.split(',')
-  return parts[parts.length - 1]?.trim() ?? ''
+  const parts = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+  return parts.length > 0 ? parts[parts.length - 1]! : null
+}
+
+/** Rightmost X-Forwarded-For entry: the address appended by the trusted proxy nearest to us. */
+function lastForwardedFor(value: string | string[] | undefined): string | null {
+  return lastForwardedValue(value)
 }
 
 function firstHeaderValue(value: string | string[] | undefined): string | null {
@@ -27,30 +35,113 @@ function firstHeaderValue(value: string | string[] | undefined): string | null {
   return raw !== undefined && raw.length > 0 ? raw : null
 }
 
-/** Canonical origin clients use to reach this node. */
-export function canonicalOrigin(req: IncomingMessage, config: Config): string {
-  if (config.publicOrigin) return config.publicOrigin
-  const forwardedProto = config.trustProxy
-    ? firstHeaderValue(req.headers['x-forwarded-proto'])?.split(',')[0]?.trim()
-    : undefined
-  const proto = forwardedProto === 'https' ? 'https' : 'http'
-  const forwardedHost = config.trustProxy
-    ? firstHeaderValue(req.headers['x-forwarded-host'])?.split(',')[0]?.trim()
-    : undefined
-  const host = forwardedHost ?? firstHeaderValue(req.headers.host) ?? 'localhost'
-  return `${proto}://${host}`
+function normalizeHttpOrigin(candidate: string): string | null {
+  try {
+    const url = new URL(candidate)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
+function parseValidHost(host: string | null): string | null {
+  if (!host) return null
+  const trimmed = host.trim()
+  if (trimmed.length === 0 || /[\s/@\\]/u.test(trimmed)) return null
+  try {
+    const url = new URL(`http://${trimmed}`)
+    return url.host.length > 0 ? url.host : null
+  } catch {
+    return null
+  }
+}
+
+export interface DeploymentOriginResolution {
+  origin: string | null
+  source: 'public-origin' | 'allowed-origin' | 'persisted-session' | 'none'
+  /** Set only when behind a trusted proxy and no reliable origin can be determined from config or persisted state. */
+  guidance?: string
 }
 
 /**
- * Browser writes must come from the configured origin (or the request's own
- * origin in development). Requests without an `Origin` header are non-browser
- * clients (Host CLI, curl, health checks) and are allowed through.
+ * Determine a stable deployment origin without blocking legacy deployments that omit `PUBLIC_ORIGIN`.
+ * Explicit `PUBLIC_ORIGIN` always wins; otherwise a single `ALLOWED_ORIGINS` entry or a single persisted
+ * session `bound_origin` is reused reliably when behind a trusted proxy.
+ */
+export function resolveDeploymentOrigin(config: Config, persistedOrigins: string[] = []): DeploymentOriginResolution {
+  if (config.publicOrigin) {
+    return { origin: config.publicOrigin, source: 'public-origin' }
+  }
+  if (config.trustProxy) {
+    if (config.allowedOrigins.length === 1) {
+      return { origin: config.allowedOrigins[0]!, source: 'allowed-origin' }
+    }
+    const validPersisted = [
+      ...new Set(persistedOrigins.map(normalizeHttpOrigin).filter((v): v is string => v !== null)),
+    ]
+    if (validPersisted.length === 1) {
+      return { origin: validPersisted[0]!, source: 'persisted-session' }
+    }
+    return {
+      origin: null,
+      source: 'none',
+      guidance:
+        'PUBLIC_ORIGIN is not set and could not be determined reliably from trusted config or existing sessions. Set PUBLIC_ORIGIN=https://relay.example.com in your deployment configuration.',
+    }
+  }
+  return { origin: null, source: 'none' }
+}
+
+/** Canonical origin clients use to reach this node. */
+export function canonicalOrigin(req: IncomingMessage, config: Config): string {
+  if (config.publicOrigin) return config.publicOrigin
+  if (config.fallbackOrigin) return config.fallbackOrigin
+  const forwardedProto = config.trustProxy
+    ? lastForwardedValue(req.headers['x-forwarded-proto'])?.toLowerCase()
+    : undefined
+  const proto = forwardedProto === 'https' ? 'https' : 'http'
+  const forwardedHost = config.trustProxy ? parseValidHost(lastForwardedValue(req.headers['x-forwarded-host'])) : null
+  const host = forwardedHost ?? parseValidHost(firstHeaderValue(req.headers.host)) ?? 'localhost'
+  return `${proto}://${host}`
+}
+
+function singleHeaderValue(value: string | string[] | undefined): string | null | 'invalid' {
+  if (value === undefined) return null
+  if (Array.isArray(value)) {
+    if (value.length !== 1) return 'invalid'
+    return value[0] ?? ''
+  }
+  return value
+}
+
+/**
+ * Browser writes and WebSocket upgrades must come from the configured origin (or
+ * the request's own origin in development). Empty `Origin:` headers are rejected,
+ * and `Sec-Fetch-Site` is enforced when present on browser requests. Non-browser
+ * clients (Host plugin, curl, health checks) send neither header and are allowed.
  */
 export function originAllowed(req: IncomingMessage, config: Config): boolean {
-  const origin = firstHeaderValue(req.headers.origin)
-  if (origin === null) return true
-  if (config.allowedOrigins.includes(origin)) return true
-  return origin === canonicalOrigin(req, config)
+  const rawOrigin = singleHeaderValue(req.headers.origin)
+  if (rawOrigin === 'invalid') return false
+
+  const rawFetchSite = singleHeaderValue(req.headers['sec-fetch-site'])
+  if (rawFetchSite === 'invalid') return false
+  const fetchSite = rawFetchSite !== null ? rawFetchSite.trim().toLowerCase() : null
+
+  if (rawOrigin !== null) {
+    const origin = rawOrigin.trim()
+    if (origin.length === 0) return false
+    if (config.allowedOrigins.includes(origin)) return true
+    if (fetchSite !== null && fetchSite !== 'same-origin' && fetchSite !== 'none') return false
+    return origin === canonicalOrigin(req, config)
+  }
+
+  if (fetchSite !== null) {
+    return fetchSite === 'same-origin' || fetchSite === 'none'
+  }
+  return true
 }
 
 export function isWriteMethod(method: string | undefined): boolean {
