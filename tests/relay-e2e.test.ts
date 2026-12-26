@@ -325,7 +325,8 @@ describe('Host <-> remote-server end-to-end integration', () => {
     expect(swScript).toContain("addEventListener('push'")
     expect(swScript).toContain("addEventListener('notificationclick'")
 
-    // 4. Desktop revokes the relay device -> Host sends pair.revoked over tunnel -> remote-server clears the relationship.
+    // 4. Desktop revokes the relay device -> Host sends pair.revoked over tunnel -> remote-server clears the relationship
+    // and deletes the orphaned device session (B-4) because no paired hosts remain.
     const statusBeforeRevoke = await fixture.manage({ action: 'status' })
     const relayDevice = statusBeforeRevoke.devices.find((d: { id: string }) => d.id.startsWith('relay-'))
     expect(relayDevice).toBeTruthy()
@@ -334,9 +335,7 @@ describe('Host <-> remote-server end-to-end integration', () => {
     await vi.waitFor(
       async () => {
         const res = await fetch(`${fixture.origin}/v1/hosts`, { headers: { cookie: cookieHeader } })
-        expect(res.status).toBe(200)
-        const data = (await res.json()) as { hosts: unknown[] }
-        expect(data.hosts).toHaveLength(0)
+        expect(res.status).toBe(401)
       },
       { timeout: 5_000 },
     )
