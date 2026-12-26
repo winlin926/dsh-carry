@@ -196,11 +196,17 @@ export interface ServicePairing {
   deviceName: string
   expiresAt: number
 }
+export interface ServiceNodeUnregisterNotice {
+  origin: string
+  message: string
+}
 export interface ServiceNodeState {
   origin: string
   connected: boolean
   lastError?: string
   pendingPairings: ServicePairing[]
+  /** Present when removing a relay node failed to unregister this Host remotely. */
+  unregisterNotice?: ServiceNodeUnregisterNotice
 }
 export type QuickPublicPhase = 'idle' | 'probing' | 'starting' | 'verifying' | 'ready' | 'error'
 export type QuickPublicProvider = QuickPublicProviderName
@@ -270,6 +276,10 @@ export interface Status {
   lastError?: string
   gatewayPort: number
   local: boolean
+  /** True on the local panel when at least one LAN address is currently usable for QR pairing. */
+  lanAvailable?: boolean
+  /** True on the local panel when the user manually switched a public entry's QR to LAN. */
+  manualLanQr?: boolean
   expiresAt?: number
   qr?: string
   links: Array<{ base: string; url?: string }>
@@ -395,7 +405,7 @@ export type ManageActionInput =
   | { action: 'switch' }
   | { action: 'refresh' }
   | { action: 'reloadLanCertificate' }
-  | { action: 'selectLanAddress'; base?: string }
+  | { action: 'selectLanAddress'; base?: string | null }
   | { action: 'approve'; id: string; name?: string; fingerprint?: string }
   | { action: 'reject'; id: string }
   | { action: 'revoke'; id: string }

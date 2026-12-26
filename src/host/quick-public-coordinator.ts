@@ -3,6 +3,7 @@ import type { PublicAccess } from '../public-access.js'
 import type { LocalizedText } from '../shared/manage-contract.js'
 import {
   QuickPublicError,
+  cleanupStaleTailscaleFunnel,
   openQuickPublic,
   waitForPublicEntry,
   type QuickPublicOpening,
@@ -22,6 +23,8 @@ const combinedLocalized = (problems: readonly LocalizedText[]): LocalizedText =>
 
 export interface QuickPublicCoordinatorDeps {
   access: PublicAccess
+  storage?: string
+  log?: (message: string) => void
   publicPort: () => number
   resolveProxy: (signal: AbortSignal) => Promise<string | undefined>
   isDisposed: () => boolean
@@ -62,6 +65,15 @@ export class QuickPublicCoordinator {
 
   isReady(): boolean {
     return this._state.phase === 'ready'
+  }
+
+  /** Cleans up an app-created Tailscale Funnel left behind after an unclean exit, without touching user funnels. */
+  async cleanupStaleTailscaleFunnel(): Promise<boolean> {
+    if (!this.deps.storage) return false
+    return cleanupStaleTailscaleFunnel({
+      storage: this.deps.storage,
+      log: this.deps.log,
+    })
   }
 
   private isTunnelAlive(tunnel: QuickPublicTunnel | undefined): boolean {
@@ -364,6 +376,8 @@ export class QuickPublicCoordinator {
       this._state = { phase: 'probing', provider: preferredProvider ?? null }
       opening = await openQuickPublic({
         port,
+        storage: this.deps.storage,
+        log: this.deps.log,
         proxy: await this.deps.resolveProxy(signal),
         preferredProvider,
         signal,

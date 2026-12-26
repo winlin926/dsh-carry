@@ -1,12 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PublicAccess } from '../src/public-access.js'
 import { QuickPublicCoordinator, type QuickPublicCoordinatorDeps } from '../src/host/quick-public-coordinator.js'
-import { openQuickPublic, waitForPublicEntry, type QuickPublicTunnel } from '../src/host/quick-public.js'
+import {
+  cleanupStaleTailscaleFunnel,
+  openQuickPublic,
+  waitForPublicEntry,
+  type QuickPublicTunnel,
+} from '../src/host/quick-public.js'
 import type { LaunchPlan } from '../src/host/types.js'
 
 vi.mock('../src/host/quick-public.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/host/quick-public.js')>()
-  return { ...actual, openQuickPublic: vi.fn(), waitForPublicEntry: vi.fn() }
+  return {
+    ...actual,
+    cleanupStaleTailscaleFunnel: vi.fn(async () => false),
+    openQuickPublic: vi.fn(),
+    waitForPublicEntry: vi.fn(),
+  }
 })
 
 const CF = 'https://calm-river-1234.trycloudflare.com'
@@ -45,6 +55,7 @@ function harness() {
   vi.mocked(waitForPublicEntry).mockImplementation(async () => verifications.shift() ?? true)
   const deps: QuickPublicCoordinatorDeps = {
     access: access as unknown as PublicAccess,
+    storage: '/tmp/test-quick-storage',
     publicPort: () => 43128,
     resolveProxy: async () => undefined,
     isDisposed: () => false,
@@ -88,5 +99,15 @@ describe('QuickPublicCoordinator rollback lifecycle', () => {
     expect(h.startMonitor).toHaveBeenCalledTimes(2)
     expect(h.startMonitor).toHaveBeenLastCalledWith(false)
     expect(h.stops).toEqual([TS])
+  })
+
+  it('delegates stale Tailscale Funnel cleanup to quick-public with configured storage', async () => {
+    const h = harness()
+    vi.mocked(cleanupStaleTailscaleFunnel).mockResolvedValueOnce(true)
+    expect(await h.coordinator.cleanupStaleTailscaleFunnel()).toBe(true)
+    expect(cleanupStaleTailscaleFunnel).toHaveBeenCalledWith({
+      storage: '/tmp/test-quick-storage',
+      log: undefined,
+    })
   })
 })

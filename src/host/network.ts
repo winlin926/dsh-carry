@@ -81,9 +81,9 @@ function secretsMatch(actual: string, expected: Buffer): boolean {
   return actualBuf.length === expected.length && timingSafeEqual(actualBuf, expected)
 }
 
-/** Adapters that are rarely the network a phone is on: virtual switches, VPN / proxy tunnels. */
+/** Adapters that are rarely the network a phone is on: virtual switches, VPN / proxy tunnels, Windows hotspot/Wi-Fi Direct. */
 const VIRTUAL_ADAPTER =
-  /vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|tailscale|zerotier|tap|tun|vpn|clash|mihomo|meta|wintun|utun|bluetooth/i
+  /vethernet|wsl|hyper-v|vmware|virtualbox|vbox|docker|loopback|tailscale|zerotier|tap|tun|vpn|clash|mihomo|meta|wintun|utun|bluetooth|local area connection\*|本地连接\*/i
 
 function rankedLanRows(interfaces = networkInterfaces()) {
   const rows = Object.entries(interfaces).flatMap(([name, list]) =>
@@ -93,7 +93,8 @@ function rankedLanRows(interfaces = networkInterfaces()) {
     const [a = 0, b = 0] = row.address.split('.').map(Number)
     // Link-local and the 198.18/15 range used by TUN proxies are not reachable from a phone.
     if ((a === 169 && b === 254) || (a === 198 && (b === 18 || b === 19))) return 3
-    if (VIRTUAL_ADAPTER.test(row.name)) return 2
+    // Windows Mobile Hotspot / ICS virtual adapter commonly binds 192.168.137.1.
+    if (VIRTUAL_ADAPTER.test(row.name) || row.address === '192.168.137.1') return 2
     return (a === 192 && b === 168) || a === 10 || (a === 172 && b >= 16 && b <= 31) ? 0 : 1
   }
   return rows

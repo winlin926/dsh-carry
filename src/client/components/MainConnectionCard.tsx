@@ -1,5 +1,13 @@
 import * as React from 'react'
-import { address, nodeHost, shortHostLabel, type ClientLocale, type PublicNode, type Status } from '../model.js'
+import {
+  address,
+  nodeHost,
+  publicDomainHealth,
+  shortHostLabel,
+  type ClientLocale,
+  type PublicNode,
+  type Status,
+} from '../model.js'
 import type { PublicMethodRowId } from './PublicTab.js'
 import { ChevronDownIcon, GlobeIcon, InlineNotice, RefreshIcon, WifiIcon, useText } from './Primitives.js'
 
@@ -37,6 +45,9 @@ export function classifyLanAddress(base: string): { kind: LanAddressKind; rank: 
   }
   const a = Number(ipv4[1])
   const b = Number(ipv4[2])
+  const c = Number(ipv4[3])
+  const d = Number(ipv4[4])
+  if (a === 192 && b === 168 && c === 137 && d === 1) return { kind: 'virtual', rank: 13 }
   if (a === 192 && b === 168) return { kind: 'lan', rank: 0 }
   if (a === 10) return { kind: 'lan', rank: 1 }
   if (a === 172 && b >= 16 && b <= 31) return { kind: 'lan', rank: 2 }
@@ -156,6 +167,20 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   const pending = state.requests.length || state.serviceNode?.pendingPairings.length
   const hasQr = Boolean(state.enabled && state.qr)
   const refreshing = workingAction === 'refresh'
+  const isPublicActive = state.enabled && state.activeMode === 'public' && !identityChangePending
+  const domainHealth =
+    isPublicActive && (state.activePublicChannel === 'domain' || (!state.activePublicChannel && state.publicUrl))
+      ? publicDomainHealth(state.publicUrlCheck)
+      : 'ok'
+  const confirmedDomainFailure = domainHealth === 'confirmed-failure'
+  const tempDomainUnreachable = domainHealth === 'unverified'
+  const isRelayMode = isPublicActive && (state.activePublicChannel === 'relay' || currentNode?.kind === 'service')
+  const relayDisconnected = Boolean(
+    isRelayMode && state.serviceNode && !state.serviceNode.connected && state.serviceNode.lastError,
+  )
+  const relayConnecting = Boolean(
+    isRelayMode && (!state.serviceNode || (!state.serviceNode.connected && !state.serviceNode.lastError)),
+  )
   const refreshButton = (touch: boolean) => (
     <button
       type="button"
@@ -174,12 +199,23 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
     ? domainBlocked
       ? text('选择仅使用局域网，或配置外网域名', 'Choose LAN only or set a public domain')
       : text('开启连接后，用手机扫码配对', 'Enable the connection to pair a phone')
-    : expired && pending
-      ? text('请先处理待确认的配对请求', 'Review pending requests first')
-      : expired
-        ? text('正在刷新二维码…', 'Refreshing QR code…')
-        : text('正在准备二维码…', 'Preparing QR code…')
+    : confirmedDomainFailure
+      ? text(
+          '外网入口验证失败，已停用外网二维码。请检查证书或域名配置，恢复后将自动重新显示。',
+          'Public entry failed verification and its QR was withdrawn. Check your certificate or domain; it will return automatically once recovered.',
+        )
+      : relayDisconnected
+        ? text(
+            '自建服务器已断开，已停用外网二维码。请检查服务器状态或代理设置，恢复后将自动重新显示。',
+            'Self-hosted server disconnected and public QR was withdrawn. Check server or proxy settings; it will return automatically once reconnected.',
+          )
+        : expired && pending
+          ? text('请先处理待确认的配对请求', 'Review pending requests first')
+          : expired
+            ? text('正在刷新二维码…', 'Refreshing QR code…')
+            : text('正在准备二维码…', 'Preparing QR code…')
 
+  const lanScopeLabel = text('仅同一 Wi-Fi 可用', 'Same Wi-Fi only')
   const modePill = !state.enabled ? (
     <span className="dsrc-qr-mode-pill">{text('未开启', 'Off')}</span>
   ) : isPublic ? (
@@ -209,13 +245,13 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       }}
     >
       <WifiIcon />
-      <span>{text('同一 Wi-Fi', 'Same Wi-Fi')}</span>
+      <span>{lanScopeLabel}</span>
       <ChevronDownIcon />
     </button>
   ) : (
     <span className="dsrc-qr-mode-pill">
       <WifiIcon />
-      <span>{text('同一 Wi-Fi', 'Same Wi-Fi')}</span>
+      <span>{lanScopeLabel}</span>
     </span>
   )
 
@@ -365,12 +401,114 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
         </InlineNotice>
       ) : null}
 
-      {state.activeMode === 'public' && state.entry === 'lan' && !identityChangePending ? (
-        <InlineNotice tone="warn" action={{ label: text('检查', 'Check'), onClick: () => openPublic() }}>
-          {state.publicUrlCheck?.error ??
-            state.serviceNode?.lastError ??
-            text('正在检测外网入口，当前二维码可在局域网使用。', 'Checking public entry; QR works on LAN.')}
+      {isPublicActive && state.manualLanQr && state.entry === 'lan' ? (
+        <InlineNotice
+          tone={confirmedDomainFailure || relayDisconnected ? 'danger' : 'warn'}
+          action={
+            confirmedDomainFailure || relayDisconnected
+              ? { label: text('检查外网', 'Check'), onClick: () => openPublic(isRelayMode ? 'relay' : 'domain') }
+              : {
+                  label: text('切回外网二维码', 'Use public QR'),
+                  onClick: () => {
+                    void act('selectLanAddress', { base: null })
+                  },
+                }
+          }
+        >
+          {confirmedDomainFailure
+            ? text(
+                '当前显示局域网二维码（仅同一 Wi-Fi 可用），外网入口验证失败，后台将继续重试。',
+                'Showing LAN QR code (same Wi-Fi only). Public entry failed verification; retrying in the background.',
+              )
+            : relayDisconnected
+              ? text(
+                  '当前显示局域网二维码（仅同一 Wi-Fi 可用），自建服务器已断开，后台正在重试。',
+                  'Showing LAN QR code (same Wi-Fi only). Self-hosted server disconnected; reconnecting in the background.',
+                )
+              : tempDomainUnreachable
+                ? text(
+                    '当前显示你选择的局域网二维码（仅同一 Wi-Fi 可用），电脑仍暂时无法验证外网。',
+                    'Showing your chosen LAN QR code (same Wi-Fi only). This computer still cannot verify the public address.',
+                  )
+                : text(
+                    '当前显示你选择的局域网二维码（仅同一 Wi-Fi 可用）。',
+                    'Showing your chosen LAN QR code (same Wi-Fi only).',
+                  )}
         </InlineNotice>
+      ) : isPublicActive && state.entry === 'public' && tempDomainUnreachable ? (
+        <InlineNotice
+          tone="warn"
+          action={
+            state.lanAvailable
+              ? {
+                  label: text('使用局域网二维码', 'Use LAN QR'),
+                  onClick: () => {
+                    void act('selectLanAddress')
+                  },
+                }
+              : undefined
+          }
+        >
+          {state.lanAvailable
+            ? text(
+                '电脑暂时无法验证外网，可用手机流量试连；也可改用局域网二维码（仅同一 Wi-Fi 可用）。',
+                'This computer cannot verify the public address right now. You can still try mobile data, or switch to the LAN QR (same Wi-Fi only).',
+              )
+            : text(
+                '电脑暂时无法验证外网，可用手机流量试连。',
+                'This computer cannot verify the public address right now. You can still try connecting over mobile data.',
+              )}
+        </InlineNotice>
+      ) : isPublicActive && state.entry === 'lan' ? (
+        confirmedDomainFailure ? (
+          <InlineNotice
+            tone="danger"
+            action={{ label: text('检查外网', 'Check'), onClick: () => openPublic('domain') }}
+          >
+            {hasQr
+              ? text(
+                  `外网入口异常，已停用外网二维码；当前二维码仅同一 Wi-Fi 可用，后台将继续重试。${state.publicUrlCheck?.error ? `（${state.publicUrlCheck.error}）` : ''}`,
+                  'Public entry failed verification and its QR was withdrawn. Current QR works on the same Wi-Fi only while retrying in the background.',
+                )
+              : text(
+                  `外网入口异常，已停用外网二维码；无可用局域网地址，请检查配置并等待后台恢复。${state.publicUrlCheck?.error ? `（${state.publicUrlCheck.error}）` : ''}`,
+                  'Public entry failed verification and its QR was withdrawn. No LAN address is available; check your settings while background retries continue.',
+                )}
+          </InlineNotice>
+        ) : relayDisconnected ? (
+          <InlineNotice tone="danger" action={{ label: text('检查外网', 'Check'), onClick: () => openPublic('relay') }}>
+            {hasQr
+              ? text(
+                  `自建服务器已断开，已停用外网二维码；当前二维码仅同一 Wi-Fi 可用，后台正在重试。（${state.serviceNode!.lastError}）`,
+                  'Self-hosted server disconnected and public QR was withdrawn. Current QR works on the same Wi-Fi only while reconnecting in the background.',
+                )
+              : text(
+                  `自建服务器已断开，已停用外网二维码；无可用局域网地址，后台正在重试。（${state.serviceNode!.lastError}）`,
+                  'Self-hosted server disconnected and public QR was withdrawn. No LAN address is available; reconnecting in the background.',
+                )}
+          </InlineNotice>
+        ) : relayConnecting ? (
+          <InlineNotice tone="warn" action={{ label: text('检查外网', 'Check'), onClick: () => openPublic('relay') }}>
+            {hasQr
+              ? text(
+                  '正在连接自建服务器，当前二维码仅同一 Wi-Fi 可用。',
+                  'Connecting to self-hosted server; current QR works on the same Wi-Fi only.',
+                )
+              : text(
+                  '正在连接自建服务器，连接成功后将显示外网二维码。',
+                  'Connecting to self-hosted server; the public QR will appear once connected.',
+                )}
+          </InlineNotice>
+        ) : (
+          <InlineNotice tone="warn" action={{ label: text('检查', 'Check'), onClick: () => openPublic() }}>
+            {state.publicUrlCheck?.error ??
+              state.serviceNode?.lastError ??
+              text(
+                '正在检测外网入口，当前二维码仅同一 Wi-Fi 可用。',
+                'Checking public entry; current QR works on the same Wi-Fi only.',
+              )}
+          </InlineNotice>
+        )
       ) : null}
     </section>
   )

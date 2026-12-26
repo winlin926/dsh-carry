@@ -86,6 +86,18 @@ export class ServiceNodeCoordinator {
       this.serviceNode?.notifyDeviceRevoked(clientId)
   }
 
+  /** Notify the active service node that all devices for this Host were revoked (wildcard '*'). */
+  notifyAllRevoked(): void {
+    this.relayDevices.clear()
+    this.relayClientIds.clear()
+    this.serviceNode?.notifyDeviceRevoked('*')
+  }
+
+  /** Reconnect the active service node so updated outbound proxy settings take effect immediately. */
+  reconnect(): void {
+    this.serviceNode?.reconnect()
+  }
+
   async ensureServiceQr(): Promise<void> {
     // A ticket stays valid until its expiry; connect and switch paths only ask for a new one when the
     // panel has nothing usable to show.
@@ -137,6 +149,7 @@ export class ServiceNodeCoordinator {
       origin: wanted,
       hostId: this.deps.hostIdentity.hostId,
       identityKey: this.deps.hostIdentity.publicKey,
+      privateKey: this.deps.hostIdentity.privateKey,
       clientVersion: this.deps.nodeVersion,
       hostName: this.deps.hostAlias(),
       resolveProxy: this.deps.resolveProxy,
@@ -170,10 +183,32 @@ export class ServiceNodeCoordinator {
     })
     this.serviceNode = node
     for (const clientId of this.deps.pairing.expiredClients(scope)) node.notifyDeviceRevoked(clientId)
-    // start() reports failures through status().lastError and keeps retrying; it never rejects.
-    await node.start()
-    // start() resolves after the first attempt; later connects ask for a ticket through the callback.
-    if (node.status().connected) await this.ensureServiceQr()
+    // Start in non-blocking mode so launch() never stalls stop() or LAN switching on a slow relay connect.
+    const startAndQr = Promise.resolve()
+      .then(() => node.start({ wait: false }))
+      .then(async () => {
+        if (this.serviceNode === node && node.status().connected) await this.ensureServiceQr()
+      })
+      .catch((failure) => {
+        if (this.serviceNode === node) {
+          this.deps.log('service-node-error', {
+            origin: wanted,
+            message: failure instanceof Error ? failure.message : '自建服务器启动失败。',
+          })
+        }
+      })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        startAndQr,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 50)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   approvePairing(id: string): void {

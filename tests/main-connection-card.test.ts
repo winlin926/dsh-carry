@@ -5,6 +5,7 @@ import {
   MainConnectionCard,
   sortAlternateLinks,
 } from '../src/client/components/MainConnectionCard.js'
+import { InlineNotice } from '../src/client/components/Primitives.js'
 import { CSS } from '../src/client/style.js'
 import type { Status } from '../src/client/model.js'
 
@@ -200,6 +201,7 @@ it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', (
   expect(classifyLanAddress('http://192.168.1.5:42000').kind).toBe('lan')
   expect(classifyLanAddress('http://10.0.0.8:42000').kind).toBe('lan')
   expect(classifyLanAddress('http://172.16.4.2:42000').kind).toBe('lan')
+  expect(classifyLanAddress('http://192.168.137.1:42000').kind).toBe('virtual')
   expect(classifyLanAddress('http://198.18.0.1:42000').kind).toBe('virtual')
   expect(classifyLanAddress('http://100.64.0.1:42000').kind).toBe('virtual')
 
@@ -218,3 +220,100 @@ it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', (
     'http://100.100.1.2:42000',
   ])
 })
+
+it.each(['zh', 'en'] as const)(
+  'labels LAN QR scope, keeps public QR with LAN switch on probe timeout, and shows withdrawal guidance on confirmed failure in %s',
+  (language) => {
+    disclosure.open = false
+    const act = vi.fn(async () => true)
+    const openPublic = vi.fn()
+    const noop = () => {}
+    const locale = {
+      resolveText: (pair: { zh: string; en: string }) => pair[language],
+      getSnapshot: () => ({ revision: 0 }),
+      subscribe: () => noop,
+    }
+    const baseState: Status = {
+      enabled: true,
+      busy: false,
+      mode: 'public',
+      activeMode: 'public',
+      activePublicChannel: 'domain',
+      entry: 'public',
+      publicUrl: 'https://home.example.com',
+      lanAvailable: true,
+      manualLanQr: false,
+      keepAwake: false,
+      proxyConfigured: false,
+      publicPort: 43128,
+      node: { name: 'Host', kind: 'gateway', protocol: 2, fingerprint: '', fingerprintGroups: '' },
+      repairRequired: 0,
+      phase: 'ready',
+      gatewayPort: 43128,
+      local: true,
+      links: [{ base: 'https://home.example.com', url: 'https://home.example.com/pair#pair=tok' }],
+      requests: [],
+      devices: [],
+      lanHint: '',
+      qr: 'data:image/png;base64,pub',
+    }
+    const render = (override: Partial<Status>) =>
+      MainConnectionCard({
+        state: { ...baseState, ...override },
+        act,
+        copy: async () => {},
+        workingAction: '',
+        disabled: false,
+        expired: false,
+        domainBlocked: false,
+        connectionState: 'ready',
+        currentNode: null,
+        refreshCode: noop,
+        openPublic,
+        locale,
+      })
+
+    // 1. Temporary probe unreachable keeps public QR and offers user-selectable LAN QR clearly labeled same Wi-Fi only.
+    const timeoutTree = render({
+      publicUrlCheck: { at: 1, reachable: false, status: null, failure: 'unreachable', error: 'timeout' },
+    })
+    const timeoutText = textContent(timeoutTree)
+    expect(elements(timeoutTree).find(({ type }) => type === 'img')?.props.src).toBe('data:image/png;base64,pub')
+    expect(timeoutText).toContain(language === 'zh' ? '电脑暂时无法验证外网，可用手机流量试连' : 'mobile data')
+    expect(timeoutText).toContain(language === 'zh' ? '仅同一 Wi-Fi 可用' : 'same Wi-Fi only')
+    const timeoutNotice = elements(timeoutTree).find(({ type }) => type === InlineNotice) as
+      | React.ReactElement<React.ComponentProps<typeof InlineNotice>>
+      | undefined
+    expect(timeoutNotice?.props.action?.label).toBe(language === 'zh' ? '使用局域网二维码' : 'Use LAN QR')
+    timeoutNotice?.props.action?.onClick()
+    expect(act).toHaveBeenCalledWith('selectLanAddress')
+
+    // 2. Manual LAN QR displays same Wi-Fi only label and lets user switch back to public QR.
+    act.mockClear()
+    const manualLanTree = render({
+      entry: 'lan',
+      manualLanQr: true,
+      links: [{ base: 'http://192.168.1.5:43128', url: 'http://192.168.1.5:43128/pair#pair=tok' }],
+      qr: 'data:image/png;base64,lan',
+    })
+    expect(textContent(manualLanTree)).toContain(language === 'zh' ? '仅同一 Wi-Fi 可用' : 'Same Wi-Fi only')
+    const manualNotice = elements(manualLanTree).find(({ type }) => type === InlineNotice) as
+      | React.ReactElement<React.ComponentProps<typeof InlineNotice>>
+      | undefined
+    expect(manualNotice?.props.action?.label).toBe(language === 'zh' ? '切回外网二维码' : 'Use public QR')
+    manualNotice?.props.action?.onClick()
+    expect(act).toHaveBeenCalledWith('selectLanAddress', { base: null })
+
+    // 3. Confirmed TLS failure with no LAN withdraws QR and shows recovery guidance.
+    const noLanFailureTree = render({
+      entry: 'lan',
+      lanAvailable: false,
+      links: [],
+      qr: undefined,
+      publicUrlCheck: { at: 2, reachable: false, status: null, failure: 'tls', error: 'cert mismatch' },
+    })
+    expect(elements(noLanFailureTree).find(({ type }) => type === 'img')).toBeUndefined()
+    const failureText = textContent(noLanFailureTree)
+    expect(failureText).toContain(language === 'zh' ? '已停用外网二维码' : 'QR was withdrawn')
+  },
+)

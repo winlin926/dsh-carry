@@ -1309,3 +1309,56 @@ it('surfaces pending service-node pairings in the requests polling endpoint', as
     await fake.close()
   }
 })
+
+it('starts ServiceNode non-blockingly with privateKey, reconnects on proxy change, and sends wildcard revocation on revokeAll', async () => {
+  await withHost(async ({ command }) => {
+    stubDiscovery(() => discovery())
+    const added = await command('addPublicNode', { url: 'https://relay-wire.example.com' })
+    await command('setCurrentPublicNode', { id: added.node.id })
+    await command('preferences', { mode: 'public', proxyMode: 'off' })
+
+    const startArgs: Array<unknown> = []
+    let capturedPrivateKey: unknown
+    const hang = Promise.withResolvers<void>()
+    const startSpy = vi.spyOn(ServiceNode.prototype, 'start').mockImplementation(async function (
+      this: ServiceNode,
+      opts,
+    ) {
+      startArgs.push(opts)
+      capturedPrivateKey = (this as unknown as { options?: { privateKey?: unknown } }).options?.privateKey
+      await hang.promise
+    })
+    const reconnectSpy = vi.spyOn(ServiceNode.prototype, 'reconnect').mockImplementation(() => {})
+    const revokedIds: string[] = []
+    const revokeSpy = vi.spyOn(ServiceNode.prototype, 'notifyDeviceRevoked').mockImplementation((id) => {
+      revokedIds.push(id)
+    })
+
+    const startedAt = Date.now()
+    const started = await command('start')
+    expect(started.status).toBe(200)
+    expect(started.enabled).toBe(true)
+    // Non-blocking start must not wait for a hanging network connect.
+    expect(Date.now() - startedAt).toBeLessThan(2000)
+    expect(startSpy).toHaveBeenCalledTimes(1)
+    expect(startArgs).toEqual([{ wait: false }])
+    expect(capturedPrivateKey).toBeDefined()
+
+    // Changing proxy / proxyMode triggers reconnect() on the active service node.
+    expect((await command('preferences', { proxyMode: 'manual', proxy: 'http://127.0.0.1:7897' })).status).toBe(200)
+    expect(reconnectSpy).toHaveBeenCalledTimes(1)
+    expect((await command('preferences', { proxyMode: 'off' })).status).toBe(200)
+    expect(reconnectSpy).toHaveBeenCalledTimes(2)
+
+    // revokeAll sends wildcard '*' even when no relay device has ever made an HTTP request.
+    expect((await command('revokeAll')).status).toBe(200)
+    expect(revokedIds).toContain('*')
+
+    // stop() is never blocked by the still-pending initial start().
+    const stoppedAt = Date.now()
+    expect((await command('stop')).status).toBe(200)
+    expect(Date.now() - stoppedAt).toBeLessThan(2000)
+    hang.resolve()
+    revokeSpy.mockRestore()
+  })
+})

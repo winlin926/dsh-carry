@@ -7,8 +7,10 @@
  * opens the gateway on the public port and decides when a pairing code may be shown.
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { writeFileAtomicSync } from '../shared/atomic-file.js'
 import type {
   LocalizedText,
   QuickPublicInstallHint,
@@ -18,6 +20,18 @@ import type {
 } from '../shared/manage-contract.js'
 
 export type { QuickPublicInstallHint, QuickPublicPhase, QuickPublicProvider, QuickPublicState }
+
+/** Persisted only while DSH Carry itself created the active Tailscale Funnel, so crash recovery never touches user funnels. */
+export const TAILSCALE_FUNNEL_MARKER_FILE = 'tailscale-funnel.json'
+
+interface TailscaleFunnelMarker {
+  version: 1
+  target: string
+  port: number
+  origin?: string
+  createdAt: number
+  pid: number
+}
 
 /** A tunnel already answering at `url`; `stop()` ends it and is safe to call twice. */
 export interface QuickPublicTunnel {
@@ -59,6 +73,8 @@ export type QuickPublicSpawn = (file: string, args: string[], env: NodeJS.Proces
 export interface QuickPublicOptions {
   /** The gateway port the tunnel must reach: public mode listens on this one. */
   port: number
+  /** Per-profile storage directory used to track app-created Tailscale Funnel markers for crash cleanup. */
+  storage?: string
   /** The proxy this computer uses for its own outbound traffic; handed to the tunnel process. */
   proxy?: string
   /** Optional explicit provider chosen from the settings list instead of auto-selecting. */
@@ -296,7 +312,10 @@ function funnelTargetsOf(config: unknown): string[] | undefined {
   return targets
 }
 
-async function readFunnelTargets(options: QuickPublicOptions, file: string): Promise<string[] | undefined> {
+async function readFunnelTargets(
+  options: Pick<QuickPublicOptions, 'command'>,
+  file: string,
+): Promise<string[] | undefined> {
   const command = options.command ?? runCommand
   const result = await command(file, ['funnel', 'status', '--json'], 8000)
   if (!result.ok) return undefined
@@ -305,6 +324,104 @@ async function readFunnelTargets(options: QuickPublicOptions, file: string): Pro
   } catch {
     return undefined
   }
+}
+
+function readTailscaleFunnelMarker(file: string): TailscaleFunnelMarker | undefined {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const row = raw as Record<string, unknown>
+    if (row.version !== 1 || typeof row.target !== 'string' || !row.target.trim()) return undefined
+    if (typeof row.port !== 'number' || !Number.isInteger(row.port) || row.port <= 0 || row.port > 65535)
+      return undefined
+    return {
+      version: 1,
+      target: funnelTarget(row.target),
+      port: row.port,
+      ...(typeof row.origin === 'string' && row.origin.trim() ? { origin: row.origin.trim() } : {}),
+      createdAt: typeof row.createdAt === 'number' ? row.createdAt : 0,
+      pid: typeof row.pid === 'number' ? row.pid : 0,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+function writeTailscaleFunnelMarker(file: string, marker: TailscaleFunnelMarker, log?: (msg: string) => void): void {
+  try {
+    writeFileAtomicSync(file, JSON.stringify(marker), { mode: 0o600 })
+  } catch (failure) {
+    log?.(
+      `[quick-public] failed to write Tailscale Funnel marker: ${failure instanceof Error ? failure.message : String(failure)}`,
+    )
+  }
+}
+
+function removeTailscaleFunnelMarker(file: string): void {
+  try {
+    rmSync(file, { force: true })
+  } catch {
+    /* best effort cleanup */
+  }
+}
+
+/**
+ * Cleans up a Tailscale Funnel left behind by an unclean exit of DSH Carry.
+ * Never touches a Funnel unless a marker written by DSH Carry exists AND the live Tailscale
+ * Funnel still points exclusively at that exact recorded target.
+ */
+export async function cleanupStaleTailscaleFunnel(options: {
+  storage: string
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  command?: QuickPublicCommand
+  log?: (message: string) => void
+}): Promise<boolean> {
+  const markerFile = join(options.storage, TAILSCALE_FUNNEL_MARKER_FILE)
+  if (!existsSync(markerFile)) return false
+  const marker = readTailscaleFunnelMarker(markerFile)
+  if (!marker) {
+    removeTailscaleFunnelMarker(markerFile)
+    return false
+  }
+  const platform = options.platform ?? process.platform
+  const env = options.env ?? process.env
+  const command = options.command ?? runCommand
+  let binary: string | undefined
+  for (const candidate of binaryCandidates(platform, 'tailscale', env)) {
+    const version = await command(candidate, ['version'], 5000)
+    if (!version.missing) {
+      binary = candidate
+      break
+    }
+  }
+  if (!binary) {
+    removeTailscaleFunnelMarker(markerFile)
+    return false
+  }
+  const current = await readFunnelTargets({ command }, binary)
+  // Cannot inspect current Funnel state (e.g. daemon temporarily stopped): never guess, keep marker for later.
+  if (current === undefined) return false
+  if (current.length === 0) {
+    removeTailscaleFunnelMarker(markerFile)
+    return false
+  }
+  const matchesOnlyOurs = current.every((item) => item === marker.target)
+  if (!matchesOnlyOurs) {
+    // The user configured or replaced Funnel with another target; never touch it and drop our stale marker.
+    removeTailscaleFunnelMarker(markerFile)
+    return false
+  }
+  const result = await command(binary, ['funnel', '--https=443', 'off'], 10_000)
+  if (!result.ok) {
+    options.log?.(
+      `[quick-public] failed to clean up stale Tailscale Funnel (${marker.target}): ${result.stderr.trim() || 'unknown error'}`,
+    )
+    return false
+  }
+  removeTailscaleFunnelMarker(markerFile)
+  options.log?.(`[quick-public] cleaned up leftover Tailscale Funnel for ${marker.target}`)
+  return true
 }
 
 async function startTailscale(options: QuickPublicOptions, file: string): Promise<QuickPublicTunnel> {
@@ -318,15 +435,42 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
     )
   const target = funnelTarget(`http://127.0.0.1:${options.port}`)
   const before = await readFunnelTargets(options, file)
+  const ownedByUs = before !== undefined && before.length === 0
+  const markerFile = ownedByUs && options.storage ? join(options.storage, TAILSCALE_FUNNEL_MARKER_FILE) : undefined
+  const persistMarker = (origin?: string) => {
+    if (!markerFile) return
+    writeTailscaleFunnelMarker(
+      markerFile,
+      {
+        version: 1,
+        target,
+        port: options.port,
+        ...(origin ? { origin } : {}),
+        createdAt: (options.now ?? Date.now)(),
+        pid: process.pid,
+      },
+      options.log,
+    )
+  }
+  const clearMarker = () => {
+    if (markerFile) removeTailscaleFunnelMarker(markerFile)
+  }
   let stopped = false
   const stop = async () => {
     if (stopped) return
-    const current = await readFunnelTargets(options, file)
-    const stillOurs =
-      current !== undefined && current.length > 0 && current.every((item) => item === funnelTarget(target))
     // Never close a funnel this run did not create, or one whose prior state could not be read.
-    const mayClose = stillOurs && before !== undefined && before.length === 0
-    if (!mayClose) {
+    if (!ownedByUs) {
+      stopped = true
+      return
+    }
+    const current = await readFunnelTargets(options, file)
+    if (current === undefined) {
+      stopped = true
+      return
+    }
+    const stillOurs = current.length > 0 && current.every((item) => item === target)
+    if (!stillOurs) {
+      clearMarker()
       stopped = true
       return
     }
@@ -344,9 +488,11 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
         ),
       )
     }
+    clearMarker()
     stopped = true
   }
   options.signal?.throwIfAborted()
+  persistMarker()
   let result: QuickPublicCommandResult
   try {
     result = await command(file, ['funnel', '--bg', `http://127.0.0.1:${options.port}`], 30_000, options.signal)
@@ -356,6 +502,12 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
   }
   options.signal?.throwIfAborted()
   if (!result.ok) {
+    if (markerFile) {
+      const afterFailure = await readFunnelTargets(options, file)
+      if (afterFailure !== undefined && (afterFailure.length === 0 || !afterFailure.every((item) => item === target))) {
+        clearMarker()
+      }
+    }
     const failure = tailscaleFailure(result, options.platform ?? process.platform)
     throw new QuickPublicError(failure.zh, undefined, failure)
   }
@@ -367,8 +519,9 @@ async function startTailscale(options: QuickPublicOptions, file: string): Promis
       'Tailscale did not return a Funnel domain. Check HTTPS certificates and ACL settings.',
     )
   }
-  const origin = url.startsWith('https://') ? url : `https://${url}`
-  return { url: origin.toLowerCase(), stop }
+  const origin = (url.startsWith('https://') ? url : `https://${url}`).toLowerCase()
+  persistMarker(origin)
+  return { url: origin, stop }
 }
 
 async function endChild(child: ChildProcess): Promise<void> {

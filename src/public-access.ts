@@ -84,6 +84,7 @@ export class PublicAccess {
       deployDir: options.certificateDir ?? FRPC_CERTIFICATE_DIR,
       proxyAddress: options.proxy,
       log: options.log,
+      shouldAutoRenew: () => this.active,
       beforeIssue: async (domain) => {
         if (domain !== (this.storedDomain ? new URL(this.storedDomain).hostname : undefined))
           throw new Error('自定义域名已变更，请按新域名重新申请证书。')
@@ -186,7 +187,11 @@ export class PublicAccess {
    * document is not enough: its `kind`, `protocol`, `hostId` and `fingerprint` must be this computer's,
    * otherwise the domain points at another Host (or at a service that only looks like one).
    */
-  async checkDomain(signal?: AbortSignal, domain = this.domain): Promise<PublicUrlCheck> {
+  async checkDomain(
+    signal?: AbortSignal,
+    domain = this.domain,
+    options?: { countMiss?: boolean },
+  ): Promise<PublicUrlCheck> {
     signal?.throwIfAborted()
     if (!domain) throw new Error('尚未配置自定义域名。')
     const revision = domain === this.domain ? ++this.probeRevision : this.probeRevision
@@ -200,7 +205,8 @@ export class PublicAccess {
     // A check that raced a domain switch describes an entry this Host no longer serves.
     if (revision === this.probeRevision && domain === this.domain) {
       this.lastCheck = check
-      this.misses = check.reachable ? 0 : this.misses + 1
+      if (check.reachable) this.misses = 0
+      else if (options?.countMiss !== false) this.misses += 1
     }
     return check
   }

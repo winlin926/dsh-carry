@@ -371,7 +371,11 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
         )
       else if (action === 'selectLanAddress')
         showToast(
-          text(`已切换二维码入口为 ${String(fields.base ?? '')}`, `Switched QR entry to ${String(fields.base ?? '')}`),
+          fields.base === null
+            ? text('已切回外网二维码', 'Switched back to public QR code')
+            : fields.base
+              ? text(`已切换二维码入口为 ${String(fields.base)}`, `Switched QR entry to ${String(fields.base)}`)
+              : text('已切换为局域网二维码（仅同一 Wi-Fi 可用）', 'Switched to LAN QR code (same Wi-Fi only)'),
         )
       else if (action === 'addCustomDomain') showToast(text('已添加到自定义域名列表。', 'Custom domain added.'))
       else if (action === 'removeCustomDomain') showToast(text('已移除自定义域名。', 'Custom domain removed.'))
