@@ -1,5 +1,7 @@
 package com.winlin926.dshcarry.engine
 
+import com.winlin926.dshcarry.net.RouteReachabilityCache
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -102,12 +104,58 @@ class GeckoSessionEnginePolicyTest {
     }
 
     @Test
-    fun lanSuspendsOnlyWhenNoLocalTransportRemains() {
+    fun physicalAndVpnAreSeparatedAndCellularVpnDependsOnLanReachability() {
+        val cellularVpn = NetworkChangePolicy.VPN or NetworkChangePolicy.CELLULAR
+        val wifiVpn = NetworkChangePolicy.VPN or NetworkChangePolicy.WIFI
+
+        assertEquals(NetworkState("cellular", true), NetworkChangePolicy.state(cellularVpn))
+        assertEquals("""{"physical":"cellular","vpn":true}""", NetworkChangePolicy.state(cellularVpn).toJson())
+        assertEquals(NetworkState("wifi", true), NetworkChangePolicy.state(wifiVpn))
+        assertEquals("""{"physical":"wifi","vpn":true}""", NetworkChangePolicy.state(wifiVpn).toJson())
+
         assertTrue(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.CELLULAR))
         assertTrue(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.NONE))
         assertFalse(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.WIFI or NetworkChangePolicy.CELLULAR))
-        assertFalse(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.VPN or NetworkChangePolicy.CELLULAR))
-        assertEquals("vpn", NetworkChangePolicy.typeName(NetworkChangePolicy.VPN or NetworkChangePolicy.CELLULAR))
+        assertFalse(NetworkChangePolicy.shouldPauseLan(wifiVpn))
+
+        // Cellular+VPN needs a short LAN reachability probe: WireGuard/Tailscale keeps LAN; Clash/AdGuard pauses LAN.
+        assertTrue(NetworkChangePolicy.needsVpnLanProbe(cellularVpn))
+        assertFalse(NetworkChangePolicy.needsVpnLanProbe(wifiVpn))
+        assertFalse(NetworkChangePolicy.needsVpnLanProbe(NetworkChangePolicy.CELLULAR))
+        assertFalse(NetworkChangePolicy.shouldPauseLan(cellularVpn, lanReachableOverVpn = true))
+        assertTrue(NetworkChangePolicy.shouldPauseLan(cellularVpn, lanReachableOverVpn = false))
+        assertEquals("cellular", NetworkChangePolicy.typeName(cellularVpn))
+        assertEquals("wifi", NetworkChangePolicy.typeName(wifiVpn))
+    }
+
+    @Test
+    fun routeReachabilityCacheIsolatesPhysicalAndVpnCombinations() {
+        val clock = AtomicLong(1_000L)
+        val cache = RouteReachabilityCache(ttlMs = 300_000L, nowMs = { clock.get() })
+        val host = "https://pc.example.com"
+        val lan = "http://192.168.1.10:43128"
+        val wifi = NetworkState("wifi", false)
+        val wifiVpn = NetworkState("wifi", true)
+        val cellularVpn = NetworkState("cellular", true)
+
+        cache.recordReachable(host, wifiVpn, lan)
+        cache.recordUnreachable(host, cellularVpn)
+
+        assertEquals(RouteReachabilityCache.Entry.Reachable(lan), cache.get(host, wifiVpn))
+        assertEquals(RouteReachabilityCache.Entry.Unreachable, cache.get(host, cellularVpn))
+        assertNull(cache.get(host, wifi))
+
+        // Expires after TTL.
+        clock.addAndGet(300_001L)
+        assertNull(cache.get(host, wifiVpn))
+        assertNull(cache.get(host, cellularVpn))
+
+        // Invalidation clears all buckets for the host.
+        cache.recordReachable(host, wifi, lan)
+        cache.recordUnreachable(host, cellularVpn)
+        cache.invalidateHost(host)
+        assertNull(cache.get(host, wifi))
+        assertNull(cache.get(host, cellularVpn))
     }
 
     @Test
@@ -127,6 +175,7 @@ class GeckoSessionEnginePolicyTest {
         assertEquals("vpn", NetworkChangePolicy.typeName(NetworkChangePolicy.VPN))
         assertEquals("none", NetworkChangePolicy.typeName(NetworkChangePolicy.NONE))
         assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI or NetworkChangePolicy.CELLULAR))
+        assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI or NetworkChangePolicy.VPN))
     }
 
     @Test

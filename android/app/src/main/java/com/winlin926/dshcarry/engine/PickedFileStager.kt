@@ -8,6 +8,10 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 
+internal object CachePreservationPolicy {
+    val PRESERVED_CACHE_DIRS = setOf("apk_updates", PickedFileStager.STAGING_DIR)
+}
+
 /**
  * Materializes system-picker content URIs as app-private files before handing them to GeckoView.
  *
@@ -103,7 +107,7 @@ internal class PickedFileStager(context: Context) {
             return if (item.mkdir()) File(item, name) else null
         }
 
-        private const val STAGING_DIR = "picked-files"
+        internal const val STAGING_DIR = "picked-files"
         // ponytail: copies live until a later pick prunes them after 24h; tie cleanup to upload receipts if cache pressure matters.
         private const val STAGED_FILE_TTL_MS = 24 * 60 * 60 * 1000L
         private const val MAX_NAME_CHARS = 80

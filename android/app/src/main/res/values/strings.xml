@@ -116,6 +116,14 @@
     <string name="host_detail_label_fingerprint">Fingerprint</string>
     <string name="host_detail_saved_toast">Name saved</string>
     <string name="host_detail_copied_toast">Address copied</string>
+    <string name="host_detail_route_preference">Preferred route</string>
+    <string name="host_detail_route_preference_hint">Used first when available; temporarily falls back when unreachable without changing your preference.</string>
+    <string name="host_detail_copy_address">Copy address</string>
+    <string name="session_switch_public_button">Switch to public</string>
+    <string name="session_unauthorized_route_title">This route is not paired yet</string>
+    <string name="session_unauthorized_public_note">Public entry lacks authorization. Your current page stays open.</string>
+    <string name="session_unauthorized_route_note">This connection lacks authorization. Your current page stays open.</string>
+    <string name="session_unauthorized_pair_action">Scan to pair</string>
     <string name="hostlist_manual_dialog_title">Connect to host</string>
     <string name="hostlist_manual_dialog_label">Pairing link or host address</string>
     <string name="hostlist_manual_dialog_placeholder">192.168.1.10:43128</string>

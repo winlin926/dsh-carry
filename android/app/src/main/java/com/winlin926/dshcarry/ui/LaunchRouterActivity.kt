@@ -11,6 +11,7 @@ import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanPrefetch
 import com.winlin926.dshcarry.net.RouteAccess
+import com.winlin926.dshcarry.net.RouteReachabilityCache
 
 /** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
 internal object LaunchRouterPolicy {
@@ -57,16 +58,40 @@ class LaunchRouterActivity : ComponentActivity() {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session"))
                 // Start the process-wide extension while Android launches the session Activity.
                 BrowserEngineFactory.runtime(applicationContext)
-                val lanTarget = LanEntryPolicy.select(
-                    record = recent,
-                    currentOrigin = origin,
-                    networkType = LaunchTiming.detectNetworkType(applicationContext),
-                    pairingLaunch = false,
-                )
-                if (lanTarget != null && !store.isRevoked(lanTarget) &&
-                    RouteAccess.candidate(recent, lanTarget, store.findByOrigin(lanTarget))) {
-                    LaunchTiming.mark("lan_prefetch_start")
-                    LanPrefetch.start(origin, lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
+                val networkState = LaunchTiming.detectNetworkState(applicationContext)
+                val cachedEntry = RouteReachabilityCache.shared.get(origin, networkState)
+                val skipLanForCachedVpn = networkState.needsVpnLanProbe() && cachedEntry == RouteReachabilityCache.Entry.Unreachable
+                val rawCandidates = if (skipLanForCachedVpn) {
+                    emptyList()
+                } else {
+                    LanEntryPolicy.selectCandidates(
+                        record = recent,
+                        currentOrigin = origin,
+                        networkState = networkState,
+                        pairingLaunch = false,
+                    )
+                }
+                val cachedOrigin = (cachedEntry as? RouteReachabilityCache.Entry.Reachable)?.origin
+                val eligibleCandidates = rawCandidates
+                    .filter { !store.isRevoked(it) && RouteAccess.candidate(recent, it, store.findByOrigin(it)) }
+                    .let { list ->
+                        if (cachedOrigin != null && cachedOrigin in list) {
+                            listOf(cachedOrigin) + list.filter { it != cachedOrigin }
+                        } else {
+                            list
+                        }
+                    }
+                if (eligibleCandidates.isNotEmpty()) {
+                    val budget = if (networkState.needsVpnLanProbe()) {
+                        SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS
+                    } else {
+                        SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
+                    }
+                    LaunchTiming.mark(
+                        "lan_prefetch_start",
+                        mapOf("candidates" to eligibleCandidates.size, "physical" to networkState.physical, "vpn" to networkState.vpn),
+                    )
+                    LanPrefetch.startCandidates(origin, eligibleCandidates, budget)
                 }
                 startActivity(
                     Intent(this, SessionWebViewActivity::class.java)

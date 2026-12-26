@@ -51,7 +51,9 @@ internal object RouteAccess {
         return header?.split(';')?.map { it.trim() }?.singleOrNull { it.startsWith(name) && it.length > name.length }
     }
 
-    fun authorized(origin: String, credential: String): Boolean {
+    enum class AuthCheckResult { AUTHORIZED, UNAUTHORIZED, REVOKED, TRANSIENT_ERROR }
+
+    fun checkAuthorization(origin: String, credential: String): AuthCheckResult {
         val connection = URL("$origin/rc/ping").openConnection() as HttpURLConnection
         return try {
             connection.instanceFollowRedirects = false
@@ -59,9 +61,22 @@ internal object RouteAccess {
             connection.connectTimeout = 1200
             connection.readTimeout = 1500
             connection.setRequestProperty("Cookie", credential)
-            connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
+            when (val code = connection.responseCode) {
+                HttpURLConnection.HTTP_NO_CONTENT -> AuthCheckResult.AUTHORIZED
+                HttpURLConnection.HTTP_UNAUTHORIZED -> AuthCheckResult.UNAUTHORIZED
+                HttpURLConnection.HTTP_FORBIDDEN -> {
+                    val signal = connection.getHeaderField("X-DSH-Access")
+                    if (signal == "revoked") AuthCheckResult.REVOKED else AuthCheckResult.UNAUTHORIZED
+                }
+                else -> if (code in 500..599) AuthCheckResult.TRANSIENT_ERROR else AuthCheckResult.UNAUTHORIZED
+            }
+        } catch (_: Exception) {
+            AuthCheckResult.TRANSIENT_ERROR
         } finally {
             connection.disconnect()
         }
     }
+
+    fun authorized(origin: String, credential: String): Boolean =
+        checkAuthorization(origin, credential) == AuthCheckResult.AUTHORIZED
 }

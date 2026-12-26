@@ -32,5 +32,10 @@ class RouteAccessTest {
         assertFalse(TimingFields.allowedEvent("web_untrusted"))
         assertTrue(TimingFields.allowed("route", "lan"))
         assertTrue(TimingFields.allowed("pageMs", 5))
+        assertTrue(TimingFields.allowed("physical", "cellular"))
+        assertTrue(TimingFields.allowed("vpn", true))
+        assertTrue(TimingFields.allowed("candidates", 3))
+        assertTrue(TimingFields.allowed("lossless", true))
+        assertTrue(TimingFields.allowed("lanReachable", false))
     }
 }

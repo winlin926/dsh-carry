@@ -31,6 +31,30 @@
 }
 `;
 
+  const DEFAULT_NETWORK_STATE = '{"physical":"unknown","vpn":false}';
+  const VALID_PHYSICAL_TYPES = new Set(['wifi', 'ethernet', 'cellular', 'none', 'unknown']);
+
+  function normalizeNetworkState(rawState, fallbackType) {
+    if (typeof rawState === 'string' && rawState) {
+      try {
+        const parsed = JSON.parse(rawState);
+        if (parsed && typeof parsed === 'object' && VALID_PHYSICAL_TYPES.has(parsed.physical) && typeof parsed.vpn === 'boolean') {
+          const obj = { physical: parsed.physical, vpn: parsed.vpn };
+          return { obj, json: JSON.stringify(obj) };
+        }
+      } catch (_err) {
+        // Fall through to legacy fallback synthesis.
+      }
+    }
+    const lower = typeof fallbackType === 'string' ? fallbackType.trim().toLowerCase() : '';
+    const obj = lower === 'wifi' || lower === 'ethernet' || lower === 'cellular' || lower === 'none'
+      ? { physical: lower, vpn: false }
+      : lower === 'vpn'
+        ? { physical: 'unknown', vpn: true }
+        : { physical: 'unknown', vpn: false };
+    return { obj, json: JSON.stringify(obj) };
+  }
+
   let state = {
     expectedOrigin: '',
     bridgeVersion: 1,
@@ -39,9 +63,13 @@
     bgNotifyState: DEFAULT_NOTIFY_STATE,
     deviceName: '',
     networkType: 'unknown',
+    networkState: DEFAULT_NETWORK_STATE,
+    networkStateObj: { physical: 'unknown', vpn: false },
   };
   let lanSuspended = false;
   let installed = false;
+  let bridgeObject = null;
+  let publicEntryExported = false;
   let port = null;
 
   function dispatchPageEvent(type) {
@@ -655,6 +683,228 @@
     if (pageWin.dispatchEvent(ev) && !ev.detail?.handled) finishBack(id, false);
   }
 
+  let restoreTimer = null;
+  let restoreObserver = null;
+
+  function cleanupRestore() {
+    clearTimeout(restoreTimer);
+    restoreTimer = null;
+    if (restoreObserver) {
+      try {
+        restoreObserver.disconnect();
+      } catch (_err) {
+        // Ignore observer disconnect errors.
+      }
+      restoreObserver = null;
+    }
+  }
+
+  function findChatScroller(main) {
+    const flow = main?.querySelector?.('[data-chat-flow]') || document.querySelector?.('[data-chat-flow]');
+    if (!flow) return null;
+    let node = flow;
+    while (node && node !== document.documentElement) {
+      if (typeof node.scrollHeight === 'number' && typeof node.clientHeight === 'number' &&
+          node.scrollHeight > node.clientHeight + 2) {
+        return node;
+      }
+      if (node === main) break;
+      node = node.parentElement;
+    }
+    return flow;
+  }
+
+  function readComposerDraft(input) {
+    if (!input) return { draftText: '', draftRestorable: false };
+    const tag = (input.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      const value = typeof input.value === 'string' ? input.value : '';
+      const restorable = !input.disabled && !input.readOnly;
+      return { draftText: value, draftRestorable: restorable };
+    }
+    const editable = input.isContentEditable === true || input.getAttribute?.('contenteditable') === 'true';
+    if (editable) {
+      const hasRichNodes = Boolean(input.querySelector?.('img, video, audio, [data-lexical-decorator], [data-mention], [contenteditable="false"]'));
+      const raw = typeof input.innerText === 'string' ? input.innerText : (typeof input.textContent === 'string' ? input.textContent : '');
+      const normalized = raw.replace(/\u200B/g, '').trim() === '' ? '' : raw.replace(/\r\n/g, '\n');
+      const disabled = input.getAttribute?.('aria-disabled') === 'true';
+      return { draftText: normalized, draftRestorable: !hasRichNodes && !disabled };
+    }
+    return { draftText: '', draftRestorable: false };
+  }
+
+  function countComposerAttachments(composer) {
+    if (!composer) return 0;
+    let fileInputCount = 0;
+    try {
+      for (const fi of composer.querySelectorAll('input[type="file"]')) {
+        if (fi.files && typeof fi.files.length === 'number') fileInputCount += fi.files.length;
+      }
+    } catch (_err) {
+      // Ignore query failures on stub DOMs.
+    }
+    let visualCount = 0;
+    try {
+      visualCount = composer.querySelectorAll(
+        '[data-attachment], [data-composer-attachment], [data-upload-item], [data-file-chip], img[src^="blob:"]',
+      ).length;
+    } catch (_err) {
+      visualCount = 0;
+    }
+    try {
+      const previewButtons = composer.querySelectorAll('button:has(>img)').length;
+      if (previewButtons > visualCount) visualCount = previewButtons;
+    } catch (_err) {
+      // :has() may be unsupported in minimal test stubs.
+    }
+    return Math.max(fileInputCount, visualCount);
+  }
+
+  function inspectPageState() {
+    if (typeof document === 'undefined' || !document) {
+      return { recognized: false, path: '/', draftText: '', draftRestorable: false, attachmentCount: 0, attachmentsRestorable: false, uploading: false, scrollTop: 0, scrollHeight: 0, atBottom: true };
+    }
+    const path = (window.location.pathname || '/') + (window.location.search || '') + (window.location.hash || '');
+    const main = document.querySelector?.(MAIN) || null;
+    const sessionId = main?.getAttribute?.('data-conversation-session') || null;
+    const composer = main?.querySelector?.('[data-composer-seat] [data-composer-card], [data-composer-card]') ||
+      document.querySelector?.('[data-composer-seat] [data-composer-card], [data-composer-card]') || null;
+    const input = composer?.querySelector?.('[data-composer-input]') || document.querySelector?.('[data-composer-input]') || null;
+    const recognized = Boolean(main && composer && input);
+    const { draftText, draftRestorable } = readComposerDraft(input);
+    const attachmentCount = countComposerAttachments(composer);
+    let uploading = false;
+    try {
+      uploading = Boolean(composer?.querySelector?.(
+        '[aria-busy="true"], [role="progressbar"], [data-uploading="true"], [data-upload-status="uploading"], [data-action-ongoing]',
+      ));
+    } catch (_err) {
+      uploading = false;
+    }
+    const scroller = findChatScroller(main);
+    const scrollTop = Math.max(0, Math.round(Number(scroller?.scrollTop) || 0));
+    const scrollHeight = Math.max(0, Math.round(Number(scroller?.scrollHeight) || 0));
+    const clientHeight = Math.max(0, Math.round(Number(scroller?.clientHeight) || 0));
+    const atBottom = scrollHeight <= clientHeight + 8 || (scrollHeight - scrollTop - clientHeight) <= 24;
+    return {
+      recognized,
+      path,
+      sessionId,
+      draftText,
+      draftRestorable,
+      attachmentCount,
+      attachmentsRestorable: attachmentCount === 0,
+      uploading,
+      scrollTop,
+      scrollHeight,
+      atBottom,
+    };
+  }
+
+  function applyComposerDraft(input, text) {
+    if (!input || !text) return false;
+    const current = readComposerDraft(input).draftText;
+    if (current.length > 0) return false;
+    const tag = (input.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      const proto = tag === 'TEXTAREA' && typeof HTMLTextAreaElement !== 'undefined'
+        ? HTMLTextAreaElement.prototype
+        : (typeof HTMLInputElement !== 'undefined' ? HTMLInputElement.prototype : null);
+      const setter = proto && Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(input, text);
+      else input.value = text;
+      input.dispatchEvent?.(new Event('input', { bubbles: true, composed: true }));
+      return true;
+    }
+    const editable = input.isContentEditable === true || input.getAttribute?.('contenteditable') === 'true';
+    if (editable) {
+      try {
+        input.focus?.();
+      } catch (_err) {
+        // Focus is best-effort.
+      }
+      let inserted = false;
+      try {
+        if (typeof document.execCommand === 'function') {
+          inserted = document.execCommand('insertText', false, text) === true;
+        }
+      } catch (_err) {
+        inserted = false;
+      }
+      if (!inserted || readComposerDraft(input).draftText !== text) {
+        input.textContent = text;
+        input.dispatchEvent?.(new Event('input', { bubbles: true, composed: true }));
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function startRestorePageState(payload) {
+    cleanupRestore();
+    if (!payload || typeof payload !== 'object' || typeof document === 'undefined') return;
+    const wantSession = typeof payload.sessionId === 'string' && payload.sessionId ? payload.sessionId : null;
+    const wantDraft = typeof payload.draftText === 'string' ? payload.draftText : '';
+    const wantScroll = typeof payload.scrollTop === 'number' && payload.scrollTop > 0 && payload.atBottom === false
+      ? Math.round(payload.scrollTop)
+      : 0;
+    if (!wantSession && !wantDraft && !wantScroll) return;
+    let sessionClicked = false;
+    let draftRestored = !wantDraft;
+    let scrollRestored = !wantScroll;
+    const deadline = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 6000;
+
+    const attempt = () => {
+      if (!isAuthorizedOrigin()) {
+        cleanupRestore();
+        return;
+      }
+      const main = document.querySelector?.(MAIN) || null;
+      if (wantSession && main && main.getAttribute?.('data-conversation-session') !== wantSession && !sessionClicked) {
+        const row = Array.from(document.querySelectorAll?.(SESSION_ROW) || [])
+          .find((el) => el.getAttribute?.('data-row-key') === 'session:' + wantSession);
+        if (row) {
+          sessionClicked = true;
+          row.click?.();
+        }
+      }
+      const sessionMatched = !wantSession || !main || main.getAttribute?.('data-conversation-session') === wantSession;
+      if (sessionMatched) {
+        if (!draftRestored && wantDraft) {
+          const input = main?.querySelector?.('[data-composer-seat] [data-composer-input], [data-composer-input]') ||
+            document.querySelector?.('[data-composer-input]') || null;
+          if (input) draftRestored = applyComposerDraft(input, wantDraft) || readComposerDraft(input).draftText.length > 0;
+        }
+        if (!scrollRestored && wantScroll > 0) {
+          const scroller = findChatScroller(main);
+          if (scroller && (scroller.scrollHeight > scroller.clientHeight || conversationReady(main))) {
+            scroller.scrollTop = wantScroll;
+            scrollRestored = true;
+          }
+        }
+      }
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if ((draftRestored && scrollRestored) || now >= deadline) {
+        cleanupRestore();
+        postAction({ type: 'restorePageStateResult', ok: draftRestored && scrollRestored, draftRestored, scrollRestored });
+        return;
+      }
+      clearTimeout(restoreTimer);
+      restoreTimer = setTimeout(attempt, 180);
+    };
+
+    if (typeof MutationObserver === 'function') {
+      const root = document.body || document.documentElement;
+      if (root) {
+        restoreObserver = new MutationObserver(() => {
+          if (restoreObserver || restoreTimer !== null) attempt();
+        });
+        restoreObserver.observe(root, { childList: true, subtree: true });
+      }
+    }
+    attempt();
+  }
+
   function installBridge() {
     if (installed || !isAuthorizedOrigin()) return;
     const pageWin = window.wrappedJSObject;
@@ -662,8 +912,10 @@
     installShimmerFix();
 
     const bridge = new pageWin.Object();
+    bridgeObject = bridge;
     if (state.canReturnToPublic) {
       exportFunction(() => postAction({ type: 'publicEntry' }), bridge, { defineAs: 'requestPublicEntry' });
+      publicEntryExported = true;
     }
     exportFunction(
       function getBridgeVersion() {
@@ -779,6 +1031,13 @@
       { defineAs: 'getNetworkType' },
     );
     exportFunction(
+      function getNetworkState() {
+        return isAuthorizedOrigin() ? state.networkState : '';
+      },
+      bridge,
+      { defineAs: 'getNetworkState' },
+    );
+    exportFunction(
       function replyBack(requestId, consumed) {
         if (!isAuthorizedOrigin() || typeof requestId !== 'string' || !requestId) return;
         finishBack(requestId, consumed);
@@ -821,6 +1080,8 @@
     if (message.type === 'init') {
       const origin = typeof message.expectedOrigin === 'string' ? message.expectedOrigin : '';
       if (!origin || window.location.origin !== origin) return;
+      const networkType = typeof message.networkType === 'string' && message.networkType ? message.networkType : 'unknown';
+      const normalized = normalizeNetworkState(message.networkState, networkType);
       state = {
         expectedOrigin: origin,
         lanEntry: message.lanEntry === true,
@@ -830,19 +1091,36 @@
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
         bgNotifyState: typeof message.bgNotifyState === 'string' ? message.bgNotifyState : DEFAULT_NOTIFY_STATE,
         deviceName: typeof message.deviceName === 'string' ? message.deviceName : '',
-        networkType: typeof message.networkType === 'string' && message.networkType ? message.networkType : 'unknown',
+        networkType,
+        networkState: normalized.json,
+        networkStateObj: normalized.obj,
       };
       installBridge();
     } else if (message.type === 'state') {
       if (typeof message.bgNotifyState === 'string') {
         state.bgNotifyState = message.bgNotifyState;
       }
+      if (message.canReturnToPublic === true && !state.canReturnToPublic) {
+        state.canReturnToPublic = true;
+        if (installed && bridgeObject && !publicEntryExported && typeof exportFunction === 'function') {
+          exportFunction(() => postAction({ type: 'publicEntry' }), bridgeObject, { defineAs: 'requestPublicEntry' });
+          publicEntryExported = true;
+        }
+      }
       if (installed && isAuthorizedOrigin()) {
         notifyFocus();
       }
     } else if (message.type === 'lanUnavailable') {
       if (isAuthorizedOrigin() && state.lanEntry) {
-        state.networkType = 'none';
+        if (typeof message.networkState === 'string' && message.networkState) {
+          const normalized = normalizeNetworkState(message.networkState, message.networkType || state.networkType);
+          state.networkState = normalized.json;
+          state.networkStateObj = normalized.obj;
+        } else {
+          state.networkType = 'none';
+          state.networkState = '{"physical":"none","vpn":false}';
+          state.networkStateObj = { physical: 'none', vpn: false };
+        }
         pauseLan(true);
       }
     } else if (message.type === 'networkChanged') {
@@ -850,8 +1128,30 @@
         if (typeof message.networkType === 'string' && message.networkType) {
           state.networkType = message.networkType;
         }
-        pauseLan(state.networkType === 'cellular' || state.networkType === 'none');
+        const normalized = normalizeNetworkState(message.networkState, state.networkType);
+        state.networkState = normalized.json;
+        state.networkStateObj = normalized.obj;
+        const phys = normalized.obj.physical;
+        const vpn = normalized.obj.vpn;
+        const shouldPause = message.lanReachable === false || phys === 'none' || (phys === 'cellular' && !vpn);
+        pauseLan(shouldPause);
         dispatchPageEvent('dsh-rc-network-changed');
+      }
+    } else if (message.type === 'inspectPageState') {
+      const id = typeof message.id === 'string' ? message.id : '';
+      if (!id) return;
+      if (!isAuthorizedOrigin()) {
+        postAction({ type: 'pageStateResult', id, recognized: false });
+        return;
+      }
+      try {
+        postAction({ type: 'pageStateResult', id, ...inspectPageState() });
+      } catch (_err) {
+        postAction({ type: 'pageStateResult', id, recognized: false });
+      }
+    } else if (message.type === 'restorePageState') {
+      if (isAuthorizedOrigin()) {
+        startRestorePageState(message.state);
       }
     } else if (message.type === 'imeHidden') {
       if (installed && isAuthorizedOrigin()) collapseEditorSelection();
@@ -883,6 +1183,7 @@
 
   port.onDisconnect.addListener(() => {
     cleanupReveal();
+    cleanupRestore();
     pendingBack = null;
     port = null;
     if (isAuthorizedOrigin()) pauseLan(false);

@@ -190,3 +190,116 @@ internal object SessionLoadingCopy {
     fun returnToHostsHint(chinese: Boolean): String =
         if (chinese) "再滑一次返回主机列表" else "Swipe again to return to hosts"
 }
+
+/** Snapshot of active conversation UI state reported by the WebExtension bridge before a route reload. */
+data class PageStateSnapshot(
+    val recognized: Boolean = false,
+    val path: String = "/",
+    val sessionId: String? = null,
+    val draftText: String = "",
+    val draftRestorable: Boolean = false,
+    val attachmentCount: Int = 0,
+    val attachmentsRestorable: Boolean = false,
+    val uploading: Boolean = false,
+    val scrollTop: Int = 0,
+    val scrollHeight: Int = 0,
+    val atBottom: Boolean = true,
+)
+
+internal enum class SwitchLossRisk {
+    UPLOAD_IN_PROGRESS,
+    ATTACHMENTS,
+    DRAFT,
+    UNCERTAIN_STATE,
+}
+
+internal data class SwitchEvaluation(
+    val canAutoSwitch: Boolean,
+    val risks: List<SwitchLossRisk>,
+)
+
+/** Decides whether a cross-origin route reload can proceed automatically or requires a 1-click user action. */
+internal object RouteSwitchPolicy {
+    fun evaluate(snapshot: PageStateSnapshot?): SwitchEvaluation {
+        if (snapshot == null || !snapshot.recognized) {
+            return SwitchEvaluation(
+                canAutoSwitch = false,
+                risks = listOf(SwitchLossRisk.UNCERTAIN_STATE),
+            )
+        }
+        val risks = ArrayList<SwitchLossRisk>()
+        if (snapshot.uploading) risks.add(SwitchLossRisk.UPLOAD_IN_PROGRESS)
+        if (snapshot.attachmentCount > 0 && !snapshot.attachmentsRestorable) {
+            risks.add(SwitchLossRisk.ATTACHMENTS)
+        }
+        if (snapshot.draftText.isNotEmpty() && !snapshot.draftRestorable) {
+            risks.add(SwitchLossRisk.DRAFT)
+        }
+        return SwitchEvaluation(canAutoSwitch = risks.isEmpty(), risks = risks)
+    }
+
+    fun riskSummary(risks: List<SwitchLossRisk>, chinese: Boolean): String {
+        if (risks.isEmpty()) {
+            return if (chinese) "将重新打开当前对话" else "Reloads the current conversation"
+        }
+        val parts = risks.map { risk ->
+            when (risk) {
+                SwitchLossRisk.UPLOAD_IN_PROGRESS ->
+                    if (chinese) "当前有上传进行中，切换会中断上传" else "An upload is in progress and will be interrupted"
+                SwitchLossRisk.ATTACHMENTS ->
+                    if (chinese) "已选附件可能需要重新选择" else "Selected attachments may need to be re-selected"
+                SwitchLossRisk.DRAFT ->
+                    if (chinese) "未发送草稿可能无法自动保留" else "Unsent draft may not be restored"
+                SwitchLossRisk.UNCERTAIN_STATE ->
+                    if (chinese) "当前页面状态可能无法完整保留" else "Current page state may not carry over"
+            }
+        }
+        return parts.joinToString(if (chinese) "；" else ". ")
+    }
+
+    /** Preserves the conversation relative path when moving between origins of the same host. */
+    fun targetUrl(targetOrigin: String, path: String?): String {
+        val origin = HostUrlPolicy.normalizeHostOrigin(targetOrigin) ?: return targetOrigin
+        val raw = path?.trim().orEmpty()
+        if (raw.isEmpty() || !raw.startsWith("/") || raw.startsWith("//")) return "$origin/"
+        val candidate = "$origin$raw"
+        return if (SessionPagePolicy.isWorkspaceHome(candidate, origin)) candidate else "$origin/"
+    }
+}
+
+internal enum class NewIntentDecision {
+    /** Incoming intent refers to the same computer already open (even over a LAN-switched origin). */
+    REUSE_ACTIVE,
+    /** Incoming notification refers to a host that has since been deleted. */
+    IGNORE_DELETED_NOTIFICATION,
+    /** Incoming intent opens a different computer or an explicit pairing link. */
+    RECREATE,
+}
+
+/** Pure policy for SessionWebViewActivity.onNewIntent() and notification tap handling. */
+internal object SessionIntentPolicy {
+    fun decideNewIntent(
+        incomingPairingUrl: String?,
+        incomingOrigin: String?,
+        fromNotification: Boolean,
+        activeHostOrigin: String,
+        activeExpectedOrigin: String,
+        activeHostId: String?,
+        activeHostRoutes: Set<String>,
+        incomingHostId: String?,
+    ): NewIntentDecision {
+        if (!incomingPairingUrl.isNullOrBlank()) return NewIntentDecision.RECREATE
+        val incoming = incomingOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+            ?: return NewIntentDecision.RECREATE
+        if (fromNotification && incomingHostId == null) {
+            return NewIntentDecision.IGNORE_DELETED_NOTIFICATION
+        }
+        val canonicalActive = HostUrlPolicy.normalizeHostOrigin(activeHostOrigin)
+        val expectedActive = HostUrlPolicy.normalizeHostOrigin(activeExpectedOrigin)
+        val sameHost = incoming == canonicalActive ||
+            incoming == expectedActive ||
+            (activeHostId != null && incomingHostId != null && activeHostId == incomingHostId) ||
+            incoming in activeHostRoutes
+        return if (sameHost) NewIntentDecision.REUSE_ACTIVE else NewIntentDecision.RECREATE
+    }
+}

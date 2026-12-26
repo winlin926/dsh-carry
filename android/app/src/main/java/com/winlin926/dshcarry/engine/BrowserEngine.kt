@@ -3,6 +3,7 @@ package com.winlin926.dshcarry.engine
 import android.content.Intent
 import android.net.Uri
 import android.view.View
+import com.winlin926.dshcarry.ui.PageStateSnapshot
 import java.util.Locale
 
 /** Callbacks from a [SessionBrowserEngine] back to the hosting activity. */
@@ -42,8 +43,18 @@ interface SessionEngineHost {
     /** Remembered LAN route being probed in parallel with Gecko initialization, if any. */
     val lanEntryTarget: String? get() = null
 
+    /** True when one or more alternate fast-entry candidates are being probed in parallel. */
+    val hasAlternateEntryProbe: Boolean get() = lanEntryTarget != null
+
     /** Blocks until the LAN probe settles (or timeout) and returns the healthy LAN origin, if any. */
     fun awaitLanEntry(timeoutMs: Long): String? = null
+
+    /**
+     * Resolves the first fingerprint-verified AND authorized alternate entry candidate off the UI thread.
+     * Defaults to the legacy single-target await + authorize flow.
+     */
+    fun awaitAuthorizedAlternateEntry(timeoutMs: Long): String? =
+        awaitLanEntry(timeoutMs)?.takeIf { authorizeEntry(it) }
 
     /** Called off the UI thread, after discovery and extension startup. */
     fun authorizeEntry(origin: String): Boolean = false
@@ -52,6 +63,15 @@ interface SessionEngineHost {
     fun useLanEntry(origin: String) {}
     val canReturnToPublic: Boolean
     fun confirmPublicEntry()
+
+    /** Called off the UI thread when network is cellular/unknown + VPN to short-probe active LAN reachability. */
+    fun probeActiveLanOverVpn(timeoutMs: Long): Boolean = false
+
+    /** Called on the main thread after debounced network state changes (with VPN LAN probe outcome when applicable). */
+    fun onNetworkStateChanged(state: NetworkState, lanReachableOverVpn: Boolean?) {}
+
+    /** Optional pending page-state transfer to restore once the switched origin connects its bridge. */
+    fun consumePendingPageStateRestore(): PageStateSnapshot? = null
 }
 
 /** Boot stages shared with the web boot script (`reportBootState` payload). */
@@ -108,6 +128,9 @@ interface SessionBrowserEngine {
     fun dismissPopup()
     fun deliverFileChooserResult(resultCode: Int, data: Intent?)
     fun clearAssetCaches(onComplete: (Boolean) -> Unit = {}) {}
+    fun inspectPageState(timeoutMs: Long = 1_500L, onResult: (PageStateSnapshot?) -> Unit) {
+        onResult(null)
+    }
     fun notifyStateChanged()
     fun onResume()
     fun onPause()

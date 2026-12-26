@@ -137,7 +137,7 @@ internal fun SettingsScreen(
     val currentRoutes = remember(currentHost, probeStates) {
         currentHost?.routeView(probeStates)?.routes.orEmpty()
     }
-    val hasMultiRoutes = fromSession && currentHost != null && currentHost.effectiveRoutes().size >= 2
+    val hasMultiRoutes = (fromSession || hosts.size == 1) && currentHost != null && currentHost.effectiveRoutes().size >= 2
     val onlineHostCount = remember(hosts, probeStates) {
         hosts.count { it.routeView(probeStates).overall == RouteHealth.ONLINE }
     }

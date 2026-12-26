@@ -311,4 +311,113 @@ class SessionLoadingPolicyTest {
             SessionPagePolicy.appendClearCacheQuery("https://other.example/", origin),
         )
     }
+
+    @Test
+    fun routeSwitchPolicyDistinguishesLosslessFromRiskyReloads() {
+        val lossless = RouteSwitchPolicy.evaluate(
+            PageStateSnapshot(
+                recognized = true,
+                path = "/chat/abc",
+                sessionId = "abc",
+                draftText = "hello",
+                draftRestorable = true,
+                attachmentCount = 0,
+                attachmentsRestorable = true,
+                uploading = false,
+                scrollTop = 420,
+                scrollHeight = 1200,
+                atBottom = false,
+            ),
+        )
+        assertTrue(lossless.canAutoSwitch)
+        assertTrue(lossless.risks.isEmpty())
+
+        val uploading = RouteSwitchPolicy.evaluate(
+            PageStateSnapshot(recognized = true, uploading = true, attachmentCount = 1, attachmentsRestorable = false),
+        )
+        assertFalse(uploading.canAutoSwitch)
+        assertEquals(listOf(SwitchLossRisk.UPLOAD_IN_PROGRESS, SwitchLossRisk.ATTACHMENTS), uploading.risks)
+        assertTrue(RouteSwitchPolicy.riskSummary(uploading.risks, chinese = true).contains("上传"))
+        assertTrue(RouteSwitchPolicy.riskSummary(uploading.risks, chinese = false).contains("upload", ignoreCase = true))
+
+        val unRestorableDraft = RouteSwitchPolicy.evaluate(
+            PageStateSnapshot(recognized = true, draftText = "unsent", draftRestorable = false),
+        )
+        assertFalse(unRestorableDraft.canAutoSwitch)
+        assertEquals(listOf(SwitchLossRisk.DRAFT), unRestorableDraft.risks)
+
+        val uncertain = RouteSwitchPolicy.evaluate(null)
+        assertFalse(uncertain.canAutoSwitch)
+        assertEquals(listOf(SwitchLossRisk.UNCERTAIN_STATE), uncertain.risks)
+
+        assertEquals("https://pc.example.com/chat/abc?x=1", RouteSwitchPolicy.targetUrl("https://pc.example.com", "/chat/abc?x=1"))
+        assertEquals("https://pc.example.com/", RouteSwitchPolicy.targetUrl("https://pc.example.com", "/pair#secret"))
+        assertEquals("https://pc.example.com/", RouteSwitchPolicy.targetUrl("https://pc.example.com", "//evil.example/x"))
+    }
+
+    @Test
+    fun sessionIntentPolicyReusesActiveLanSwitchedSessionAndRejectsDeletedNotifications() {
+        val pub = "https://pc.example.com"
+        val lan = "http://192.168.1.10:43128"
+
+        // Tapping notification for canonical public origin while active session is LAN-switched reuses session.
+        assertEquals(
+            NewIntentDecision.REUSE_ACTIVE,
+            SessionIntentPolicy.decideNewIntent(
+                incomingPairingUrl = null,
+                incomingOrigin = pub,
+                fromNotification = true,
+                activeHostOrigin = pub,
+                activeExpectedOrigin = lan,
+                activeHostId = "host-1",
+                activeHostRoutes = setOf(pub, lan),
+                incomingHostId = "host-1",
+            ),
+        )
+
+        // Old notification for a deleted host must never re-register or recreate.
+        assertEquals(
+            NewIntentDecision.IGNORE_DELETED_NOTIFICATION,
+            SessionIntentPolicy.decideNewIntent(
+                incomingPairingUrl = null,
+                incomingOrigin = "https://deleted.example.com",
+                fromNotification = true,
+                activeHostOrigin = pub,
+                activeExpectedOrigin = lan,
+                activeHostId = "host-1",
+                activeHostRoutes = setOf(pub, lan),
+                incomingHostId = null,
+            ),
+        )
+
+        // Switching to a genuinely different host recreates.
+        assertEquals(
+            NewIntentDecision.RECREATE,
+            SessionIntentPolicy.decideNewIntent(
+                incomingPairingUrl = null,
+                incomingOrigin = "https://other.example.com",
+                fromNotification = false,
+                activeHostOrigin = pub,
+                activeExpectedOrigin = lan,
+                activeHostId = "host-1",
+                activeHostRoutes = setOf(pub, lan),
+                incomingHostId = "host-2",
+            ),
+        )
+
+        // Explicit pairing URL always recreates.
+        assertEquals(
+            NewIntentDecision.RECREATE,
+            SessionIntentPolicy.decideNewIntent(
+                incomingPairingUrl = "https://pc.example.com/pair#pair=abc",
+                incomingOrigin = null,
+                fromNotification = false,
+                activeHostOrigin = pub,
+                activeExpectedOrigin = lan,
+                activeHostId = "host-1",
+                activeHostRoutes = setOf(pub, lan),
+                incomingHostId = "host-1",
+            ),
+        )
+    }
 }

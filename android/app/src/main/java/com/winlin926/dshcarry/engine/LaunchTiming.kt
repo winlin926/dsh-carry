@@ -102,15 +102,14 @@ internal object LaunchTiming {
         Log.i(TAG, event.toString())
     }
 
-    internal fun detectNetworkType(context: Context?): String {
-        val cm = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return "unknown"
-        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull() ?: return "none"
-        return when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
-            else -> "other"
-        }
+    internal fun detectNetworkState(context: Context?): NetworkState {
+        val cm = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return NetworkState("unknown", false)
+        val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+            ?: return NetworkState("none", false)
+        return NetworkChangePolicy.fromCapabilities(caps)
     }
+
+    internal fun detectNetworkType(context: Context?): String =
+        detectNetworkState(context).legacyType()
 }

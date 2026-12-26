@@ -90,9 +90,14 @@ fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
         else -> RouteHealth.OFFLINE
     }
     val preferred = preferredRouteOrigin?.let { pref ->
-        states.firstOrNull { it.route.origin == pref && it.health != RouteHealth.OFFLINE }
+        states.firstOrNull { it.route.origin == pref }
     }
-    val activeOrigin = preferred?.route?.origin ?: fastest?.route?.origin ?: origin
+    val activeOrigin = when {
+        preferred != null && preferred.health == RouteHealth.ONLINE -> preferred.route.origin
+        fastest != null -> fastest.route.origin
+        preferred != null && preferred.health != RouteHealth.OFFLINE -> preferred.route.origin
+        else -> origin
+    }
     return HostRouteView(
         routes = ordered,
         fastest = fastest,

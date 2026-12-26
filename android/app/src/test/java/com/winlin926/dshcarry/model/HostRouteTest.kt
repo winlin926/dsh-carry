@@ -103,4 +103,48 @@ class HostRouteTest {
         assertEquals(RouteHealth.OFFLINE, offline.overall)
         assertEquals(2, offline.routes.size)
     }
+
+    @Test
+    fun preferredRouteFallsBackTemporarilyWhenUnknownOrCheckingWithoutOverwritingPreference() {
+        val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
+        val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.example.com")
+        val record = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = lan.origin)
+
+        val unknownPreferred = record.routeView(
+            mapOf(
+                lan.origin to RouteProbe(RouteHealth.UNKNOWN),
+                pub.origin to RouteProbe(RouteHealth.ONLINE, 35L, "fp"),
+            ),
+        )
+        assertEquals(pub.origin, unknownPreferred.activeOrigin)
+        assertEquals(lan.origin, record.preferredRouteOrigin)
+
+        val checkingPreferred = record.routeView(
+            mapOf(
+                lan.origin to RouteProbe(RouteHealth.CHECKING),
+                pub.origin to RouteProbe(RouteHealth.ONLINE, 35L, "fp"),
+            ),
+        )
+        assertEquals(pub.origin, checkingPreferred.activeOrigin)
+        assertEquals(lan.origin, record.preferredRouteOrigin)
+    }
+
+    @Test
+    fun publicFallbackOriginWorksEvenWhenOriginallyPairedOverLan() {
+        val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
+        val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.example.com")
+        val relay = HostRoute(HostRouteType.SELF_HOSTED, "https://relay.example.com")
+        val lanPaired = host(lan.origin, HostRecord.KIND_LAN, listOf(lan, pub, relay))
+
+        assertEquals(pub.origin, LanEntryPolicy.publicFallbackOrigin(lanPaired, lan.origin))
+        assertNull(LanEntryPolicy.publicFallbackOrigin(lanPaired, pub.origin))
+        assertEquals(
+            relay.origin,
+            LanEntryPolicy.publicFallbackOrigin(lanPaired, lan.origin, isRevoked = { it == pub.origin }),
+        )
+        assertEquals(
+            relay.origin,
+            LanEntryPolicy.publicFallbackOrigin(lanPaired.copy(preferredRouteOrigin = relay.origin), lan.origin),
+        )
+    }
 }

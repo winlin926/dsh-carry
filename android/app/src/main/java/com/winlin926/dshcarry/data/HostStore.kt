@@ -6,8 +6,12 @@ import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.sanitizeRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.RouteReachabilityCache
+import com.winlin926.dshcarry.notify.NotificationMonitorService
+import com.winlin926.dshcarry.notify.NotificationPrefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -69,6 +73,16 @@ class HostStore(context: Context) {
     fun findByOrigin(rawOrigin: String): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
         return synchronized(lock) { load().firstOrNull { it.origin == origin } }
+    }
+
+    /** Finds a saved host by its canonical origin or any advertised route origin. */
+    fun findByOriginOrRoute(rawOrigin: String): HostRecord? {
+        val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
+        return synchronized(lock) {
+            val all = load()
+            all.firstOrNull { it.origin == origin }
+                ?: all.firstOrNull { record -> record.effectiveRoutes().any { it.origin == origin } }
+        }
     }
 
     /** Insert or touch an origin. Existing discovered name/kind/fingerprint are preserved. */
@@ -186,18 +200,29 @@ class HostStore(context: Context) {
         }
     }
 
-    /** Remove metadata and expire all cookies observed for this origin/domain, then flush. */
+    /**
+     * Removes host metadata, clears cookies and revoked state for every route owned by this host,
+     * invalidates route caches, and stops background monitoring if this host was the alert target.
+     */
     fun delete(id: String): Boolean {
-        val origin = synchronized(lock) {
+        val cleanupOrigins = synchronized(lock) {
             val records = load().toMutableList()
             val index = records.indexOfFirst { it.id == id }
             if (index < 0) return@synchronized null
             val removed = records.removeAt(index)
             save(records)
-            removed.origin
+            originsToCleanupOnDelete(removed, records)
         } ?: return false
-        setRevoked(origin, false)
-        clearCookiesForOrigin(origin)
+        for (origin in cleanupOrigins) {
+            setRevoked(origin, false)
+            clearCookiesForOrigin(origin)
+            RouteReachabilityCache.shared.invalidateHost(origin)
+        }
+        val notifyPrefs = NotificationPrefs(appContext)
+        if (shouldStopNotificationsOnDelete(notifyPrefs.getHostOrigin(), cleanupOrigins)) {
+            NotificationMonitorService.stop(appContext)
+            notifyPrefs.clear()
+        }
         return true
     }
 
@@ -309,5 +334,40 @@ class HostStore(context: Context) {
         /** [explicit] is null until the user manually toggles the switch. */
         internal fun resolveAutoConnect(explicit: Boolean?, hostCount: Int): Boolean =
             explicit ?: (hostCount == 1)
+
+        /** Collects all origins belonging exclusively to [removed] so deletion leaves no stale cookies or flags. */
+        internal fun originsToCleanupOnDelete(
+            removed: HostRecord,
+            remaining: List<HostRecord>,
+        ): Set<String> {
+            val removedOrigins = LinkedHashSet<String>()
+            HostUrlPolicy.normalizeHostOrigin(removed.origin)?.let { removedOrigins.add(it) }
+            for (route in removed.effectiveRoutes()) {
+                HostUrlPolicy.normalizeHostOrigin(route.origin)?.let { removedOrigins.add(it) }
+            }
+            removed.preferredRouteOrigin?.let { pref ->
+                HostUrlPolicy.normalizeHostOrigin(pref)?.let { removedOrigins.add(it) }
+            }
+            if (remaining.isEmpty()) return removedOrigins
+            val retained = HashSet<String>()
+            for (other in remaining) {
+                HostUrlPolicy.normalizeHostOrigin(other.origin)?.let { retained.add(it) }
+                for (route in other.effectiveRoutes()) {
+                    HostUrlPolicy.normalizeHostOrigin(route.origin)?.let { retained.add(it) }
+                }
+            }
+            removedOrigins.removeAll(retained)
+            // Always clean the removed host's own canonical origin (records are distinct by origin).
+            HostUrlPolicy.normalizeHostOrigin(removed.origin)?.let { removedOrigins.add(it) }
+            return removedOrigins
+        }
+
+        internal fun shouldStopNotificationsOnDelete(
+            monitoredOrigin: String?,
+            deletedOrigins: Set<String>,
+        ): Boolean {
+            val target = monitoredOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return false
+            return target in deletedOrigins
+        }
     }
 }
