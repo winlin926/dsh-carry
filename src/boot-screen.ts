@@ -1,3 +1,4 @@
+import bootStyle from './boot/boot-screen.css?carry-inline'
 export interface BootFrame {
   stage: string
   count?: string
@@ -27,34 +28,7 @@ export function createBootScreen(language: 'zh' | 'en' = 'zh') {
   }
   const style = document.createElement('style')
   style.id = 'dsh-rc-boot-style'
-  style.textContent = `#dsh-rc-boot-screen{position:fixed;inset:0;z-index:2147483645;display:grid;place-items:center;box-sizing:border-box;padding:64px max(20px,env(safe-area-inset-right)) 64px max(20px,env(safe-area-inset-left));background:Canvas;color:CanvasText;color-scheme:light dark;font:14px/1.5 system-ui,sans-serif;pointer-events:none;transition:opacity ${fadeMs}ms ease-out}
-#dsh-rc-boot-screen[data-theme=light]{color-scheme:light}
-#dsh-rc-boot-screen[data-theme=dark]{color-scheme:dark}
-#dsh-rc-boot-screen .theme{position:absolute;top:max(16px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right));display:flex;align-items:center;padding:4px;gap:2px;border:1px solid color-mix(in srgb,CanvasText 12%,Canvas);border-radius:999px;background:color-mix(in srgb,CanvasText 5%,Canvas);box-shadow:0 3px 14px color-mix(in srgb,CanvasText 8%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:auto}
-#dsh-rc-boot-screen .theme button{appearance:none;display:flex;align-items:center;justify-content:center;gap:5px;border:1px solid transparent;border-radius:999px;min-width:44px;min-height:40px;padding:0 10px;background:transparent;color:GrayText;font:inherit;font-size:12px;font-weight:550;white-space:nowrap;cursor:pointer}
-#dsh-rc-boot-screen .theme button svg{width:14px;height:14px;flex:none}
-#dsh-rc-boot-screen .theme button:hover:not([aria-pressed=true]){background:color-mix(in srgb,CanvasText 6%,Canvas);color:CanvasText}
-#dsh-rc-boot-screen .theme button[aria-pressed=true]{border-color:color-mix(in srgb,CanvasText 9%,Canvas);background:Canvas;color:CanvasText;box-shadow:0 1px 4px color-mix(in srgb,CanvasText 10%,transparent)}
-#dsh-rc-boot-screen .theme button:focus-visible{outline:2px solid CanvasText;outline-offset:2px}
-#dsh-rc-boot-screen .content{display:grid;justify-items:center;grid-template-rows:auto auto minmax(30px,auto) minmax(22px,auto) minmax(22px,auto) 6px;row-gap:3px;width:min(100%,320px);min-width:0;text-align:center;overflow-wrap:anywhere}
-#dsh-rc-boot-screen .whale{width:88px;height:88px;color:CanvasText}
-#dsh-rc-boot-screen .whale svg{display:block;width:100%;height:100%}
-#dsh-rc-boot-screen .brand{margin:0 0 23px;color:GrayText;font-size:12px;font-weight:600}
-#dsh-rc-boot-screen .stage{font-size:21px;font-weight:600}
-#dsh-rc-boot-screen .count{font-size:14px;font-variant-numeric:tabular-nums}
-#dsh-rc-boot-screen .detail{color:GrayText;font-size:13px}
-#dsh-rc-boot-screen .track{position:relative;width:min(88%,280px);height:4px;align-self:end;transform:translateY(14px);overflow:hidden;border-radius:4px;background:color-mix(in srgb,CanvasText 15%,Canvas)}
-#dsh-rc-boot-screen .fill{height:100%;max-width:100%;overflow:hidden;background:CanvasText;transition:width 180ms ease-out}
-#dsh-rc-boot-screen .sweep{display:block;width:36%;height:100%;background:linear-gradient(90deg,transparent,color-mix(in srgb,Canvas 72%,transparent),transparent);animation:dsh-rc-sweep 1.6s ease-in-out infinite}
-#dsh-rc-boot-screen .track[data-pending=true] .fill{display:none}
-#dsh-rc-boot-screen .track[data-pending=true]::after{content:'';position:absolute;inset:0 auto 0 0;width:36%;background:linear-gradient(90deg,transparent,GrayText,transparent);animation:dsh-rc-sweep 1.6s ease-in-out infinite}
-#dsh-rc-boot-screen[data-ready=true] .content{grid-template-rows:auto auto;gap:6px}
-#dsh-rc-boot-screen[data-ready=true] :is(.brand,.whale,.count,.track){display:none}
-#dsh-rc-boot-screen[data-fade=true]{opacity:0}
-#dsh-rc-boot-live{position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@keyframes dsh-rc-sweep{from{transform:translateX(-100%)}to{transform:translateX(285%)}}
-@media(max-height:440px){#dsh-rc-boot-screen .whale{width:56px;height:56px}#dsh-rc-boot-screen .brand{margin-bottom:8px}}
-@media(prefers-reduced-motion:reduce){#dsh-rc-boot-screen,#dsh-rc-boot-screen .fill{transition:none}#dsh-rc-boot-screen .sweep{display:none}#dsh-rc-boot-screen .track[data-pending=true]::after{animation:none;transform:translateX(89%)}}`
+  style.textContent = bootStyle.replace('var(--carry-fade)', `${fadeMs}ms`)
   const root = make('div', '')
   root.id = 'dsh-rc-boot-screen'
   root.setAttribute('lang', lang)

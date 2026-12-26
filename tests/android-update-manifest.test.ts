@@ -1,3 +1,5 @@
+import cases from '../android/app/src/test/resources/android-manifest-cases.json' with { type: 'json' }
+import { parseAndroidReleaseManifest } from '../src/host/android-apk.js'
 import { createHash } from 'node:crypto'
 import {
   closeSync,
@@ -502,4 +504,16 @@ describe('CLI', () => {
   it('exposes the default APK location', () => {
     expect(DEFAULT_APK_PATH).toBe('android/app/build/outputs/apk/release/app-release.apk')
   })
+})
+
+it.each(cases)('validates the Android wire contract $field ($valid, case %#)', ({ field, value, repeat, valid }) => {
+  const manifest = buildUpdateManifest(baseInput(tempFile('client.apk', 'abc')))
+  const target = field.startsWith('notes.') ? manifest.notes : manifest
+  const key = field.split('.').at(-1)!
+  if (value === null) Reflect.deleteProperty(target, key)
+  else Reflect.set(target, key, typeof value === 'string' ? value.repeat(repeat ?? 1) : value)
+  for (const parse of [serializeUpdateManifest, parseAndroidReleaseManifest]) {
+    if (valid) expect(() => parse(manifest)).not.toThrow()
+    else expect(() => parse(manifest)).toThrow()
+  }
 })

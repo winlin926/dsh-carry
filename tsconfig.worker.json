@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": [],
+    "lib": ["ES2024", "WebWorker"],
+    "rootDir": "scripts/browser",
+    "noEmit": true,
+    "declaration": false,
+    "moduleDetection": "legacy"
+  },
+  "include": ["scripts/browser/worker.ts"]
+}

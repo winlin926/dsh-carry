@@ -1,97 +1,110 @@
-(() => {
-  'use strict';
+;(() => {
+  // biome-ignore lint/suspicious/noRedundantUseStrict: Firefox runs a classic background script.
+  'use strict'
 
-  const COOKIE_PATHS = ['/', '/rc', '/rc/workspace-preview', '/rc/workspace-file'];
-  const trackedOrigins = new Set();
-  let port = null;
-  let reconnectTimer = null;
+  const COOKIE_PATHS = ['/', '/rc', '/rc/workspace-preview', '/rc/workspace-file']
+  const trackedOrigins = new Set()
+  let port = null
+  let reconnectTimer = null
   // The built-in background page can start before Android registers its native delegate.
-  let reconnectDelay = 25;
-  let changeTimer = null;
+  let reconnectDelay = 25
+  let changeTimer = null
+  const dirtyOrigins = new Set()
 
   function hostnameOf(origin) {
     try {
-      return new URL(origin).hostname.toLowerCase();
+      return new URL(origin).hostname.toLowerCase()
     } catch (_err) {
-      return '';
+      return ''
+    }
+  }
+
+  function isSecureOrigin(value) {
+    try {
+      const url = new URL(value)
+      return url.protocol === 'https:' && url.origin === value
+    } catch {
+      return false
     }
   }
 
   function domainMatches(cookieDomain, hostname) {
-    if (!cookieDomain || !hostname) return false;
-    const normalized = cookieDomain.toLowerCase().replace(/^\.+/, '');
-    if (!normalized) return false;
-    return hostname === normalized || hostname.endsWith('.' + normalized);
+    if (!cookieDomain || !hostname) return false
+    const normalized = cookieDomain.toLowerCase().replace(/^\.+/, '')
+    if (!normalized) return false
+    return hostname === normalized || hostname.endsWith('.' + normalized)
   }
 
   async function readCookieHeader(origin) {
-    const byName = new Map();
+    const byName = new Map()
     for (const path of COOKIE_PATHS) {
       try {
-        const list = await browser.cookies.getAll({ url: origin + path });
+        const list = await browser.cookies.getAll({ url: origin + path })
         for (const item of list) {
           if (item && typeof item.name === 'string' && item.name && !byName.has(item.name)) {
-            byName.set(item.name, typeof item.value === 'string' ? item.value : '');
+            byName.set(item.name, typeof item.value === 'string' ? item.value : '')
           }
         }
       } catch (_err) {
         // Ignore individual path failures; keep best-effort cookies collected so far.
       }
     }
-    const pairs = [];
+    const pairs = []
     for (const [name, value] of byName.entries()) {
-      pairs.push(`${name}=${value}`);
+      pairs.push(`${name}=${value}`)
     }
-    return pairs.join('; ');
+    return pairs.join('; ')
   }
 
   function safePost(message) {
-    if (!port) return;
+    if (!port) return
     try {
-      port.postMessage(message);
+      port.postMessage(message)
     } catch (_err) {
       // Port may have disconnected while the app is tearing down.
     }
   }
 
   async function pushCookies(origin, id) {
-    const cookie = await readCookieHeader(origin);
+    const cookie = await readCookieHeader(origin)
     safePost({
       type: 'cookies',
       id: id || null,
       origin,
       cookie,
-    });
+    })
   }
 
   async function mirrorDeviceCookie(fromOrigin, toOrigin, id) {
-    let ok = false;
-    let count = 0;
-    let skipped = 0;
+    let ok = false
+    let count = 0
+    let skipped = 0
     try {
       const [fromList, toList] = await Promise.all([
         browser.cookies.getAll({ url: fromOrigin + '/' }),
         browser.cookies.getAll({ url: toOrigin + '/' }),
-      ]);
+      ])
       for (const item of fromList) {
-        if (!item || item.name !== 'dsh_rc' || typeof item.value !== 'string') continue;
-        const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/';
-        if (!item.secure || toList.some(existing => existing.name === 'dsh_rc' && existing.value !== item.value)) continue;
-        const expectedHttpOnly = Boolean(item.httpOnly);
-        const matched = Array.isArray(toList) && toList.some(
-          (existing) =>
-            existing &&
-            existing.name === 'dsh_rc' &&
-            existing.value === item.value &&
-            (existing.path || '/') === path &&
-            existing.secure === true &&
-            Boolean(existing.httpOnly) === expectedHttpOnly,
-        );
+        if (item?.name !== 'dsh_rc' || typeof item.value !== 'string') continue
+        const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/'
+        if (!item.secure || toList.some((existing) => existing.name === 'dsh_rc' && existing.value !== item.value))
+          continue
+        const expectedHttpOnly = Boolean(item.httpOnly)
+        const matched =
+          Array.isArray(toList) &&
+          toList.some(
+            (existing) =>
+              existing?.name === 'dsh_rc' &&
+              existing.value === item.value &&
+              (existing.path || '/') === path &&
+              existing.secure === true &&
+              Boolean(existing.httpOnly) === expectedHttpOnly,
+          )
         if (matched) {
-          count += 1;
-          skipped += 1;
-          ok = true;
-          continue;
+          count += 1
+          skipped += 1
+          ok = true
+          continue
         }
         const details = {
           url: toOrigin + path,
@@ -100,18 +113,18 @@
           path,
           secure: true,
           httpOnly: expectedHttpOnly,
-        };
-        if (item.sameSite) details.sameSite = item.sameSite;
+        }
+        if (item.sameSite) details.sameSite = item.sameSite
         try {
-          await browser.cookies.set(details);
-          count += 1;
-          ok = true;
+          await browser.cookies.set(details)
+          count += 1
+          ok = true
         } catch (_err) {
           // Try the next applicable path; failure leaves the public fallback intact.
         }
       }
     } catch (_err) {
-      ok = false;
+      ok = false
     }
     safePost({
       type: 'cookieMirrorResult',
@@ -119,72 +132,73 @@
       ok,
       count,
       skipped: skipped > 0 && skipped === count,
-    });
+    })
   }
 
   function connect() {
-    if (port) return;
+    if (port) return
     try {
-      port = browser.runtime.connectNative('dshCarryCookies');
+      port = browser.runtime.connectNative('dshCarryCookies')
     } catch (_err) {
-      scheduleReconnect();
-      return;
+      scheduleReconnect()
+      return
     }
     port.onMessage.addListener((message) => {
-      reconnectDelay = 25;
-      if (!message || typeof message !== 'object') return;
-      const origin = typeof message.origin === 'string' ? message.origin : '';
-      if (!origin) return;
+      reconnectDelay = 25
+      if (!message || typeof message !== 'object') return
+      const origin = typeof message.origin === 'string' ? message.origin : ''
+      if (!origin) return
       if (message.type === 'getCookies') {
-        trackedOrigins.add(origin);
-        void pushCookies(origin, typeof message.id === 'string' ? message.id : null);
+        trackedOrigins.add(origin)
+        void pushCookies(origin, typeof message.id === 'string' ? message.id : null)
       } else if (message.type === 'mirrorCookie') {
-        const toOrigin = typeof message.toOrigin === 'string' ? message.toOrigin : '';
-        if (!origin.startsWith('https://') || !toOrigin.startsWith('https://')) {
-          safePost({ type: 'cookieMirrorResult', id: message.id || null, ok: false, count: 0 });
-          return;
+        const toOrigin = typeof message.toOrigin === 'string' ? message.toOrigin : ''
+        if (!isSecureOrigin(origin) || !isSecureOrigin(toOrigin) || origin === toOrigin) {
+          safePost({ type: 'cookieMirrorResult', id: message.id || null, ok: false, count: 0 })
+          return
         }
-        void mirrorDeviceCookie(origin, toOrigin, typeof message.id === 'string' ? message.id : null);
+        void mirrorDeviceCookie(origin, toOrigin, typeof message.id === 'string' ? message.id : null)
       } else if (message.type === 'trackOrigin') {
-        trackedOrigins.add(origin);
-        void pushCookies(origin, null);
+        trackedOrigins.add(origin)
+        void pushCookies(origin, null)
       } else if (message.type === 'forgetOrigin') {
-        trackedOrigins.delete(origin);
+        trackedOrigins.delete(origin)
+        dirtyOrigins.delete(origin)
       }
-    });
+    })
     port.onDisconnect.addListener(() => {
-      port = null;
-      scheduleReconnect();
-    });
+      port = null
+      scheduleReconnect()
+    })
   }
 
   function scheduleReconnect() {
-    if (reconnectTimer !== null) return;
+    if (reconnectTimer !== null) return
     reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      connect();
-    }, reconnectDelay);
-    reconnectDelay = Math.min(250, reconnectDelay * 2);
+      reconnectTimer = null
+      connect()
+    }, reconnectDelay)
+    reconnectDelay = Math.min(250, reconnectDelay * 2)
   }
 
   browser.cookies.onChanged.addListener((changeInfo) => {
-    if (trackedOrigins.size === 0) return;
-    const cookieDomain = changeInfo && changeInfo.cookie ? changeInfo.cookie.domain : '';
-    const affected = [];
+    if (trackedOrigins.size === 0) return
+    const cookieDomain = changeInfo?.cookie ? changeInfo.cookie.domain : ''
+
     for (const origin of trackedOrigins) {
       if (!cookieDomain || domainMatches(cookieDomain, hostnameOf(origin))) {
-        affected.push(origin);
+        dirtyOrigins.add(origin)
       }
     }
-    if (affected.length === 0) return;
-    if (changeTimer !== null) clearTimeout(changeTimer);
+    if (dirtyOrigins.size === 0 || changeTimer !== null) return
     changeTimer = setTimeout(() => {
-      changeTimer = null;
-      for (const origin of affected) {
-        void pushCookies(origin, null);
+      changeTimer = null
+      for (const origin of dirtyOrigins) {
+        void pushCookies(origin, null)
       }
-    }, 80);
-  });
+      dirtyOrigins.clear()
+    }, 80)
+  })
 
-  connect();
-})();
+  connect()
+})()

@@ -60,7 +60,11 @@ interface AnyProps {
   'data-badge'?: string
   'data-banner'?: string
   'data-line'?: string
-  title?: string
+  onKeyDown?: (
+    event: Pick<KeyboardEvent, 'key' | 'preventDefault' | 'stopPropagation' | 'defaultPrevented'> & {
+      nativeEvent: Pick<KeyboardEvent, 'isComposing'>
+    },
+  ) => void
   onClick?: (event?: any) => void
   onChange?: (event: { currentTarget: { value?: string; checked?: boolean } }) => void
   onConfirm?: () => void
@@ -1680,7 +1684,7 @@ describe('Android App desktop dialog', () => {
   const jsonResponse = (payload: unknown, status = 200) =>
     new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
 
-  const openFromTrigger = async (fetchImpl: ReturnType<typeof vi.fn>) => {
+  const openFromTrigger = async (fetchImpl: typeof fetch) => {
     transportHolder.__DSH_TRANSPORT__ = { fetch: fetchImpl }
     reactHookState.reset()
     reactHookState.beginRender()

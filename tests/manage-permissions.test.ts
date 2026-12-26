@@ -112,12 +112,24 @@ async function createTestHarness() {
       vapidPublicKey: 'test-vapid-key',
       subscription: deviceId ? { enabled: true, approvals: true, taskComplete: true } : undefined,
     }),
-    subscribe: (deviceId, payload) => pushCalls.subscribes.push({ deviceId, payload }),
-    unsubscribe: (deviceId) => pushCalls.unsubscribes.push(deviceId),
-    updatePreferences: (deviceId, patch) => pushCalls.prefs.push({ deviceId, patch }),
-    heartbeat: (deviceId, visible) => pushCalls.heartbeats.push({ deviceId, visible }),
+    subscribe: (deviceId, payload) => {
+      pushCalls.subscribes.push({ deviceId, payload })
+      return bridge.status(deviceId)
+    },
+    unsubscribe: (deviceId) => {
+      pushCalls.unsubscribes.push(deviceId)
+      return bridge.status(deviceId)
+    },
+    updatePreferences: (deviceId, patch) => {
+      pushCalls.prefs.push({ deviceId, patch })
+      return bridge.status(deviceId)
+    },
+    heartbeat: (deviceId, visible) => {
+      pushCalls.heartbeats.push({ deviceId, visible })
+      return { approvals: 0, questions: 0 }
+    },
     onDeviceRevoked: (deviceId) => pushCalls.revoked.push(deviceId),
-    onEphemeralCleared: (ids) => pushCalls.ephemeralCleared.push(ids),
+    onEphemeralCleared: (ids) => pushCalls.ephemeralCleared.push([...ids]),
     attach: () => () => {},
     dispose: () => {},
   }
@@ -403,7 +415,7 @@ describe('manage action permission matrix (local vs remote)', () => {
 
     const hbRes = await phone.call({ action: 'pushHeartbeat', visible: false })
     expect(hbRes.status).toBe(200)
-    expect(hbRes.body).toEqual({ ok: true })
+    expect(hbRes.body).toEqual({ ok: true, pendingAttention: { approvals: 0, questions: 0 } })
     expect(pushCalls.heartbeats).toEqual([{ deviceId: phone.deviceId, visible: false }])
 
     const unsubRes = await phone.call({ action: 'pushUnsubscribe' })

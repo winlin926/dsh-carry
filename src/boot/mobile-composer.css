@@ -1,0 +1,39 @@
+@media (pointer:coarse) {
+  [data-composer-card] [data-composer-input] { font-size:max(16px,1rem,var(--dsh-content-font-size,16px)); line-height:1.55 }
+  [data-composer-card] button[aria-haspopup=listbox]:has(+input[type=file]),
+  [data-composer-card] button[aria-busy] { min-width:40px; min-height:40px }
+  [data-chat-flow-kind="user"], [data-chat-group-part="response"], [data-chat-flow-kind="assistant-step"] {
+    --dsh-content-font-size:var(--carry-chat-size,1rem);
+  }
+  [data-chat-flow] { --carry-chat-size:max(16px,1rem,var(--dsh-content-font-size,16px)) }
+  [data-composer-card] button:has(>img) ~ button[aria-label]:last-child::after {
+    content:""; position:absolute; inset:-7px; border-radius:50%;
+  }
+  [data-chat-flow] [data-clock][data-carry-actions] { gap:4px; flex-wrap:wrap; height:auto; min-height:40px; opacity:1 }
+  [data-chat-flow] [data-clock][data-carry-actions] > button { flex:none; min-width:40px; min-height:40px }
+  [data-chat-flow] [data-clock] > .carry-more[hidden],
+  [data-chat-flow] [data-clock]:has([data-action-ongoing]) > .carry-more { display:none }
+  [data-chat-flow] [data-clock] > .carry-more {
+    display:inline-grid; place-items:center; width:40px; height:40px; padding:0;
+    border:none; border-radius:14px; background:none; color:var(--dsw-alias-label-secondary,currentColor);
+  }
+  [data-clock] > .carry-more svg { width:22px; height:22px; stroke:currentColor; stroke-width:3; stroke-linecap:round }
+  [data-clock] > .carry-more:active { background:color-mix(in srgb,currentColor 9%,transparent) }
+  [data-chat-flow] [data-clock][data-carry-collapsed]:not(:has([data-action-ongoing]))
+    > button[aria-label]:not(.carry-more, button:first-of-type) { display:none !important }
+}
+@media not all and (pointer:coarse) { [data-chat-flow] .carry-more { display:none } }
+#dsh-rc-attachments {
+  box-sizing:border-box; width:min(100%,480px); max-width:100%; margin:auto auto 0; border:0; padding:0 12px calc(18px + env(safe-area-inset-bottom));
+  border-radius:24px 24px 0 0; color:var(--dsw-alias-label-primary,CanvasText);
+  background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,Canvas)); font:inherit;
+}
+#dsh-rc-attachments:focus { outline:none }
+#dsh-rc-attachments::backdrop { background:rgb(10 20 35 / 26%) }
+#dsh-rc-attachments header { display:flex; align-items:center; justify-content:space-between; padding:6px 0 4px 10px; font-size:16px; font-weight:600 }
+#dsh-rc-attachments button { appearance:none; border:0; background:none; color:inherit; min-height:48px; min-width:48px; font:inherit; cursor:pointer; display:grid; place-items:center; gap:9px; padding:6px 0 }
+#dsh-rc-attachments section { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; font-size:14px }
+#dsh-rc-attachments svg { width:25px; height:25px; fill:none; stroke:currentColor; stroke-linejoin:round; stroke-linecap:round; stroke-width:1.65 }
+#dsh-rc-attachments section svg { padding:15px; box-sizing:content-box; background:color-mix(in srgb,currentColor 6%,transparent); border-radius:18px }
+#dsh-rc-attachments button:active svg { background:color-mix(in srgb,currentColor 13%,transparent) }
+#dsh-rc-attachments button:focus-visible { outline:2px solid #4d80f0; border-radius:12px }

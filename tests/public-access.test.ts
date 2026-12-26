@@ -422,6 +422,7 @@ describe('fixed-domain gateway admission', () => {
     const pairing = new PairingService({ file: join(root, 'devices.json') })
     const discovery = {
       protocol: 1 as const,
+      node: null,
       kind: 'gateway' as const,
       name: 'DeepSeek Harness',
       version: '0.5.1',
@@ -436,6 +437,7 @@ describe('fixed-domain gateway admission', () => {
       manage: async () => ({}),
       public: () => value,
       discovery,
+      index: async () => '<!doctype html>',
       boot: () => '',
     })
     await gateway.listen('127.0.0.1')

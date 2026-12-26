@@ -71,7 +71,7 @@ test('PUBLIC_ORIGIN pins the canonical origin and the device cookie origin', asy
     const host = await registerHost(node, hostRegistration())
     const ticket = await api(node.baseUrl, 'POST', '/v1/pairings', { token: host.credential })
     assert.equal(ticket.status, 201)
-    const PairingService = (await import('../dist/remote-server/src/pairing.js')).PairingService
+    const PairingService = (await import('#dist/remote-server/src/pairing.js')).PairingService
     const service = new PairingService(
       node.app.services.repos,
       node.app.config,
@@ -251,7 +251,7 @@ test('empty Origin and cross-site Sec-Fetch-Site headers are rejected on state-c
 })
 
 test('legacy deployments without PUBLIC_ORIGIN still start, reuse trusted origins, and emit guidance when undeterminable', async () => {
-  const { createApp } = await import('../dist/remote-server/src/app.js')
+  const { createApp } = await import('#dist/remote-server/src/app.js')
   const makeLogger = () => {
     const warnings: Array<Record<string, unknown>> = []
     const infos: Array<Record<string, unknown>> = []
@@ -336,7 +336,7 @@ test('legacy deployments without PUBLIC_ORIGIN still start, reuse trusted origin
     now: Date.now(),
   })
   const host = hostRegistration()
-  const hostIdentity = (await import('../dist/remote-server/src/identity.js')).deriveHostIdentity(
+  const hostIdentity = (await import('#dist/remote-server/src/identity.js')).deriveHostIdentity(
     host.identityKey as string,
   )
   seed.services.repos.insertHost({
@@ -474,7 +474,7 @@ test('default WEB_DIR resolves from the module location even when the process st
 })
 
 test('RateLimiter enforces a hard entry cap and sweeps stale buckets by time', async () => {
-  const { RateLimiter } = await import('../dist/remote-server/src/rate-limit.js')
+  const { RateLimiter } = await import('#dist/remote-server/src/rate-limit.js')
   const limiter = new RateLimiter()
   const rule = { ratePerSecond: 0, burst: 1 }
   const now = 1_700_000_000_000
@@ -495,7 +495,7 @@ test('RateLimiter enforces a hard entry cap and sweeps stale buckets by time', a
 test('clientIp uses the rightmost X-Forwarded-For entry and rejects invalid input', async () => {
   const node = await startNode({ TRUST_PROXY: '1' })
   try {
-    const { clientIp } = await import('../dist/remote-server/src/security.js')
+    const { clientIp } = await import('#dist/remote-server/src/security.js')
     const makeReq = (forwarded: string) => ({
       headers: { 'x-forwarded-for': forwarded },
       socket: { remoteAddress: '127.0.0.1' },
@@ -509,7 +509,7 @@ test('clientIp uses the rightmost X-Forwarded-For entry and rejects invalid inpu
 
 test('JSON body reading times out a stalled request and destroys the stream', async () => {
   const { PassThrough } = await import('node:stream')
-  const { JSON_BODY_TIMEOUT_MS, readJsonBody } = await import('../dist/remote-server/src/http/util.js')
+  const { JSON_BODY_TIMEOUT_MS, readJsonBody } = await import('#dist/remote-server/src/http/util.js')
   assert.equal(JSON_BODY_TIMEOUT_MS, 15_000)
   const req = Object.assign(new PassThrough(), {
     headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },

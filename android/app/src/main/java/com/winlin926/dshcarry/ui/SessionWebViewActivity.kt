@@ -1,7 +1,6 @@
 package com.winlin926.dshcarry.ui
 
 import android.Manifest
-import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,7 +9,6 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -20,32 +18,19 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
-import android.webkit.URLUtil
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -59,19 +44,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -125,11 +103,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-/** Main session container backed by bundled GeckoView 150. */
-private enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC, ENGINE }
-
-private data class SessionFailure(val kind: SessionErrorKind, val message: String? = null)
-
 private data class PublicSwitchPrompt(
     val targetOrigin: String,
     val riskNote: String,
@@ -141,6 +114,7 @@ private data class UnauthorizedRoutePrompt(
     val isPublic: Boolean,
 )
 
+/** Main session lifecycle and GeckoView callbacks. */
 class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private lateinit var store: HostStore
     override var expectedOrigin: String = ""
@@ -570,47 +544,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         if (!loadingHomeTarget || canonical.isEmpty()) return emptyList()
         if (intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true) return emptyList()
         val record = store.findByOriginOrRoute(canonical) ?: return emptyList()
-        val ordered = ArrayList<String>()
-        fun addIfEligible(candidate: String?) {
-            val normalized = candidate?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return
-            if (normalized == canonical || normalized in ordered) return
-            if (store.isRevoked(normalized)) return
-            if (!RouteAccess.candidate(record, normalized, store.findByOrigin(normalized))) return
-            ordered.add(normalized)
-        }
-        if (includeExplicitEntry) {
-            addIfEligible(requestedEntryOrigin)
-        }
-        val preferred = record.preferredRouteOrigin
-        if (preferred != null && preferred != canonical &&
-            record.effectiveRoutes().any { it.origin == preferred && it.type != HostRouteType.LAN }
-        ) {
-            addIfEligible(preferred)
-        }
-        val cached = RouteReachabilityCache.shared.get(canonical, networkState)
-        val skipLanForCachedVpn = networkState.needsVpnLanProbe() && cached == RouteReachabilityCache.Entry.Unreachable
-        if (!skipLanForCachedVpn) {
-            val cachedOrigin = (cached as? RouteReachabilityCache.Entry.Reachable)?.origin
-            val lanCandidates = LanEntryPolicy.selectCandidates(
-                record = record,
-                currentOrigin = canonical,
-                networkState = networkState,
-                pairingLaunch = false,
-            )
-            if (cachedOrigin != null && cachedOrigin in lanCandidates) {
-                addIfEligible(cachedOrigin)
-            }
-            for (lan in lanCandidates) addIfEligible(lan)
-        }
-        // If canonical itself is a LAN address and we are off local Wi-Fi/Ethernet, also consider public routes.
-        val canonicalIsLan = record.effectiveRoutes().firstOrNull { it.origin == canonical }?.type == HostRouteType.LAN ||
-            HostUrlPolicy.isPrivateOrLoopbackHost(Uri.parse(canonical).host.orEmpty())
-        if (canonicalIsLan && !networkState.isLocalPhysical()) {
-            for (pub in LanEntryPolicy.publicCandidates(record, canonical, store::isRevoked)) {
-                addIfEligible(pub)
-            }
-        }
-        return ordered
+        return LanEntryPolicy.alternateEntries(
+            record, canonical, networkState, requestedEntryOrigin.takeIf { includeExplicitEntry },
+            RouteReachabilityCache.shared.get(canonical, networkState), store::isRevoked, store::findByOrigin,
+        )
     }
 
     private fun startLanEntryProbe() {
@@ -674,7 +611,10 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         val handle = lanProbeHandle ?: return null
         lanProbeHandle = null
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical) ?: return null
+        val record = store.findByOriginOrRoute(canonical) ?: run {
+            handle.cancel()
+            return null
+        }
         val networkState = lanProbeNetworkState
         val candidates = lanProbeCandidates
         val started = SystemClock.uptimeMillis()
@@ -718,36 +658,13 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     private fun authorizeEntryDetailed(origin: String): RouteAccess.AuthCheckResult = runCatching {
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical) ?: return RouteAccess.AuthCheckResult.UNAUTHORIZED
-        if (!RouteAccess.candidate(record, origin, store.findByOrigin(origin))) {
-            return RouteAccess.AuthCheckResult.UNAUTHORIZED
-        }
-        val relay = record.effectiveRoutes().any { it.origin == origin && it.type == HostRouteType.SELF_HOSTED }
-        val credential = RouteAccess.credential(GeckoRuntimeHolder.getCookieHeader(origin), relay)
-        if (credential != null) {
-            if (origin.startsWith("http://") && origin != record.origin) {
-                val source = GeckoRuntimeHolder.getCookieHeader(record.origin)
-                    ?: return RouteAccess.AuthCheckResult.UNAUTHORIZED
-                if (credential == RouteAccess.credential(source, false)) {
-                    return RouteAccess.AuthCheckResult.UNAUTHORIZED
-                }
-            }
-            val result = RouteAccess.checkAuthorization(origin, credential)
-            if (result == RouteAccess.AuthCheckResult.REVOKED) store.setRevoked(origin, true)
-            return result
-        }
-        if (!RouteAccess.advertisedByGateway(record, origin)) return RouteAccess.AuthCheckResult.UNAUTHORIZED
-        val source = RouteAccess.credential(GeckoRuntimeHolder.getCookieHeader(record.origin), false)
-            ?: return RouteAccess.AuthCheckResult.UNAUTHORIZED
-        val check = RouteAccess.checkAuthorization(origin, source)
-        if (check != RouteAccess.AuthCheckResult.AUTHORIZED) {
-            if (check == RouteAccess.AuthCheckResult.REVOKED) store.setRevoked(origin, true)
-            return check
-        }
-        if (GeckoRuntimeHolder.mirrorCookie(record.origin, origin, 1800L)) {
-            RouteAccess.AuthCheckResult.AUTHORIZED
-        } else {
-            RouteAccess.AuthCheckResult.TRANSIENT_ERROR
-        }
+        val result = RouteAccess.authorize(
+            record, origin, store.findByOrigin(origin),
+            cookies = { GeckoRuntimeHolder.getCookieHeader(it) },
+            mirror = { from, to -> GeckoRuntimeHolder.mirrorCookie(from, to, 1800L) },
+        )
+        if (result == RouteAccess.AuthCheckResult.REVOKED) store.setRevoked(origin, true)
+        result
     }.getOrDefault(RouteAccess.AuthCheckResult.TRANSIENT_ERROR)
 
     override fun authorizeEntry(origin: String): Boolean =
@@ -808,7 +725,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
     override fun onNetworkStateChanged(state: NetworkState, lanReachableOverVpn: Boolean?) {
         if (isFinishing || isDestroyed) return
         // Invalidate even an in-flight, successful public probe when Wi-Fi comes back.
-        val epoch = ++networkSwitchEpoch
+        ++networkSwitchEpoch
         if (state.isLocalPhysical() || (state.needsVpnLanProbe() && lanReachableOverVpn == true)) {
             publicSwitchPrompt = null
             unauthorizedRoutePrompt = null
@@ -818,49 +735,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
             (state.needsVpnLanProbe() && lanReachableOverVpn == false)
         if (!lanUnavailableWithInternet || !pageLoaded || loadingShown || pageError != null) return
         val publicTarget = currentPublicFallbackOrigin() ?: return
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val previous = expectedOrigin
-        val record = store.findByOriginOrRoute(canonical) ?: return
-        lanProbeScope.launch {
-            val reachable = LanFastProbe.probe(publicTarget, 2_000L).matches(record.fingerprint)
-            if (!reachable || networkSwitchEpoch != epoch) return@launch
-            val auth = authorizeEntryDetailed(publicTarget)
-            mainHandler.post {
-                if (isDestroyed || isFinishing || expectedOrigin != previous || networkSwitchEpoch != epoch) return@post
-                when (auth) {
-                    RouteAccess.AuthCheckResult.AUTHORIZED -> {
-                        unauthorizedRoutePrompt = null
-                        val activeEngine = engine ?: return@post
-                        activeEngine.inspectPageState(1_500L) { snapshot ->
-                            if (isDestroyed || isFinishing || expectedOrigin != previous || networkSwitchEpoch != epoch) {
-                                return@inspectPageState
-                            }
-                            val eval = RouteSwitchPolicy.evaluate(snapshot)
-                            LaunchTiming.mark("route_switch_eval", mapOf("lossless" to eval.canAutoSwitch))
-                            if (eval.canAutoSwitch) {
-                                publicSwitchPrompt = null
-                                executeVerifiedRouteSwitch(publicTarget, snapshot)
-                            } else {
-                                publicSwitchPrompt = PublicSwitchPrompt(
-                                    targetOrigin = publicTarget,
-                                    riskNote = RouteSwitchPolicy.riskSummary(eval.risks, chineseLocale()),
-                                    isPublic = true,
-                                )
-                            }
-                        }
-                    }
-                    RouteAccess.AuthCheckResult.UNAUTHORIZED,
-                    RouteAccess.AuthCheckResult.REVOKED,
-                    -> {
-                        publicSwitchPrompt = null
-                        unauthorizedRoutePrompt = UnauthorizedRoutePrompt(publicTarget, isPublic = true)
-                    }
-                    RouteAccess.AuthCheckResult.TRANSIENT_ERROR -> {
-                        // Transient failure: keep working page and never demand rescan.
-                    }
-                }
-            }
-        }
+        verifyAndSwitchToOrigin(publicTarget, isPublicFallback = true, automatic = true)
     }
 
     override fun consumePendingPageStateRestore(): PageStateSnapshot? {
@@ -873,32 +748,23 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         target: String,
         isPublicFallback: Boolean,
         acknowledged: Boolean = false,
+        automatic: Boolean = false,
     ) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(target) ?: return
         if (normalized == expectedOrigin) return
         val previous = expectedOrigin
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical) ?: return
-        val epoch = ++networkSwitchEpoch
-        val request = CountDownLatch(0)
-        lanProbeLatch = request
+        val epoch = if (automatic) networkSwitchEpoch else ++networkSwitchEpoch
+        val request = if (automatic) lanProbeLatch else CountDownLatch(0).also { lanProbeLatch = it }
+        fun current() = networkSwitchEpoch == epoch && lanProbeLatch === request
         lanProbeScope.launch {
             val probeOk = LanFastProbe.probe(normalized, 2_000L).matches(record.fingerprint)
-            if (networkSwitchEpoch != epoch) return@launch
-            if (!probeOk || lanProbeLatch !== request) {
-                mainHandler.post {
-                    if (isDestroyed || isFinishing || lanProbeLatch !== request) return@post
-                    val message = if (chineseLocale()) "暂时无法确认这条线路可用，已保留当前会话。" else
-                        "Could not verify this connection. Your current session is still open."
-                    Toast.makeText(this@SessionWebViewActivity, message, Toast.LENGTH_SHORT).show()
-                }
-                return@launch
-            }
-            val auth = authorizeEntryDetailed(normalized)
+            if (!current()) return@launch
+            val auth = if (probeOk) authorizeEntryDetailed(normalized) else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
             mainHandler.post {
-                if (isDestroyed || isFinishing || hostOrigin != canonical ||
-                    expectedOrigin != previous || lanProbeLatch !== request || networkSwitchEpoch != epoch
-                ) return@post
+                if (isDestroyed || isFinishing || !current() || hostOrigin != canonical || expectedOrigin != previous) return@post
+                if (automatic && (!pageLoaded || loadingShown || pageError != null)) return@post
                 when (auth) {
                     RouteAccess.AuthCheckResult.AUTHORIZED -> {
                         publicSwitchPrompt = null
@@ -908,8 +774,9 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                             return@post
                         }
                         engine?.inspectPageState(1_500L) { snapshot ->
-                            if (isFinishing || isDestroyed || networkSwitchEpoch != epoch || expectedOrigin != previous) return@inspectPageState
+                            if (isFinishing || isDestroyed || !current() || expectedOrigin != previous) return@inspectPageState
                             val evaluation = RouteSwitchPolicy.evaluate(snapshot)
+                            LaunchTiming.mark("route_switch_eval", mapOf("lossless" to evaluation.canAutoSwitch))
                             if (acknowledged || evaluation.canAutoSwitch) {
                                 executeVerifiedRouteSwitch(normalized, snapshot)
                             } else {
@@ -926,6 +793,7 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
                         unauthorizedRoutePrompt = UnauthorizedRoutePrompt(normalized, isPublic = isPublicFallback)
                     }
                     RouteAccess.AuthCheckResult.TRANSIENT_ERROR -> {
+                        if (automatic) return@post
                         val message = if (chineseLocale()) "暂时无法确认这条线路可用，已保留当前会话。" else
                             "Could not verify this connection. Your current session is still open."
                         Toast.makeText(this@SessionWebViewActivity, message, Toast.LENGTH_SHORT).show()
@@ -1291,62 +1159,8 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
 
     override fun launchFileChooser(intent: Intent): Boolean = filePicker.launch(intent)
 
-    override fun handleDownload(url: String, userAgent: String?, contentDisposition: String?, mimetype: String?) {
-        val uri = Uri.parse(url)
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        if (scheme != "http" && scheme != "https") {
-            Toast.makeText(this, getString(R.string.session_toast_download_blocked), Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (HostUrlPolicy.normalizeHostOrigin(url) == null) {
-            Toast.makeText(this, getString(R.string.session_toast_download_blocked), Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!HostUrlPolicy.sameOrigin(url, expectedOrigin)) {
-            // Cross-origin downloads leave the app: no app cookies are attached by us.
-            openInBrowser(uri)
-            Toast.makeText(this, getString(R.string.session_toast_cross_origin_download), Toast.LENGTH_SHORT).show()
-            return
-        }
-        val fileName = safeFileName(URLUtil.guessFileName(url, contentDisposition, mimetype))
-        val cleanUri = uri.buildUpon().fragment(null).build()
-        val appContext = applicationContext
-        val description = getString(R.string.session_download_description)
-        // Fetch engine cookies off the main thread (GeckoView reads HttpOnly cookies via WebExtension).
-        Thread({
-            val cookie = BrowserEngineFactory.cookieStore(appContext).getCookieHeader(url)
-            mainHandler.post {
-                if (isDestroyed || isFinishing) return@post
-                val request = DownloadManager.Request(cleanUri)
-                    .setMimeType(mimetype)
-                    .setTitle(fileName)
-                    .setDescription(description)
-                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    .setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_DOWNLOADS, fileName)
-                    .setAllowedOverMetered(true)
-                    .setAllowedOverRoaming(false)
-                if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
-                if (!cookie.isNullOrBlank()) request.addRequestHeader("Cookie", cookie)
-                try {
-                    val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                    manager.enqueue(request)
-                    Toast.makeText(this, getString(R.string.session_toast_download_started, fileName), Toast.LENGTH_SHORT).show()
-                } catch (_: Exception) {
-                    Toast.makeText(this, getString(R.string.session_toast_download_failed), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }, "dsh-download").apply { isDaemon = true }.start()
-    }
-
-    private fun safeFileName(raw: String): String {
-        val cleaned = buildString {
-            for (c in raw) {
-                val unsafe = c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c.isISOControl()
-                append(if (unsafe) '_' else c)
-            }
-        }.trim().trim('.').take(120)
-        return cleaned.ifEmpty { "download.bin" }
-    }
+    override fun handleDownload(url: String, userAgent: String?, contentDisposition: String?, mimetype: String?) =
+        downloadAttachment(url, userAgent, contentDisposition, mimetype, ::openInBrowser)
 
     private fun openInBrowser(uri: Uri) {
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
@@ -1893,283 +1707,5 @@ class SessionWebViewActivity : ComponentActivity(), SessionEngineHost {
         private const val KEY_LAST_SPIN_VERSION = "last_spin_version"
         // Tracks whether this OS process has already opened a session (distinguishes cold launch).
         private var processHadSessionLaunch = false
-    }
-}
-
-@Composable
-private fun SessionActionBanner(
-    title: String,
-    actionLabel: String,
-    onAction: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            TextButton(
-                onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = actionLabel,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            TextButton(
-                onClick = onDismiss,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.update_later_action),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SessionUpdateBanner(
-    versionName: String,
-    hostTriggered: Boolean = false,
-    chinese: Boolean,
-    onUpdate: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val label = when {
-        hostTriggered && chinese -> "电脑插件已升级 · v$versionName"
-        hostTriggered -> "Host updated · v$versionName"
-        chinese -> "发现新版本 v$versionName"
-        else -> "Update v$versionName available"
-    }
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            TextButton(
-                onClick = onUpdate,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = if (chinese) "去更新" else "Update",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            TextButton(
-                onClick = onDismiss,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.update_later_action),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-internal enum class ErrorOverlayTone { ERROR, WARN }
-
-/** Shared upgraded error card used by both the session container and the isolated preview activity. */
-@Composable
-internal fun ErrorOverlay(
-    message: String,
-    onRetry: (() -> Unit)?,
-    onBack: () -> Unit,
-    title: String? = null,
-    retryLabel: String? = null,
-    backLabel: String? = null,
-    iconRes: Int? = null,
-    tone: ErrorOverlayTone = ErrorOverlayTone.ERROR,
-    origin: String? = null,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 26.dp, bottom = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (iconRes != null) {
-                    val warn = tone == ErrorOverlayTone.WARN
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                if (warn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
-                                RoundedCornerShape(14.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(iconRes),
-                            contentDescription = null,
-                            tint = if (warn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-                Text(
-                    title ?: stringResource(R.string.session_error_title),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    message,
-                    fontSize = 13.5.sp,
-                    lineHeight = 21.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(12.dp))
-                if (!origin.isNullOrBlank()) {
-                    Text(
-                        origin,
-                        modifier = Modifier
-                            .padding(bottom = 18.dp)
-                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-                if (onRetry != null) {
-                    Button(
-                        onClick = onRetry,
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                    ) {
-                        Text(retryLabel ?: stringResource(R.string.session_action_reload), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.height(2.dp))
-                }
-                TextButton(
-                    onClick = onBack,
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) {
-                    Text(backLabel ?: stringResource(R.string.session_action_back_to_hosts), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SessionFailureOverlay(
-    failure: SessionFailure,
-    expectedOrigin: String,
-    onRetry: () -> Unit,
-    onBack: () -> Unit,
-) {
-    when (failure.kind) {
-        SessionErrorKind.ENGINE -> ErrorOverlay(
-            title = stringResource(R.string.session_error_title),
-            message = stringResource(R.string.session_engine_error),
-            onRetry = onRetry,
-            onBack = onBack,
-        )
-        SessionErrorKind.OFFLINE -> ErrorOverlay(
-            title = stringResource(R.string.session_error_offline_title),
-            message = stringResource(R.string.session_error_offline_message),
-            origin = Uri.parse(expectedOrigin).authority ?: expectedOrigin,
-            iconRes = R.drawable.ic_wifi_off,
-            onRetry = onRetry,
-            onBack = onBack,
-        )
-        SessionErrorKind.SSL -> ErrorOverlay(
-            title = stringResource(R.string.session_error_ssl_title),
-            message = stringResource(R.string.session_error_ssl_message),
-            origin = expectedOrigin,
-            iconRes = R.drawable.ic_shield_alert,
-            tone = ErrorOverlayTone.WARN,
-            onRetry = onRetry,
-            onBack = onBack,
-        )
-        SessionErrorKind.PAIRING -> ErrorOverlay(
-            title = stringResource(R.string.session_error_pairing_title),
-            message = stringResource(R.string.session_error_pairing_message),
-            iconRes = R.drawable.ic_link_off,
-            tone = ErrorOverlayTone.WARN,
-            onRetry = null,
-            onBack = onBack,
-        )
-        SessionErrorKind.GENERIC -> ErrorOverlay(
-            title = stringResource(R.string.session_error_title),
-            message = failure.message ?: stringResource(R.string.session_error_unable_to_open),
-            iconRes = R.drawable.ic_link_off,
-            tone = ErrorOverlayTone.WARN,
-            onRetry = null,
-            onBack = onBack,
-        )
     }
 }

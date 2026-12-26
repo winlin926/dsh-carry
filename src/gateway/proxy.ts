@@ -1,3 +1,4 @@
+import { HASHED_ASSET_PATH, PACKAGE_HASHED_ASSET_PATH, ASSET_REV } from '../shared/asset-patterns.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline, type Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -15,11 +16,7 @@ const MAX_MISSED_PONGS = 3
 /** Bound the upstream WebSocket handshake so a stalled Host cannot pin both sockets forever. */
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 12_000
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
-const HASHED_ASSET_PATH = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
-const PACKAGE_HASHED_ASSET_PATH =
-  /^\/plugins\/(?:@[^/]+\/[^/]+|[^@/][^/]*)\/assets\/.+-[A-Fa-f0-9]{12}\.(?:js|mjs|css|woff2?|svg|png|webp|ico|jpg|jpeg|gif)$/i
 const STATIC_ASSET_EXT = /\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
-const ASSET_REV = /^[\w-]{1,64}$/
 const NO_STORE_DIRECTIVE = /(?:^|,)\s*no-store\s*(?:,|$)/i
 const S_MAXAGE_DIRECTIVE = /(?:^|,)\s*s-maxage\s*=\s*[^,\s]+(?=\s*(?:,|$))/gi
 const MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024

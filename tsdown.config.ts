@@ -1,3 +1,4 @@
+import { inlineAssets } from './scripts/inline-assets.mjs'
 import type { UserConfig } from 'tsdown'
 
 export const bootConfig: UserConfig = {
@@ -6,6 +7,7 @@ export const bootConfig: UserConfig = {
   format: 'iife',
   platform: 'browser',
   target: 'es2022',
+  plugins: [inlineAssets],
   clean: false,
   dts: false,
   fixedExtension: false,
@@ -21,6 +23,7 @@ const host: UserConfig = {
   platform: 'node',
   define: { 'process.env.DSH_CARRY_STATS_ORIGIN': JSON.stringify(process.env.DSH_CARRY_STATS_ORIGIN || '') },
   target: 'es2024',
+  plugins: [inlineAssets],
   clean: false,
   dts: false,
   fixedExtension: false,
@@ -36,6 +39,7 @@ const client: UserConfig = {
   format: 'cjs',
   platform: 'browser',
   target: 'es2022',
+  plugins: [inlineAssets],
   clean: false,
   dts: false,
   fixedExtension: false,

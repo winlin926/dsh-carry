@@ -242,7 +242,7 @@ describe('mobile-gestures', () => {
     KeyboardEvent: globalThis.KeyboardEvent,
   }
   let fakeDoc: FakeDocument
-  let fakeWin: EventTarget & Record<string, unknown>
+  let fakeWin: EventTarget & { dshCarryNative?: unknown }
   let teardown: (() => void) | null = null
 
   beforeEach(() => {

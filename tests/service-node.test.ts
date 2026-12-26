@@ -38,7 +38,7 @@ import {
   type TunnelFrame,
 } from '../src/remote/tunnel-protocol.js'
 
-const cleanups: Array<() => Promise<unknown> | undefined> = []
+const cleanups: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn()
 })
@@ -1560,7 +1560,10 @@ describe('forwarder edge cases', () => {
     const port = (sseServer.address() as AddressInfo).port
     const sent: TunnelFrame[] = []
     const forwarder = new ServiceHttpForwarder({
-      send: (frame) => sent.push(frame),
+      send: (frame) => {
+        sent.push(frame)
+        return true
+      },
       resolveTarget: () => ({ origin: loopbackOrigin(port), headers: { host: `127.0.0.1:${port}` } }),
       outboundBuffered: () => 0,
       armDrain: () => {},
@@ -1597,7 +1600,10 @@ describe('forwarder edge cases', () => {
     let targetCalls = 0
     const forwarder = new ServiceWsForwarder(
       {
-        send: (frame) => sent.push(frame),
+        send: (frame) => {
+          sent.push(frame)
+          return true
+        },
         resolveTarget: () => {
           targetCalls++
           return { origin: loopbackOrigin(1), headers: {} }
@@ -1637,7 +1643,10 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     const sent: TunnelFrame[] = []
     const forwarder = new ServiceWsForwarder(
       {
-        send: (frame) => sent.push(frame),
+        send: (frame) => {
+          sent.push(frame)
+          return true
+        },
         resolveTarget: () => ({ origin: loopbackOrigin(port), headers: {} }),
         outboundBuffered: () => 0,
         armDrain: () => {},
@@ -1664,7 +1673,11 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     const storage = await folder()
     const keyPair = generateKeyPairSync('ed25519')
     const publicKey = keyPair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
-    const hostIdentity = { ...identityOfPublicKey(publicKey), publicKey }
+    const hostIdentity = {
+      ...identityOfPublicKey(Buffer.from(publicKey, 'base64url')),
+      publicKey,
+      privateKey: keyPair.privateKey,
+    }
     const controller = new HostController({
       storage,
       legacyStorage: storage,
@@ -1677,7 +1690,17 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
       config: {},
       hostIdentity,
       nodeVersion: '0.9.0',
-      discovery: { name: 'Test Host', version: '0.9.0' },
+      discovery: {
+        name: 'Test Host',
+        version: '0.9.0',
+        kind: 'gateway',
+        protocol: 1,
+        capabilities: ['pairing'],
+        node: null,
+        hostId: hostIdentity.hostId,
+        fingerprint: hostIdentity.fingerprint,
+      },
+      onManage: async () => ({}),
       logWarn: () => {},
     })
     cleanups.push(() => controller.disposeResources())
@@ -1882,7 +1905,10 @@ describe('host forwarder flow control', () => {
     const port = (server.address() as AddressInfo).port
     const sent: TunnelFrame[] = []
     const forwarder = new ServiceHttpForwarder({
-      send: (frame) => sent.push(frame),
+      send: (frame) => {
+        sent.push(frame)
+        return true
+      },
       resolveTarget: () => ({ origin: loopbackOrigin(port), headers: { host: '127.0.0.1:' + port } }),
       outboundBuffered: () => 0,
       armDrain: () => {},
@@ -1943,6 +1969,7 @@ describe('host forwarder flow control', () => {
       send: (frame, payload) => {
         sent.push(frame)
         if (frame.t === 'http.chunk' && payload) payloads.push(Buffer.from(payload))
+        return true
       },
       resolveTarget: () => ({ origin: loopbackOrigin(port), headers: { host: '127.0.0.1:' + port } }),
       outboundBuffered: () => 0,
@@ -2040,7 +2067,10 @@ describe('ws-forwarder negotiation and flow control', () => {
     const sent: TunnelFrame[] = []
     const forwarder = new ServiceWsForwarder(
       {
-        send: (frame) => sent.push(frame),
+        send: (frame) => {
+          sent.push(frame)
+          return true
+        },
         resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
         outboundBuffered: () => 0,
         armDrain: () => {},
@@ -2115,7 +2145,10 @@ describe('ws-forwarder negotiation and flow control', () => {
       const sent: TunnelFrame[] = []
       const forwarder = new ServiceWsForwarder(
         {
-          send: (frame) => sent.push(frame),
+          send: (frame) => {
+            sent.push(frame)
+            return true
+          },
           resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
           outboundBuffered: () => 0,
           armDrain: () => {},
@@ -2331,7 +2364,10 @@ describe('Track A tunnel compression & forwarding', () => {
     const sent: TunnelFrame[] = []
     const forwarder = new ServiceWsForwarder(
       {
-        send: (frame) => sent.push(frame),
+        send: (frame) => {
+          sent.push(frame)
+          return true
+        },
         resolveTarget: () => ({ origin: loopbackOrigin(1), headers: {} }),
         outboundBuffered: () => 0,
         armDrain: () => {},

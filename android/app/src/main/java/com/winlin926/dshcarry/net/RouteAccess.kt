@@ -53,6 +53,33 @@ internal object RouteAccess {
 
     enum class AuthCheckResult { AUTHORIZED, UNAUTHORIZED, REVOKED, TRANSIENT_ERROR }
 
+    /** The caller has already matched the discovery fingerprint. Never swap relay and gateway cookies. */
+    fun authorize(
+        record: HostRecord,
+        target: String,
+        separate: HostRecord?,
+        cookies: (String) -> String?,
+        mirror: (String, String) -> Boolean,
+        advertised: (HostRecord, String) -> Boolean = ::advertisedByGateway,
+        check: (String, String) -> AuthCheckResult = ::checkAuthorization,
+    ): AuthCheckResult {
+        if (!candidate(record, target, separate)) return AuthCheckResult.UNAUTHORIZED
+        val relay = record.effectiveRoutes().any { it.origin == target && it.type == HostRouteType.SELF_HOSTED }
+        val existing = credential(cookies(target), relay)
+        if (existing != null) {
+            if (target.startsWith("http://") && target != record.origin) {
+                val source = cookies(record.origin) ?: return AuthCheckResult.UNAUTHORIZED
+                if (existing == credential(source, false)) return AuthCheckResult.UNAUTHORIZED
+            }
+            return check(target, existing)
+        }
+        if (!mayMirror(record, target) || !advertised(record, target)) return AuthCheckResult.UNAUTHORIZED
+        val source = credential(cookies(record.origin), false) ?: return AuthCheckResult.UNAUTHORIZED
+        val result = check(target, source)
+        if (result != AuthCheckResult.AUTHORIZED) return result
+        return if (mirror(record.origin, target)) result else AuthCheckResult.TRANSIENT_ERROR
+    }
+
     fun checkAuthorization(origin: String, credential: String): AuthCheckResult {
         val connection = URL("$origin/rc/ping").openConnection() as HttpURLConnection
         return try {

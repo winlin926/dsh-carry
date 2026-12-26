@@ -26,6 +26,7 @@ vi.mock('react', async (importOriginal) => ({
 }))
 
 interface ElementProps {
+  disabled?: boolean
   children?: React.ReactNode
   onClick?: (event?: { stopPropagation?: () => void }) => void
   'aria-label'?: string

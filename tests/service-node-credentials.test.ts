@@ -19,7 +19,7 @@ import {
   type ResolveOutboundProxy,
 } from '../src/service-node/credentials.js'
 
-const cleanups: Array<() => Promise<unknown> | undefined> = []
+const cleanups: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn()
 })

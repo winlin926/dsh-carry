@@ -1,5 +1,6 @@
+import type * as net from 'node:net'
 import './fresh-dist.ts'
-import { isNodeOwnedPath } from '../dist/remote-server/src/tunnel/paths.js'
+import { isNodeOwnedPath } from '#dist/remote-server/src/tunnel/paths.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
@@ -20,7 +21,7 @@ import {
   type TunnelFrame,
   type TunnelHeaders,
   type TunnelHttpRequestFrame,
-} from '../dist/src/remote/tunnel-protocol.js'
+} from '#dist/src/remote/tunnel-protocol.js'
 import {
   api,
   claimBodyFor,
@@ -517,7 +518,7 @@ test('WebSocket upgrades are proxied to the Host and frames echo back', async ()
       if (Date.now() > deadline) throw new Error('the client did not receive the echoed frame')
       await delay(10)
     }
-    assert.equal(messages[0].toString('utf8'), 'echoed')
+    assert.equal(messages[0]!.toString('utf8'), 'echoed')
     client.close()
   } finally {
     await node.stop()
@@ -722,12 +723,12 @@ test('WebSocket fragments and reassembles messages larger than TUNNEL_MESSAGE_MA
       if (frame.fin !== false) break
     }
     assert.equal(receivedFrames.length, 3)
-    assert.equal(receivedFrames[0].binary, true)
-    assert.equal(receivedFrames[0].fin, false)
-    assert.equal(receivedChunks[0].length, TUNNEL_FRAME_PAYLOAD_MAX)
-    assert.equal(receivedFrames[1].fin, false)
-    assert.equal(receivedChunks[1].length, TUNNEL_FRAME_PAYLOAD_MAX)
-    assert.notEqual(receivedFrames[2].fin, false)
+    assert.equal(receivedFrames[0]!.binary, true)
+    assert.equal(receivedFrames[0]!.fin, false)
+    assert.equal(receivedChunks[0]!.length, TUNNEL_FRAME_PAYLOAD_MAX)
+    assert.equal(receivedFrames[1]!.fin, false)
+    assert.equal(receivedChunks[1]!.length, TUNNEL_FRAME_PAYLOAD_MAX)
+    assert.notEqual(receivedFrames[2]!.fin, false)
     assert.deepEqual(Buffer.concat(receivedChunks), largeBinary)
 
     const largeText = Buffer.from('z'.repeat(120 * 1024), 'utf8')
@@ -745,8 +746,8 @@ test('WebSocket fragments and reassembles messages larger than TUNNEL_MESSAGE_MA
       await delay(10)
     }
     assert.equal(messages.length, 1)
-    assert.equal(messages[0].isBinary, false)
-    assert.deepEqual(messages[0].data, largeText)
+    assert.equal(messages[0]!.isBinary, false)
+    assert.deepEqual(messages[0]!.data, largeText)
 
     host.send({ t: 'ws.frame', id: openFrame.id, binary: true, fin: false }, Buffer.from([1]))
     host.send({ t: 'ws.frame', id: openFrame.id, binary: false, fin: true }, Buffer.from([2]))

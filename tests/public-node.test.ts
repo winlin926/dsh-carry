@@ -25,7 +25,7 @@ import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { writePublicUrl } from '../src/public-url-settings.js'
 
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
@@ -728,13 +728,13 @@ describe('public node config', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
     const candidate = config.add({ url: 'https://node.example.com' })
+    config.adoptIdentity(candidate.id, NODE_IDENTITY)
     const probed = config.update(candidate.id, {
       kind: 'gateway',
       name: 'DeepSeek Harness',
       version: '0.6.0',
       protocol: 2,
       capabilities: ['pairing', 'official-ui'],
-      node: NODE_IDENTITY,
       pending: false,
       lastCheckAt: NOW,
       lastCheckOk: true,

@@ -3,158 +3,11 @@ import type { createRemoteRuntime } from '../remote-runtime.js'
 import { getNativeBridge, getNativeNetworkState } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
 
+import DISCONNECTED_STYLE from './disconnected.css?carry-inline'
+
+import STATUS_STYLE from './status.css?carry-inline'
+
 const RECONNECT_BANNER_DELAY_MS = 1800
-
-const DISCONNECTED_STYLE = `
-#dsh-rc-disconnected {
-  box-sizing: border-box;
-  width: min(356px, calc(100% - 32px));
-  padding: 22px 20px 20px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
-  border-radius: 16px;
-  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
-  color: var(--dsw-alias-label-primary, #1d1d1f);
-  font: inherit;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
-}
-#dsh-rc-disconnected::backdrop {
-  background: rgba(0, 0, 0, 0.36);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-}
-#dsh-rc-disconnected h2 { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
-#dsh-rc-disconnected p { margin: 8px 0 0; font-size: 14px; line-height: 1.55; color: var(--dsw-alias-label-secondary, #555966); }
-#dsh-rc-disconnected .dsh-rc-disconnected-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 16px;
-}
-#dsh-rc-disconnected button,
-#dsh-rc-disconnected a.dsh-rc-disconnected-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  min-height: 44px;
-  padding: 6px 12px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.14));
-  border-radius: 10px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 550;
-  text-decoration: none;
-  cursor: pointer;
-}
-#dsh-rc-disconnected button.dsh-rc-primary {
-  border-color: #ad4528;
-  background: #ad4528;
-  color: #ffffff;
-  font-weight: 600;
-}
-@media (prefers-color-scheme: dark) {
-  #dsh-rc-disconnected {
-    background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
-    color: var(--dsw-alias-label-primary, #f5f5f7);
-    border-color: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.14));
-  }
-  #dsh-rc-disconnected p {
-    color: var(--dsw-alias-label-secondary, #a1a1a6);
-  }
-}`
-
-const STATUS_STYLE = `
-#dsh-rc-connection-status {
-  position: fixed;
-  inset-inline: 16px;
-  top: calc(env(safe-area-inset-top, 0px) + 52px);
-  z-index: 2147483646;
-  display: flex;
-  gap: 8px;
-  justify-content: center;
-  pointer-events: none;
-}
-[data-composer-seat] > #dsh-rc-connection-status {
-  position: relative;
-  inset: auto;
-  flex: none;
-  margin: 0;
-  padding: 4px 8px;
-  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
-  color: var(--dsw-alias-label-primary, CanvasText);
-}
-[data-composer-seat] > #dsh-rc-connection-status .connection-line {
-  border: 0;
-  border-radius: 14px;
-  box-shadow: none;
-  padding: 4px 10px;
-  color: var(--dsw-alias-label-primary, inherit);
-  background: color-mix(in srgb, currentColor 6%, transparent);
-}
-[data-composer-seat] > #dsh-rc-connection-status button + button {
-  color: var(--dsw-alias-brand-primary, #3982e5);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-[data-composer-seat] > #dsh-rc-connection-status span.connection-line { min-block-size: 32px }
-#dsh-rc-connection-status button + [role="status"] {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-#dsh-rc-connection-status .connection-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-inline-size: 0;
-  min-block-size: 44px;
-  max-inline-size: min(100%, 420px);
-  padding: 0 14px;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 22px;
-  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
-  color: var(--dsw-alias-label-primary, #1d1d1f);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
-  text-wrap: balance;
-  box-sizing: border-box;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 550;
-  line-height: 1.35;
-  text-align: center;
-}
-@media (prefers-color-scheme: dark) {
-  #dsh-rc-connection-status .connection-line {
-    background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
-    color: var(--dsw-alias-label-primary, #f5f5f7);
-    border-color: rgba(255, 255, 255, 0.14);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  }
-}
-:root[data-theme="dark"] #dsh-rc-connection-status .connection-line,
-:root.dark #dsh-rc-connection-status .connection-line,
-[data-theme="dark"] #dsh-rc-connection-status .connection-line {
-  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
-  color: var(--dsw-alias-label-primary, #f5f5f7);
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-}
-#dsh-rc-connection-status button { cursor: pointer; pointer-events: auto; }
-#dsh-rc-connection-status .connection-line::before {
-  content: '';
-  flex: none;
-  inline-size: 14px;
-  block-size: 14px;
-  background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.2' stroke-linecap='round'%3E%3Cpath d='M1.3 5.3a11 11 0 0 1 13.4 0M3.6 7.8a7.2 7.2 0 0 1 8.8 0M5.8 10.2a3.6 3.6 0 0 1 4.4 0M8 12.7h.01'/%3E%3C/svg%3E") center / contain no-repeat;
-}
-#dsh-rc-connection-status button:focus-visible { outline: 2px solid #ad4528; outline-offset: 2px; border-radius: 999px; }`
 
 export async function isUnpairedResponse(response: Response, fromManagement = false): Promise<boolean> {
   const relayRefusal = fromManagement && response.status === 401
@@ -350,7 +203,8 @@ export function installRecovery(options: {
           observer.disconnect()
           document.body.append(bar)
         })
-        observer.observe(document.body, { childList: true, subtree: true })
+        for (let parent: HTMLElement | null = seat; parent; parent = parent.parentElement)
+          observer.observe(parent, { childList: true })
         stopTrackingStatus = () => observer.disconnect()
       }
     } else (document.body ?? document.documentElement).append(bar)

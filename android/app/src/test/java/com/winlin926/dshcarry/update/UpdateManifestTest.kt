@@ -6,6 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
 
 class UpdateManifestTest {
     private val sha = "ab".repeat(32)
@@ -339,5 +341,27 @@ class UpdateManifestTest {
         assertEquals(sha, UpdateManifest.normalizeSha256(sha))
         assertNull(UpdateManifest.normalizeSha256("abc"))
         assertNull(UpdateManifest.normalizeSha256(shaColoned))
+    }
+
+    @Test fun sharedManifestContract() {
+        val source = requireNotNull(javaClass.getResourceAsStream("/android-manifest-cases.json"))
+        val cases = JSONArray(source.bufferedReader().use { it.readText() })
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            val manifest = JSONObject(manifestJson())
+            val field = case.getString("field")
+            val target = if (field.startsWith("notes.")) manifest.getJSONObject("notes") else manifest
+            val key = field.substringAfterLast('.')
+            val value = case.get("value")
+            if (case.isNull("value")) target.remove(key)
+            else target.put(key, if (value is String) value.repeat(case.optInt("repeat", 1)) else value)
+            val valid = try {
+                UpdateManifest.parse(manifest.toString())
+                true
+            } catch (_: UpdateManifestException) {
+                false
+            }
+            assertEquals("case $index, $field", case.getBoolean("valid"), valid)
+        }
     }
 }

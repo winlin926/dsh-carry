@@ -1,4 +1,3 @@
-export const connect = `
 .dsrc-pairing {
   display: flex;
   flex-direction: column;
@@ -1284,4 +1283,3 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 .dsrc-avatar-mini[data-tone=teal] { --tone: var(--rc-teal); }
 .dsrc-avatar-mini[data-tone=violet] { --tone: var(--rc-violet); }
 .dsrc-avatar-mini[data-tone=warm] { --tone: var(--rc-warm); }
-`

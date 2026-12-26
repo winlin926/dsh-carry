@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { nodeDescriptorSchema, nodeIdentitySchema } from '../dist/remote-server/src/contract.js'
+import { nodeDescriptorSchema, nodeIdentitySchema } from '#dist/remote-server/src/contract.js'
 import { api, hostIdentityFromKey, randomIdentityKey, registerHost, startNode, type TestNode } from './helpers.ts'
 
 const PACKAGE_VERSION = String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
@@ -145,7 +145,7 @@ test('a corrupted node identity fails fast and is never silently rebuilt', async
 })
 
 test('host identity matches src/identity.ts for an Ed25519 SPKI key', async () => {
-  const identity = await import('../dist/remote-server/src/identity.js')
+  const identity = await import('#dist/remote-server/src/identity.js')
   const pair = generateKeyPairSync('ed25519')
   const der = pair.publicKey.export({ format: 'der', type: 'spki' })
   const identityKey = der.toString('base64url')
@@ -158,11 +158,7 @@ test('host identity matches src/identity.ts for an Ed25519 SPKI key', async () =
   }
 
   assert.deepEqual(identity.deriveHostIdentity(identityKey), expected)
-  assert.deepEqual(
-    Buffer.from(identity.decodeIdentityKey(identityKey)),
-    der,
-    'decodeIdentityKey returns the SPKI DER bytes',
-  )
+  assert.deepEqual(identity.decodeIdentityKey(identityKey), der, 'decodeIdentityKey returns the SPKI DER bytes')
   assert.equal(
     identity.decodeIdentityKey('A'.repeat(59)),
     null,

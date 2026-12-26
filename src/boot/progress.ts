@@ -1,13 +1,9 @@
+import { createLoaderObserver, readGraph, type Graph } from './host-loader.js'
 import { createBootScreen } from '../boot-screen.js'
 import { getNativeBridge } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import type { SayFn } from './types.js'
 
-type Graph = {
-  rev: string
-  entries: Array<{ id: string; url: string }>
-  batches: Array<{ url: string; entries: string[] }>
-}
 type NativeBootStage = 'connecting' | 'downloading' | 'updating' | 'opening' | 'ready' | 'failed'
 
 export function installBootProgress(options: {
@@ -173,7 +169,6 @@ export function installBootProgress(options: {
   let graphReadyAt = -1
   let check: 'pending' | 'same' | 'changed' | 'first' | 'unavailable' | 'unknown' = 'pending'
   let counting: 'unknown' | 'watching' | 'absent' = 'unknown'
-  let wrapped = false
   let completed = false
   let recent: number[] = []
   let newest = -1
@@ -189,21 +184,6 @@ export function installBootProgress(options: {
   }
 
   /** This navigation's graph, or null unless the Host published one this page can count against. */
-  const readGraph = (wire: unknown): Graph | null => {
-    if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return null
-    const value = wire as { rev?: unknown; entries?: unknown; batches?: unknown }
-    if (typeof value.rev !== 'string' || !value.rev || !Array.isArray(value.entries)) return null
-    const entries: Graph['entries'] = []
-    const seen = new Set<string>()
-    for (const row of value.entries as Array<{ id?: unknown; url?: unknown }>) {
-      if (!row || typeof row.id !== 'string' || !row.id || typeof row.url !== 'string' || !row.url || seen.has(row.id))
-        return null
-      seen.add(row.id)
-      entries.push({ id: row.id, url: row.url })
-    }
-    return { rev: value.rev, entries, batches: (Array.isArray(value.batches) ? value.batches : []) as Graph['batches'] }
-  }
-
   /** Only a Host that took the page over leaves a baseline, so a broken boot is retried as broken. */
   const previousRevision = (() => {
     try {
@@ -262,7 +242,6 @@ export function installBootProgress(options: {
     graphReadyAt = performance.now()
     for (const [index, row] of snapshot.entries.entries()) rowAt.set(bare(row.id), index)
     for (const batch of snapshot.batches) {
-      if (typeof batch?.url !== 'string' || !Array.isArray(batch.entries)) continue
       const positions = batch.entries
         .map((id) => rowAt.get(bare(id)))
         .filter((index): index is number => index !== undefined)
@@ -418,35 +397,10 @@ export function installBootProgress(options: {
     timers.progress = setTimeout(paint, 80)
   }
 
-  /** Wrap the HTML facade once: its queue holds the parser batch, its live sink every later bundle. */
-  const watchLoader = (): void => {
-    if (wrapped) return
-    const facade = (window as unknown as Record<string, any>).__ModuleLoader__ as Record<string, any> | undefined
-    if (!facade || typeof facade !== 'object') return
-    if (typeof facade.create !== 'function' || facade.mode !== 'queue') {
-      wrapped = true
-      counting = 'absent'
-      return
-    }
-    const create = facade.create
-    facade.create = function (this: Record<string, any>, ...options: unknown[]): unknown {
-      adopt(readGraph((options[0] as { boot?: unknown } | undefined)?.boot))
-      // create() drains the queue itself, so the parser batch is only countable before it runs.
-      const pending = Array.isArray(this.pendingQueue) ? this.pendingQueue.slice() : []
-      const system = create.apply(this, options)
-      for (const registration of pending) observe(registration)
-      const load = this.load
-      if (typeof load === 'function')
-        this.load = function (this: unknown, registration: unknown): unknown {
-          observe(registration)
-          return load.apply(this, [registration])
-        }
-      counting = 'watching'
-      scheduleProgress()
-      return system
-    }
-    wrapped = true
-  }
+  const watchLoader = createLoaderObserver(adopt, observe, (mode) => {
+    counting = mode
+    scheduleProgress()
+  })
 
   const showComplete = (): void => {
     if (completed || !screen) return
@@ -541,8 +495,8 @@ export function installBootProgress(options: {
 
   const updateBoot = (): void => {
     screen?.mount()
-    watchLoader()
-    if (!graph) adopt(readGraph((window as unknown as Record<string, any>).__DSH_BOOT__))
+    watchLoader(globals.__ModuleLoader__)
+    if (!graph) adopt(readGraph(globals.__DSH_BOOT__))
     if (result === 'ready' || result === 'failed') return
     const root = document.getElementById('root')
     const boot = root?.querySelector<HTMLElement>(':scope > [data-dsh-boot]')
@@ -595,7 +549,7 @@ export function installBootProgress(options: {
     typeof transport.loadBundle === 'function'
       ? (transport.loadBundle.bind(transport) as (url: string) => Promise<void>)
       : undefined
-  globals.__DSH_TRANSPORT__.loadBundle = (url: string): Promise<void> => {
+  transport.loadBundle = (url: string): Promise<void> => {
     const began = performance.now()
     loading++
     inFlight.push(addr(url))

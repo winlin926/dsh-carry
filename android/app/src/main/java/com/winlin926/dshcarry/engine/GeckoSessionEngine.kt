@@ -119,7 +119,7 @@ internal class GeckoSessionEngine(
     private val bridgePortDelegate = object : WebExtension.PortDelegate {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
             if (destroyed) return
-            val senderUrl = port.sender.url ?: return
+            val senderUrl = port.sender.url
             if (!HostUrlPolicy.sameOrigin(senderUrl, host.expectedOrigin)) {
                 port.disconnect()
                 return
@@ -204,7 +204,7 @@ internal class GeckoSessionEngine(
                 return
             }
             val senderUrl = port.sender.url
-            if (senderUrl == null || !HostUrlPolicy.sameOrigin(senderUrl, host.expectedOrigin)) {
+            if (!HostUrlPolicy.sameOrigin(senderUrl, host.expectedOrigin)) {
                 port.disconnect()
                 return
             }

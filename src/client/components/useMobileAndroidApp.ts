@@ -56,17 +56,11 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
 
   const refreshBackgroundNotify = React.useCallback(() => {
     if (!nativeBackgroundNotify) return
-    try {
-      const parsed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
-      if (parsed) {
-        setBackgroundNotify({ supported: true, ...parsed, error: '' })
-        return
-      }
-    } catch {
-      /* fall through to the error notice below */
-    }
-    setBackgroundNotify((previous) => ({ ...previous, supported: true, error: backgroundNotifyReadError }))
-  }, [backgroundNotifyReadError, nativeBackgroundNotify, nativeBridge])
+    const current = readNativeBackgroundNotify()
+    setBackgroundNotify((previous) =>
+      current.error ? { ...previous, supported: true, error: current.error } : current,
+    )
+  }, [readNativeBackgroundNotify, nativeBackgroundNotify])
 
   React.useEffect(() => {
     if (!nativeBackgroundNotify) return

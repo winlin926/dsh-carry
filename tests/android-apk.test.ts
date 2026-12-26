@@ -1150,7 +1150,11 @@ describe('Gateway LAN-only APK download route', () => {
     const ok = await tlsCall()
     expect(ok.status).toBe(200)
     expect(ok.body.equals(APK_BYTES)).toBe(true)
-    for (const headers of [{ 'x-forwarded-for': '203.0.113.7' }, { forwarded: 'for=203.0.113.7' }]) {
+    const forwardedHeaders: Record<string, string>[] = [
+      { 'x-forwarded-for': '203.0.113.7' },
+      { forwarded: 'for=203.0.113.7' },
+    ]
+    for (const headers of forwardedHeaders) {
       const blocked = await tlsCall(headers)
       expect(blocked.status, JSON.stringify(headers)).toBe(404)
       expect(blocked.body.includes(APK_BYTES.subarray(0, 16))).toBe(false)
@@ -1313,9 +1317,9 @@ describe('Android App manage action wiring and controller behavior', () => {
     const derived = identityOfPublicKey(der)
     const hostIdentity = { ...derived, publicKey: der.toString('base64url'), privateKey: keyPair.privateKey }
     const fakeService = {
-      getReleaseInfo: vi.fn(async () => ({
+      getReleaseInfo: vi.fn<AndroidApkService['getReleaseInfo']>(async () => ({
         status: 'available' as const,
-        manifest: makeManifest(),
+        manifest: parseAndroidReleaseManifest(makeManifest()),
         source: 'test',
         checkedAt: 1_800_000_000_000,
         cached: false,

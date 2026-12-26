@@ -36,8 +36,8 @@ describe('host status projection helpers', () => {
       resolveStatusPhase({
         identityBlocked: false,
         quickPhase: 'idle',
-        plan: { kind: 'service', origin: 'https://relay.example.com', port: 443 },
-        activeNode: { kind: 'service', url: 'https://relay.example.com', addedAt: 1 },
+        plan: { kind: 'service', nodeId: 'relay', origin: 'https://relay.example.com', port: 443 },
+        activeNode: { kind: 'service' },
         tunnelConnected: false,
         enabled: true,
         error: '',
@@ -59,7 +59,7 @@ describe('host status projection helpers', () => {
   it('resolves active public channel and projects/sorts devices cleanly', () => {
     expect(
       resolveActivePublicChannel(
-        { kind: 'quick', origin: 'https://demo.ts.net', port: 8443 },
+        { kind: 'quick', temporary: false, origin: 'https://demo.ts.net', port: 8443 },
         { phase: 'ready', provider: 'tailscale' },
       ),
     ).toBe('tailscale')

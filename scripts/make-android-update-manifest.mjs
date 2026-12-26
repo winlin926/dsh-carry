@@ -4,16 +4,21 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const UPDATE_MANIFEST_SCHEMA_VERSION = 1
-export const PACKAGE_ID = 'com.winlin926.dshcarry'
+import {
+  ANDROID_APP_PACKAGE_ID as PACKAGE_ID,
+  ANDROID_APK_MAX_BYTES as APK_MAX_BYTES,
+  MAX_NOTES_CHARS,
+  VERSION_NAME_PATTERN,
+  readAndroidManifest,
+} from '../src/shared/android-manifest.ts'
+export { PACKAGE_ID, APK_MAX_BYTES }
 export const MIN_SDK = 26
-export const APK_MAX_BYTES = 160 * 1024 * 1024
 export const RELEASE_REPOSITORY = 'winlin926/dsh-carry'
 export const DEFAULT_APK_PATH = 'android/app/build/outputs/apk/release/app-release.apk'
 export const DEFAULT_NOTES_PATH = 'docs/release-notes.md'
 export const DEFAULT_OUTPUT_PATH = 'android-update.json'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const VERSION_NAME_PATTERN = /^[0-9][0-9A-Za-z.+-]{0,63}$/
 const TAG_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$/
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
 
@@ -123,7 +128,7 @@ function normalizeNotes(notes) {
   const en = typeof notes.en === 'string' ? notes.en.trim() : ''
   if (!zh) fail('Release notes are missing a non-empty zh summary')
   if (!en) fail('Release notes are missing a non-empty en summary')
-  if (notes.zh.length > 20_000 || notes.en.length > 20_000) fail('Release notes summary is too long')
+  if (notes.zh.length > MAX_NOTES_CHARS || notes.en.length > MAX_NOTES_CHARS) fail('Release notes summary is too long')
   return { zh, en }
 }
 
@@ -267,7 +272,7 @@ export function assembleUpdateManifest(input) {
   const signerSha256 = normalizeSignerSha256(input.signerSha256)
   const notes = normalizeNotes(input.notes)
   const timestamp = normalizePublishedAt(publishedAt)
-  return {
+  return readAndroidManifest({
     schemaVersion: UPDATE_MANIFEST_SCHEMA_VERSION,
     packageId: PACKAGE_ID,
     versionCode,
@@ -279,27 +284,12 @@ export function assembleUpdateManifest(input) {
     signerSha256,
     publishedAt: timestamp,
     notes,
-  }
+  })
 }
 
 export function serializeUpdateManifest(manifest) {
-  if (!Number.isInteger(manifest.minSdk) || manifest.minSdk < 26 || manifest.minSdk > 100)
-    fail('minSdk must be an integer from 26 to 100')
-  if (!VERSION_NAME_PATTERN.test(manifest.versionName)) fail('Invalid versionName')
   normalizeNotes(manifest.notes)
-  const ordered = {
-    schemaVersion: manifest.schemaVersion,
-    packageId: manifest.packageId,
-    versionCode: manifest.versionCode,
-    versionName: manifest.versionName,
-    minSdk: manifest.minSdk,
-    apkUrl: manifest.apkUrl,
-    size: manifest.size,
-    sha256: manifest.sha256,
-    signerSha256: manifest.signerSha256,
-    publishedAt: manifest.publishedAt,
-    notes: { zh: manifest.notes.zh, en: manifest.notes.en },
-  }
+  const ordered = readAndroidManifest(manifest)
   return `${JSON.stringify(ordered, null, 2)}\n`
 }
 

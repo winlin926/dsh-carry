@@ -1,3 +1,5 @@
+import { readAndroidManifest, ManifestError, allowedUpdateUrl } from '../shared/android-manifest.js'
+export { ANDROID_UPDATE_ALLOWED_HOSTS } from '../shared/android-manifest.js'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, open, rename, rm, stat, type FileHandle } from 'node:fs/promises'
@@ -5,7 +7,6 @@ import { join, resolve, sep } from 'node:path'
 import { createOutboundProxy } from '../outbound-proxy.js'
 import {
   ANDROID_APK_MAX_BYTES,
-  ANDROID_APP_PACKAGE_ID,
   type AndroidAppErrorCode,
   type AndroidLanDownloadInfo,
   type AndroidReleaseManifest,
@@ -23,24 +24,11 @@ export const ANDROID_RELEASE_INFO_SOURCES = {
   mirror: 'https://cdn.jsdelivr.net/gh/winlin926/dsh-carry@main/android/update-latest.json',
   releasesApi: 'https://api.github.com/repos/winlin926/dsh-carry/releases/latest',
 } as const
-export const ANDROID_UPDATE_ALLOWED_HOSTS = [
-  'github.com',
-  'api.github.com',
-  'objects.githubusercontent.com',
-  'release-assets.githubusercontent.com',
-  'raw.githubusercontent.com',
-  'cdn.jsdelivr.net',
-] as const
-const ALLOWED_HOST_SET = new Set<string>(ANDROID_UPDATE_ALLOWED_HOSTS)
 const MANIFEST_MAX_BYTES = 256 * 1024
 const RELEASES_API_MAX_BYTES = 1024 * 1024
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
-const VERSION_NAME_PATTERN = /^[0-9][0-9A-Za-z.+-]{0,63}$/
-const HEX64_PATTERN = /^[0-9a-fA-F]{64}$/
-const PUBLISHED_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
-
 export class AndroidApkError extends Error {
   readonly code: AndroidAppErrorCode
   readonly localized: LocalizedText
@@ -282,99 +270,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Every update URL and redirect target must pass this HTTPS host allowlist. */
 export function validateAndroidUpdateUrl(rawUrl: string, base?: string): URL {
-  let url: URL
-  try {
-    url = base ? new URL(rawUrl, base) : new URL(rawUrl)
-  } catch {
-    throw urlNotAllowedError()
-  }
-  const authority = rawUrl.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/, 1)[0] ?? ''
-  if (
-    url.protocol !== 'https:' ||
-    url.username !== '' ||
-    url.password !== '' ||
-    authority.includes('@') ||
-    (url.port !== '' && url.port !== '443') ||
-    !ALLOWED_HOST_SET.has(url.hostname.toLowerCase())
-  ) {
-    throw urlNotAllowedError()
-  }
+  const url = allowedUpdateUrl(rawUrl, base)
+  if (!url) throw urlNotAllowedError()
   return url
 }
 
-function requireReleaseNote(value: unknown, field: 'zh' | 'en'): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > 20_000) {
-    throw new ManifestFieldError(
-      `更新清单的 notes.${field} 不能为空或超过 20000 个字符。`,
-      `The manifest requires 1–20,000 characters in notes.${field}.`,
-    )
-  }
-  return value.trim()
-}
-
-/** Strictly validate an `android-update.json` document before trusting any field. */
 export function parseAndroidReleaseManifest(value: unknown): AndroidReleaseManifest {
-  if (!isRecord(value)) throw invalidManifestError()
-  if (value.schemaVersion !== 1) throw invalidManifestError()
-  if (value.packageId !== ANDROID_APP_PACKAGE_ID) throw invalidManifestError()
-  const versionCode = value.versionCode
-  if (
-    typeof versionCode !== 'number' ||
-    !Number.isSafeInteger(versionCode) ||
-    versionCode <= 0 ||
-    versionCode > 2_147_483_647
-  )
-    throw new ManifestFieldError(
-      '更新清单的 versionCode 必须是正的 32 位整数。',
-      'The manifest requires a positive 32-bit versionCode.',
-    )
-  const versionName = value.versionName
-  if (typeof versionName !== 'string' || !VERSION_NAME_PATTERN.test(versionName))
-    throw new ManifestFieldError(
-      '更新清单的版本名应以数字开头，最长 64 个字符，只能包含字母、数字和 . + -。',
-      'The manifest versionName must start with a digit and contain up to 64 letters, digits or . + - characters.',
-    )
-  const minSdk = value.minSdk
-  if (typeof minSdk !== 'number' || !Number.isSafeInteger(minSdk) || minSdk < 26 || minSdk > 100)
-    throw new ManifestFieldError(
-      '更新清单缺少 minSdk 或超出范围（26–100），请等待新版。',
-      'The update manifest requires minSdk between 26 and 100. Wait for a corrected release.',
-    )
-  if (typeof value.apkUrl !== 'string') throw invalidManifestError()
-  const apkUrl = validateAndroidUpdateUrl(value.apkUrl).href
-  const size = value.size
-  if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0 || size > ANDROID_APK_MAX_BYTES)
+  try {
+    return readAndroidManifest(value)
+  } catch (error) {
+    if (error instanceof ManifestError) {
+      if (error.message === 'apkUrl') throw urlNotAllowedError()
+      if (error.zh) throw new ManifestFieldError(error.zh, error.message)
+    }
     throw invalidManifestError()
-  if (typeof value.sha256 !== 'string' || !HEX64_PATTERN.test(value.sha256)) throw invalidManifestError()
-  if (typeof value.signerSha256 !== 'string' || !HEX64_PATTERN.test(value.signerSha256)) throw invalidManifestError()
-  const publishedAt = value.publishedAt
-  if (
-    typeof publishedAt !== 'string' ||
-    !PUBLISHED_AT_PATTERN.test(publishedAt) ||
-    !Number.isFinite(Date.parse(publishedAt))
-  )
-    throw invalidManifestError()
-  if (!isRecord(value.notes))
-    throw new ManifestFieldError(
-      '更新清单缺少中英文说明。',
-      'The manifest requires both Chinese and English release notes.',
-    )
-  const notes = {
-    zh: requireReleaseNote(value.notes.zh, 'zh'),
-    en: requireReleaseNote(value.notes.en, 'en'),
-  }
-  return {
-    schemaVersion: 1,
-    packageId: ANDROID_APP_PACKAGE_ID,
-    versionCode,
-    versionName,
-    minSdk,
-    apkUrl,
-    size,
-    sha256: value.sha256.toLowerCase(),
-    signerSha256: value.signerSha256.toLowerCase(),
-    publishedAt,
-    notes,
   }
 }
 

@@ -12,7 +12,7 @@ afterEach(() => {
 
 const identity = { id: 'A'.repeat(43), fingerprint: 'a'.repeat(32) }
 const gateway = {
-  protocol: 1,
+  protocol: 1 as const,
   kind: 'gateway',
   hostId: identity.id,
   fingerprint: identity.fingerprint,

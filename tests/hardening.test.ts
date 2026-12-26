@@ -12,7 +12,7 @@ import { IDLE_MS, MAX_DEVICES, PairingService } from '../src/pairing.js'
 import { deniedPage, pairingPage } from '../src/pages.js'
 
 const OWNER = { principal: { kind: 'owner' } } as Connection.PeerScope
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
   vi.restoreAllMocks()
@@ -138,6 +138,8 @@ it('admits the addresses the computer has now, and marks what it forwards as rem
     upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
     upstreamCookie: () => 'host=1',
     manage: async () => ({}),
+    index: async () => '<!doctype html>',
+    boot: () => '',
     addresses: () => addresses,
   })
   await gateway.listen('127.0.0.1')

@@ -19,9 +19,9 @@ import {
   encodeTunnelFrame,
   type TunnelFrame,
   type TunnelHelloFrame,
-} from '../dist/src/remote/tunnel-protocol.js'
-import { hostRegistrationTranscript } from '../dist/src/remote/node-api.js'
-import { createApp } from '../dist/remote-server/src/app.js'
+} from '#dist/src/remote/tunnel-protocol.js'
+import { hostRegistrationTranscript } from '#dist/src/remote/node-api.js'
+import { createApp } from '#dist/remote-server/src/app.js'
 
 export interface TestNode {
   app: any
@@ -130,7 +130,7 @@ export interface ClientIdentity {
 
 /** Generate a client identity keypair whose private half signs claim proofs. */
 export function keyPairIdentity(algorithm: 'ed25519' | 'x25519' = 'ed25519'): ClientIdentity {
-  const pair = generateKeyPairSync(algorithm)
+  const pair = algorithm === 'ed25519' ? generateKeyPairSync('ed25519') : generateKeyPairSync('x25519')
   const identityKey = pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
   generatedPrivateKeys.set(identityKey, pair.privateKey)
   return { identityKey, privateKey: pair.privateKey }
@@ -273,7 +273,7 @@ export function parseSetCookie(raw: string): {
   maxAge: number | null
   path: string | null
 } {
-  const [pair, ...attributes] = raw.split(';').map((part) => part.trim())
+  const [pair = '', ...attributes] = raw.split(';').map((part) => part.trim())
   const index = pair.indexOf('=')
   const name = pair.slice(0, index)
   const value = decodeURIComponent(pair.slice(index + 1))
@@ -415,8 +415,9 @@ export class TestHost {
     })
   }
 
-  nextOfType(type: string, timeoutMs = 5_000): Promise<HostFrame> {
-    return this.next((frame) => frame.t === type, timeoutMs)
+  async nextOfType<T extends TunnelFrame['t']>(type: T, timeoutMs = 5_000) {
+    const entry = await this.next((frame) => frame.t === type, timeoutMs)
+    return { ...entry, frame: entry.frame as Extract<TunnelFrame, { t: T }> }
   }
 
   waitClose(timeoutMs = 5_000): Promise<{ code: number; reason: string }> {
@@ -495,7 +496,9 @@ export async function completePairing(
     overrides.identityKey = generated.identityKey
     clientPrivateKey = generated.privateKey
   }
+  if (typeof overrides.identityKey !== 'string') throw new Error('Missing client identity')
   const client = {
+    identityKey: overrides.identityKey,
     deviceId: randomDeviceId(),
     name: '测试手机',
     platform: 'ios',

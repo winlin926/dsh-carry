@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -10,7 +10,12 @@
     "includes": [
       "src/**/*.ts",
       "src/**/*.tsx",
+      "src/**/*.css",
+      "scripts/browser/**/*.ts",
       "tests/**/*.ts",
+      "tests/**/*.tsx",
+      "android/bridge/**/*.ts",
+      "android/app/src/main/assets/extensions/dsh-carry-bridge/*.js",
       "remote-server/src/**/*.ts",
       "remote-server/test/**/*.ts",
       "remote-server/web/pairing.js",
@@ -24,6 +29,11 @@
       "!**/node_modules",
       "!**/.qa"
     ]
+  },
+  "css": {
+    "formatter": {
+      "enabled": false
+    }
   },
   "formatter": {
     "enabled": true,
@@ -62,5 +72,20 @@
         "organizeImports": "off"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["src/client/styles/*.css", "src/boot/*.css", "src/pages/style.css"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off"
+          },
+          "complexity": {
+            "noImportantStyles": "off"
+          }
+        }
+      }
+    }
+  ]
 }

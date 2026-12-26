@@ -1,4 +1,4 @@
-import { ASSET_CACHE_PREFIX } from '../../pwa-paths.js'
+import { ASSET_CACHE_PREFIX, PWA_WORKER_PATH } from '../../pwa-paths.js'
 import type { Status } from '../model.js'
 
 export const WAKELOCK_KEY = 'dsh-rc-wakelock'
@@ -8,7 +8,7 @@ export const HTTP_ALERTS_KEY = 'dsh-rc-http-alerts'
 export const HAS_HOSTS_SESSION_KEY = 'dsh-rc-has-hosts'
 export const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
 export const ANDROID_UPDATE_DISMISSED_PREFIX = 'dsh-rc-android-update-dismissed:'
-export const PWA_SW_PATH = '/rc/pwa-sw.js'
+export const PWA_SW_PATH = PWA_WORKER_PATH
 export const PUSH_WORKER_TIMEOUT_MS = 10_000
 const CACHE_CLEAR_SW_TIMEOUT_MS = 1_500
 

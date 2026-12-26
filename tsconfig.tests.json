@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "declaration": false,
+    "allowJs": true,
+    "lib": ["ES2024", "ESNext.Array", "DOM", "DOM.Iterable"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "*.config.ts",
+    "android/bridge/**/*.ts",
+    "scripts/browser/pairing.ts"
+  ],
+  "exclude": ["lib", "node_modules"]
+}

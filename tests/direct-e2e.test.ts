@@ -1,3 +1,5 @@
+import { createRoutedFetch } from '../src/boot/direct-transport.js'
+import { mirror } from './fixtures/cookie-bridge.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
@@ -8,20 +10,20 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RTCPeerConnection } from 'werift'
-import { type WebSocket, WebSocketServer } from 'ws'
+import { WebSocketServer } from 'ws'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DirectHost } from '../src/direct/peer.js'
 import { remoteDirect } from '../src/boot-direct.js'
 
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
 
 /** The phone end of the loop: the shipping boot client, over a real WebRTC channel. */
-async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
+async function scene(keepAliveMs?: number, fileHandler?: RequestListener, publicLatencyMs = 0) {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-e2e-'))
   cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
   const seen: string[] = []
@@ -89,21 +91,26 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
     },
   )
   cleanup.push(() => vi.unstubAllGlobals())
+  const network = { physical: 'wifi', vpn: false, entry: 'public' as const }
+  let activeCredential = credential
   const link = remoteDirect({
+    network: () => network,
     signalPath: '/rc/direct/signal',
-    fetch: (path: string, init?: RequestInit) =>
-      new Promise<Response>((resolve, reject) => {
+    fetch: async (path, init) => {
+      if (publicLatencyMs && init?.method === 'GET')
+        await new Promise((resolve) => setTimeout(resolve, publicLatencyMs))
+      return new Promise<Response>((resolve, reject) => {
         const payload = String(init?.body ?? '')
         const request = httpRequest(
           {
             host: '127.0.0.1',
             port: gateway.port,
             method: init?.method ?? 'POST',
-            path: new URL(path, origin).pathname,
+            path: new URL(path instanceof Request ? path.url : path, origin).pathname,
             headers: {
               'content-type': 'application/json',
               'content-length': Buffer.byteLength(payload),
-              cookie: 'dsh_rc=' + credential,
+              cookie: 'dsh_rc=' + activeCredential,
               origin,
               host: '127.0.0.1:' + gateway.port,
             },
@@ -126,7 +133,8 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
         )
         request.on('error', reject)
         request.end(payload)
-      }),
+      })
+    },
     setTimeout: ((fn: () => void, ms: number) => setTimeout(fn, ms)) as never,
     clearTimeout: ((handle: never) => clearTimeout(handle)) as never,
     setInterval: ((fn: () => void, ms: number) => setInterval(fn, ms)) as never,
@@ -135,7 +143,23 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener) {
     preference: () => 'lan',
   })
   cleanup.push(() => link.stop())
-  return { link, host, gateway, seen, credential, reportedLatencies }
+  const upstreamFetch = vi.fn<typeof fetch>((input, init) =>
+    fetch(new URL(String(input), origin), { ...init, headers: { cookie: 'dsh_rc=' + credential, origin } }),
+  )
+  return {
+    link,
+    host,
+    gateway,
+    seen,
+    credential,
+    reportedLatencies,
+    network,
+    useCookie: (value: string) => {
+      activeCredential = value
+    },
+    upstreamFetch,
+    routedFetch: createRoutedFetch(link, upstreamFetch, new URL(origin)),
+  }
 }
 
 const until = async (predicate: () => boolean, timeoutMs = 20_000): Promise<void> => {
@@ -147,6 +171,36 @@ const until = async (predicate: () => boolean, timeoutMs = 20_000): Promise<void
 }
 
 describe('direct line end to end', () => {
+  it('uses a securely handed-off gateway session across Wi-Fi, cellular and Wi-Fi with one write per route', async () => {
+    // Give the public probe a distinct RTT. Exercise normal automatic failback including the recovery debounce.
+    const s = await scene(undefined, undefined, 250)
+    // The simulated WebExtension cookie jar represents two HTTPS origins in front of the same local gateway.
+    const handoff = await mirror('https://lan.example', false, s.credential)
+    expect(handoff.ok).toBe(true)
+    const [cookie] = handoff.set.mock.calls[0]!
+    expect(cookie.name).toBe('dsh_rc')
+    expect(cookie.url).toBe('https://lan.example/')
+    s.useCookie(cookie.value)
+    await s.link.start()
+    await until(() => s.link.ready)
+    await until(() => s.link.line === 'direct')
+    const previous = s.link.state().session
+    expect((await s.routedFetch('/api/home', { method: 'POST' })).status).toBe(200)
+    s.network.physical = 'cellular'
+    s.link.checkLines(true)
+    expect(s.link.line).toBe('upstream')
+    expect(s.link.ready).toBe(false)
+    expect((await s.routedFetch('/api/away', { method: 'POST' })).status).toBe(200)
+    s.network.physical = 'wifi'
+    s.link.checkLines(true)
+    await until(() => s.link.ready)
+    expect(s.link.state().session).not.toBe(previous)
+    await until(() => s.link.line === 'direct')
+    expect((await s.routedFetch('/api/back', { method: 'POST' })).status).toBe(200)
+    expect(s.upstreamFetch.mock.calls.map(([path]) => path)).toEqual(['/api/away'])
+    expect(s.seen).toEqual(['/api/home', '/api/away', '/api/back'])
+  }, 40000)
+
   it('carries a real Host request over the channel the phone opened', async () => {
     const s = await scene()
     await s.link.start()
@@ -164,7 +218,7 @@ describe('direct line end to end', () => {
     const s = await scene()
     await s.link.start()
     await until(() => s.link.ready)
-    const socket = s.link.socket('ws://127.0.0.1:' + s.gateway.port + '/api/socket', ['echo.v1']) as WebSocket
+    const socket = s.link.socket('ws://127.0.0.1:' + s.gateway.port + '/api/socket', ['echo.v1'])
     const message = new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('WebSocket echo timed out')), 5000)
       socket.addEventListener(
@@ -179,7 +233,7 @@ describe('direct line end to end', () => {
         'message',
         (event) => {
           clearTimeout(timeout)
-          resolve(event.data)
+          resolve(String((event as MessageEvent).data))
         },
         { once: true },
       )

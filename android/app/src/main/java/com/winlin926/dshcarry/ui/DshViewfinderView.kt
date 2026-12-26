@@ -23,13 +23,13 @@ class DshViewfinderView(context: Context, attrs: AttributeSet) : ViewfinderView(
     private val frameF = RectF()
     private val clipPath = Path()
     private val maskPath = Path()
-    private val maskColor = context.getColor(R.color.scanner_mask)
+    private val scannerMaskColor = context.getColor(R.color.scanner_mask)
     private val accentColor = context.getColor(R.color.scanner_accent)
     private val waveLineColor = Color.rgb(240, 147, 117)
 
     private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = maskColor
+        color = scannerMaskColor
     }
     private val cornerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE

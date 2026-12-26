@@ -1,15 +1,8 @@
 import { readConnectionService } from '../src/host/network.js'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import pkg from '../package.json' with { type: 'json' }
 import semver from 'semver'
 import { expect, it } from 'vitest'
 
-const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
-  engines: { dsh: string }
-  dsh: { engines: { dsh: string } }
-  peerDependencies: Record<string, string>
-  devDependencies: Record<string, string>
-}
 const ranges = [pkg.engines.dsh, pkg.dsh.engines.dsh, pkg.peerDependencies['@deepseek-ai/dsh-host-webserver']]
 const supported = [
   '0.2.2-rc.1',
@@ -26,9 +19,9 @@ const rejected = ['0.2.1', '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0']
 it('accepts the pinned host and its prerelease peers', () => {
   const host = pkg.devDependencies['@deepseek-ai/dsh']
   expect(semver.satisfies(host, pkg.engines.dsh)).toBe(true)
-  for (const name of ['@deepseek-ai/dsh-client-connection', '@deepseek-ai/dsh-host-webserver'])
+  for (const name of ['@deepseek-ai/dsh-client-connection', '@deepseek-ai/dsh-host-webserver'] as const)
     expect(pkg.devDependencies[name]).toBe(host)
-  for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-host-webserver'])
+  for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-host-webserver'] as const)
     expect(semver.satisfies(pkg.devDependencies[name], pkg.peerDependencies[name]), name).toBe(true)
 })
 

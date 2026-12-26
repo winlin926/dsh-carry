@@ -27,7 +27,6 @@ const SOURCE = collectClientSource(CLIENT_DIR)
 const bundle = (overrides: Partial<UpdateBundle> = {}): UpdateBundle => ({
   name: NAME,
   installed: true,
-  enabled: true,
   version: '0.6.0',
   update: 'registry',
   ...overrides,

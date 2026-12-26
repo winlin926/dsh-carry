@@ -1,6 +1,6 @@
 import type { PublicNodeKind } from './public-node.js'
 import { pairingScript } from './pages/pairing-script.js'
-import { PAGE_CSS } from './pages/style.js'
+import PAGE_CSS from './pages/style.css?carry-inline'
 import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
 
 /** The phone paints its own chrome from these, so it matches the page on both themes. */

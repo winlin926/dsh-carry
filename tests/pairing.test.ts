@@ -794,13 +794,21 @@ it('counts only durable devices toward MAX_DEVICES, ignoring ephemeral and relay
     // Admit 10 relay devices and 10 ephemeral devices first.
     for (let i = 0; i < 10; i++) {
       tracked.admitRelay('https://relay.example', { id: `relay-client-${i}`, name: `Relay ${i}` })
-      const claim = tracked.request(tracked.issue().token, `Temp ${i}`, 'temp.trycloudflare.com', 'public', true)
+      const claim = tracked.request(
+        tracked.issue().token,
+        `Temp ${i}`,
+        'temp.trycloudflare.com',
+        undefined,
+        'public',
+        true,
+        true,
+      )
       tracked.approve(claim.id)
       tracked.claim(claim.id, claim.key)
     }
     // All 32 durable slots must still be available without evicting any durable device.
     for (let i = 0; i < 32; i++) {
-      const claim = tracked.request(tracked.issue().token, `Phone ${i}`, '192.168.1.2:43128', 'lan', false)
+      const claim = tracked.request(tracked.issue().token, `Phone ${i}`, '192.168.1.2:43128', undefined, 'lan')
       tracked.approve(claim.id)
       const cred = tracked.claim(claim.id, claim.key).credential!
       online.add(cred.split('.')[0]!)
@@ -808,7 +816,7 @@ it('counts only durable devices toward MAX_DEVICES, ignoring ephemeral and relay
     const durable = tracked.list().filter((d) => !d.ephemeral && !d.id.startsWith('relay-'))
     expect(durable).toHaveLength(32)
     // A 33rd durable device fails when all 32 durable devices are online.
-    const overflow = tracked.request(tracked.issue().token, 'Phone 33', '192.168.1.2:43128', 'lan', false)
+    const overflow = tracked.request(tracked.issue().token, 'Phone 33', '192.168.1.2:43128', undefined, 'lan')
     expect(() => tracked.approve(overflow.id)).toThrow(/32/)
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -8,9 +8,9 @@ export const HOST_ALIAS_MAX_LENGTH = 64
 export const DEVICE_NAME_MAX_LENGTH = 40
 export const MIN_PUBLIC_PORT = 1024
 export const MAX_PUBLIC_PORT = 65535
-export const ANDROID_APP_PACKAGE_ID = 'com.winlin926.dshcarry'
+import type { AndroidReleaseManifest } from './android-manifest.js'
+export { ANDROID_APP_PACKAGE_ID, ANDROID_APK_MAX_BYTES, type AndroidReleaseManifest } from './android-manifest.js'
 export const ANDROID_APP_RELEASES_URL = 'https://github.com/winlin926/dsh-carry/releases'
-export const ANDROID_APK_MAX_BYTES = 160 * 1024 * 1024
 
 export function isValidCustomPublicPort(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= MIN_PUBLIC_PORT && value <= MAX_PUBLIC_PORT
@@ -80,21 +80,6 @@ export interface PushStatus {
   vapidPublicKey?: string
   subscription?: PushSubscriptionPreferences
   pendingAttention?: PushPendingAttention
-}
-
-/** Signed Android release manifest published as `android-update.json` on GitHub Releases. */
-export interface AndroidReleaseManifest {
-  schemaVersion: 1
-  packageId: typeof ANDROID_APP_PACKAGE_ID
-  versionCode: number
-  versionName: string
-  minSdk: number
-  apkUrl: string
-  size: number
-  sha256: string
-  signerSha256: string
-  publishedAt: string
-  notes: LocalizedText
 }
 
 export type AndroidAppErrorCode =

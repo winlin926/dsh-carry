@@ -176,7 +176,7 @@ export class DirectHost {
           return
         }
         try {
-          channel.send(data)
+          sendBytes(channel, data)
         } catch {
           this.drop(session.sessionId, 'send-failed')
         }
@@ -210,7 +210,8 @@ export class DirectHost {
         const hello = readControl(frame)
         if (hello.protocol !== DIRECT_PROTOCOL) {
           try {
-            channel.send(
+            sendBytes(
+              channel,
               encodeDirectFrame({
                 t: 'fail',
                 id: 'hello',
@@ -230,7 +231,8 @@ export class DirectHost {
         session.connected = true
         if (session.offerTimer) clearTimeout(session.offerTimer)
         try {
-          channel.send(
+          sendBytes(
+            channel,
             encodeDirectFrame({
               t: 'hello',
               id: 'hello',
@@ -266,10 +268,9 @@ export class DirectHost {
       }
       handle.handle(bytes)
     })
-    channel.stateChanged?.subscribe?.((state: string) => {
+    channel.stateChanged.subscribe((state) => {
       if (state === 'closed') this.drop(session.sessionId, 'channel-closed')
     })
-    channel.onClose?.subscribe?.(() => this.drop(session.sessionId, 'channel-closed'))
   }
 
   private startKeepAlive(session: Session): void {
@@ -284,7 +285,11 @@ export class DirectHost {
       const sentAt = Date.now()
       session.pingSentAt = sentAt
       try {
-        session.channel?.send(encodeDirectFrame({ t: 'ping', id: 'ka', payload: controlPayload({ at: sentAt }) }))
+        if (session.channel)
+          sendBytes(
+            session.channel,
+            encodeDirectFrame({ t: 'ping', id: 'ka', payload: controlPayload({ at: sentAt }) }),
+          )
       } catch {
         this.drop(session.sessionId, 'ping-failed')
       }
@@ -421,40 +426,22 @@ export function prioritizeAnswerCandidates(sdp: string, preferredIpv4s: readonly
 
 async function waitForIceGathering(peer: RTCPeerConnection, timeoutMs: number): Promise<void> {
   if (peer.iceGatheringState === 'complete') return
-  if (typeof peer.iceGatheringStateChange?.subscribe === 'function') {
-    await new Promise<void>((resolve) => {
-      let settled = false
-      let sub: { unSubscribe: () => void } | undefined
-      const finish = () => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        try {
-          sub?.unSubscribe()
-        } catch {
-          /* already unsubscribed */
-        }
-        resolve()
-      }
-      const timer = setTimeout(finish, timeoutMs)
-      timer.unref?.()
-      sub = peer.iceGatheringStateChange!.subscribe((state) => {
-        if (state === 'complete' || peer.iceGatheringState === 'complete') finish()
-      })
-      if (settled) {
-        try {
-          sub?.unSubscribe()
-        } catch {
-          /* already unsubscribed */
-        }
-      } else if (peer.iceGatheringState === 'complete') {
-        finish()
-      }
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      subscription.unSubscribe()
+      resolve()
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    timer.unref()
+    const subscription = peer.iceGatheringStateChange.subscribe((state) => {
+      if (state === 'complete') finish()
     })
-    return
-  }
-  const deadline = Date.now() + timeoutMs
-  while (peer.iceGatheringState !== 'complete' && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  }
+    if (peer.iceGatheringState === 'complete') finish()
+  })
+}
+
+// werift accepts Buffer for binary messages. Share the frame's exact byte range without a copy.
+function sendBytes(channel: RTCDataChannel, bytes: Uint8Array): void {
+  channel.send(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
 }

@@ -429,7 +429,7 @@ it('does not resurrect an entry after closing during an asynchronous listen', as
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    vi.spyOn(Gateway.prototype, 'listen').mockImplementationOnce(async function (host, port) {
+    vi.spyOn(Gateway.prototype, 'listen').mockImplementationOnce(async function (this: Gateway, host, port) {
       await gate
       return listen.call(this, host, port)
     })
@@ -777,7 +777,7 @@ it('cancels unfinished startup when the plugin unloads', async () =>
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
-    vi.spyOn(Gateway.prototype, 'listen').mockImplementationOnce(async function (host, port) {
+    vi.spyOn(Gateway.prototype, 'listen').mockImplementationOnce(async function (this: Gateway, host, port) {
       await gate
       opened = await listen.call(this, host, port)
       return opened

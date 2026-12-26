@@ -5,6 +5,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { bridgeScript } from './build-bridge.mjs'
 import { chromium } from 'playwright'
 
 // Real Chromium smoke for the compiled client rendered by an isolated QA Host.
@@ -21,7 +22,7 @@ function latestMtime(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const full = join(directory, entry.name)
     if (entry.isDirectory()) latest = Math.max(latest, latestMtime(full))
-    else if (/\.(?:ts|tsx)$/u.test(entry.name)) latest = Math.max(latest, statSync(full).mtimeMs)
+    else if (/\.(?:tsx?|css)$/u.test(entry.name)) latest = Math.max(latest, statSync(full).mtimeMs)
   }
   return latest
 }
@@ -313,7 +314,7 @@ async function checkSessionBack(browser) {
         },
       }
     })
-    await page.addScriptTag({ path: join(root, 'android/app/src/main/assets/extensions/dsh-carry-bridge/content.js') })
+    await page.addScriptTag({ content: bridgeScript() })
     const steps = await page.evaluate(() => {
       const actions = []
       const chat = document.querySelector('body > [data-conversation-tabs] button')

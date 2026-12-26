@@ -73,6 +73,6 @@ it('times out ambiguous pairing requests after 30 seconds and leaves a retry ava
   await ready
   expect(signal!.aborted).toBe(true)
   expect(timers.size).toBe(0)
-  expect(elements.state.textContent).toContain('暂时无法连接')
-  expect(elements.enter.hidden).toBe(false)
+  expect(elements.state!.textContent).toContain('暂时无法连接')
+  expect(elements.enter!.hidden).toBe(false)
 })

@@ -130,7 +130,7 @@ export function resolveStatusPhase(params: {
   identityBlocked: boolean
   quickPhase: QuickPublicState['phase']
   plan: LaunchPlan | undefined
-  activeNode: PublicNodeRecord | undefined
+  activeNode: Pick<PublicNodeRecord, 'kind'> | undefined
   tunnelConnected?: boolean
   enabled: boolean
   error: string | undefined

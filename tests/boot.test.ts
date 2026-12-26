@@ -78,6 +78,7 @@ class StandInSocket {
   }
 }
 class StandInElement {
+  innerHTML = ''
   id = ''
   type = ''
   src = ''
@@ -1600,7 +1601,7 @@ it('sends foreground pushHeartbeat through the active direct link instead of the
     ready: true,
     line: 'direct',
     start: vi.fn(async () => {}),
-    fetch: vi.fn(async () => Response.json({ pendingAttention: { approvals: 0, questions: 0 } })),
+    fetch: vi.fn<typeof fetch>(async () => Response.json({ pendingAttention: { approvals: 0, questions: 0 } })),
     invalidateUpstream: vi.fn(),
     probe: vi.fn(async () => {}),
     preferDirectForWrite: vi.fn(async () => true),

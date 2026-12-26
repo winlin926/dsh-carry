@@ -51,47 +51,8 @@ internal object LanFastProbe {
     ): ParallelProbeMatch? {
         val normalized = candidates.mapNotNull { HostUrlPolicy.normalizeHostOrigin(it) }.distinct()
         if (normalized.isEmpty()) return null
-        val budget = budgetMs.coerceAtLeast(1L)
-        val channel = Channel<ParallelProbeMatch>(capacity = normalized.size)
-        val remaining = AtomicInteger(normalized.size)
-        val parentJob = SupervisorJob()
-        val scope = CoroutineScope(parentJob + Dispatchers.IO)
-        val started = nowMs()
-        for (candidate in normalized) {
-            scope.launch {
-                try {
-                    val result = probeWithSingleRetry(candidate, budget, started, nowMs, probeFn)
-                    val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                    channel.trySend(ParallelProbeMatch(candidate, result, elapsed))
-                } catch (_: CancellationException) {
-                    // Winner found or caller cancelled.
-                } catch (_: Throwable) {
-                    val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                    channel.trySend(ParallelProbeMatch(candidate, ProbeResult.UNKNOWN, elapsed))
-                } finally {
-                    if (remaining.decrementAndGet() == 0) {
-                        channel.close()
-                    }
-                }
-            }
-        }
-        return try {
-            for (item in channel) {
-                val matched = if (expectedFingerprint != null) {
-                    item.result.matches(expectedFingerprint)
-                } else {
-                    item.result.online
-                }
-                if (matched && verify(item.origin)) {
-                    parentJob.cancel()
-                    return item
-                }
-            }
-            null
-        } finally {
-            parentJob.cancel()
-            channel.close()
-        }
+        val probes = LanPrefetcher(nowMs = nowMs, probeFn = probeFn)
+        return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, verify)
     }
 
     internal suspend fun probeWithSingleRetry(
@@ -159,10 +120,7 @@ internal class ParallelPrefetchHandle internal constructor(
                 } else {
                     item.result.online
                 }
-                if (matched && verify(item.origin)) {
-                    slot.cancel()
-                    return item
-                }
+                if (matched && verify(item.origin)) return item
             }
             null
         } finally {
@@ -217,61 +175,73 @@ internal class LanPrefetcher(
         val normHost = normalize(hostOrigin)
         val normalized = lanTargets.map { normalize(it) }.filter { it.isNotEmpty() }.distinct()
         if (normHost.isEmpty() || normalized.isEmpty()) return
-        val budget = budgetMs.coerceAtLeast(1L)
         synchronized(slotLock) {
             activeSlot?.cancel()
-            val channel = Channel<ParallelProbeMatch>(capacity = normalized.size)
-            val slot = Slot(normHost, normalized, CompletableDeferred(), channel)
+            val slot = createSlot(normHost, normalized, budgetMs)
             activeSlot = slot
-            slot.job = scope.launch(start = CoroutineStart.LAZY) {
-                val started = nowMs()
-                val remaining = AtomicInteger(normalized.size)
-                val firstWinner = AtomicInteger(0)
-                for (candidate in normalized) {
-                    launch {
-                        try {
-                            val result = LanFastProbe.probeWithSingleRetry(
-                                origin = candidate,
-                                budgetMs = budget,
-                                startedAtMs = started,
-                                nowMs = nowMs,
-                                probeFn = probeFn,
-                            )
-                            val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                            channel.trySend(ParallelProbeMatch(candidate, result, elapsed))
-                            if (normalized.size == 1) {
-                                slot.completedAtMs = nowMs()
-                                slot.deferred.complete(PrefetchSnapshot(normHost, candidate, result, elapsed))
-                            } else if (result.online && firstWinner.compareAndSet(0, 1)) {
-                                slot.deferred.complete(PrefetchSnapshot(normHost, candidate, result, elapsed))
-                            }
-                        } catch (ce: CancellationException) {
-                            if (normalized.size == 1) slot.deferred.cancel(ce)
-                            throw ce
-                        } catch (_: Throwable) {
-                            val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                            channel.trySend(ParallelProbeMatch(candidate, ProbeResult.UNKNOWN, elapsed))
-                            if (normalized.size == 1) {
-                                slot.completedAtMs = nowMs()
-                                slot.deferred.complete(PrefetchSnapshot(normHost, candidate, ProbeResult.UNKNOWN, elapsed))
-                            }
-                        } finally {
-                            if (remaining.decrementAndGet() == 0) {
-                                slot.completedAtMs = nowMs()
-                                channel.close()
-                                if (!slot.deferred.isCompleted) {
-                                    val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                                    slot.deferred.complete(
-                                        PrefetchSnapshot(normHost, normalized.first(), ProbeResult.OFFLINE, elapsed),
-                                    )
-                                }
+            slot.job.start()
+        }
+    }
+
+    /** A retry owns its probes directly and cannot displace another launch's prefetch. */
+    fun probeNow(candidates: List<String>, budgetMs: Long): ParallelPrefetchHandle {
+        val slot = createSlot(candidates.first(), candidates, budgetMs)
+        slot.job.start()
+        return ParallelPrefetchHandle(slot)
+    }
+
+    private fun createSlot(normHost: String, normalized: List<String>, budgetMs: Long): Slot {
+        val budget = budgetMs.coerceAtLeast(1L)
+        val channel = Channel<ParallelProbeMatch>(capacity = normalized.size)
+        val slot = Slot(normHost, normalized, CompletableDeferred(), channel)
+        slot.job = scope.launch(start = CoroutineStart.LAZY) {
+            val started = nowMs()
+            val remaining = AtomicInteger(normalized.size)
+            val firstWinner = AtomicInteger(0)
+            for (candidate in normalized) {
+                launch {
+                    try {
+                        val result = LanFastProbe.probeWithSingleRetry(
+                            origin = candidate,
+                            budgetMs = budget,
+                            startedAtMs = started,
+                            nowMs = nowMs,
+                            probeFn = probeFn,
+                        )
+                        val elapsed = (nowMs() - started).coerceAtLeast(0L)
+                        channel.trySend(ParallelProbeMatch(candidate, result, elapsed))
+                        if (normalized.size == 1) {
+                            slot.completedAtMs = nowMs()
+                            slot.deferred.complete(PrefetchSnapshot(normHost, candidate, result, elapsed))
+                        } else if (result.online && firstWinner.compareAndSet(0, 1)) {
+                            slot.deferred.complete(PrefetchSnapshot(normHost, candidate, result, elapsed))
+                        }
+                    } catch (ce: CancellationException) {
+                        if (normalized.size == 1) slot.deferred.cancel(ce)
+                        throw ce
+                    } catch (_: Throwable) {
+                        val elapsed = (nowMs() - started).coerceAtLeast(0L)
+                        channel.trySend(ParallelProbeMatch(candidate, ProbeResult.UNKNOWN, elapsed))
+                        if (normalized.size == 1) {
+                            slot.completedAtMs = nowMs()
+                            slot.deferred.complete(PrefetchSnapshot(normHost, candidate, ProbeResult.UNKNOWN, elapsed))
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            slot.completedAtMs = nowMs()
+                            channel.close()
+                            if (!slot.deferred.isCompleted) {
+                                val elapsed = (nowMs() - started).coerceAtLeast(0L)
+                                slot.deferred.complete(
+                                    PrefetchSnapshot(normHost, normalized.first(), ProbeResult.OFFLINE, elapsed),
+                                )
                             }
                         }
                     }
                 }
             }
-            slot.job.start()
         }
+        return slot
     }
 
     fun consume(hostOrigin: String, lanTarget: String, maxAgeMs: Long = 3_000L): PrefetchHandle? {

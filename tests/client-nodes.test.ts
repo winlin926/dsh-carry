@@ -30,7 +30,7 @@ function collectClientSource(dir: URL): string {
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const next = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir)
     if (entry.isDirectory()) chunks.push(collectClientSource(next))
-    else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) chunks.push(readFileSync(next, 'utf8'))
+    else if (/\.(?:tsx?|css)$/u.test(entry.name)) chunks.push(readFileSync(next, 'utf8'))
   }
   return chunks.join('\n')
 }
@@ -616,7 +616,7 @@ describe('client locale localization', () => {
     expect(nodeFingerprintGroups(null, en)).toBe('Not reported')
     expect(publicNodeProtocolLabel(1, en)).toBe('Legacy v1 (single host)')
     expect(publicNodeProtocolLabel(null, en)).toBe('Unknown protocol')
-    expect(nodeCheckStatus({ pending: true, lastCheckAt: null, lastCheckOk: null }, en)).toEqual({
+    expect(nodeCheckStatus({ pending: true, lastCheckAt: null, lastCheckOk: false }, en)).toEqual({
       label: 'Pending check',
       tone: 'warn',
     })
@@ -627,12 +627,12 @@ describe('client locale localization', () => {
     expect(checkedAtLabel(null, 1_700_000_000_000, en)).toBe('Never checked')
     expect(checkedAtLabel(1_699_999_990_000, 1_700_000_000_000, en)).toBe('Just now')
     expect(checkedAtLabel(1_699_999_700_000, 1_700_000_000_000, en)).toBe('5m ago')
-    expect(serviceStateLabel({ connected: true, lastError: null }, en)).toEqual({
+    expect(serviceStateLabel({ connected: true }, en)).toEqual({
       label: 'Connected',
       tone: 'ok',
       reason: '',
     })
-    expect(serviceStateLabel({ connected: false, lastError: null }, en)).toEqual({
+    expect(serviceStateLabel({ connected: false }, en)).toEqual({
       label: 'Connecting…',
       tone: 'warn',
       reason: '',

@@ -640,7 +640,7 @@ describe('unified service worker versioned asset cache', () => {
   })
 })
 
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })

@@ -1,46 +1,5 @@
-import { readFileSync } from 'node:fs'
 import { expect, it, vi } from 'vitest'
-
-const source = readFileSync(
-  new URL('../android/app/src/main/assets/extensions/dsh-carry-bridge/background.js', import.meta.url),
-  'utf8',
-)
-
-async function mirror(target: string, existing: boolean | 'unavailable' = false) {
-  const origin = 'https://gateway.example'
-  const set = vi.fn()
-  const getAll = vi.fn(async ({ url }: { url: string }) =>
-    url.startsWith(origin)
-      ? [
-          { name: 'dsh_rc', secure: true, httpOnly: true, value: 'fixture' },
-          { name: 'dsh_session', secure: true, value: 'other' },
-        ]
-      : existing === 'unavailable'
-        ? Promise.reject(new Error('unavailable'))
-        : existing
-          ? [{ name: 'dsh_rc', value: 'independent' }]
-          : [],
-  )
-  let receive!: (message: unknown) => void
-  const reply = new Promise<{ ok: boolean }>((resolve) => {
-    const port = {
-      postMessage: resolve,
-      onMessage: {
-        addListener: (fn: typeof receive) => {
-          receive = fn
-        },
-      },
-      onDisconnect: { addListener: vi.fn() },
-    }
-    new Function('browser', source)({
-      runtime: { connectNative: () => port },
-      cookies: { getAll, set, onChanged: { addListener: vi.fn() } },
-    })
-  })
-  receive({ type: 'mirrorCookie', origin, toOrigin: target, id: 'test' })
-  return { set, getAll, ok: (await reply).ok }
-}
-
+import { mirror, source } from './fixtures/cookie-bridge.js'
 it('refuses plaintext mirroring before reading any credential', async () => {
   const result = await mirror('http://192.168.1.10')
   expect(result.ok).toBe(false)
@@ -62,4 +21,52 @@ it('keeps HTTPS cookies secure without copying relay access or overwriting a sep
   const unavailable = await mirror('https://lan.example', 'unavailable')
   expect(unavailable.ok).toBe(false)
   expect(unavailable.set).not.toHaveBeenCalled()
+})
+
+it.each(['https://other.example/path', 'https://user@other.example', 'https://gateway.example'])(
+  'rejects a non-canonical or same-origin target %s before reading cookies',
+  async (target) => {
+    const result = await mirror(target)
+    expect(result.ok).toBe(false)
+    expect(result.getAll).not.toHaveBeenCalled()
+  },
+)
+
+it('batches updates from different hosts without forgetting revocation or reviving a removed host', async () => {
+  vi.useFakeTimers()
+  try {
+    let command!: (message: unknown) => void
+    let changed!: (event: unknown) => void
+    const postMessage = vi.fn()
+    const port = {
+      postMessage,
+      onMessage: {
+        addListener: (fn: typeof command) => {
+          command = fn
+        },
+      },
+      onDisconnect: { addListener: vi.fn() },
+    }
+    new Function('browser', source)({
+      runtime: { connectNative: () => port },
+      cookies: {
+        getAll: async () => [],
+        onChanged: {
+          addListener: (fn: typeof changed) => {
+            changed = fn
+          },
+        },
+      },
+    })
+    const domains = ['one.example', 'two.example', 'deleted.example']
+    for (const domain of domains) command({ type: 'trackOrigin', origin: `https://${domain}` })
+    await vi.advanceTimersByTimeAsync(0)
+    postMessage.mockClear()
+    for (const domain of domains) changed({ cookie: { domain } })
+    command({ type: 'forgetOrigin', origin: 'https://deleted.example' })
+    await vi.advanceTimersByTimeAsync(81)
+    expect(postMessage.mock.calls.map(([msg]) => msg.origin)).toEqual(['https://one.example', 'https://two.example'])
+  } finally {
+    vi.useRealTimers()
+  }
 })

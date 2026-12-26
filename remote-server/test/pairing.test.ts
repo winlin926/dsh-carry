@@ -5,7 +5,7 @@ import { createHash, createHmac, createPublicKey, diffieHellman, generateKeyPair
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
-import { ApiError } from '../dist/remote-server/src/errors.js'
+import { ApiError } from '#dist/remote-server/src/errors.js'
 import {
   api,
   claimBodyFor,
@@ -92,7 +92,7 @@ test('pairing needs the phone decision and the desktop decision before a cookie 
     assert.equal(done.json.complete, true)
     assert.equal(done.json.state, 'complete')
     assert.equal(done.setCookies.length, 1)
-    const cookie = parseSetCookie(done.setCookies[0])
+    const cookie = parseSetCookie(done.setCookies[0]!)
     assert.equal(cookie.name, 'dsh_session')
     assert.match(cookie.value, /^[A-Za-z0-9_-]{43}$/u)
     assert.equal(cookie.path, '/')
@@ -106,7 +106,7 @@ test('pairing needs the phone decision and the desktop decision before a cookie 
     })
     assert.equal(replay.setCookies.length, 0, 'the device cookie is issued exactly once')
 
-    const list = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: done.setCookies[0].split(';')[0] })
+    const list = await api(node.baseUrl, 'GET', '/v1/hosts', { cookie: done.setCookies[0]!.split(';')[0] })
     assert.equal(list.status, 200)
     assert.equal(list.json.hosts.length, 1)
     assert.equal(list.json.hosts[0].hostId, host.host.hostId)
@@ -158,7 +158,7 @@ test('desktop approval first still waits for the phone decision', async () => {
     assert.equal(confirmed.status, 200)
     assert.equal(confirmed.json.complete, true)
     assert.equal(confirmed.setCookies.length, 1)
-    assert.equal(parseSetCookie(confirmed.setCookies[0]).name, 'dsh_session')
+    assert.equal(parseSetCookie(confirmed.setCookies[0]!).name, 'dsh_session')
     const completeFrame = await hostClient.nextOfType('pair.complete')
     assert.equal(completeFrame.frame.requestId, claim.json.requestId)
     assert.equal(completeFrame.frame.clientDeviceId, client.deviceId)
@@ -212,7 +212,7 @@ test('expired tickets and expired pairing requests are rejected', async () => {
   const node = await startNode()
   const host = await registerHost(node, hostRegistration())
   try {
-    const PairingService = (await import('../dist/remote-server/src/pairing.js')).PairingService
+    const PairingService = (await import('#dist/remote-server/src/pairing.js')).PairingService
     let now = Date.now()
     const service = new PairingService(
       node.app.services.repos,
@@ -1004,7 +1004,7 @@ test('sweepPairing purges terminal pairing rows after retention and deletes thei
   try {
     const paired = await completePairing(node)
     try {
-      const { TERMINAL_PAIRING_RETENTION_MS } = await import('../dist/remote-server/src/repositories.js')
+      const { TERMINAL_PAIRING_RETENTION_MS } = await import('#dist/remote-server/src/repositories.js')
       const now = Date.now()
       const oldTimestamp = now - TERMINAL_PAIRING_RETENTION_MS - 1
       node.app.db

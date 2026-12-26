@@ -217,7 +217,13 @@ describe('DirectHost WebRTC DataChannel RTT reporting', () => {
     })
     const sent: Uint8Array[] = []
     let onMessage: ((data: Uint8Array) => void) | undefined
+    let onState: ((state: RTCDataChannelState) => void) | undefined
     const fakeChannel = {
+      stateChanged: {
+        subscribe: (fn: (state: RTCDataChannelState) => void) => {
+          onState = fn
+        },
+      },
       label: 'rc-direct',
       bufferedAmount: 0,
       bufferedAmountLowThreshold: 0,
@@ -261,6 +267,8 @@ describe('DirectHost WebRTC DataChannel RTT reporting', () => {
 
       onMessage?.(encodeDirectFrame({ t: 'pong', id: 'ka', payload: controlPayload({ at: pingAt }) }))
       expect(reported).toEqual([{ deviceId: 'dev-direct-1', ms: 17 }])
+      onState?.('closed')
+      expect(host.state()).toEqual([])
     } finally {
       void host.close()
       vi.useRealTimers()

@@ -1,3 +1,4 @@
+import MOBILE_UX_CSS from './mobile-gestures.css?carry-inline'
 import { getNativeBridge } from '../shared/native-bridge.js'
 
 const STYLE_ID = 'dsh-rc-drawer-gestures'
@@ -7,93 +8,6 @@ const AXIS_LOCK_PX = 8
 const AXIS_RATIO = 1.25
 const COMMIT_PROGRESS = 0.35
 const COMMIT_VELOCITY = 0.35
-const SETTLE_MS = 260
-const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)'
-
-const MOBILE_UX_CSS = `
-[data-sidebar-drawer] [data-sidebar-opener],
-[data-sidebar-drawer] [data-sidebar-right-expand] {
-  position: relative;
-  transition: transform 120ms ${EASE}, opacity 120ms ease;
-}
-[data-sidebar-drawer] [data-sidebar-opener]::before,
-[data-sidebar-drawer] [data-sidebar-right-expand]::before {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: max(44px, calc(100% + 16px));
-  height: max(44px, calc(100% + 16px));
-  transform: translate(-50%, -50%);
-}
-[data-sidebar-drawer] [data-sidebar-opener]:active,
-[data-sidebar-drawer] [data-sidebar-right-expand]:active {
-  transform: scale(0.92);
-  opacity: 0.78;
-}
-[data-sidebar-drawer] [data-sidebar-mask] + div {
-  contain: layout style paint;
-  backface-visibility: hidden;
-  will-change: transform;
-}
-[data-sidebar-drawer]:not([data-sidebar-instant]) [data-sidebar-mask] + div {
-  box-shadow: 10px 0 28px -8px rgba(0, 0, 0, 0.14);
-  transition: transform ${SETTLE_MS}ms ${EASE} !important;
-}
-[data-sidebar-drawer][data-sidebar-collapsed]:not([data-sidebar-instant]) [data-sidebar-mask] + div {
-  box-shadow: none;
-  transition:
-    transform ${SETTLE_MS}ms ${EASE},
-    visibility 0s linear ${SETTLE_MS}ms !important;
-}
-[data-sidebar-drawer] [data-sidebar-mask] {
-  touch-action: none;
-  will-change: opacity;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-  transition: opacity ${SETTLE_MS}ms ${EASE} !important;
-}
-[data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-host='dock'],
-[data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-empty],
-[data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-divider] {
-  contain: layout style paint;
-  backface-visibility: hidden;
-  will-change: transform;
-  transition:
-    transform ${SETTLE_MS}ms ${EASE},
-    visibility 0s linear ${SETTLE_MS}ms !important;
-}
-[data-sidebar-drawer] [data-sidebar-right-panel][data-sidebar-right-open] [data-dockkit-host='dock'],
-[data-sidebar-drawer] [data-sidebar-right-panel][data-sidebar-right-open] [data-dockkit-empty],
-[data-sidebar-drawer] [data-sidebar-right-panel][data-sidebar-right-open] [data-dockkit-divider] {
-  box-shadow: -10px 0 28px -8px rgba(0, 0, 0, 0.14);
-  transition: transform ${SETTLE_MS}ms ${EASE} !important;
-}
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-mask],
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-mask] + div,
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-host='dock'],
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-empty],
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-divider] {
-  transition: none !important;
-}
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-mask] + div {
-  box-shadow: 10px 0 28px -8px rgba(0, 0, 0, 0.14);
-}
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-host='dock'],
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-empty],
-html[${DRAGGING_ATTR}] [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-divider] {
-  box-shadow: -10px 0 28px -8px rgba(0, 0, 0, 0.14);
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-sidebar-drawer] [data-sidebar-mask],
-  [data-sidebar-drawer] [data-sidebar-mask] + div,
-  [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-host='dock'],
-  [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-empty],
-  [data-sidebar-drawer] [data-sidebar-right-panel] [data-dockkit-divider] {
-    transition: none !important;
-  }
-}
-`
 
 type GestureMode = 'open-left' | 'close-left' | 'open-right' | 'close-right'
 

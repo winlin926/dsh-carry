@@ -20,7 +20,7 @@ import {
   type DirectFrame,
 } from '../src/direct/protocol.js'
 
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
@@ -485,6 +485,7 @@ function hostChannel() {
       sent.push(data)
     },
     close: () => {},
+    stateChanged: { subscribe: vi.fn() },
     onMessage: {
       subscribe: (fn: (data: Uint8Array) => void) => {
         onMessage = fn

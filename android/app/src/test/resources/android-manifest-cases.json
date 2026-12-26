@@ -1,0 +1,140 @@
+[
+  {
+    "field": "versionName",
+    "value": "1.2.3-rc.1+build.7",
+    "valid": true
+  },
+  {
+    "field": "versionName",
+    "value": "1",
+    "repeat": 64,
+    "valid": true
+  },
+  {
+    "field": "versionName",
+    "value": "1",
+    "repeat": 65,
+    "valid": false
+  },
+  {
+    "field": "versionName",
+    "value": "v1.2.3",
+    "valid": false
+  },
+  {
+    "field": "versionName",
+    "value": "1_test",
+    "valid": false
+  },
+  {
+    "field": "versionName",
+    "value": 123,
+    "valid": false
+  },
+  {
+    "field": "minSdk",
+    "value": null,
+    "valid": false
+  },
+  {
+    "field": "minSdk",
+    "value": 25,
+    "valid": false
+  },
+  {
+    "field": "minSdk",
+    "value": 26,
+    "valid": true
+  },
+  {
+    "field": "minSdk",
+    "value": 100,
+    "valid": true
+  },
+  {
+    "field": "minSdk",
+    "value": 101,
+    "valid": false
+  },
+  {
+    "field": "minSdk",
+    "value": "26",
+    "valid": false
+  },
+  {
+    "field": "versionCode",
+    "value": 2147483648,
+    "valid": false
+  },
+  {
+    "field": "notes.zh",
+    "value": "测",
+    "repeat": 20000,
+    "valid": true
+  },
+  {
+    "field": "notes.zh",
+    "value": "测",
+    "repeat": 20001,
+    "valid": false
+  },
+  {
+    "field": "notes.en",
+    "value": "x",
+    "repeat": 20000,
+    "valid": true
+  },
+  {
+    "field": "notes.en",
+    "value": "x",
+    "repeat": 20001,
+    "valid": false
+  },
+  {
+    "field": "notes.en",
+    "value": " ",
+    "valid": false
+  },
+  {
+    "field": "notes.zh",
+    "value": null,
+    "valid": false
+  },
+  {
+    "field": "publishedAt",
+    "value": "2026-01-01T10:00:00+08:00",
+    "valid": true
+  },
+  {
+    "field": "publishedAt",
+    "value": "2026-02-30T12:00:00Z",
+    "valid": false
+  },
+  {
+    "field": "apkUrl",
+    "value": "https://github.com:/foo.apk",
+    "valid": false
+  },
+  {
+    "field": "apkUrl",
+    "value": "http://github.com/foo.apk",
+    "valid": false
+  },
+  {
+    "field": "apkUrl",
+    "value": "https://example.com/foo.apk",
+    "valid": false
+  },
+  {
+    "field": "sha256",
+    "value": "A",
+    "repeat": 64,
+    "valid": true
+  },
+  {
+    "field": "signerSha256",
+    "value": "0",
+    "repeat": 63,
+    "valid": false
+  }
+]

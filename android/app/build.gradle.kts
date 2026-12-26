@@ -22,7 +22,19 @@ val appVersionCode: Int = System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf 
     parsed
 } ?: defaultVersionCode
 
+val bridgeAssets = layout.buildDirectory.dir("generated/bridgeAssets")
+val compileBridge by tasks.registering(Exec::class) {
+    val script = rootProject.file("../scripts/build-bridge.mjs")
+    val output = bridgeAssets.get().file("extensions/dsh-carry-bridge/content.js").asFile
+    inputs.files(script, rootProject.file("bridge/content.ts"))
+    outputs.file(output)
+    commandLine("node", script.absolutePath, output.absolutePath)
+}
+
+tasks.named("preBuild") { dependsOn(compileBridge) }
+
 android {
+    sourceSets["main"].assets.srcDir(bridgeAssets)
     namespace = "com.winlin926.dshcarry"
     compileSdk = 36
 
@@ -53,7 +65,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasEnvSigning) {
                 signingConfig = signingConfigs.getByName("release")

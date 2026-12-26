@@ -179,3 +179,10 @@ pnpm qa:mobile
 ```
 
 For shared protocol changes, also run `npm --prefix remote-server run typecheck` and `npm --prefix remote-server test`. For Android, use JDK 21 in `android/` and run `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`. Browser checks do not cover Android Back, file permissions, screen locking, or network handoffs. See also the [host interface map (Chinese)](features.md).
+
+### Build and verification boundaries
+
+- `pnpm typecheck` covers the plugin, tests, Android content script and pairing page. The service worker uses separate WebWorker types. Relay tests resolve `#dist/` to source for type checking and to the fresh build at runtime.
+- The [Android extension](../android/bridge/content.ts) keeps host selectors in `dom`. Gradle uses Node.js 24.9+ to generate `content.js` under the build directory. Increment the extension manifest version when the built-in extension changes. Unknown layouts must preserve host controls and cannot prove a safe reload or chat home.
+- Pin the full stable GeckoView artifact version. On upgrades, recheck extension loading, cookies, attachments, Back and network changes. Release uses R8. Retain the matching `mapping.txt` for each signed APK. Remove the standalone R8 override when moving to AGP 8.13.2 or later.
+- [React lifecycle tests](../tests/panel-lifecycle.test.ts) exercise polling and cleanup. [Route tests](../tests/direct-e2e.test.ts) run a real gateway and WebRTC with simulated network events and browser cookie storage. Android tests cover fingerprint, authorization and mirror order. See the [phone checks](android-regression.md) for hardware validation.

@@ -1,4 +1,3 @@
-export const desktop = `
 .dsrc-desktop-head {
   display: flex;
   flex-direction: column;
@@ -1189,4 +1188,3 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   opacity: .45;
   cursor: default;
 }
-`

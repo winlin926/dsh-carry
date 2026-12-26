@@ -1,3 +1,4 @@
+import { BOOT_VERSION_PATTERN } from './shared/asset-patterns.js'
 import { createHash } from 'node:crypto'
 import { readBootBundle } from './boot-bundle.js'
 import type { BootContext } from './boot/types.js'
@@ -12,7 +13,7 @@ export function bootScript(context?: BootContext): string {
 
 /** The boot script is a same-origin file, not an inline script, so a Host CSP cannot block it. */
 export const BOOT_PATH = '/rc/boot.js'
-export const BOOT_VERSION_PATTERN = /^[A-Za-z0-9_-]{12,64}$/
+export { BOOT_VERSION_PATTERN }
 
 /** Content fingerprint shared by `/rc/boot.js?v=` and its `ETag`. */
 export function bootVersion(script: string): string {

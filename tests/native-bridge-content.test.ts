@@ -1,11 +1,7 @@
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { bridgeScript } from '../scripts/build-bridge.mjs'
 import { expect, it } from 'vitest'
 
-const source = readFileSync(
-  fileURLToPath(new URL('../android/app/src/main/assets/extensions/dsh-carry-bridge/content.js', import.meta.url)),
-  'utf8',
-)
+const source = bridgeScript()
 
 class FakeEvent {
   type: string
@@ -132,7 +128,9 @@ it('exposes device name and boot reporting, and forwards native network events t
   expect(content.posted).toHaveLength(1)
 
   expect(bridge.openAppSettings()).toBe(true)
-  expect(content.posted.at(-1)).toEqual({ type: 'openAppSettings' })
+  expect(content.posted.at(-1)).toEqual({ type: 'openAppSettings', routes: false })
+  expect(bridge.openAppSettings('routes')).toBe(true)
+  expect(content.posted.at(-1)).toEqual({ type: 'openAppSettings', routes: true })
   content.window.location.origin = 'https://evil.example'
   expect(bridge.openAppSettings()).toBe(false)
   content.window.location.origin = 'https://rc.example'

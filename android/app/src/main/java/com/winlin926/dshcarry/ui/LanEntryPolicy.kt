@@ -5,9 +5,61 @@ import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.RouteAccess
+import com.winlin926.dshcarry.net.RouteReachabilityCache
+import java.net.URI
 
 /** Pure selection rules for native LAN fast entry and public fallback routing. */
 internal object LanEntryPolicy {
+    fun alternateEntries(
+        record: HostRecord,
+        canonical: String,
+        networkState: NetworkState,
+        requestedEntryOrigin: String?,
+        cached: RouteReachabilityCache.Entry?,
+        isRevoked: (String) -> Boolean,
+        findPaired: (String) -> HostRecord?,
+    ): List<String> {
+        val ordered = ArrayList<String>()
+        fun addIfEligible(candidate: String?) {
+            val normalized = candidate?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return
+            if (normalized == canonical || normalized in ordered) return
+            if (isRevoked(normalized)) return
+            if (!RouteAccess.candidate(record, normalized, findPaired(normalized))) return
+            ordered.add(normalized)
+        }
+        addIfEligible(requestedEntryOrigin)
+        val preferred = record.preferredRouteOrigin
+        if (preferred != null && preferred != canonical &&
+            record.effectiveRoutes().any { it.origin == preferred && it.type != HostRouteType.LAN }
+        ) {
+            addIfEligible(preferred)
+        }
+        val skipLanForCachedVpn = networkState.needsVpnLanProbe() && cached == RouteReachabilityCache.Entry.Unreachable
+        if (!skipLanForCachedVpn) {
+            val cachedOrigin = (cached as? RouteReachabilityCache.Entry.Reachable)?.origin
+            val lanCandidates = selectCandidates(
+                record = record,
+                currentOrigin = canonical,
+                networkState = networkState,
+                pairingLaunch = false,
+            )
+            if (preferred !in lanCandidates && cachedOrigin != null && cachedOrigin in lanCandidates) {
+                addIfEligible(cachedOrigin)
+            }
+            for (lan in lanCandidates) addIfEligible(lan)
+        }
+        // If canonical itself is a LAN address and we are off local Wi-Fi/Ethernet, also consider public routes.
+        val canonicalIsLan = record.effectiveRoutes().firstOrNull { it.origin == canonical }?.type == HostRouteType.LAN ||
+            HostUrlPolicy.isPrivateOrLoopbackHost(runCatching { URI(canonical).host }.getOrNull().orEmpty())
+        if (canonicalIsLan && !networkState.isLocalPhysical()) {
+            for (pub in publicCandidates(record, canonical, isRevoked)) {
+                addIfEligible(pub)
+            }
+        }
+        return ordered
+    }
+
     /**
      * Returns all candidate LAN origins ordered by preference:
      * 1. Explicit user-preferred LAN route (if any)

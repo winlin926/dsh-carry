@@ -179,3 +179,10 @@ pnpm qa:mobile
 ```
 
 修改共享协议时，同时执行 `npm --prefix remote-server run typecheck` 和 `npm --prefix remote-server test`。Android 在 `android/` 下使用 JDK 21 执行 `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`。浏览器验收不能覆盖 Android 的系统返回、文件授权、锁屏和网络切换。进一步阅读[宿主接口对照表](features.md)。
+
+### 构建和验收边界
+
+- `pnpm typecheck` 检查插件、测试、Android 内容脚本和配对页面。Service Worker 使用独立的 WebWorker 类型环境。中继的 `#dist/` 导入在类型检查时指向源码，执行测试时指向本次构建产物。
+- [Android 扩展](../android/bridge/content.ts) 的 `dom` 集中列出宿主选择器。Gradle 用 Node.js 24.9+ 在构建目录生成 `content.js`。更新内置扩展时同步递增扩展清单版本。宿主结构不明时保留原有控件，不能据此认定聊天首页或安全重载。
+- 保持 GeckoView 稳定版构件的完整版本号。升级时复核应用内扩展、Cookie、附件、返回和切网。Release 使用 R8，签名构建要保留对应的 `mapping.txt`。升级 AGP 到 8.13.2 或更高版本后可移除单独的 R8 版本覆盖。
+- [真实 Hook 测试](../tests/panel-lifecycle.test.ts)验证轮询与清理。[切网测试](../tests/direct-e2e.test.ts)运行真实网关和 WebRTC，模拟网络与浏览器 Cookie 存储。Android 另测指纹、授权和镜像顺序。真机步骤见[回归手册](android-regression.md)。

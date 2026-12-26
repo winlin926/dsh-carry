@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import WebSocket from 'ws'
-import { encodeTunnelFrame, type TunnelHelloFrame } from '../dist/src/remote/tunnel-protocol.js'
-import { Database } from '../dist/remote-server/src/db.js'
+import { encodeTunnelFrame, type TunnelHelloFrame } from '#dist/src/remote/tunnel-protocol.js'
+import { Database } from '#dist/remote-server/src/db.js'
 import {
   api,
   completePairing,

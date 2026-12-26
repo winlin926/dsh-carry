@@ -1,3 +1,4 @@
+import { computeVersionCode, MIN_SDK, PACKAGE_ID } from './make-android-update-manifest.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -9,6 +10,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const expected = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const server = JSON.parse(readFileSync(join(root, 'remote-server', 'package.json'), 'utf8'))
 if (server.version !== expected.version) throw new Error('Plugin and service-node versions must match')
+const gradle = readFileSync(join(root, 'android/app/build.gradle.kts'), 'utf8')
+const versionCode = computeVersionCode(expected.version)
+if (
+  /^val defaultVersionName = "([^"]+)"/m.exec(gradle)?.[1] !== expected.version ||
+  Number(/^val defaultVersionCode = (\d+)$/m.exec(gradle)?.[1]) !== versionCode ||
+  /applicationId = "([^"]+)"/.exec(gradle)?.[1] !== PACKAGE_ID ||
+  Number(/minSdk = (\d+)/.exec(gradle)?.[1]) !== MIN_SDK
+)
+  throw Error(`Android build must match ${PACKAGE_ID} ${expected.version} (${versionCode}), minSdk ${MIN_SDK}`)
 const releaseNotes = readFileSync(join(root, 'docs', 'release-notes.md'), 'utf8')
   .trim()
   .split(/\r?\n/)
@@ -23,9 +33,19 @@ for (const language of ['zh', 'en']) {
     throw new Error(`locale/${language}.json meta.description must be included in package.json description`)
 }
 const entries = ['lib/index.js', 'lib/client.js', 'lib/boot.js']
+const bundledResources = {
+  'lib/index.js': ['dsh-clear-asset-cache', 'dsh-rc-pending-claim', '--rc-accent-hover'],
+  'lib/client.js': ['.dsrc-unified-home', '.dsrc-mobile-center'],
+  'lib/boot.js': ['#dsh-rc-dir-picker', 'dsh-rc-sweep', '--carry-settle'],
+}
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 function checkFiles(paths) {
+  for (const [file, markers] of Object.entries(bundledResources)) {
+    const code = readFileSync(join(root, file), 'utf8')
+    if (code.includes('?carry-inline') || markers.some((marker) => !code.includes(marker)))
+      throw new Error(`Missing or unresolved inline resource in ${file}`)
+  }
   for (const path of [
     ...entries,
     'lib/types/index.d.ts',

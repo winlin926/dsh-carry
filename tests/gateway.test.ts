@@ -12,7 +12,7 @@ import { PairingService } from '../src/pairing.js'
 import { bootScript } from '../src/boot.js'
 import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
 import type { PublicAccess } from '../src/public-access.js'
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
@@ -99,7 +99,9 @@ async function fixture(options: { publicDomain?: string } = {}) {
     index: async () =>
       '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title></head><body><div id="root"></div></body></html>',
     boot: (context) => bootScript({ ...context, version: '0.7.1' }),
-    onBootReport: (report, device) => reports.push({ report, device }),
+    onBootReport: (report, device) => {
+      reports.push({ report, device })
+    },
     ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
   })
   await gateway.listen('127.0.0.1')

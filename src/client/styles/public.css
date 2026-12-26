@@ -1,4 +1,3 @@
-export const publicToolbar = `
 .dsrc-net-panel {
   margin-top: 0;
   border: 1px solid var(--rc-hairline);
@@ -179,8 +178,8 @@ export const publicToolbar = `
     flex-wrap: wrap;
   }
 }
-`
-export const publicSettings = `
+
+
 .pub-list-body {
   display: flex;
   flex-direction: column;
@@ -729,4 +728,3 @@ export const publicSettings = `
   font-weight: 650;
   box-shadow: 0 1px 3px rgba(32,43,74,.12);
 }
-`

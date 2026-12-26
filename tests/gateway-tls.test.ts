@@ -18,7 +18,7 @@ import { bootScript } from '../src/boot.js'
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/lan-tls/${name}.pem`, import.meta.url))
 const ca = [readFileSync(fixture('server')), readFileSync(fixture('renewed'))]
-const cleanup: Array<() => Promise<unknown> | undefined> = []
+const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
@@ -111,7 +111,7 @@ async function tlsFixture() {
     })
   const socket = (path: string, origin = material.origin) =>
     new WebSocket(`wss://127.0.0.1:${port}${path}`, {
-      servername: 'lan.example.test',
+      ...{ servername: 'lan.example.test' },
       ca,
       headers: { host: authority, origin, cookie },
     })

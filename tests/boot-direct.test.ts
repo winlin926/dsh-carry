@@ -59,7 +59,7 @@ function fakePeer() {
     close() {}
   }
   ;(globalThis as Record<string, unknown>).RTCPeerConnection = Peer as never
-  return { channel, sent, peers }
+  return { channel, sent, peers, Peer }
 }
 
 const TYPES = [
@@ -2092,4 +2092,32 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
       ;(globalThis as any).location = prevLoc
     }
   })
+})
+
+it('ignores an old offer rejection after a network change starts a replacement peer', async () => {
+  const { peers, Peer } = fakePeer()
+  const old = Promise.withResolvers<{ type: string; sdp: string }>()
+  vi.spyOn(Peer.prototype, 'createOffer').mockImplementationOnce(() => old.promise)
+  const link = remoteDirect({
+    signalPath: '/rc/direct/signal',
+    baseUrl: () => 'https://gateway.example/',
+    preference: () => 'lan',
+    fetch: async (_, init) =>
+      init?.method === 'POST' ? Response.json({ sessionId: 'replacement', sdp: 'v=0' }) : healthy(),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  })
+  try {
+    const first = link.start()
+    link.checkLines(true)
+    await vi.waitFor(() => expect(link.state().session).toBe('replacement'))
+    old.reject(new Error('previous network gone'))
+    await first
+    expect(peers).toHaveLength(2)
+    expect(link.state().session).toBe('replacement')
+  } finally {
+    link.stop()
+  }
 })

@@ -89,6 +89,7 @@ function playGentleChime(): void {
 
 export function runRemoteBoot(context: BootContext | null): void {
   const globals = window as unknown as Record<string, any>
+  if (globals.__DSH_REMOTE_CONTROL__ === true && globals.__DSH_RC_CONNECTION__?.reprobe) return
   globals.__DSH_REMOTE_CONTROL__ = true
   const runtime = createRemoteRuntime(context?.entry, context?.version)
   const timing = createLaunchTiming()

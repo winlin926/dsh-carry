@@ -1,3 +1,4 @@
+import { GatewayTransitions } from './gateway-transitions.js'
 import { Usage } from './usage.js'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -9,7 +10,8 @@ import { readLanTls, type LanTlsMaterial } from '../lan-tls.js'
 import { PairingService } from '../pairing.js'
 import { PUBLIC_PORT, PublicAccess } from '../public-access.js'
 import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.js'
-import type { DiscoveryRouteHint, PublicNodeDiscovery } from '../public-node.js'
+import { discoveryRoutes, lanOrigins } from './discovery.js'
+import type { PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
 import {
   LocalizedManageError,
@@ -31,16 +33,8 @@ import {
   type HostUpstreamAuth,
   type HostUpstreamAuthentication,
   lanAddresses,
-  lanRouteHints,
 } from './network.js'
-import {
-  isProxyMode,
-  loadPreferences,
-  parseCustomPublicPort,
-  resolveHostAlias,
-  sanitizeHostAlias,
-  savePreferencesFile,
-} from './preferences.js'
+import { preferenceChange, loadPreferences, resolveHostAlias, savePreferencesFile } from './preferences.js'
 import { handleSetCurrentPublicNode, type PublicNodeDeps } from './public-node-actions.js'
 import { QuickPublicCoordinator } from './quick-public-coordinator.js'
 import { installHints, type QuickPublicProvider } from './quick-public.js'
@@ -67,19 +61,6 @@ import {
  * fine. A ready temporary entry is only withdrawn after this many misses in a row.
  */
 const TEMPORARY_MISS_TOLERANCE = 3
-
-const FORBIDDEN_REMOTE_PREF_KEYS = [
-  'proxy',
-  'proxyMode',
-  'autoStart',
-  'enabled',
-  'keepAwake',
-  'mode',
-  'publicUrl',
-  'publicPort',
-  'hostAlias',
-  'enablePublic',
-] as const
 
 export interface HostControllerOptions {
   storage: string
@@ -126,10 +107,7 @@ export class HostController {
   private gateway: Gateway | undefined
   private lanTls: LanTlsMaterial | undefined
   private lanTlsError: string | undefined
-  private transitionQueue: Promise<void> = Promise.resolve()
-  private transitioning = false
-  private mutating = false
-  private transitionDepth = 0
+  private readonly transitions = new GatewayTransitions()
   private disposed = false
   private activePlan: LaunchPlan | undefined
   private preferredLanBase: string | undefined
@@ -244,7 +222,7 @@ export class HostController {
       publicPort: () => this.publicPort,
       resolveProxy: (signal) => this.resolveProxy(signal),
       isDisposed: () => this.disposed,
-      isGatewayBusy: () => this.transitioning,
+      isGatewayBusy: () => this.transitions.transitioning,
       currentGateway: () => this.gateway,
       currentPlan: () => this.activePlan,
       launch: (plan, opts) => this.launch(plan, opts),
@@ -378,7 +356,7 @@ export class HostController {
   }
 
   private get busy(): boolean {
-    return this.transitioning || this.quickCoordinator.isInProgress()
+    return this.transitions.transitioning || this.quickCoordinator.isInProgress()
   }
 
   private get publicGatewayPlan() {
@@ -388,44 +366,6 @@ export class HostController {
 
   private get publicPort(): number {
     return this.preferences.publicPort ?? (this.options.config.gatewayPort || PUBLIC_PORT)
-  }
-
-  private enqueueTransition<T>(fn: () => Promise<T>): Promise<T> {
-    this.transitionDepth += 1
-    this.transitioning = true
-    const run = this.transitionQueue.then(async () => {
-      try {
-        return await fn()
-      } finally {
-        this.transitionDepth -= 1
-        if (this.transitionDepth === 0) this.transitioning = false
-      }
-    })
-    this.transitionQueue = run.then(
-      () => undefined,
-      () => undefined,
-    )
-    return run
-  }
-
-  private runTransition<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.transitioning) return Promise.reject(new Error('连接操作正在进行，请稍后再试。'))
-    return this.enqueueTransition(fn)
-  }
-
-  private async withControlLock<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.transitioning || this.mutating)
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '请等待当前连接操作完成。',
-        'Wait for the current connection change to finish.',
-      )
-    this.mutating = true
-    try {
-      return await fn()
-    } finally {
-      this.mutating = false
-    }
   }
 
   private planNode(plan: LaunchPlan | undefined): PublicNodeRecord | undefined {
@@ -469,50 +409,11 @@ export class HostController {
   }
 
   private lanURLs(): string[] {
-    const port = this.activePlan?.port
-    if (!port) return []
-    if (this.lanTls) return [this.lanTls.origin]
-    const bases = [...new Set(lanAddresses())].map((ip) => `http://${ip}:${port}`)
-    const preferred = this.preferredLanBase
-    return preferred && bases.includes(preferred) ? [preferred, ...bases.filter((base) => base !== preferred)] : bases
+    return lanOrigins(this.activePlan?.port, this.lanTls?.origin, this.preferredLanBase)
   }
 
-  /** Discovery stays public metadata, but its optional route hints let the phone compare every reachable entry. */
   private discoveryDocument(): PublicNodeDiscovery {
-    const routes: DiscoveryRouteHint[] = []
-    const seen = new Set<string>()
-    const add = (type: DiscoveryRouteHint['type'], raw: string) => {
-      if (routes.length >= 8) return
-      let origin: string
-      try {
-        const url = new URL(raw)
-        if (url.protocol !== 'http:' && url.protocol !== 'https:') return
-        origin = url.origin
-      } catch {
-        return
-      }
-      if (seen.has(origin)) return
-      seen.add(origin)
-      routes.push({ type, origin })
-    }
-    const addLanRoutes = (port: number) => {
-      if (this.lanTls) {
-        add('lan', this.lanTls.origin)
-        return
-      }
-      if (this.preferredLanBase && this.lanURLs().includes(this.preferredLanBase)) {
-        add('lan', this.preferredLanBase)
-      }
-      for (const ip of lanRouteHints()) add('lan', `http://${ip}:${port}`)
-    }
-    const plan = this.activePlan
-    if (plan?.kind === 'lan') {
-      addLanRoutes(plan.port)
-    } else if (plan) {
-      add(plan.kind === 'service' ? 'selfhost' : 'public', plan.origin)
-      // The gateway listens on all interfaces, so the same port is also a LAN candidate when the phone is nearby.
-      addLanRoutes(plan.port)
-    }
+    const routes = discoveryRoutes(this.activePlan, this.lanTls?.origin, this.preferredLanBase)
     return { ...this.options.discovery, name: this.hostDisplayName(), routes }
   }
 
@@ -696,7 +597,7 @@ export class HostController {
     this.error = undefined
     // Abort a quick attempt synchronously: its own launch may be occupying the transition queue.
     this.quickCoordinator.requestStop()
-    await this.enqueueTransition(async () => {
+    await this.transitions.enqueue(async () => {
       this.error = undefined
       await this.quickCoordinator.abortActive('stop')
       await this.stopGateway()
@@ -710,13 +611,17 @@ export class HostController {
     })
   }
 
-  async start(): Promise<void> {
+  private requireQuickIdle(): void {
     if (this.quickCoordinator.isInProgress())
       throw new LocalizedManageError(
         'INVALID_INPUT',
         '一键开启外网正在进行，请稍候。',
         'Remote access is starting. Wait or cancel setup.',
       )
+  }
+
+  async start(): Promise<void> {
+    this.requireQuickIdle()
     await this.launch(this.savedLaunchPlan(this.preferences.mode), { replaceQuick: true })
   }
 
@@ -753,7 +658,7 @@ export class HostController {
       )
     const publicGateway = plan.kind === 'gateway' || plan.kind === 'quick'
 
-    await this.runTransition(async () => {
+    await this.transitions.run(async () => {
       this.error = undefined
       let ticket = this.generation
       let next: Gateway | undefined
@@ -915,12 +820,7 @@ export class HostController {
 
   /** Save a custom HTTPS domain to the list without disrupting the current connection. */
   async addCustomDomain(rawUrl: string): Promise<string> {
-    if (this.transitioning)
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '请等待当前连接操作完成。',
-        'Wait for the current connection change to finish.',
-      )
+    this.transitions.assertIdle()
     return this.access.addDomain(rawUrl)
   }
 
@@ -933,18 +833,8 @@ export class HostController {
 
   /** Remove a saved custom domain; falls back to LAN if it was the active public gateway. */
   async removeCustomDomain(rawUrl: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress())
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '一键开启外网正在进行，请稍候。',
-        'Remote access is starting. Wait or cancel setup.',
-      )
-    if (this.transitioning)
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '请等待当前连接操作完成。',
-        'Wait for the current connection change to finish.',
-      )
+    this.requireQuickIdle()
+    this.transitions.assertIdle()
     const origin = normalizePublicUrl(rawUrl)
     if (!origin)
       throw new LocalizedManageError(
@@ -970,12 +860,7 @@ export class HostController {
 
   /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */
   async activatePublicDomain(rawUrl: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress())
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '一键开启外网正在进行，请稍候。',
-        'Remote access is starting. Wait or cancel setup.',
-      )
+    this.requireQuickIdle()
     const origin = normalizePublicUrl(rawUrl)
     if (!origin)
       throw new LocalizedManageError(
@@ -983,7 +868,7 @@ export class HostController {
         '请输入不带路径的 https:// 域名。',
         'Enter an https:// domain without a path.',
       )
-    await this.withControlLock(async () => {
+    await this.transitions.withControlLock(async () => {
       await this.quickCoordinator.closeTunnel()
       if (this.currentNode()?.kind === 'service') {
         this.publicNodes?.setCurrent(null)
@@ -997,7 +882,7 @@ export class HostController {
 
   /** Turn off any active public channel (quick tunnel, custom domain, or self-hosted relay) and stay on LAN. */
   async disablePublicAccess(): Promise<void> {
-    await this.withControlLock(async () => {
+    await this.transitions.withControlLock(async () => {
       await this.quickCoordinator.abortActive('cancel')
       await this.quickCoordinator.closeTunnel()
       this.saveModePreference('lan')
@@ -1008,13 +893,8 @@ export class HostController {
 
   /** Select a public node and activate public mode immediately (closing any active quick tunnel). */
   async activatePublicNode(id: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress())
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '一键开启外网正在进行，请稍候。',
-        'Remote access is starting. Wait or cancel setup.',
-      )
-    await this.withControlLock(async () => {
+    this.requireQuickIdle()
+    await this.transitions.withControlLock(async () => {
       const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
       await this.quickCoordinator.closeTunnel()
       await handleSetCurrentPublicNode(this.publicNodeDeps(), { id })
@@ -1049,7 +929,7 @@ export class HostController {
   async reloadLanCertificate(): Promise<void> {
     if (!this.options.config.lanTls || !this.enabled || this.activeMode !== 'lan' || !this.gateway)
       throw new LocalizedManageError('INVALID_INPUT', '请先开启局域网 HTTPS。', 'Enable LAN HTTPS first.')
-    await this.runTransition(async () => {
+    await this.transitions.run(async () => {
       const current = this.gateway
       const ticket = this.generation
       if (!this.options.config.lanTls || !current)
@@ -1093,12 +973,7 @@ export class HostController {
       )
     if (!this.enabled)
       throw new LocalizedManageError('INVALID_INPUT', '请先开启远程连接。', 'Turn on Remote Control first.')
-    if (this.quickCoordinator.isInProgress())
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '一键开启外网正在进行，请稍候。',
-        'Remote access is starting. Wait or cancel setup.',
-      )
+    this.requireQuickIdle()
     if (!this.manualLanQr && this.serviceCoordinator.isConnected) {
       await this.serviceCoordinator.issueServiceQr()
       const ticket = this.serviceCoordinator.ticket
@@ -1211,108 +1086,18 @@ export class HostController {
   }
 
   async updatePreferences(input: Record<string, unknown>, local: boolean): Promise<void> {
-    if (!local) {
-      for (const key of FORBIDDEN_REMOTE_PREF_KEYS) {
-        if (input[key] !== undefined) {
-          throw new LocalizedManageError(
-            'FORBIDDEN_PREFERENCE',
-            '手机端仅允许调整线路偏好，其他设置请在本机面板修改。',
-            'Phones can only change route preference; edit other settings on the computer.',
-            403,
-          )
-        }
-      }
-    }
     const previous = this.preferences
+    const { next, rawDomain } = preferenceChange(previous, input, {
+      local,
+      quickReady: this.quickCoordinator.isReady(),
+      publicActive: this.enabled && this.activeMode === 'public',
+      domain: this.access.domain,
+      serviceSelected: this.currentNode()?.kind === 'service',
+    })
     const previousDomain = this.access.savedDomain
     const previousDomains = this.access.savedDomains
-    if (this.quickCoordinator.isInProgress())
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '一键开启外网正在进行，请稍候。',
-        'Remote access is starting. Wait or cancel setup.',
-      )
-    if (this.transitioning && Object.keys(input).some((key) => key !== 'action'))
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '请等待当前连接操作完成。',
-        'Wait for the current connection change to finish.',
-      )
-
-    const next: Preferences = { ...this.preferences }
-    if (input.line !== undefined) {
-      if (input.line !== 'public' && input.line !== 'lan')
-        throw new LocalizedManageError('INVALID_INPUT', '线路偏好不正确。', 'Select a valid route preference.')
-      next.line = input.line
-    }
-    let rawDomain: string | undefined
-    if (local) {
-      if (input.mode !== undefined) {
-        if (input.mode !== 'public' && input.mode !== 'lan')
-          throw new LocalizedManageError('INVALID_INPUT', '连接模式不正确。', 'Select a valid connection mode.')
-        if (input.mode !== next.mode) delete next.quickProvider
-        next.mode = input.mode
-      }
-      if (input.proxyMode !== undefined) {
-        if (!isProxyMode(input.proxyMode))
-          throw new LocalizedManageError('INVALID_INPUT', '代理方式不正确。', 'Select a valid proxy mode.')
-        next.proxyMode = input.proxyMode
-      }
-      if (input.hostAlias !== undefined) {
-        if (typeof input.hostAlias !== 'string')
-          throw new LocalizedManageError('INVALID_INPUT', '电脑名称格式不正确。', 'Enter a valid computer name.')
-        next.hostAlias = sanitizeHostAlias(input.hostAlias)
-      }
-      if (input.publicPort !== undefined) {
-        if (this.quickCoordinator.isReady())
-          throw new LocalizedManageError(
-            'INVALID_INPUT',
-            '请先关闭当前一键外网通道，再修改转发端口。',
-            'Close the public tunnel before changing the forwarding port.',
-          )
-        next.publicPort = parseCustomPublicPort(input.publicPort)
-      }
-      if (input.publicUrl !== undefined) {
-        rawDomain = String(input.publicUrl)
-        const nextDomain = normalizePublicUrl(rawDomain)
-        if (this.enabled && this.activeMode === 'public' && nextDomain !== this.access.domain)
-          throw new LocalizedManageError(
-            'INVALID_INPUT',
-            '请先关闭远程连接，再修改自定义域名。',
-            'Turn off Remote Control before changing the domain.',
-          )
-        if (input.enablePublic === true) {
-          const targetMode = nextDomain ? 'public' : 'lan'
-          if (targetMode !== next.mode) delete next.quickProvider
-          next.mode = targetMode
-        } else if (!nextDomain && next.mode === 'public' && this.currentNode()?.kind !== 'service') {
-          delete next.quickProvider
-          next.mode = 'lan'
-        }
-      }
-      if (input.proxy !== undefined) {
-        const value = String(input.proxy).trim()
-        if (value) {
-          let url: URL
-          try {
-            url = new URL(value)
-          } catch {
-            throw new LocalizedManageError(
-              'INVALID_INPUT',
-              '代理需为不带用户名和密码的 HTTP(S) 地址。',
-              'Use an HTTP or HTTPS proxy address without a username or password.',
-            )
-          }
-          if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-            throw new LocalizedManageError(
-              'INVALID_INPUT',
-              '代理需为不带用户名和密码的 HTTP(S) 地址。',
-              'Use an HTTP or HTTPS proxy address without a username or password.',
-            )
-        }
-        next.proxy = value || undefined
-      }
-    }
+    this.requireQuickIdle()
+    if (Object.keys(input).some((key) => key !== 'action')) this.transitions.assertIdle()
 
     if (rawDomain !== undefined) await this.access.saveDomain(rawDomain)
     this.preferences = next

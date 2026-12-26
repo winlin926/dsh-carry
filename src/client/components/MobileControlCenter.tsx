@@ -11,7 +11,7 @@ import {
 } from '../model.js'
 import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
 import { getNativeBridge, getNativeRoutePreference } from '../../shared/native-bridge.js'
-import { DSH_CARRY_LOGO_DATA_URL } from './dsh-carry-logo.js'
+import { AndroidAppOffer } from './AndroidAppOffer.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import {
   HAS_HOSTS_SESSION_KEY,
@@ -131,20 +131,8 @@ export function MobileControlCenter({
   }, [])
   const nativeBridge = getNativeBridge()
 
-  const {
-    backgroundNotify,
-    backgroundNotifyBusy,
-    handleToggleBackgroundNotify,
-    androidAppInfo,
-    androidAppUpdateAvailable,
-    installedAppVersion,
-    androidAppBusy,
-    androidAppNotice,
-    androidAppFallback,
-    handleDismissAndroidApp,
-    handleGithubAndroidDownload,
-    handleDownloadAndroidApp,
-  } = useMobileAndroidApp({ nativeBridge, entry: state.entry, locale, text })
+  const app = useMobileAndroidApp({ nativeBridge, entry: state.entry, locale, text })
+  const { backgroundNotify, backgroundNotifyBusy, handleToggleBackgroundNotify, installedAppVersion } = app
   // Android < 1.3.4 native Settings only clears Gecko disk cache, not SW CacheStorage; keep web fallback available.
   const nativeMissingSwCacheClear =
     nativeBridge !== null && installedAppVersion.length > 0 && isOlderAppVersion(installedAppVersion, '1.3.4')
@@ -709,81 +697,7 @@ export function MobileControlCenter({
         </div>
       </section>
 
-      {androidAppInfo ? (
-        <section
-          className="dsrc-m-section"
-          data-section="mobile-android-app"
-          aria-label={
-            androidAppUpdateAvailable ? text('发现新版 App', 'App update available') : text('获取 App', 'Get the App')
-          }
-        >
-          <div className="dsrc-m-app-card">
-            <div className="dsrc-m-app-row">
-              <img className="dsrc-m-app-logo" src={DSH_CARRY_LOGO_DATA_URL} alt="" aria-hidden="true" />
-              <div className="dsrc-m-app-copy">
-                <strong>
-                  {androidAppUpdateAvailable
-                    ? text(
-                        `发现新版 App (v${androidAppInfo.manifest.versionName})`,
-                        `App update available (v${androidAppInfo.manifest.versionName})`,
-                      )
-                    : text('获取 App', 'Get the App')}
-                </strong>
-                <span>
-                  {androidAppBusy
-                    ? text('电脑正在准备安装包…', 'Preparing the APK on your computer…')
-                    : androidAppUpdateAvailable
-                      ? text(
-                          `当前 v${installedAppVersion}，建议更新以适配新功能`,
-                          `Current v${installedAppVersion}. Update for the latest features.`,
-                        )
-                      : text('锁屏也能收审批提醒', 'Get approval alerts while locked')}
-                </span>
-              </div>
-              <button
-                type="button"
-                className="dsrc-m-app-download"
-                data-action="download-android-app"
-                disabled={androidAppBusy}
-                aria-busy={androidAppBusy}
-                onClick={() => void handleDownloadAndroidApp()}
-              >
-                {androidAppBusy
-                  ? text('准备中…', 'Preparing…')
-                  : androidAppUpdateAvailable
-                    ? text('更新', 'Update')
-                    : text('下载', 'Download')}
-              </button>
-              <button
-                type="button"
-                className="dsrc-m-app-close"
-                data-action="dismiss-android-app"
-                aria-label={text('关闭 App 下载提示', 'Dismiss App download prompt')}
-                onClick={handleDismissAndroidApp}
-              >
-                ×
-              </button>
-            </div>
-            {androidAppNotice ? (
-              <div className="dsrc-m-app-notice">
-                <InlineNotice
-                  tone={androidAppNotice.tone}
-                  action={
-                    androidAppFallback && androidAppInfo
-                      ? {
-                          label: text('改用 GitHub 下载', 'Download from GitHub'),
-                          onClick: handleGithubAndroidDownload,
-                        }
-                      : undefined
-                  }
-                >
-                  {androidAppNotice.text}
-                </InlineNotice>
-              </div>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
+      <AndroidAppOffer app={app} text={text} />
 
       {/* Section 3: This Phone (Strict Self-Only Boundary) */}
       <section className="dsrc-m-section" data-section="mobile-device" aria-label={text('当前手机', 'This Phone')}>

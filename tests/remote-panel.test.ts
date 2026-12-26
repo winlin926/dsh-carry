@@ -1,3 +1,4 @@
+import { panelStatus } from './fixtures/panel-status.js'
 import * as React from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { beginRender, reset } from './fixtures/panel-hooks.js'
@@ -67,35 +68,7 @@ function textOf(node: React.ReactNode): string {
 }
 
 const now = 1_800_000_000_000
-const status: Status = {
-  enabled: true,
-  busy: false,
-  mode: 'lan',
-  activeMode: 'lan',
-  activePublicChannel: null,
-  keepAwake: false,
-  keepAwakeState: { supported: true, active: false },
-  proxyConfigured: false,
-  publicPort: 43128,
-  hostAlias: 'Winlin 的主力机',
-  version: '0.11.1',
-  node: {
-    name: 'Desktop',
-    kind: 'gateway',
-    protocol: 2,
-    fingerprint: '7f4a9c21e08b3d15a6c42f891b7e0d3a',
-    fingerprintGroups: '7F4A-9C21-E08B-3D15-A6C4-2F89-1B7E-0D3A',
-  },
-  repairRequired: 0,
-  phase: 'ready',
-  gatewayPort: 1234,
-  local: true,
-  expiresAt: now + 5_000,
-  links: [{ base: 'http://192.168.0.3:1234' }],
-  requests: [{ id: 'phone', name: 'Phone', via: 'lan', nodeConfirmed: true, expiresAt: now + 5_000 }],
-  devices: [],
-  lanHint: '',
-}
+const status = panelStatus(now)
 
 it('uses the same snapshot for identical polls and notices nested changes', () => {
   const next = structuredClone(status)
@@ -789,7 +762,7 @@ it('shows zero-state pairing onboarding illustration only when enabled and empty
   reset()
   const renderOnboard = (locale?: ClientLocale) => {
     beginRender()
-    return PairingOnboardingIllustration({ locale })
+    return PairingOnboardingIllustration({ locale }) as React.ReactElement<Record<string, unknown>>
   }
   const zhBoard = renderOnboard()
   expect(zhBoard.props['data-onboard']).toBe('true')
@@ -1093,7 +1066,6 @@ it('renders a visible certificate error alert inside CustomDomainDrawer', () => 
     workingAction: '',
     domainInput: { current: null },
     act: async () => true,
-    copy: async () => {},
   })
   const alert = findElements(tree, (el) => el.props.role === 'alert' && textOf(el).includes(certificateError))[0]
   expect(alert).toBeDefined()

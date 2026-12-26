@@ -1,0 +1,70 @@
+package com.winlin926.dshcarry.ui
+
+import com.winlin926.dshcarry.engine.NetworkState
+import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.HostRoute
+import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.net.LanFastProbe
+import com.winlin926.dshcarry.net.ProbeResult
+import com.winlin926.dshcarry.net.RouteAccess
+import com.winlin926.dshcarry.net.RouteAccess.AuthCheckResult
+import com.winlin926.dshcarry.net.RouteReachabilityCache
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class SessionRouteIntegrationTest {
+    private val public = "https://desktop.example"
+    private val home = "https://home.example"
+    private val other = "https://other.example"
+    private val lan = "http://192.168.1.11"
+    private val host = HostRecord("desktop", "Home", public, "gateway", "known", routes = listOf(
+        HostRoute(HostRouteType.LAN, other), HostRoute(HostRouteType.LAN, home), HostRoute(HostRouteType.LAN, lan),
+    ), preferredRouteOrigin = home)
+
+    @Test fun returnsHomeOnlyAfterFingerprintAdvertisementAndAuthenticatedPing() = runBlocking {
+        val candidates = LanEntryPolicy.alternateEntries(host, public, NetworkState("wifi", false), null,
+            RouteReachabilityCache.Entry.Reachable(other), { false }, { null })
+        assertEquals(listOf(home, other), candidates)
+        val steps = mutableListOf<String>()
+        val winner = LanFastProbe.probeParallel(candidates, host.fingerprint, probeFn = { origin, _ ->
+            ProbeResult(true, 1L, fingerprint = if (origin == home) "known" else "foreign")
+        }) { target ->
+            RouteAccess.authorize(host, target, null,
+                cookies = { if (it == public) "dsh_session=relay; dsh_rc=test" else null },
+                advertised = { _, to -> steps.add("advertised"); to == home },
+                check = { to, value ->
+                    assertEquals(home, to)
+                    assertEquals("dsh_rc=test", value)
+                    steps.add("ping")
+                    AuthCheckResult.AUTHORIZED
+                },
+                mirror = { from, to -> steps.add("mirror"); from == public && to == home },
+            ) == AuthCheckResult.AUTHORIZED
+        }
+        assertEquals(home, winner?.origin)
+        assertEquals(listOf("advertised", "ping", "mirror"), steps)
+        assertEquals(public, LanEntryPolicy.publicFallbackOrigin(host, home))
+        assertEquals(home, host.preferredRouteOrigin)
+    }
+
+    @Test fun neverMirrorsCredentialsOnRejectedOrAmbiguousChecks() {
+        for (result in AuthCheckResult.entries.filterNot { it == AuthCheckResult.AUTHORIZED }) {
+            assertEquals(result, RouteAccess.authorize(host, home, null,
+                cookies = { if (it == public) "dsh_rc=test" else null }, mirror = { _, _ -> error("unexpected mirror") },
+                advertised = { _, _ -> true }, check = { _, _ -> result }))
+        }
+        assertEquals(AuthCheckResult.UNAUTHORIZED, RouteAccess.authorize(host.copy(kind = HostRecord.KIND_SERVICE), home, null,
+            cookies = { "dsh_session=relay" }, mirror = { _, _ -> error("relay cookie") },
+            advertised = { _, _ -> error("relay gateway") }))
+    }
+
+    @Test fun independentHttpPairingWorksButAnOldMirroredCookieIsBlockedBeforeNetworkIo() {
+        fun authorize(local: String) = RouteAccess.authorize(host, lan, host.copy(origin = lan),
+            cookies = { if (it == lan) local else "dsh_rc=public" },
+            mirror = { _, _ -> error("plaintext mirror") },
+            check = { _, cookie -> assertEquals("dsh_rc=independent", cookie); AuthCheckResult.AUTHORIZED })
+        assertEquals(AuthCheckResult.UNAUTHORIZED, authorize("dsh_rc=public"))
+        assertEquals(AuthCheckResult.AUTHORIZED, authorize("dsh_rc=independent"))
+    }
+}
