@@ -469,7 +469,7 @@ internal object GeckoRuntimeHolder {
         else mainHandler.post(applyAction)
     }
 
-    private val PRESERVED_CACHE_DIRS = setOf("apk_updates", "picked_files")
+    private val PRESERVED_CACHE_DIRS = CachePreservationPolicy.PRESERVED_CACHE_DIRS
 
     /**
      * Estimates web/HTTP cache disk usage (excluding in-progress update APKs and staged upload files).

@@ -96,6 +96,11 @@ class NotificationMonitorService : Service() {
             stopMonitoringAndSelf()
             return START_NOT_STICKY
         }
+        if (HostStore(applicationContext).findByOriginOrRoute(origin) == null) {
+            prefs.clear()
+            stopMonitoringAndSelf(clearPausedNotice = true)
+            return START_NOT_STICKY
+        }
         val name = prefs.getHostName()
 
         // Also refreshes the status notification (and satisfies a repeated startForegroundService).
@@ -250,6 +255,11 @@ class NotificationMonitorService : Service() {
     private fun startRequest() {
         if (destroyed || !monitoring || requestInFlight) return
         val origin = activeOrigin ?: return
+        if (HostStore(applicationContext).findByOriginOrRoute(origin) == null) {
+            prefs.clear()
+            stopMonitoringAndSelf(clearPausedNotice = true)
+            return
+        }
         val exec = executor ?: return
         if (exec.isShutdown) return
         val requestGeneration = generation
@@ -494,6 +504,7 @@ class NotificationMonitorService : Service() {
         val intent = Intent(this, SessionWebViewActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             putExtra(EXTRA_ORIGIN, origin)
+            putExtra(SessionWebViewActivity.EXTRA_FROM_NOTIFICATION, true)
         }
         return PendingIntent.getActivity(
             this,

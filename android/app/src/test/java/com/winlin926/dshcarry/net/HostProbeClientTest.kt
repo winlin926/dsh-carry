@@ -146,6 +146,15 @@ class HostProbeClientTest {
                 assertEquals(status == 204, RouteAccess.authorized(origin, "dsh_rc=fixture"))
             }
         }
+        withServer({ RawResponse(403, mapOf("X-DSH-Access" to "revoked")) }) { origin ->
+            assertEquals(RouteAccess.AuthCheckResult.REVOKED, RouteAccess.checkAuthorization(origin, "dsh_rc=fixture"))
+        }
+        withServer({ RawResponse(403) }) { origin ->
+            assertEquals(RouteAccess.AuthCheckResult.UNAUTHORIZED, RouteAccess.checkAuthorization(origin, "dsh_rc=fixture"))
+        }
+        withServer({ RawResponse(503) }) { origin ->
+            assertEquals(RouteAccess.AuthCheckResult.TRANSIENT_ERROR, RouteAccess.checkAuthorization(origin, "dsh_rc=fixture"))
+        }
     }
 
     @Test

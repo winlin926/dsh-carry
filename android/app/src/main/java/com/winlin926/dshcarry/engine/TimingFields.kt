@@ -5,9 +5,10 @@ internal object TimingFields {
     private val metrics = setOf(
         "elapsedMs", "latencyMs", "authorizationMs", "pageMs", "connectionMs", "directLatencyMs",
         "upstreamLatencyMs", "ms", "progress", "done", "total", "prefetched", "retry", "ok",
-        "hostListBelow", "clearTask", "success", "skipped", "ready", "direct", "check",
+        "hostListBelow", "clearTask", "success", "skipped", "ready", "direct", "check", "vpn",
+        "candidates", "lossless", "lanReachable",
     )
-    private val labels = setOf("target", "type", "network", "entry", "line", "route", "outcome", "remembered", "reason")
+    private val labels = setOf("target", "type", "network", "physical", "entry", "line", "route", "outcome", "remembered", "reason")
     private val values = setOf(
         "session", "host_list", "wifi", "ethernet", "vpn", "cellular", "none", "unknown", "lan", "public",
         "upstream", "direct", "relay", "selfhost", "ONLINE", "OFFLINE", "UNKNOWN", "active_timeout",

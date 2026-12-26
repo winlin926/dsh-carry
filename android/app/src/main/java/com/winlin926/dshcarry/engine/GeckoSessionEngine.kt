@@ -18,6 +18,8 @@ import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.ui.PageStateSnapshot
+import com.winlin926.dshcarry.ui.SessionLaunchPolicy
 import com.winlin926.dshcarry.ui.SessionPagePolicy
 import com.winlin926.dshcarry.util.DeviceNameResolver
 import org.json.JSONObject
@@ -64,6 +66,13 @@ internal class GeckoSessionEngine(
     private var pendingCacheClearId: String? = null
     private var pendingCacheClearCallback: ((Boolean) -> Unit)? = null
     private var pendingCacheClearTimeout: Runnable? = null
+    private var pageStateSeq = 0
+    private var pendingPageStateId: String? = null
+    private var pendingPageStateCallback: ((PageStateSnapshot?) -> Unit)? = null
+    private var pendingPageStateTimeout: Runnable? = null
+    private var networkChangeEpoch = 0
+    private var lastNetworkState: NetworkState = NetworkState.UNKNOWN
+    private var lastLanReachableOverVpn: Boolean? = null
     private val userAgent = GeckoUserAgent.build(Build.VERSION.RELEASE, BuildConfig.VERSION_NAME)
     private val deviceName: String by lazy {
         runCatching { DeviceNameResolver.resolve(activity) }
@@ -92,9 +101,8 @@ internal class GeckoSessionEngine(
                 runCatching { port.postMessage(JSONObject().put("type", "lanUnavailable")) }.isSuccess
             } ?: false
         },
-        onChanged = { type ->
-            val port = activeBridgePort
-            if (port == null) networkChangePending = true else pushNetworkChanged(port, type)
+        onChanged = { state ->
+            handleNetworkStateChanged(state)
         },
     )
 
@@ -170,6 +178,11 @@ internal class GeckoSessionEngine(
                     if (port !== activeBridgePort || id.isEmpty() || id != pendingCacheClearId) return
                     resolvePendingCacheClear(payload.optBoolean("ok", false))
                 }
+                "pageStateResult" -> {
+                    val id = payload.optString("id", "")
+                    if (port !== activeBridgePort || id.isEmpty() || id != pendingPageStateId) return
+                    resolvePendingPageState(parsePageStateSnapshot(payload))
+                }
             }
         }
 
@@ -178,6 +191,7 @@ internal class GeckoSessionEngine(
                 activeBridgePort = null
                 resolvePendingBack(WebBackResult.Unknown)
                 resolvePendingCacheClear(false)
+                resolvePendingPageState(null)
             }
         }
     }
@@ -198,6 +212,8 @@ internal class GeckoSessionEngine(
             activeBridgePort = port
             networkMonitor.resetPause()
             port.setDelegate(bridgePortDelegate)
+            val currentState = networkMonitor.currentState()
+            lastNetworkState = currentState
             val initMsg = JSONObject()
                 .put("type", "init")
                 .put("expectedOrigin", host.expectedOrigin)
@@ -209,11 +225,15 @@ internal class GeckoSessionEngine(
                 .put("appVersion", host.appVersion)
                 .put("deviceName", deviceName)
                 .put("bgNotifyState", host.getBackgroundNotifyStateJson())
-                .put("networkType", networkMonitor.currentType())
+                .put("networkType", currentState.legacyType())
+                .put("networkState", currentState.toJson())
             runCatching { port.postMessage(initMsg) }
+            host.consumePendingPageStateRestore()?.let { restore ->
+                pushRestorePageState(port, restore)
+            }
             if (networkChangePending) {
                 networkChangePending = false
-                pushNetworkChanged(port)
+                pushNetworkChanged(port, lastNetworkState, lastLanReachableOverVpn)
             }
         }
     }
@@ -526,7 +546,7 @@ internal class GeckoSessionEngine(
     override fun loadInitial() {
         if (destroyed || initialNavigation != null) return
         LaunchTiming.mark("load_initial")
-        // Resolve the route and install the extension in parallel. Never load a page that
+        // Install the extension first (or in parallel with LAN probing). Never load a page that
         // would have to be reloaded to inject the bridge at document_start.
         val navigation = InitialNavigation { lan ->
             if (lan == null) startUpstreamLoad() else startLanLoad(lan)
@@ -541,16 +561,30 @@ internal class GeckoSessionEngine(
             attachedExtension = extension
             session.webExtensionController.setMessageDelegate(extension, bridgeMessageDelegate, BRIDGE_NAME)
             navigation.bridgeReady()
-        }
-        if (host.lanEntryTarget == null) {
-            navigation.routeReady(null)
-        } else {
-            Thread({
-                val lan = host.awaitLanEntry(1200L)
-                mainHandler.post {
-                    if (!destroyed && navigation === initialNavigation) navigation.routeReady(lan)
-                }
-            }, "dsh-lan-decision").apply { isDaemon = true }.start()
+            if (host.hasAlternateEntryProbe) {
+                // Parallel candidate resolution runs after extension installation so authorization
+                // (cookie fetch / HTTPS-only mirror + /rc/ping) can verify each arriving candidate immediately.
+                Thread({
+                    val started = SystemClock.elapsedRealtime()
+                    val authorizedOrigin = host.awaitAuthorizedAlternateEntry(1200L)
+                    val elapsed = SystemClock.elapsedRealtime() - started
+                    mainHandler.post {
+                        if (destroyed || navigation !== initialNavigation) return@post
+                        if (authorizedOrigin != null) {
+                            host.useLanEntry(authorizedOrigin)
+                            LaunchTiming.mark(
+                                "load_uri",
+                                mapOf("target" to "lan", "authorizationMs" to elapsed),
+                            )
+                            loadSessionUri(host.initialUrl)
+                        } else {
+                            startUpstreamLoad()
+                        }
+                    }
+                }, "dsh-lan-decision").apply { isDaemon = true }.start()
+            } else {
+                navigation.routeReady(null)
+            }
         }
     }
 
@@ -791,6 +825,97 @@ internal class GeckoSessionEngine(
         cb(ok)
     }
 
+    override fun inspectPageState(timeoutMs: Long, onResult: (PageStateSnapshot?) -> Unit) {
+        val port = activeBridgePort
+        if (destroyed || port == null) {
+            onResult(null)
+            return
+        }
+        resolvePendingPageState(null)
+        val id = "page-state-${++pageStateSeq}"
+        pendingPageStateId = id
+        pendingPageStateCallback = onResult
+        val timeout = Runnable {
+            if (pendingPageStateId == id) resolvePendingPageState(null)
+        }
+        pendingPageStateTimeout = timeout
+        mainHandler.postDelayed(timeout, timeoutMs.coerceIn(200L, 3_000L))
+        val sent = runCatching {
+            port.postMessage(JSONObject().put("type", "inspectPageState").put("id", id))
+            true
+        }.getOrDefault(false)
+        if (!sent && pendingPageStateId == id) {
+            resolvePendingPageState(null)
+        }
+    }
+
+    private fun clearPendingPageState() {
+        pendingPageStateTimeout?.let { mainHandler.removeCallbacks(it) }
+        pendingPageStateTimeout = null
+        pendingPageStateId = null
+        pendingPageStateCallback = null
+    }
+
+    private fun resolvePendingPageState(snapshot: PageStateSnapshot?) {
+        val cb = pendingPageStateCallback ?: return
+        clearPendingPageState()
+        cb(snapshot)
+    }
+
+    private fun parsePageStateSnapshot(payload: JSONObject): PageStateSnapshot = PageStateSnapshot(
+        recognized = payload.optBoolean("recognized", false),
+        path = payload.optString("path", "/").ifBlank { "/" },
+        sessionId = if (payload.isNull("sessionId")) null else payload.optString("sessionId", "").takeIf { it.isNotBlank() },
+        draftText = payload.optString("draftText", ""),
+        draftRestorable = payload.optBoolean("draftRestorable", false),
+        attachmentCount = payload.optInt("attachmentCount", 0).coerceAtLeast(0),
+        attachmentsRestorable = payload.optBoolean("attachmentsRestorable", false),
+        uploading = payload.optBoolean("uploading", false),
+        scrollTop = payload.optInt("scrollTop", 0).coerceAtLeast(0),
+        scrollHeight = payload.optInt("scrollHeight", 0).coerceAtLeast(0),
+        atBottom = payload.optBoolean("atBottom", true),
+    )
+
+    private fun pushRestorePageState(port: WebExtension.Port, restore: PageStateSnapshot) {
+        val stateJson = JSONObject()
+            .put("draftText", restore.draftText)
+            .put("scrollTop", restore.scrollTop)
+            .put("atBottom", restore.atBottom)
+        if (!restore.sessionId.isNullOrBlank()) stateJson.put("sessionId", restore.sessionId)
+        val msg = JSONObject()
+            .put("type", "restorePageState")
+            .put("state", stateJson)
+        runCatching { port.postMessage(msg) }
+    }
+
+    private fun handleNetworkStateChanged(state: NetworkState) {
+        val epoch = ++networkChangeEpoch
+        lastNetworkState = state
+        if (state.needsVpnLanProbe()) {
+            Thread({
+                val reachable = host.probeActiveLanOverVpn(SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS)
+                mainHandler.post {
+                    if (destroyed || epoch != networkChangeEpoch) return@post
+                    lastLanReachableOverVpn = reachable
+                    deliverNetworkChange(state, reachable)
+                }
+            }, "dsh-vpn-lan-probe").apply { isDaemon = true }.start()
+        } else {
+            lastLanReachableOverVpn = null
+            deliverNetworkChange(state, null)
+        }
+    }
+
+    private fun deliverNetworkChange(state: NetworkState, lanReachableOverVpn: Boolean?) {
+        val port = activeBridgePort
+        if (port == null) {
+            networkChangePending = true
+        } else {
+            pushNetworkChanged(port, state, lanReachableOverVpn)
+        }
+        host.onNetworkStateChanged(state, lanReachableOverVpn)
+    }
+
     override fun notifyStateChanged() {
         val port = activeBridgePort ?: return
         mainHandler.post {
@@ -802,13 +927,22 @@ internal class GeckoSessionEngine(
         val msg = JSONObject()
             .put("type", "state")
             .put("bgNotifyState", host.getBackgroundNotifyStateJson())
+            .put("canReturnToPublic", host.canReturnToPublic)
         runCatching { port.postMessage(msg) }
     }
 
-    private fun pushNetworkChanged(port: WebExtension.Port, type: String = networkMonitor.currentType()) {
+    private fun pushNetworkChanged(
+        port: WebExtension.Port,
+        state: NetworkState = networkMonitor.currentState(),
+        lanReachableOverVpn: Boolean? = null,
+    ) {
         val msg = JSONObject()
             .put("type", "networkChanged")
-            .put("networkType", type)
+            .put("networkType", state.legacyType())
+            .put("networkState", state.toJson())
+        if (lanReachableOverVpn != null) {
+            msg.put("lanReachable", lanReachableOverVpn)
+        }
         runCatching { port.postMessage(msg) }
     }
 
@@ -838,6 +972,7 @@ internal class GeckoSessionEngine(
         pendingFileResult = null
         clearPendingBack()
         clearPendingCacheClear()
+        clearPendingPageState()
         dismissPopup()
         activeBridgePort?.let { runCatching { it.disconnect() } }
         activeBridgePort = null

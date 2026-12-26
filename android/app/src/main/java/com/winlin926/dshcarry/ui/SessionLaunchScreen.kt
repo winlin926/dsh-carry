@@ -87,6 +87,9 @@ internal object SessionLaunchPolicy {
     // First-packet Wi-Fi power-save latency can be several hundred ms. The probe starts in
     // onCreate on an IO thread, so a 1s budget is covered by first-frame + Gecko initialization.
     const val LAN_PROBE_TIMEOUT_MS = 1_000L
+    // Short probe budget for cellular+VPN so local proxies (Clash/AdGuard) fall back quickly
+    // while remote-LAN VPNs (WireGuard/Tailscale) can still confirm reachability.
+    const val VPN_LAN_PROBE_TIMEOUT_MS = 400L
     const val FLIGHT_MS = 180L
     const val LEGACY_HOST_TIMEOUT_MS = 12_000L
     const val ACTIVE_BOOT_TIMEOUT_MS = 45_000L

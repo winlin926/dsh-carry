@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.ui
 
+import com.winlin926.dshcarry.engine.NetworkState
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
@@ -10,7 +11,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -136,5 +139,90 @@ class LaunchRouterPolicyTest {
         assertEquals(listOf(666L, 850L), budgets)
         assertEquals(ProbeOutcome.ONLINE, snapshot.result.outcome)
         assertEquals(180L, snapshot.elapsedMs)
+    }
+
+    @Test
+    fun selectCandidatesOrdersHttpsAndPreferredFirstAndSupportsCellularVpn() {
+        val pub = "https://dsh.example"
+        val lanHttp1 = "http://192.168.137.1:43128"
+        val lanHttp2 = "http://192.168.1.50:43128"
+        val lanHttps = "https://lan.dsh.example"
+        val record = HostRecord(
+            id = "h1",
+            name = "desktop",
+            origin = pub,
+            kind = HostRecord.KIND_GATEWAY,
+            fingerprint = "fp-1",
+            routes = listOf(
+                HostRoute(HostRouteType.PUBLIC, pub),
+                HostRoute(HostRouteType.LAN, lanHttp1),
+                HostRoute(HostRouteType.LAN, lanHttps),
+                HostRoute(HostRouteType.LAN, lanHttp2),
+            ),
+        )
+        assertEquals(
+            listOf(lanHttps, lanHttp1, lanHttp2),
+            LanEntryPolicy.selectCandidates(record, pub, NetworkState("wifi", false)),
+        )
+        assertEquals(
+            listOf(lanHttps, lanHttp1, lanHttp2),
+            LanEntryPolicy.selectCandidates(record, pub, NetworkState("cellular", true)),
+        )
+        assertEquals(
+            emptyList<String>(),
+            LanEntryPolicy.selectCandidates(record, pub, NetworkState("cellular", false)),
+        )
+        assertEquals(
+            listOf(lanHttp2, lanHttps, lanHttp1),
+            LanEntryPolicy.selectCandidates(
+                record.copy(preferredRouteOrigin = lanHttp2),
+                pub,
+                NetworkState("ethernet", false),
+            ),
+        )
+    }
+
+    @Test
+    fun parallelPrefetchPicksFirstVerifiedAuthorizedCandidateWithoutWaitingForDeadNic() = runBlocking {
+        val deadNic = "http://192.168.137.1:43128"
+        val spoofNic = "http://192.168.1.99:43128"
+        val unauthNic = "http://192.168.1.50:43128"
+        val goodNic = "https://lan.dsh.example"
+        val deadStarted = CompletableDeferred<Unit>()
+        val deadCancelled = CompletableDeferred<Unit>()
+        val prefetcher = LanPrefetcher(
+            dispatcher = Dispatchers.Default,
+            probeFn = { origin, _ ->
+                when (origin) {
+                    deadNic -> try {
+                        deadStarted.complete(Unit)
+                        delay(5_000L)
+                        ProbeResult.UNKNOWN
+                    } finally {
+                        deadCancelled.complete(Unit)
+                    }
+                    spoofNic -> ProbeResult(online = true, latencyMs = 2L, fingerprint = "wrong-fp")
+                    unauthNic -> ProbeResult(online = true, latencyMs = 5L, fingerprint = "fp-1")
+                    goodNic -> {
+                        deadStarted.await()
+                        ProbeResult(online = true, latencyMs = 15L, fingerprint = "fp-1")
+                    }
+                    else -> ProbeResult.OFFLINE
+                }
+            },
+        )
+        val candidates = listOf(deadNic, spoofNic, unauthNic, goodNic)
+        val startedAt = System.nanoTime()
+        prefetcher.startCandidates("https://dsh.example", candidates, budgetMs = 2_000L)
+        val handle = prefetcher.consumeCandidates("https://dsh.example", candidates)
+        assertNotNull(handle)
+        val winner = handle!!.awaitFirstMatch(expectedFingerprint = "fp-1") { candidate ->
+            candidate == goodNic
+        }
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        assertNotNull(winner)
+        assertEquals(goodNic, winner!!.origin)
+        assertTrue("winner must not wait for 5s dead NIC, took ${elapsedMs}ms", elapsedMs < 1_500L)
+        assertNotNull("slow dead NIC probe should be cancelled after win", withTimeoutOrNull(1_500L) { deadCancelled.await() })
     }
 }

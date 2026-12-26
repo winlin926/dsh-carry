@@ -112,6 +112,14 @@
     <string name="host_detail_label_fingerprint">指纹</string>
     <string name="host_detail_saved_toast">已保存名称</string>
     <string name="host_detail_copied_toast">已复制地址</string>
+    <string name="host_detail_route_preference">首选线路</string>
+    <string name="host_detail_route_preference_hint">可用时优先使用；不可达时自动临时换路，不会覆盖已保存偏好。</string>
+    <string name="host_detail_copy_address">复制地址</string>
+    <string name="session_switch_public_button">改用公网</string>
+    <string name="session_unauthorized_route_title">该入口尚未配对授权</string>
+    <string name="session_unauthorized_public_note">公网入口缺少有效授权，已保留当前页面。</string>
+    <string name="session_unauthorized_route_note">该线路缺少有效授权，已保留当前页面。</string>
+    <string name="session_unauthorized_pair_action">扫码配对</string>
     <string name="hostlist_manual_dialog_title">连接主机</string>
     <string name="hostlist_manual_dialog_label">配对链接或主机地址</string>
     <string name="hostlist_manual_dialog_placeholder">192.168.1.10:43128</string>

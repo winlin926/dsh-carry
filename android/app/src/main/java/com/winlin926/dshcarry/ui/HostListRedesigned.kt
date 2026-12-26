@@ -115,8 +115,9 @@ internal fun HostListRedesigned(
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
     onScan: () -> Unit,
-    onOpenHost: (HostRecord) -> Unit,
+    onOpenHost: (HostRecord, HostRouteView) -> Unit,
     onRename: (String, String) -> Boolean,
+    onSelectPreferredRoute: (String, String?) -> Boolean = { _, _ -> false },
     onDelete: (String) -> Boolean,
     onOpenOrigin: (String) -> Unit,
     onOpenPairing: (String) -> Unit,
@@ -225,10 +226,11 @@ internal fun HostListRedesigned(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(hosts, key = { it.id }) { host ->
+                                val hostView = views[host.id] ?: host.routeView(probeStates)
                                 HostCardRedesigned(
                                     host = host,
-                                    view = views[host.id] ?: host.routeView(probeStates),
-                                    onClick = { onOpenHost(host) },
+                                    view = hostView,
+                                    onClick = { onOpenHost(host, hostView) },
                                     onMore = {
                                         detailHostId = host.id
                                     },
@@ -258,6 +260,7 @@ internal fun HostListRedesigned(
                 view = view,
                 probes = probeStates,
                 onRename = { renameTarget = host },
+                onSelectPreferredRoute = { origin -> onSelectPreferredRoute(host.id, origin) },
                 onDelete = { deleteTarget = host },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -751,6 +754,7 @@ private fun HostDetailSheet(
     view: HostRouteView,
     probes: Map<String, RouteProbe>,
     onRename: () -> Unit,
+    onSelectPreferredRoute: (String?) -> Boolean,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -759,8 +763,12 @@ private fun HostDetailSheet(
     val fingerprint = host.fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.take(8)?.uppercase(Locale.ROOT)
     val states = host.effectiveRoutes().map { route ->
         val probe = probes[route.origin] ?: RouteProbe()
-        HostRouteState(route, probe.health, probe.latencyMs)
+        val mismatch = probe.fingerprint != null &&
+            (host.fingerprint != null || route.origin != host.origin) && probe.fingerprint != host.fingerprint
+        if (mismatch) HostRouteState(route, RouteHealth.OFFLINE, null)
+        else HostRouteState(route, probe.health, probe.latencyMs)
     }
+    val hasMultiRoutes = states.size >= 2
     val fastest = view.fastest
     Column(
         modifier = modifier
@@ -827,10 +835,66 @@ private fun HostDetailSheet(
                 }
             }
         }
+        if (hasMultiRoutes) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    stringResource(R.string.host_detail_route_preference),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    stringResource(R.string.host_detail_route_preference_hint),
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                )
+            }
+        }
         DrawerCard {
+            if (hasMultiRoutes) {
+                val autoSelected = host.preferredRouteOrigin == null
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clickable(role = Role.RadioButton) { onSelectPreferredRoute(null) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            stringResource(R.string.settings_route_auto),
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            stringResource(R.string.settings_route_auto_desc),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                        if (autoSelected) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_check),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
             states.forEachIndexed { index, state ->
-                if (index > 0) DetailDivider()
+                if (hasMultiRoutes || index > 0) DetailDivider()
                 val isFastest = fastest != null && state.route.origin == fastest.route.origin
+                val isSelected = hasMultiRoutes && host.preferredRouteOrigin == state.route.origin
                 val label = routeLabel(state.route.type)
                 val latencyText = when {
                     state.health == RouteHealth.ONLINE && state.latencyMs != null -> "${state.latencyMs} ms"
@@ -838,42 +902,86 @@ private fun HostDetailSheet(
                     state.health == RouteHealth.UNKNOWN -> stringResource(R.string.hostlist_status_unknown)
                     else -> stringResource(R.string.hostlist_status_offline)
                 }
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(role = Role.Button) {
-                            copyToClipboard(context, state.route.origin)
-                            Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
+                        .clickable(role = if (hasMultiRoutes) Role.RadioButton else Role.Button) {
+                            if (hasMultiRoutes) {
+                                onSelectPreferredRoute(state.route.origin)
+                            } else {
+                                copyToClipboard(context, state.route.origin)
+                                Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
+                            }
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (isFastest) {
-                            FastestBadge(label + stringResource(R.string.host_route_fastest_suffix))
-                        } else {
-                            RouteTypeBadge(state.route.type)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (isFastest) {
+                                FastestBadge(label + stringResource(R.string.host_route_fastest_suffix))
+                            } else {
+                                RouteTypeBadge(state.route.type)
+                            }
+                            Text(
+                                latencyText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isFastest) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                            )
                         }
-                        Text(
-                            latencyText,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isFastest) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = TextStyle(fontFeatureSettings = "tnum"),
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                state.route.origin,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 12.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (hasMultiRoutes) {
+                                Text(
+                                    stringResource(R.string.host_detail_copy_address),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button) {
+                                            copyToClipboard(context, state.route.origin)
+                                            Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                     }
-                    Text(
-                        state.route.origin,
-                        fontSize = 12.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (hasMultiRoutes) {
+                        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                            if (isSelected) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_check),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (fingerprint != null) {

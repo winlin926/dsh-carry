@@ -359,3 +359,177 @@ it('cleans up reveal observer and timer on port disconnect', async () => {
   await Promise.resolve()
   expect(content.posted).toEqual([{ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' }])
 })
+
+it('exposes unified getNetworkState JSON, dispatches on physical or vpn changes, and respects cellular+vpn reachability', () => {
+  const content = loadContentScript()
+  content.init({
+    lanEntry: true,
+    networkType: 'wifi',
+    networkState: '{"physical":"wifi","vpn":false}',
+  })
+  const bridge = content.pageWindow.dshCarryNative
+  expect(bridge.getNetworkType()).toBe('wifi')
+  expect(bridge.getNetworkState()).toBe('{"physical":"wifi","vpn":false}')
+
+  // VPN toggled on while on Wi-Fi dispatches dsh-rc-network-changed and keeps LAN active.
+  content.message({
+    type: 'networkChanged',
+    networkType: 'wifi',
+    networkState: '{"physical":"wifi","vpn":true}',
+  })
+  expect(bridge.getNetworkState()).toBe('{"physical":"wifi","vpn":true}')
+  expect(content.events.at(-1)).toBe('dsh-rc-network-changed')
+  expect(content.events).not.toContain('offline')
+
+  // Cellular + VPN with LAN reachable (WireGuard/Tailscale) keeps LAN active.
+  content.message({
+    type: 'networkChanged',
+    networkType: 'cellular',
+    networkState: '{"physical":"cellular","vpn":true}',
+    lanReachable: true,
+  })
+  expect(bridge.getNetworkState()).toBe('{"physical":"cellular","vpn":true}')
+  expect(content.events).not.toContain('offline')
+
+  // Cellular + VPN with LAN unreachable (Clash/AdGuard) pauses LAN promptly.
+  content.message({
+    type: 'networkChanged',
+    networkType: 'cellular',
+    networkState: '{"physical":"cellular","vpn":true}',
+    lanReachable: false,
+  })
+  expect(content.events).toContain('offline')
+
+  // Origin drift blocks getNetworkState.
+  content.window.location.origin = 'https://evil.example'
+  expect(bridge.getNetworkState()).toBe('')
+})
+
+it('dynamically enables requestPublicEntry when state later advertises a public fallback', () => {
+  const content = loadContentScript()
+  content.init({ lanEntry: true, canReturnToPublic: false })
+  expect(content.pageWindow.dshCarryNative.requestPublicEntry).toBeUndefined()
+
+  content.message({ type: 'state', canReturnToPublic: true })
+  expect(typeof content.pageWindow.dshCarryNative.requestPublicEntry).toBe('function')
+  expect(content.pageWindow.dshCarryNative.requestPublicEntry()).toBe(true)
+  expect(content.posted).toEqual([{ type: 'publicEntry' }])
+})
+
+it('inspects and restores composer draft, attachments, uploads, and scroll position with origin checks', () => {
+  const inputEvents: string[] = []
+  const input = {
+    tagName: 'TEXTAREA',
+    value: 'half-written message',
+    disabled: false,
+    readOnly: false,
+    dispatchEvent: (ev: FakeEvent) => inputEvents.push(ev.type),
+  }
+  const fileInput = { files: { length: 0 } }
+  let hasUpload = false
+  let visualAttachments = 0
+  const flow = {
+    scrollTop: 320,
+    scrollHeight: 1600,
+    clientHeight: 600,
+    parentElement: null as unknown,
+  }
+  const composer = {
+    querySelector: (selector: string) => {
+      if (selector.includes('[data-composer-input]')) return input
+      if (selector.includes('aria-busy') && hasUpload) return {}
+      return null
+    },
+    querySelectorAll: (selector: string) => {
+      if (selector === 'input[type="file"]') return [fileInput]
+      if (selector.includes('data-attachment')) return Array.from({ length: visualAttachments }, () => ({}))
+      return []
+    },
+  }
+  const main = {
+    getAttribute: (name: string) => {
+      if (name === 'data-conversation-session') return 'sess-42'
+      if (name === 'data-content-phase') return 'active'
+      return null
+    },
+    querySelector: (selector: string) => {
+      if (selector.includes('[data-composer-card]')) return composer
+      if (selector.includes('[data-composer-input]')) return input
+      if (selector.includes('[data-chat-flow]')) return flow
+      return null
+    },
+  }
+  const doc = {
+    body: { nodeName: 'BODY' },
+    head: { appendChild: () => {} },
+    documentElement: { nodeName: 'HTML' },
+    getElementById: () => null,
+    createElement: () => ({ id: '', textContent: '' }),
+    addEventListener: () => {},
+    querySelector: (selector: string) => {
+      if (selector.includes('[data-conversation-content]')) return main
+      if (selector.includes('[data-composer-card]')) return composer
+      if (selector.includes('[data-composer-input]')) return input
+      if (selector.includes('[data-chat-flow]')) return flow
+      return null
+    },
+    querySelectorAll: () => [],
+  }
+
+  const content = loadContentScript({ document: doc })
+  content.window.location = { origin: 'https://rc.example', pathname: '/chat/sess-42', search: '', hash: '' }
+  content.init()
+
+  content.message({ type: 'inspectPageState', id: 'ps-1' })
+  expect(content.posted.at(-1)).toMatchObject({
+    type: 'pageStateResult',
+    id: 'ps-1',
+    recognized: true,
+    path: '/chat/sess-42',
+    sessionId: 'sess-42',
+    draftText: 'half-written message',
+    draftRestorable: true,
+    attachmentCount: 0,
+    attachmentsRestorable: true,
+    uploading: false,
+    scrollTop: 320,
+    atBottom: false,
+  })
+
+  // Staged attachment and active upload are reported accurately so Android prompts instead of auto-reloading.
+  visualAttachments = 2
+  hasUpload = true
+  content.message({ type: 'inspectPageState', id: 'ps-2' })
+  expect(content.posted.at(-1)).toMatchObject({
+    type: 'pageStateResult',
+    id: 'ps-2',
+    attachmentCount: 2,
+    attachmentsRestorable: false,
+    uploading: true,
+  })
+
+  // Restore writes draft and scrollTop into an empty composer/scroller on the new origin.
+  input.value = ''
+  flow.scrollTop = 0
+  content.message({
+    type: 'restorePageState',
+    state: { sessionId: 'sess-42', draftText: 'restored text', scrollTop: 480, atBottom: false },
+  })
+  expect(input.value).toBe('restored text')
+  expect(inputEvents).toContain('input')
+  expect(flow.scrollTop).toBe(480)
+
+  // Restore never overwrites a non-empty composer.
+  input.value = 'already typing'
+  content.message({
+    type: 'restorePageState',
+    state: { sessionId: 'sess-42', draftText: 'should not overwrite', scrollTop: 100, atBottom: true },
+  })
+  expect(input.value).toBe('already typing')
+
+  // Origin drift blocks inspection without posting any page data.
+  const postedBeforeDrift = content.posted.length
+  content.window.location.origin = 'https://evil.example'
+  content.message({ type: 'inspectPageState', id: 'ps-3' })
+  expect(content.posted).toHaveLength(postedBeforeDrift)
+})

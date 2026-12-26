@@ -73,6 +73,7 @@ import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.HostRouteView
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
 import com.winlin926.dshcarry.model.effectiveRoutes
@@ -81,6 +82,7 @@ import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.ProbeOutcome
+import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.update.ApkInstallPolicy
 import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
@@ -232,10 +234,23 @@ class HostListActivity : ComponentActivity() {
                         startActivity(Intent(this@HostListActivity, SettingsActivity::class.java))
                     },
                     onScan = { qrScanLauncher.launch(Intent(this@HostListActivity, QrScanActivity::class.java)) },
-                    onOpenHost = { host -> openOrigin(host.origin) },
+                    onOpenHost = { host, view -> openHostWithView(host, view) },
                     onRename = { id, name ->
                         val ok = store.rename(id, name)
                         if (ok) refresh()
+                        ok
+                    },
+                    onSelectPreferredRoute = { id, origin ->
+                        val ok = store.setPreferredRouteOrigin(id, origin)
+                        if (ok) {
+                            reloadHosts()
+                            val toastText = if (origin == null) {
+                                getString(R.string.settings_route_saved_auto)
+                            } else {
+                                getString(R.string.settings_route_saved_manual)
+                            }
+                            Toast.makeText(this@HostListActivity, toastText, Toast.LENGTH_SHORT).show()
+                        }
                         ok
                     },
                     onDelete = { id ->
@@ -477,18 +492,34 @@ class HostListActivity : ComponentActivity() {
         }, "dsh-probe-wait").apply { isDaemon = true }.start()
     }
 
-    private fun openOrigin(origin: String) {
+    private fun openHostWithView(host: HostRecord, view: HostRouteView) {
+        val canonical = HostUrlPolicy.normalizeHostOrigin(host.origin) ?: return
+        val candidateEntry = if (view.overall == RouteHealth.ONLINE) {
+            HostUrlPolicy.normalizeHostOrigin(view.activeOrigin)?.takeIf { active ->
+                active != canonical &&
+                    !store.isRevoked(active) &&
+                    RouteAccess.candidate(host, active, store.findByOrigin(active))
+            }
+        } else {
+            null
+        }
+        openOrigin(canonical, entryOrigin = candidateEntry)
+    }
+
+    private fun openOrigin(origin: String, entryOrigin: String? = null) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
         val isNewHost = store.findByOrigin(normalized) == null
         val host = Uri.parse(normalized).host ?: normalized
         val defaultKind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
         store.upsertOrigin(normalized, defaultName = host, defaultKind = defaultKind)
         reloadHosts()
-        startActivity(
-            Intent(this, SessionWebViewActivity::class.java)
-                .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized)
-                .putExtra(SessionWebViewActivity.EXTRA_NEW_HOST, isNewHost),
-        )
+        val intent = Intent(this, SessionWebViewActivity::class.java)
+            .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized)
+            .putExtra(SessionWebViewActivity.EXTRA_NEW_HOST, isNewHost)
+        if (!entryOrigin.isNullOrBlank() && entryOrigin != normalized) {
+            intent.putExtra(SessionWebViewActivity.EXTRA_ENTRY_ORIGIN, entryOrigin)
+        }
+        startActivity(intent)
     }
 
     /** Refreshes optional route hints without delaying the live latency probes. */

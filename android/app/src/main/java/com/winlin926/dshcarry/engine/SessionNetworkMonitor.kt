@@ -8,12 +8,48 @@ import android.os.Handler
 import android.os.SystemClock
 import android.util.Log
 
+/** Unified physical transport + VPN state shared across LaunchTiming, SessionNetworkMonitor, and JS bridge. */
+data class NetworkState(
+    val physical: String,
+    val vpn: Boolean,
+) {
+    fun toJson(): String = """{"physical":"$physical","vpn":$vpn}"""
+
+    /** Distinct cache bucket key separating plain and VPN-wrapped transports (e.g. wifi vs wifi+vpn vs cellular+vpn). */
+    fun cacheKey(): String = if (vpn) "$physical+vpn" else physical
+
+    /** Backward-compatible coarse transport label for older web bundles without getNetworkState(). */
+    fun legacyType(): String = when {
+        physical == "wifi" || physical == "ethernet" || physical == "cellular" -> physical
+        vpn -> "vpn"
+        else -> physical
+    }
+
+    fun isLocalPhysical(): Boolean = physical == "wifi" || physical == "ethernet"
+
+    fun needsVpnLanProbe(): Boolean = vpn && (physical == "cellular" || physical == "unknown")
+
+    companion object {
+        val UNKNOWN = NetworkState("unknown", false)
+        val NONE = NetworkState("none", false)
+
+        fun fromLegacyType(raw: String?): NetworkState = when (raw?.trim()?.lowercase()) {
+            "wifi" -> NetworkState("wifi", false)
+            "ethernet" -> NetworkState("ethernet", false)
+            "cellular" -> NetworkState("cellular", false)
+            "vpn" -> NetworkState("unknown", true)
+            "none" -> NONE
+            else -> UNKNOWN
+        }
+    }
+}
+
 /** Main-thread default network observer. Signal LAN loss immediately and coalesce recovery. */
 internal class SessionNetworkMonitor(
     context: Context,
     private val mainHandler: Handler,
     private val pauseLan: () -> Boolean,
-    private val onChanged: (String) -> Unit,
+    private val onChanged: (NetworkState) -> Unit,
 ) {
     companion object {
         private const val TAG = "DshCarryNetwork"
@@ -55,7 +91,9 @@ internal class SessionNetworkMonitor(
         }
     }
 
-    fun currentType() = NetworkChangePolicy.typeName(currentNetworkTransportMask())
+    fun currentState(): NetworkState = NetworkChangePolicy.state(currentNetworkTransportMask())
+
+    fun currentType(): String = currentState().legacyType()
 
     fun resetPause() {
         lanPaused = false
@@ -91,19 +129,14 @@ internal class SessionNetworkMonitor(
     private fun currentNetworkTransportMask(cm: ConnectivityManager): Int {
         val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
             ?: return NetworkChangePolicy.NONE
-        return NetworkChangePolicy.mask(
-            hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-            hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
-            hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
-            hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-        )
+        return NetworkChangePolicy.maskFromCapabilities(caps)
     }
 
     private fun handleNetworkSignal(mask: Int = currentNetworkTransportMask(), networkChanged: Boolean = false) {
         if (!networkCallbackRegistered) return
         if (networkDebouncer.onSignal(mask, SystemClock.elapsedRealtime(), networkChanged)) {
             // Pause known-offline LAN attempts before DSH's first retry. Keep the
-            // normal stability window for waking a connection on the new network.
+            // normal stability window for waking a connection or probing cellular+VPN.
             if (!lanPaused && NetworkChangePolicy.shouldPauseLan(mask)) {
                 lanPaused = pauseLan()
             }
@@ -124,10 +157,13 @@ internal class SessionNetworkMonitor(
         }
         networkDebouncer.consume()
         val mask = currentNetworkTransportMask()
+        val state = NetworkChangePolicy.state(mask)
         lanPaused = NetworkChangePolicy.shouldPauseLan(mask)
-        val type = NetworkChangePolicy.typeName(mask)
-        LaunchTiming.mark("network_change", mapOf("type" to type))
-        onChanged(type)
+        LaunchTiming.mark(
+            "network_change",
+            mapOf("type" to state.legacyType(), "physical" to state.physical, "vpn" to state.vpn),
+        )
+        onChanged(state)
     }
 }
 
@@ -140,17 +176,44 @@ internal object NetworkChangePolicy {
     const val VPN = 8
     const val OTHER = 16
 
-    /** Coarse transport label shared with the web boot script for network-aware route probing. */
-    fun shouldPauseLan(mask: Int): Boolean = mask == NONE || mask == CELLULAR
-
-    fun typeName(mask: Int): String = when {
-        mask and VPN != 0 -> "vpn"
-        mask and WIFI != 0 -> "wifi"
-        mask and ETHERNET != 0 -> "ethernet"
-        mask and CELLULAR != 0 -> "cellular"
-        mask == NONE -> "none"
-        else -> "unknown"
+    fun state(mask: Int): NetworkState {
+        val physical = when {
+            mask and WIFI != 0 -> "wifi"
+            mask and ETHERNET != 0 -> "ethernet"
+            mask and CELLULAR != 0 -> "cellular"
+            mask == NONE -> "none"
+            else -> "unknown"
+        }
+        return NetworkState(physical = physical, vpn = (mask and VPN) != 0)
     }
+
+    fun maskFromCapabilities(caps: NetworkCapabilities): Int = mask(
+        hasWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+        hasCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+        hasEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+        hasVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+    )
+
+    fun fromCapabilities(caps: NetworkCapabilities?): NetworkState =
+        if (caps == null) NetworkState.NONE else state(maskFromCapabilities(caps))
+
+    /**
+     * Determines whether LAN traffic should be paused.
+     * On cellular+VPN (or unknown+VPN), [lanReachableOverVpn] governs whether the VPN reaches the
+     * private LAN (WireGuard/Tailscale -> false) or is a local proxy (Clash/AdGuard -> true).
+     */
+    fun shouldPauseLan(mask: Int, lanReachableOverVpn: Boolean? = null): Boolean {
+        val st = state(mask)
+        if (st.isLocalPhysical()) return false
+        if (st.physical == "none") return true
+        if (st.vpn) return lanReachableOverVpn == false
+        return st.physical == "cellular"
+    }
+
+    fun needsVpnLanProbe(mask: Int): Boolean = state(mask).needsVpnLanProbe()
+
+    /** Coarse transport label shared with legacy web boot scripts for network-aware route probing. */
+    fun typeName(mask: Int): String = state(mask).legacyType()
 
     fun mask(hasWifi: Boolean, hasCellular: Boolean, hasEthernet: Boolean, hasVpn: Boolean): Int {
         var value = NONE

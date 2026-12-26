@@ -299,6 +299,6 @@ class HostProbeClient(
         /** Public tunnels can take several seconds for DNS + TLS + a cold request. */
         const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000
         const val DEFAULT_READ_TIMEOUT_MS = 10_000
-        const val DEFAULT_MAX_CONCURRENCY = 4
+        const val DEFAULT_MAX_CONCURRENCY = 6
     }
 }
