@@ -898,13 +898,17 @@ it('shows a service-node pairing QR from the ticket the node signs', async () =>
       })
       try {
         await command('start')
-        await vi.waitFor(async () => expect((await command('status')).serviceNode?.connected).toBe(true), {
-          timeout: 8000,
-        })
-        const state = await command('status')
+        let state = await command('status')
+        await vi.waitFor(
+          async () => {
+            state = await command('status')
+            expect(state.serviceNode?.connected).toBe(true)
+            expect(state.links).toHaveLength(1)
+            expect(state.links[0].base).toBe(fake.origin)
+          },
+          { timeout: 8000 },
+        )
         expect(state.phase).toBe('ready')
-        expect(state.links).toHaveLength(1)
-        expect(state.links[0].base).toBe(fake.origin)
         const url = new URL(state.links[0].url)
         expect(url.origin).toBe(fake.origin)
         expect(url.pathname).toBe('/pair')
