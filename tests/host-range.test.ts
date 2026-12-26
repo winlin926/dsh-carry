@@ -13,8 +13,9 @@ const supported = [
   '0.3.0-rc.5',
   '0.3.0',
   '0.4.0-alpha.1',
+  '0.4.0-rc.1',
 ]
-const rejected = ['0.2.1', '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0']
+const rejected = ['0.2.1', '0.4.0-alpha.2', '0.4.0-rc.2', '0.4.0']
 
 it('accepts the pinned host and its prerelease peers', () => {
   const host = pkg.devDependencies['@deepseek-ai/dsh']

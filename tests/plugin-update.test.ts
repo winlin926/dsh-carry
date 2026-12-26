@@ -579,7 +579,7 @@ describe('resolvePluginManager', () => {
 describe('panel wiring', () => {
   it('resolves the plugin manager by name instead of injecting it', () => {
     expect(SOURCE).toContain("export const inject = ['slots', 'connection']")
-    expect(SOURCE).toContain("ctx.get?.('remote.pluginManager')")
+    expect(SOURCE).toContain("ctx.get?.('remote:pluginManager') ?? ctx.get?.('remote.pluginManager')")
     expect(SOURCE).toContain('resolvePluginManager({ manager:')
   })
 

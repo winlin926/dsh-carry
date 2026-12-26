@@ -12,8 +12,10 @@ export const inject = ['slots', 'connection']
 
 export function apply(ctx: ClientContext): void {
   // The manager can be mounted after the panel. Read its live descriptor along with the service.
-  const manager = () =>
-    resolvePluginManager({ manager: ctx.get?.('remote.pluginManager'), typert: ctx.get?.('typert') })
+  const manager = () => {
+    const service = ctx.get?.('remote:pluginManager') ?? ctx.get?.('remote.pluginManager')
+    return resolvePluginManager({ manager: service, typert: ctx.get?.('typert') })
+  }
   const panelProps = (): PanelProps => ({ manager, locale: resolveClientLocale(ctx) })
 
   ctx.effect(() => {

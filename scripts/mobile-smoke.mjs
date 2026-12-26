@@ -37,6 +37,16 @@ function assertFreshBuild() {
 
 // Only require elements present in a fresh workspace. Menus, transcripts and popups are conditional.
 async function checkHostDom(page, version) {
+  // The host can show an unbound composer before it mounts the session and its right panel.
+  await page
+    .waitForFunction(
+      ({ mainSession, rightPanel }) => !!document.querySelector(mainSession) && !!document.querySelector(rightPanel),
+      hostDom,
+      { timeout: 10_000 },
+    )
+    .catch((error) => {
+      if (error.name !== 'TimeoutError') throw error
+    })
   const required = [
     'mainSession',
     'main',

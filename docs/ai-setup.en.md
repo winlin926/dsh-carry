@@ -38,7 +38,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 (lsof -nP -iTCP:43128 -sTCP:LISTEN 2>/dev/null || ss -tlnp 2>/dev/null | grep ':43128' || true)
 ```
 
-> DSH Carry 1.3.0 supports DSH `0.2.x` from `0.2.2-rc.1` (Node.js `>=24.9.0`), DSH `0.3.x` including the `0.3.0` release candidates, and DSH `0.4.0-alpha.1`. For the latter two, use Node.js `^24.22.3 || >=26.13.1`. If additional profiles exist (such as `web`), run `dsh plugin --profile <profile> list` to check whether `@winlin926/dsh-carry` is already installed.
+> This build supports DSH `0.2.x` from `0.2.2-rc.1` (Node.js `>=24.9.0`), plus `0.3.x` including the `0.3.0` release candidates, `0.4.0-alpha.1` and `0.4.0-rc.1` (Node.js `^24.22.3 || >=26.13.1`). Check the installed plugin’s `engines.dsh` range before upgrading. If additional profiles exist (such as `web`), run `dsh plugin --profile <profile> list` to check whether `@winlin926/dsh-carry` is already installed.
 
 ## Step 2: Report in plain language and recommend the shortest path
 

@@ -37,7 +37,7 @@
   ],
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || 0.4.0-alpha.1"
+    "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
   },
   "packageManager": "pnpm@10.28.0",
   "publishConfig": {
@@ -62,7 +62,7 @@
   ],
   "dsh": {
     "engines": {
-      "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || 0.4.0-alpha.1"
+      "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1"
     },
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -101,7 +101,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0 <5 || >=4.2.0-0 <4.3.0-0 || 4.2.2-alpha.3",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.1 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || 0.4.0-alpha.1",
+    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.1 <0.2.3-0 || >=0.2.3-0 <0.3.0-0 || >=0.3.0-0 <0.4.0-0 || 0.4.0-alpha.1 || 0.4.0-rc.1",
     "@deepseek-ai/schemastery": ">=3.19.0 <4 || >=3.20.0-0 <3.21.0-0 || 3.20.2-alpha.3",
     "react": ">=18.2.0 <20"
   },
@@ -112,11 +112,11 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
-    "@deepseek-ai/cordis": "4.2.2-alpha.3",
-    "@deepseek-ai/dsh": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-client-connection": "0.4.0-alpha.1",
-    "@deepseek-ai/dsh-host-webserver": "0.4.0-alpha.1",
-    "@deepseek-ai/schemastery": "3.20.2-alpha.3",
+    "@deepseek-ai/cordis": "4.3.0",
+    "@deepseek-ai/dsh": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.1",
+    "@deepseek-ai/schemastery": "3.21.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^22.20.0",

@@ -118,13 +118,13 @@ Android checks the computer's identity and access before switching addresses. It
 
 ## Compatibility
 
-DSH Carry 1.3.x supports:
+Supported versions for this build
 
 | DeepSeek Harness | Node.js |
 | --- | --- |
 | 0.2.2-rc.1 and later (0.2.x) | `>=24.9.0` |
 | 0.3.x (including 0.3.0 RCs) | `^24.22.3` or `>=26.13.1` |
-| 0.4.0-alpha.1 | `^24.22.3` or `>=26.13.1` |
+| 0.4.0-alpha.1, 0.4.0-rc.1 | `^24.22.3` or `>=26.13.1` |
 
 ## Common questions
 
