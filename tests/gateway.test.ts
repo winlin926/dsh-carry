@@ -2,7 +2,7 @@ import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPairSync, sign } from 'node:crypto'
-import { closeSync, ftruncateSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
+import { closeSync, ftruncateSync, mkdirSync, openSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { createServer as createNetServer, type Socket } from 'node:net'
@@ -354,6 +354,12 @@ describe('gateway admission and transport', () => {
     expect((await access(join(f.folder, 'other', 'demo.html'))).status).toBe(204)
     const pending = await (await access(join(f.folder, 'demo.html'))).json()
     expect(pending.files).toEqual(['notes.txt', 'private.json'])
+    // A short name or symlink pointing at the same file must find the same pending site.
+    const alias = join(tempDir('dsh-rc-alias-'), 'site')
+    symlinkSync(f.folder, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const aliased = await access(join(alias, 'demo.html'))
+    expect(aliased.status).toBe(200)
+    expect((await aliased.json()).token).toBe(pending.token)
     const grant = (files: string[], origin = f.base) =>
       fetch(endpoint, {
         method: 'POST',

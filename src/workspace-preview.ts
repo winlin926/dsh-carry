@@ -343,7 +343,8 @@ export class WorkspacePreviews {
         res.writeHead(400).end()
         return
       }
-      const path = normalizeForComparison(input)
+      // The request may arrive via an 8.3 short name or symlink; compare against the canonical path.
+      const path = normalizeForComparison(await realpath(input).catch(() => input))
       for (const [token, site] of [...this.sites].reverse()) {
         const { entry, requested } = site.resources
         if (!current(site) || normalizeForComparison(resolve(site.root, entry)) !== path) continue
