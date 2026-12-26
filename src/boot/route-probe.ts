@@ -1,8 +1,11 @@
 import type { remoteDirect } from '../boot-direct.js'
-import type { createRemoteRuntime } from '../remote-runtime.js'
+import type { RemoteSnapshot, createRemoteRuntime } from '../remote-runtime.js'
 import type { LaunchTimingMark } from './launch-timing.js'
-import type { NetworkHint } from './route-cache.js'
+import { resolveNetworkState, type NetworkHint } from './route-cache.js'
 import type { BootContext } from './types.js'
+
+const LAN_REPROBE_TIMEOUT_MS = 2500
+const PUBLIC_REPROBE_TIMEOUT_MS = 10_000
 
 /** Own the single in-flight route sample and wake a lost carrier without reloading the page. */
 export function installRouteProbe(
@@ -16,18 +19,23 @@ export function installRouteProbe(
   const unavailable = () => {
     if (navigator.onLine === false) return true
     if (entry !== 'lan') return false
-    const type = network().type
-    return type === 'cellular' || type === 'none'
+    const { physical, vpn } = resolveNetworkState(network())
+    return physical === 'none' || (physical === 'cellular' && !vpn)
   }
   let cancelHandshake: (() => void) | undefined
+  let cancelHandshakePhase: RemoteSnapshot['phase'] | undefined
   runtime.api.subscribe(() => {
-    if (cancelHandshake && runtime.api.getSnapshot().phase !== 'reconnecting') {
+    if (cancelHandshake && runtime.api.getSnapshot().phase !== cancelHandshakePhase) {
       cancelHandshake()
       cancelHandshake = undefined
+      cancelHandshakePhase = undefined
     }
   })
   let pendingProbe: AbortController | undefined
-  const reprobe = async (nextLine?: 'lan' | 'public'): Promise<number | undefined> => {
+  const reprobe = async (
+    nextLine?: 'lan' | 'public',
+    options?: { checkZombie?: boolean },
+  ): Promise<number | undefined> => {
     if (unavailable()) return
     if (link) {
       if (typeof link.reprobe === 'function') link.reprobe(nextLine)
@@ -39,7 +47,8 @@ export function installRouteProbe(
     pendingProbe?.abort()
     const controller = new AbortController()
     pendingProbe = controller
-    const timeout = setTimeout(() => controller.abort(), 2500)
+    const timeoutMs = entry === 'lan' ? LAN_REPROBE_TIMEOUT_MS : PUBLIC_REPROBE_TIMEOUT_MS
+    const timeout = setTimeout(() => controller.abort(), timeoutMs)
     const started = performance.now()
     try {
       const response = await routedFetch('/rc/ping', {
@@ -54,8 +63,15 @@ export function installRouteProbe(
       if (phase === 'reconnecting' && !document.hidden) {
         timing?.('network_reachable', { ms })
         cancelHandshake?.()
+        cancelHandshakePhase = 'reconnecting'
         cancelHandshake = runtime.wakeCarrier(() => !unavailable(), timing)
         if (entry === 'lan') window.dispatchEvent(new Event('dsh-rc-lan-reachable'))
+      } else if (phase === 'connected' && options?.checkZombie && !document.hidden) {
+        // After Wi-Fi roaming or a network switch, the existing WS may still report OPEN
+        // while stuck half-open on the old IP/AP. Schedule a liveness replacement check.
+        cancelHandshake?.()
+        cancelHandshakePhase = 'connected'
+        cancelHandshake = runtime.wakeCarrier(() => !unavailable(), timing, { checkZombie: true })
       }
       return ms
     } catch {
@@ -66,7 +82,7 @@ export function installRouteProbe(
     }
   }
 
-  // A LAN page has no WebRTC controller. Wake the DSH carrier as soon as the entry answers.
+  // A page without a WebRTC controller wakes the DSH carrier as soon as the entry answers.
   if (!link) {
     let generation = 0
     let wakeTimer: ReturnType<typeof setTimeout> | undefined
@@ -74,14 +90,27 @@ export function installRouteProbe(
       const id = ++generation
       clearTimeout(wakeTimer)
       cancelHandshake?.()
+      cancelHandshake = undefined
+      cancelHandshakePhase = undefined
       pendingProbe?.abort()
       if (document.hidden || event.type === 'offline' || unavailable()) return
+      const networkTransition = event.type === 'dsh-rc-network-changed' || event.type === 'online'
       const check = async (retries: number) => {
-        if (id !== generation || document.hidden || unavailable() || runtime.api.getSnapshot().phase !== 'reconnecting')
-          return
-        const latency = await reprobe()
-        if (id === generation && latency === undefined && retries > 0 && !pendingProbe) {
+        if (id !== generation || document.hidden || unavailable()) return
+        const phase = runtime.api.getSnapshot().phase
+        const checkZombie = networkTransition && phase === 'connected'
+        if (phase !== 'reconnecting' && !checkZombie) return
+        const latency = await reprobe(undefined, { checkZombie })
+        if (id !== generation) return
+        if (latency === undefined && retries > 0 && !pendingProbe) {
           wakeTimer = setTimeout(() => void check(retries - 1), 600)
+        } else if (
+          latency === undefined &&
+          retries === 0 &&
+          checkZombie &&
+          runtime.api.getSnapshot().phase === 'connected'
+        ) {
+          runtime.report('network')
         }
       }
       // Android already coalesces transport changes. A short delay merges its online event.

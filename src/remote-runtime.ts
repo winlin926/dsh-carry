@@ -29,7 +29,7 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   if (version && !/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$/.test(version)) version = undefined
   let connection: ConnectionFace | undefined
   let release: (() => void) | undefined
-  let mux: { open: boolean; route: RemoteSnapshot['route'] } | undefined
+  let mux: { open: boolean; route: RemoteSnapshot['route']; lastActivityAt: number } | undefined
   let seenMux = false
   let reason: RemoteSnapshot['reason']
   let directLatencyMs: number | undefined
@@ -116,13 +116,19 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
     refresh()
   }
   const observeMux = (socket: Pick<WebSocket, 'addEventListener'>, route: RemoteSnapshot['route']) => {
-    const candidate = { open: false, route }
+    const candidate = { open: false, route, lastActivityAt: performance.now() }
     mux = candidate
     seenMux = true
     socket.addEventListener('open', () => {
       if (mux === candidate) {
         candidate.open = true
+        candidate.lastActivityAt = performance.now()
         refresh()
+      }
+    })
+    socket.addEventListener('message', () => {
+      if (mux === candidate) {
+        candidate.lastActivityAt = performance.now()
       }
     })
     socket.addEventListener('close', () => {
@@ -143,9 +149,34 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   // A successful ping can race the Host's own online handler. Aborting its new
   // WebSocket here would start yet another browser reconnect delay.
   let lastWake = -Infinity
-  const wakeCarrier = (available: () => boolean, mark?: (event: string) => void) => {
+  const wakeCarrier = (
+    available: () => boolean,
+    mark?: (event: string) => void,
+    options?: { checkZombie?: boolean },
+  ) => {
     const owner = connection
     const attempt = mux
+    if (options?.checkZombie && snapshot.phase === 'connected') {
+      if (!owner || !attempt || !attempt.open || !available() || document.hidden) return
+      const seenActivity = attempt.lastActivityAt
+      const timer = setTimeout(() => {
+        if (
+          owner === connection &&
+          available() &&
+          !document.hidden &&
+          snapshot.phase === 'connected' &&
+          mux === attempt &&
+          attempt.open &&
+          attempt.lastActivityAt === seenActivity
+        ) {
+          if (performance.now() - lastWake < 1000) return
+          lastWake = performance.now()
+          owner.reconnect()
+          mark?.('carrier_wake')
+        }
+      }, 2900)
+      return () => clearTimeout(timer)
+    }
     const allowed = () => owner === connection && available() && !document.hidden && snapshot.phase === 'reconnecting'
     const resume = () => {
       if (performance.now() - lastWake < 1000) return
@@ -159,9 +190,8 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
       resume()
       return
     }
-    if (entry !== 'lan') return
-    // A socket from before the network change can still report OPEN. Only
-    // replace that particular attempt if it makes no further progress.
+    // A socket from before the network change can still report OPEN (on both LAN and public entries).
+    // Only replace that particular attempt if it makes no further progress.
     const opened = attempt.open
     const timer = setTimeout(
       () => {

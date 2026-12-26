@@ -3,7 +3,7 @@ import { installRouteProbe } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
-import { getNativeBridge } from '../shared/native-bridge.js'
+import { getNativeNetworkState } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
@@ -30,12 +30,7 @@ export function createDirectControl(options: {
   let lastDirectTiming = ''
 
   const networkHint = (): NetworkHint => {
-    let nativeType = ''
-    try {
-      nativeType = getNativeBridge()?.getNetworkType?.() ?? ''
-    } catch {
-      nativeType = ''
-    }
+    const nativeState = getNativeNetworkState()
     const nav =
       typeof navigator === 'undefined'
         ? undefined
@@ -43,14 +38,23 @@ export function createDirectControl(options: {
             connection?: { type?: string; effectiveType?: string }
           })
     const connection = nav?.connection
+    const effectiveType = typeof connection?.effectiveType === 'string' ? connection.effectiveType : undefined
+    if (nativeState) {
+      const type = nativeState.physical === 'unknown' && nativeState.vpn ? 'vpn' : nativeState.physical
+      return {
+        type,
+        physical: nativeState.physical,
+        vpn: nativeState.vpn,
+        entry: context?.entry,
+        ...(effectiveType ? { effectiveType } : {}),
+      }
+    }
     const type =
-      nativeType ||
-      (nav?.onLine === false
+      nav?.onLine === false
         ? 'none'
         : typeof connection?.type === 'string' && connection.type
           ? connection.type
-          : 'unknown')
-    const effectiveType = typeof connection?.effectiveType === 'string' ? connection.effectiveType : undefined
+          : 'unknown'
     return { type, entry: context?.entry, ...(effectiveType ? { effectiveType } : {}) }
   }
 
@@ -143,11 +147,15 @@ export function createDirectControl(options: {
         network: networkHint().type,
       })
     }
+    const isUnsentDirectError = (error: unknown): boolean =>
+      Boolean(error && typeof error === 'object' && (error as { directUnsent?: unknown }).directUnsent === true)
     if (useDirect) {
       try {
         return await link.fetch(input, init)
       } catch (error) {
-        if (!safeRead || signal?.aborted) throw error
+        const bodyReusable = !(init?.body instanceof ReadableStream) && !(input instanceof Request && input.bodyUsed)
+        const canReroute = safeRead || (isUnsentDirectError(error) && bodyReusable)
+        if (!canReroute || signal?.aborted) throw error
       }
     }
     // Only a read can try the other line after an ambiguous failure. A write may already have reached the Host.
@@ -188,23 +196,40 @@ export function createDirectControl(options: {
       }
     }
     const nativeShell = typeof navigator !== 'undefined' && /\bDshCarry\//.test(navigator.userAgent ?? '')
-    const nativeNetworkReady = Boolean(getNativeBridge()?.getNetworkType?.())
+    const nativeNetworkReady = getNativeNetworkState() !== null
     if (!nativeShell || nativeNetworkReady) {
       startDirect()
     } else {
       let started = false
-      const startOnce = (): void => {
+      let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+      const onNativeReady = (): void => {
+        clearTimeout(fallbackTimer)
+        fallbackTimer = undefined
+        if (!started) {
+          started = true
+          startDirect()
+          return
+        }
+        // Native bridge arrived after the 350ms fallback started blind negotiation:
+        // re-evaluate network policy now and abort doomed ICE on cellular/offline.
+        if (typeof link.reconcileNetworkPolicy === 'function') {
+          link.reconcileNetworkPolicy()
+        } else {
+          link.checkLines?.()
+        }
+      }
+      window.addEventListener('dsh-rc-native-ready', onNativeReady, { once: true })
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = undefined
         if (started) return
         started = true
         startDirect()
-      }
-      window.addEventListener('dsh-rc-native-ready', startOnce, { once: true })
-      setTimeout(startOnce, 350)
+      }, 350)
     }
     const checkNetwork = (wakeIce = false) => {
       link.invalidateUpstream()
       if (wakeIce) link.resetIceBackoff?.(true)
-      if (!document.hidden) link.checkLines()
+      if (!document.hidden) link.checkLines(wakeIce)
     }
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) checkNetwork(false)

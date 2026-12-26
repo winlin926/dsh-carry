@@ -107,4 +107,44 @@ describe('network-aware route policy', () => {
     expect(memory.read('wifi:public')).toBeUndefined()
     expect(() => memory.write('wifi:public', 'direct')).not.toThrow()
   })
+
+  it('splits route-cache keys by { physical, vpn } and allows short direct probing on cellular+vpn', () => {
+    const now = 1_800_000_000_000
+    expect(networkFingerprint({ physical: 'wifi', vpn: false, entry: 'public' })).toBe('wifi:public')
+    expect(networkFingerprint({ physical: 'wifi', vpn: true, entry: 'public' })).toBe('wifi+vpn:public')
+    expect(networkFingerprint({ physical: 'cellular', vpn: false, entry: 'public' })).toBe('cellular:public')
+    expect(networkFingerprint({ physical: 'cellular', vpn: true, entry: 'public' })).toBe('cellular+vpn:public')
+    expect(networkFingerprint({ type: 'vpn', entry: 'public' })).toBe('vpn:public')
+
+    // Plain cellular skips direct, while cellular+vpn allows a short LAN probe.
+    expect(directAttemptAllowed({ physical: 'cellular', vpn: false, entry: 'public' }, undefined, 0, now)).toBe(false)
+    expect(directAttemptAllowed({ physical: 'cellular', vpn: true, entry: 'public' }, undefined, 0, now)).toBe(true)
+    // Offline (physical=none) is always blocked even if vpn is stale-true.
+    expect(directAttemptAllowed({ physical: 'none', vpn: true, entry: 'public' }, undefined, 0, now)).toBe(false)
+
+    // Negative upstream memory on cellular+vpn expires after 5 minutes (same as Wi-Fi), not 24h.
+    expect(
+      directAttemptAllowed(
+        { physical: 'cellular', vpn: true, entry: 'public' },
+        { line: 'upstream', at: now - 5_000 },
+        0,
+        now,
+      ),
+    ).toBe(false)
+    expect(
+      directAttemptAllowed(
+        { physical: 'cellular', vpn: true, entry: 'public' },
+        { line: 'upstream', at: now - UPSTREAM_WIFI_MEMORY_TTL_MS - 1 },
+        0,
+        now,
+      ),
+    ).toBe(true)
+
+    // Separate route memory keys ensure wifi+vpn and cellular+vpn never poison each other.
+    const storage = memoryStorage()
+    const memory = createLocalRouteMemory(storage)
+    memory.write(networkFingerprint({ physical: 'cellular', vpn: true, entry: 'public' }), 'upstream', now)
+    expect(memory.read(networkFingerprint({ physical: 'wifi', vpn: true, entry: 'public' }))).toBeUndefined()
+    expect(memory.read(networkFingerprint({ physical: 'wifi', vpn: false, entry: 'public' }))).toBeUndefined()
+  })
 })

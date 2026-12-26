@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { getNativeBridge, type DshCarryNativeBridge } from '../src/shared/native-bridge.js'
+import { getNativeBridge, getNativeNetworkState, type DshCarryNativeBridge } from '../src/shared/native-bridge.js'
 
 function bridge(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -128,4 +128,35 @@ it('passes optional v1 device-name, app-settings and boot-state extensions throu
   expect(openAppSettings).toHaveBeenCalledOnce()
   resolved?.reportBootState?.('{"stage":"connecting","progress":null,"label":"x"}')
   expect(reportBootState).toHaveBeenCalledWith('{"stage":"connecting","progress":null,"label":"x"}')
+})
+
+it('parses getNetworkState JSON and falls back cleanly to legacy getNetworkType', () => {
+  withWindow({
+    dshCarryNative: bridge({
+      getNetworkState: () => '{"physical":"cellular","vpn":true}',
+      getNetworkType: () => 'vpn',
+    }),
+  })
+  expect(getNativeNetworkState()).toEqual({ physical: 'cellular', vpn: true })
+
+  // Malformed getNetworkState falls back to getNetworkType.
+  withWindow({
+    dshCarryNative: bridge({
+      getNetworkState: () => '{bad-json',
+      getNetworkType: () => 'wifi',
+    }),
+  })
+  expect(getNativeNetworkState()).toEqual({ physical: 'wifi', vpn: false })
+
+  // Legacy client exposing only getNetworkType('vpn') maps to unknown + vpn:true.
+  withWindow({
+    dshCarryNative: bridge({
+      getNetworkType: () => 'vpn',
+    }),
+  })
+  expect(getNativeNetworkState()).toEqual({ physical: 'unknown', vpn: true })
+
+  // Client with neither method returns null.
+  withWindow({ dshCarryNative: bridge() })
+  expect(getNativeNetworkState()).toBeNull()
 })

@@ -2,6 +2,8 @@ export type RouteLine = 'direct' | 'upstream'
 
 export interface NetworkHint {
   type?: string
+  physical?: string
+  vpn?: boolean
   entry?: 'lan' | 'public'
   effectiveType?: string
 }
@@ -39,15 +41,28 @@ export function normalizeNetworkType(raw?: string): string {
   return 'unknown'
 }
 
-/** Stable per-network key so a successful line on Wi-Fi does not suppress probing on cellular. */
-export function networkFingerprint(hint: NetworkHint): string {
+export function resolveNetworkState(hint: NetworkHint): { physical: string; vpn: boolean } {
+  if (hint.physical !== undefined) {
+    const physical = normalizeNetworkType(hint.physical)
+    return { physical: physical === 'vpn' ? 'unknown' : physical, vpn: hint.vpn === true }
+  }
   const type = normalizeNetworkType(hint.type)
+  if (type === 'vpn') return { physical: 'unknown', vpn: true }
+  return { physical: type, vpn: hint.vpn === true }
+}
+
+/** Stable per-network key so a successful line on Wi-Fi does not suppress probing on cellular or across VPN states. */
+export function networkFingerprint(hint: NetworkHint): string {
+  const legacyVpnOnly =
+    hint.physical === undefined && hint.vpn === undefined && normalizeNetworkType(hint.type) === 'vpn'
+  const { physical, vpn } = resolveNetworkState(hint)
+  const net = legacyVpnOnly ? 'vpn' : vpn ? physical + '+vpn' : physical
   const entry = hint.entry === 'lan' || hint.entry === 'public' ? hint.entry : 'unknown'
   const effective =
-    type === 'unknown' && typeof hint.effectiveType === 'string'
+    physical === 'unknown' && !legacyVpnOnly && typeof hint.effectiveType === 'string'
       ? hint.effectiveType.trim().toLowerCase().slice(0, 12)
       : ''
-  return effective ? type + ':' + entry + ':' + effective : type + ':' + entry
+  return effective ? net + ':' + entry + ':' + effective : net + ':' + entry
 }
 
 export function freshRouteMemory(
@@ -65,9 +80,10 @@ export function freshRouteMemory(
 /**
  * Decide whether an automatic direct/LAN attempt is worthwhile.
  * - Same Wi-Fi/LAN without a fresh negative memory: attempt direct first.
- * - Cellular: skip doomed LAN ICE attempts unless this network recently proved direct works.
- * - Negative `upstream` memory on non-cellular networks uses a short TTL (5 min) because `wifi:public`
- *   spans different Wi-Fi networks; positive `direct` memory lasts 24h.
+ * - Plain cellular (without VPN): skip doomed LAN ICE attempts unless this network recently proved direct works.
+ * - Cellular + VPN: allow a short direct/LAN probe (supports WireGuard/Tailscale while failing fast on local proxy VPNs).
+ * - Negative `upstream` memory on non-plain-cellular networks uses a short TTL (5 min) because `wifi:public`
+ *   and `cellular+vpn:public` span different SSIDs/tunnels; positive `direct` memory lasts 24h.
  * - Upstream failures always allow a direct fallback attempt.
  */
 export function directAttemptAllowed(
@@ -77,13 +93,14 @@ export function directAttemptAllowed(
   now = Date.now(),
 ): boolean {
   if (upstreamFailures > 0) return true
-  const type = normalizeNetworkType(hint.type)
-  if (type === 'none') return false
-  const ttl = remembered?.line === 'upstream' && type !== 'cellular' ? UPSTREAM_WIFI_MEMORY_TTL_MS : ROUTE_MEMORY_TTL_MS
+  const { physical, vpn } = resolveNetworkState(hint)
+  if (physical === 'none') return false
+  const plainCellular = physical === 'cellular' && !vpn
+  const ttl = remembered?.line === 'upstream' && !plainCellular ? UPSTREAM_WIFI_MEMORY_TTL_MS : ROUTE_MEMORY_TTL_MS
   const fresh = freshRouteMemory(remembered, now, ttl)
   if (fresh?.line === 'upstream') return false
   if (fresh?.line === 'direct') return true
-  if (type === 'cellular') return false
+  if (plainCellular) return false
   return true
 }
 

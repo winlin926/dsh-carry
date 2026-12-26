@@ -32,7 +32,54 @@ export interface DshCarryNativeBridge {
   replyBack?(requestId: string, consumed: boolean): void
 }
 
+export type PhysicalNetworkType = 'wifi' | 'ethernet' | 'cellular' | 'none' | 'unknown'
+
+export interface NativeNetworkState {
+  physical: PhysicalNetworkType
+  vpn: boolean
+}
+
 const NATIVE_PLATFORMS: readonly NativePlatform[] = ['android', 'ios', 'harmony']
+
+function normalizePhysicalNetwork(raw: unknown): PhysicalNetworkType {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (value === 'wifi' || value === 'wi-fi' || value === 'wlan') return 'wifi'
+  if (value === 'ethernet' || value === 'lan' || value === 'wired') return 'ethernet'
+  if (value === 'cellular' || value === 'cell' || value === 'mobile') return 'cellular'
+  if (value === 'none' || value === 'offline') return 'none'
+  return 'unknown'
+}
+
+export function getNativeNetworkState(
+  bridge: DshCarryNativeBridge | null = getNativeBridge(),
+): NativeNetworkState | null {
+  if (!bridge) return null
+  try {
+    const rawState = bridge.getNetworkState?.()
+    if (typeof rawState === 'string' && rawState.trim()) {
+      const parsed = JSON.parse(rawState) as { physical?: unknown; vpn?: unknown } | null
+      if (parsed && typeof parsed === 'object') {
+        return {
+          physical: normalizePhysicalNetwork(parsed.physical),
+          vpn: parsed.vpn === true,
+        }
+      }
+    }
+  } catch {
+    /* fall back to legacy getNetworkType() */
+  }
+  try {
+    const rawType = bridge.getNetworkType?.()
+    if (typeof rawType === 'string' && rawType.trim()) {
+      const value = rawType.trim().toLowerCase()
+      if (value === 'vpn') return { physical: 'unknown', vpn: true }
+      return { physical: normalizePhysicalNetwork(value), vpn: false }
+    }
+  } catch {
+    /* bridge method unavailable */
+  }
+  return null
+}
 
 export function getNativeBridge(): DshCarryNativeBridge | null {
   if (typeof window === 'undefined') return null

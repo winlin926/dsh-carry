@@ -79,6 +79,22 @@ export class DirectHost {
     if (typeof sdp !== 'string' || !sdp.startsWith('v=0') || sdp.length > 256 * 1024)
       throw new Error('直连的协商描述不合法。')
     const { RTCPeerConnection } = await this.load()
+    if (this.closed) throw new Error('直连会话不可用或已达上限。')
+    const existingForDevice = this.byDevice.get(deviceId)
+    if (existingForDevice && existingForDevice.size >= 6) {
+      let oldestUnconnected: Session | undefined
+      for (const id of existingForDevice) {
+        const candidate = this.sessions.get(id)
+        if (
+          candidate &&
+          !candidate.connected &&
+          (!oldestUnconnected || candidate.createdAt < oldestUnconnected.createdAt)
+        ) {
+          oldestUnconnected = candidate
+        }
+      }
+      if (oldestUnconnected) this.drop(oldestUnconnected.sessionId, 'offer-replaced')
+    }
     if (this.closed || this.sessions.size >= 64 || (this.byDevice.get(deviceId)?.size ?? 0) >= 6)
       throw new Error('直连会话不可用或已达上限。')
     const sessionId = randomBytes(18).toString('base64url')

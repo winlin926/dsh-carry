@@ -1,9 +1,10 @@
 import { ChannelSocket, DIRECT_MAX_BUFFERED_AMOUNT, assertSocketSendCapacity } from './boot/channel-socket.js'
 import { LineSelector, type DirectRouteLine, type RoutePreference } from './boot/line-selector.js'
 import {
+  UPSTREAM_WIFI_MEMORY_TTL_MS,
   directAttemptAllowed,
   networkFingerprint,
-  normalizeNetworkType,
+  resolveNetworkState,
   type NetworkHint,
   type RouteMemoryAccess,
   type RouteMemoryEntry,
@@ -22,6 +23,15 @@ import {
 } from './direct/protocol.js'
 
 export { ChannelSocket, LineSelector, type DirectRouteLine, type RoutePreference }
+
+/** Thrown when a direct-channel fetch fails before the `open` frame was written to SCTP, so rerouting is safe. */
+export class DirectUnsentError extends Error {
+  readonly directUnsent = true
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'DirectUnsentError'
+  }
+}
 
 export interface RemoteDirectOptions {
   signalPath: string
@@ -52,7 +62,12 @@ const MAX_CELLULAR_ICE_FAILURES = 3
 /** A public entry can take several seconds to answer; only a missing response is a probe failure. */
 const UPSTREAM_PROBE_TIMEOUT_MS = 10_000
 const CONNECT_TIMEOUT_MS = 30_000
+const CELLULAR_VPN_CONNECT_TIMEOUT_MS = 6_000
+const ICE_GATHERING_TIMEOUT_MS = 3_000
+const CELLULAR_VPN_ICE_GATHERING_TIMEOUT_MS = 1_500
 const OFFER_TIMEOUT_MS = 15_000
+const PING_TIMEOUT_MS = 2_000
+const URGENT_PING_TIMEOUT_MS = 800
 
 export function remoteDirect(options: RemoteDirectOptions) {
   const encoder = new TextEncoder()
@@ -66,23 +81,41 @@ export function remoteDirect(options: RemoteDirectOptions) {
   let retry: any
   let attempt = 0
   let probing: any
+  let probingUrgent = false
   let ticker: any
   let failures = 0
   let opened = false
   let sequence = 0
-  let probeStarted = 0
+  let pendingPingId = ''
+  let pendingPingStarted = 0
+  let helloSentAt = 0
+  let suspectDisconnect = false
+  let lastDrainAt = 0
   let publicProbe: Promise<void> | undefined
   let probeGeneration = 0
   let upstreamAbort: AbortController | undefined
+  let signalAbort: AbortController | undefined
+  let cancelIceGathering: (() => void) | undefined
   let connectTimer: ReturnType<typeof options.setTimeout> | undefined
+  let connectTimerTimeoutMs = 0
   let consecutiveIceFailures = 0
   let icePaused = false
+  let icePausedAt = 0
+  let icePausedFingerprint = ''
+  let lastKnownFingerprint = ''
   let offerAnswered = false
   let stableUpstreamStreak = 0
   let nextUpstreamProbeAt = 0
 
   const currentHint = (): NetworkHint => options.network?.() ?? { type: 'unknown' }
   const currentFingerprint = (): string => networkFingerprint(currentHint())
+  const isCellularVpn = (hint: NetworkHint): boolean => {
+    const { physical, vpn } = resolveNetworkState(hint)
+    return physical === 'cellular' && vpn
+  }
+  const maxIceFailuresFor = (hint: NetworkHint): number => (isCellularVpn(hint) ? 1 : MAX_CELLULAR_ICE_FAILURES)
+  const connectTimeoutFor = (hint: NetworkHint): number =>
+    isCellularVpn(hint) ? CELLULAR_VPN_CONNECT_TIMEOUT_MS : CONNECT_TIMEOUT_MS
   const recallLine = (): 'direct' | 'upstream' | undefined => {
     try {
       return options.routeMemory?.read(currentFingerprint())?.line
@@ -107,7 +140,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       /* route memory is an optimisation only */
     }
   }
-  const policyDecision = (): { allowed: boolean; reason?: string } => {
+  const policyDecision = (now = Date.now()): { allowed: boolean; reason?: string } => {
     const hint = currentHint()
     let remembered: RouteMemoryEntry | undefined
     try {
@@ -115,14 +148,11 @@ export function remoteDirect(options: RemoteDirectOptions) {
     } catch {
       remembered = undefined
     }
-    const allowed = directAttemptAllowed(hint, remembered, selector.upstreamFailures)
+    const allowed = directAttemptAllowed(hint, remembered, selector.upstreamFailures, now)
     if (allowed) return { allowed: true }
+    const { physical, vpn } = resolveNetworkState(hint)
     const reason =
-      remembered?.line === 'upstream'
-        ? 'remembered-upstream'
-        : normalizeNetworkType(hint.type) === 'cellular'
-          ? 'cellular'
-          : 'offline'
+      remembered?.line === 'upstream' ? 'remembered-upstream' : physical === 'cellular' && !vpn ? 'cellular' : 'offline'
     return { allowed: false, reason }
   }
 
@@ -130,6 +160,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     resolve: (response: Response) => void
     reject: (error: unknown) => void
     head: boolean
+    openSent: boolean
     progressed: number
     timer?: ReturnType<typeof options.setTimeout>
     cleanup?: () => void
@@ -169,15 +200,45 @@ export function remoteDirect(options: RemoteDirectOptions) {
     nextUpstreamProbeAt = 0
   }
 
+  function pauseIce(logLine?: string, reportReason?: string): void {
+    const wasPaused = icePaused
+    icePaused = true
+    icePausedAt = Date.now()
+    icePausedFingerprint = currentFingerprint()
+    if (!wasPaused) {
+      if (logLine) options.log?.(logLine)
+      if (reportReason) report(reportReason)
+    }
+  }
+
   function resetIceBackoff(clearMemory = false): void {
     consecutiveIceFailures = 0
     icePaused = false
+    icePausedAt = 0
+    icePausedFingerprint = ''
     attempt = 0
     if (clearMemory) clearUpstreamMemory()
     if (retry !== undefined) {
       options.clearTimeout(retry)
       retry = undefined
     }
+  }
+
+  function maybeResumeIce(now = Date.now()): boolean {
+    if (!icePaused) return true
+    if (selector.preference === 'public' && selector.upstreamFailures === 0) return false
+    const hint = currentHint()
+    const fp = networkFingerprint(hint)
+    const policy = policyDecision(now)
+    if (!policy.allowed) return false
+    const fpChanged = icePausedFingerprint !== '' && fp !== icePausedFingerprint
+    const ttlExpired = icePausedAt > 0 && now - icePausedAt >= UPSTREAM_WIFI_MEMORY_TTL_MS
+    const limitReached = consecutiveIceFailures >= maxIceFailuresFor(hint)
+    if (!limitReached || fpChanged || ttlExpired) {
+      resetIceBackoff(false)
+      return true
+    }
+    return false
   }
 
   function invalidateUpstream(): void {
@@ -213,9 +274,17 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
         const preferred = response.headers.get('x-dsh-line-preference')
         const { preferenceChanged } = selector.recordUpstreamSuccess(started, Date.now(), preferred)
-        // Do not poison Wi-Fi route memory with `upstream` while direct ICE is still negotiating.
-        if (selector.line === 'upstream' && (selector.preference === 'public' || icePaused)) {
-          rememberLine('upstream')
+        // Do not poison or refresh Wi-Fi/VPN route memory on every probe while `icePaused` or `public`.
+        // Record `upstream` only when preference explicitly switches to `public` or on an initial plain-cellular probe.
+        if (selector.line === 'upstream') {
+          if (preferenceChanged && selector.preference === 'public') {
+            rememberLine('upstream')
+          } else {
+            const { physical, vpn } = resolveNetworkState(currentHint())
+            if (physical === 'cellular' && !vpn && !recallLine()) {
+              rememberLine('upstream')
+            }
+          }
         }
         if (preferenceChanged && selector.preference === 'lan') {
           clearUpstreamMemory()
@@ -309,28 +378,57 @@ export function remoteDirect(options: RemoteDirectOptions) {
     opened = true
     consecutiveIceFailures = 0
     icePaused = false
+    icePausedAt = 0
+    icePausedFingerprint = ''
+    suspectDisconnect = false
+    lastDrainAt = 0
+    lastKnownFingerprint = currentFingerprint()
     resetUpstreamBackoff()
+    helloSentAt = Date.now()
     send('hello', 'hello', controlPayload({ protocol: DIRECT_PROTOCOL, sessionId }))
     probe()
-    ticker = options.setInterval(probe, 5_000)
+    ticker = options.setInterval(() => probe(), 5_000)
   }
 
-  function probe(): void {
+  function probe(opts: { urgent?: boolean } = {}): void {
     if (closed || options.visible?.() === false || !channel || channel.readyState !== 'open') return
+    const urgent = opts.urgent === true
     const now = Date.now()
-    if (now >= nextUpstreamProbeAt) void probeUpstream()
-    if (probing) return
-    // A congested send queue is not a dead line: skip this round and let the next tick retry.
-    if (channel.bufferedAmount > UPLOAD_HIGH_WATER) return
+    if (urgent || now >= nextUpstreamProbeAt) void probeUpstream()
+    if (probing !== undefined) {
+      if (!urgent || probingUrgent) return
+      options.clearTimeout(probing)
+      probing = undefined
+    }
+    const ignoreBacklog = urgent || suspectDisconnect
+    if (!ignoreBacklog && channel.bufferedAmount > UPLOAD_HIGH_WATER) {
+      // Only defer a ping during a healthy, actively draining upload; never deadlock after a disconnect or stall.
+      const activelyDraining = lastDrainAt > 0 && now - lastDrainAt < 5_000
+      if (activelyDraining) return
+    }
+    if (!urgent && pendingPingId && now - pendingPingStarted < PING_TIMEOUT_MS) return
     const id = newId()
-    probeStarted = Date.now()
+    pendingPingId = id
+    pendingPingStarted = now
+    probingUrgent = urgent || suspectDisconnect
+    const timeoutMs = probingUrgent ? URGENT_PING_TIMEOUT_MS : PING_TIMEOUT_MS
     probing = options.setTimeout(() => {
       probing = undefined
+      const wasUrgent = probingUrgent
+      probingUrgent = false
       if (options.visible?.() === false) return
-      if (channel && channel.bufferedAmount > UPLOAD_HIGH_WATER) return
+      if (!wasUrgent && !suspectDisconnect && channel && channel.bufferedAmount > UPLOAD_HIGH_WATER) {
+        const activelyDraining = lastDrainAt > 0 && Date.now() - lastDrainAt < 5_000
+        if (activelyDraining) return
+      }
       failures++
-      if (failures >= 2) reset('直连线路超时。')
-    }, 2_000)
+      if (failures >= 2) {
+        reset('直连线路超时。')
+        return
+      }
+      // Retry immediately on first failure instead of waiting for the next 5s tick.
+      probe({ urgent: true })
+    }, timeoutMs)
     try {
       send('ping', id, new Uint8Array())
     } catch {
@@ -338,15 +436,23 @@ export function remoteDirect(options: RemoteDirectOptions) {
     }
   }
 
-  function noteActivity(): void {
-    if (probing === undefined) return
-    options.clearTimeout(probing)
-    probing = undefined
+  function noteLiveness(): void {
+    if (probing !== undefined) {
+      options.clearTimeout(probing)
+      probing = undefined
+      probingUrgent = false
+    }
     failures = 0
+    suspectDisconnect = false
     consecutiveIceFailures = 0
     icePaused = false
+    icePausedAt = 0
+    icePausedFingerprint = ''
     attempt = 0
-    const { initial } = selector.recordDirectPong(probeStarted, Date.now())
+  }
+
+  function recordRtt(startedAt: number): void {
+    const { initial } = selector.recordDirectPong(startedAt, Date.now())
     if (selector.directSlow > 0) resetUpstreamBackoff()
     const previousLine = selector.line
     selectLine()
@@ -379,7 +485,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
         failProtocol('直连协议版本不兼容，请刷新页面后重试。')
         return
       }
-      noteActivity()
+      noteLiveness()
+      if (!selector.ready) {
+        recordRtt(helloSentAt || pendingPingStarted || Date.now())
+      }
       return
     }
     if (frame.t === 'fail' && frame.id === 'hello') {
@@ -391,7 +500,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       )
       return
     }
-    noteActivity()
+    noteLiveness()
     if (frame.t === 'ping') {
       try {
         send('pong', frame.id, frame.payload)
@@ -401,6 +510,12 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return
     }
     if (frame.t === 'pong') {
+      if (pendingPingId && frame.id === pendingPingId) {
+        const started = pendingPingStarted
+        pendingPingId = ''
+        pendingPingStarted = 0
+        recordRtt(started)
+      }
       return
     }
     const pending = sockets.get(frame.id)
@@ -571,13 +686,53 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
 
   function cancelCall(id: string, error?: Error): void {
-    if (!calls.has(id)) return
-    try {
-      send('cancel', id, new Uint8Array())
-    } catch {
-      /* the channel already closed */
+    const call = calls.get(id)
+    if (!call) return
+    if (call.openSent) {
+      try {
+        send('cancel', id, new Uint8Array())
+      } catch {
+        /* the channel already closed */
+      }
     }
     settle(id, error)
+  }
+
+  function tearDownStalePeer(reason: string): boolean {
+    if (!peer || channel?.readyState === 'open') return false
+    const previous = peer
+    const previousChannel = channel
+    cancelIceGathering?.()
+    cancelIceGathering = undefined
+    signalAbort?.abort()
+    signalAbort = undefined
+    if (connectTimer !== undefined) {
+      options.clearTimeout(connectTimer)
+      connectTimer = undefined
+      connectTimerTimeoutMs = 0
+    }
+    peer = undefined
+    channel = undefined
+    opened = false
+    offerAnswered = false
+    sessionId = ''
+    pendingPingId = ''
+    pendingPingStarted = 0
+    helloSentAt = 0
+    suspectDisconnect = false
+    probingUrgent = false
+    options.log?.(reason)
+    try {
+      previousChannel?.close()
+    } catch {
+      /* already closed */
+    }
+    try {
+      void Promise.resolve(previous.close()).catch(() => {})
+    } catch {
+      /* already closed */
+    }
+    return true
   }
 
   function reset(reason: string, countIceFailure = false): void {
@@ -586,19 +741,32 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const upstreamWasHealthy = selector.isUpstreamHealthy || (offerAnswered && selector.upstreamFailures === 0)
     if (countIceFailure && !opened) consecutiveIceFailures++
     offerAnswered = false
+    cancelIceGathering?.()
+    cancelIceGathering = undefined
+    signalAbort?.abort()
+    signalAbort = undefined
     resetUpstreamBackoff()
     invalidateUpstream()
     peer = undefined
     channel = undefined
     opened = false
     sessionId = ''
+    pendingPingId = ''
+    pendingPingStarted = 0
+    helloSentAt = 0
+    suspectDisconnect = false
+    probingUrgent = false
+    lastDrainAt = 0
     selector.resetDirect()
     if (ticker !== undefined) options.clearInterval(ticker)
     if (probing !== undefined) options.clearTimeout(probing)
     if (connectTimer !== undefined) options.clearTimeout(connectTimer)
     ticker = probing = connectTimer = undefined
+    connectTimerTimeoutMs = 0
     selectLine(reason)
-    for (const id of calls.keys()) settle(id, new Error(reason))
+    for (const [id, call] of [...calls.entries()]) {
+      settle(id, call.openSent ? new Error(reason) : new DirectUnsentError(reason))
+    }
     const previousSockets = [...sockets.values()]
     sockets.clear()
     for (const { socket } of previousSockets) socket.emitClose(1006, reason, false)
@@ -619,17 +787,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (closed || retry !== undefined) return
     const policy = policyDecision()
     if (!policy.allowed) {
-      icePaused = true
-      options.log?.('跳过自动直连重试：' + policy.reason)
-      report('skipped-' + policy.reason)
+      pauseIce('跳过自动直连重试：' + policy.reason, 'skipped-' + policy.reason)
       return
     }
-    // On cellular or remote Wi-Fi, upstream is healthy while local WebRTC ICE repeatedly times out.
-    // Pause background 30s retries to save battery until network changes or the user requests reprobe.
-    if (consecutiveIceFailures >= MAX_CELLULAR_ICE_FAILURES && upstreamWasHealthy) {
-      icePaused = true
+    const limit = maxIceFailuresFor(currentHint())
+    // On cellular+VPN or remote Wi-Fi, upstream is healthy while local WebRTC ICE times out.
+    // Pause background retries to save battery until network changes, TTL expires, or manual reprobe.
+    if (consecutiveIceFailures >= limit && upstreamWasHealthy) {
+      pauseIce('公网线路健康但直连连续握手失败，已暂停后台直连重试以节省电量。')
       rememberLine('upstream')
-      options.log?.('公网线路健康但直连连续 3 次握手失败，已暂停后台直连重试以节省电量。')
       return
     }
     const wait = Math.min(30_000, 1_000 * 2 ** attempt++)
@@ -653,11 +819,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (!force) {
       const policy = policyDecision()
       if (!policy.allowed) {
-        if (!icePaused) {
-          icePaused = true
-          options.log?.('跳过自动直连探测：' + policy.reason)
-          report('skipped-' + policy.reason)
-        }
+        pauseIce('跳过自动直连探测：' + policy.reason, 'skipped-' + policy.reason)
         return
       }
     }
@@ -673,6 +835,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (closed || peer || options.visible?.() === false) return
     const Connection = globalThis.RTCPeerConnection
     if (!Connection) return
+    const hint = currentHint()
+    lastKnownFingerprint = networkFingerprint(hint)
     offerAnswered = false
     const local = new Connection({ iceServers: [] })
     peer = local
@@ -685,7 +849,17 @@ export function remoteDirect(options: RemoteDirectOptions) {
         return
       }
       if (state === 'disconnected' || ice === 'disconnected') {
-        probe()
+        if (channel?.readyState === 'open') {
+          const current = currentHint()
+          const { physical, vpn } = resolveNetworkState(current)
+          if (physical === 'cellular' && !vpn && recallLine() !== 'direct' && selector.upstreamFailures === 0) {
+            reset('网络已切换到蜂窝数据，已回退公网。')
+            void probeUpstream()
+            return
+          }
+          suspectDisconnect = true
+          probe({ urgent: true })
+        }
       }
     }
     local.onconnectionstatechange = handleConnectionState
@@ -693,11 +867,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
     const dataChannel = local.createDataChannel('rc-direct', { ordered: true })
     dataChannel.binaryType = 'arraybuffer'
     dataChannel.bufferedAmountLowThreshold = UPLOAD_LOW_WATER
+    dataChannel.addEventListener?.('bufferedamountlow', () => {
+      if (peer === local) lastDrainAt = Date.now()
+    })
     channel = dataChannel
     failures = 0
+    connectTimerTimeoutMs = connectTimeoutFor(hint)
     connectTimer = options.setTimeout(() => {
       if (peer === local) reset('直连协商超时。', true)
-    }, CONNECT_TIMEOUT_MS)
+    }, connectTimerTimeoutMs)
     dataChannel.onmessage = (event) => {
       if (peer !== local) return
       const data: unknown = event.data
@@ -708,6 +886,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       if (peer !== local) return
       options.clearTimeout(connectTimer)
       connectTimer = undefined
+      connectTimerTimeoutMs = 0
       try {
         openChannel()
       } catch {
@@ -719,23 +898,30 @@ export function remoteDirect(options: RemoteDirectOptions) {
     }
     await local.setLocalDescription(await local.createOffer())
     await new Promise<void>((resolve) => {
-      if (local.iceGatheringState === 'complete') {
+      if (local.iceGatheringState === 'complete' || peer !== local) {
         resolve()
         return
       }
+      let settled = false
       const finish = () => {
+        if (settled) return
+        settled = true
         options.clearTimeout(timeout)
         local.removeEventListener('icegatheringstatechange', check)
+        if (cancelIceGathering === finish) cancelIceGathering = undefined
         resolve()
       }
       const check = () => {
         if (local.iceGatheringState === 'complete') finish()
       }
-      const timeout = options.setTimeout(finish, 3_000)
+      cancelIceGathering = finish
+      const gatherTimeoutMs = isCellularVpn(hint) ? CELLULAR_VPN_ICE_GATHERING_TIMEOUT_MS : ICE_GATHERING_TIMEOUT_MS
+      const timeout = options.setTimeout(finish, gatherTimeoutMs)
       local.addEventListener('icegatheringstatechange', check)
     })
     if (peer !== local) return
     const abort = new AbortController()
+    signalAbort = abort
     const timeout = options.setTimeout(() => abort.abort(), OFFER_TIMEOUT_MS)
     try {
       const response = await options.fetch(options.signalPath, {
@@ -767,6 +953,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       if (peer === local) throw error
     } finally {
       options.clearTimeout(timeout)
+      if (signalAbort === abort) signalAbort = undefined
     }
   }
 
@@ -815,11 +1002,46 @@ export function remoteDirect(options: RemoteDirectOptions) {
       }
       invalidateUpstream()
       if (peer && channel?.readyState === 'open') {
-        probe()
+        probe({ urgent: true })
         return
       }
+      if (peer) tearDownStalePeer('重新探测直连线路，已中止旧协商。')
       void probeUpstream()
-      if (!peer) void start(true)
+      if (!peer) void start(nextPreference !== 'public')
+    },
+    reconcileNetworkPolicy() {
+      if (closed) return
+      const hint = currentHint()
+      lastKnownFingerprint = networkFingerprint(hint)
+      const policy = policyDecision()
+      if (!policy.allowed) {
+        if (retry !== undefined) {
+          options.clearTimeout(retry)
+          retry = undefined
+        }
+        if (peer && channel?.readyState !== 'open') {
+          tearDownStalePeer('原生网络状态就绪，取消无效直连协商。')
+        }
+        pauseIce('跳过自动直连探测：' + policy.reason, 'skipped-' + policy.reason)
+        return
+      }
+      if (
+        peer &&
+        channel?.readyState !== 'open' &&
+        isCellularVpn(hint) &&
+        connectTimer !== undefined &&
+        connectTimerTimeoutMs > CELLULAR_VPN_CONNECT_TIMEOUT_MS
+      ) {
+        const currentPeer = peer
+        options.clearTimeout(connectTimer)
+        connectTimerTimeoutMs = CELLULAR_VPN_CONNECT_TIMEOUT_MS
+        connectTimer = options.setTimeout(() => {
+          if (peer === currentPeer) reset('直连协商超时。', true)
+        }, connectTimerTimeoutMs)
+      }
+      if (!peer && icePaused && maybeResumeIce()) {
+        void start()
+      }
     },
     async preferDirectForWrite() {
       if (!selector.ready) return false
@@ -829,14 +1051,33 @@ export function remoteDirect(options: RemoteDirectOptions) {
       if (!selector.isUpstreamFresh(Date.now())) void probeUpstream()
       return false
     },
-    checkLines() {
+    checkLines(networkChanged = false) {
       resetUpstreamBackoff()
+      const hint = currentHint()
+      const fp = networkFingerprint(hint)
+      const fpChanged = lastKnownFingerprint !== '' && fp !== lastKnownFingerprint
+      lastKnownFingerprint = fp
       if (peer && channel?.readyState === 'open') {
+        if (networkChanged || fpChanged) {
+          const { physical, vpn } = resolveNetworkState(hint)
+          if (physical === 'cellular' && !vpn && recallLine() !== 'direct' && selector.upstreamFailures === 0) {
+            reset('网络已切换到蜂窝数据，已回退公网。')
+            void probeUpstream()
+            return
+          }
+          suspectDisconnect = true
+          probe({ urgent: true })
+          return
+        }
         probe()
         return
       }
+      if (peer && (networkChanged || fpChanged)) {
+        tearDownStalePeer('网络已切换，中止旧直连协商。')
+      }
       void probeUpstream()
-      if (!peer && !icePaused) void start()
+      const canAttempt = !icePaused || maybeResumeIce()
+      if (!peer && canAttempt) void start()
     },
     reconnectSockets() {
       for (const { socket } of sockets.values()) socket.close()
@@ -845,9 +1086,12 @@ export function remoteDirect(options: RemoteDirectOptions) {
     stop,
     async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
       const base = options.baseUrl()
+      // Fail before touching Request/body when the direct channel is already unavailable so writes can safely reroute.
+      if (!selector.ready || !channel || channel.readyState !== 'open') {
+        throw new DirectUnsentError('直连线路不可用。')
+      }
       const request =
         input instanceof Request ? new Request(input, init) : new Request(new URL(String(input), base), init)
-      if (!selector.ready || !channel) throw new Error('直连线路不可用。')
       const url = new URL(request.url)
       if (url.origin !== new URL(base).origin) return options.fetch(request)
       const headers: Record<string, string> = {}
@@ -865,7 +1109,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const dc = channel
       const requestId = newId()
       return new Promise<Response>((resolve, reject) => {
-        const call: Call = { resolve, reject, head: method === 'HEAD', progressed: Date.now() }
+        const call: Call = { resolve, reject, head: method === 'HEAD', openSent: false, progressed: Date.now() }
         calls.set(requestId, call)
         const abort = () =>
           cancelCall(requestId, request.signal.reason ?? new DOMException('Request aborted', 'AbortError'))
@@ -888,11 +1132,22 @@ export function remoteDirect(options: RemoteDirectOptions) {
             const buffered = bufferedBody ? new Uint8Array(await request.arrayBuffer()) : undefined
             upload.signal.throwIfAborted()
             const canGzip = typeof DecompressionStream === 'function'
-            send(
-              'open',
-              requestId,
-              controlPayload({ method, path: url.pathname + url.search, headers, ...(canGzip ? { gzip: true } : {}) }),
-            )
+            try {
+              send(
+                'open',
+                requestId,
+                controlPayload({
+                  method,
+                  path: url.pathname + url.search,
+                  headers,
+                  ...(canGzip ? { gzip: true } : {}),
+                }),
+              )
+            } catch (sendError) {
+              const message = sendError instanceof Error ? sendError.message : '直连请求发送失败。'
+              throw new DirectUnsentError(message, { cause: sendError })
+            }
+            call.openSent = true
             if (reader) {
               while (!upload.signal.aborted) {
                 while (dc.bufferedAmount >= UPLOAD_HIGH_WATER) await waitForDrain(dc, upload.signal)

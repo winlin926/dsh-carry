@@ -169,7 +169,11 @@ self.addEventListener('fetch', event => {
   })());
     return;
   }
-  if ((url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has(CACHE_CLEAR_QUERY)) {
+  const isClearCacheNav =
+    url.searchParams.has(CACHE_CLEAR_QUERY) &&
+    (request.mode === 'navigate' ||
+      (!isCacheableAsset(url) && !/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/i.test(url.pathname)));
+  if (isClearCacheNav) {
     event.respondWith((async () => {
       try { await clearAssetCaches(); } catch {}
       const preloaded = await resolvePreload(event);

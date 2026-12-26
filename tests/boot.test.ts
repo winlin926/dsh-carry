@@ -2013,3 +2013,98 @@ it('installs the remote directory picker bridge and locks host backend advertise
   f.window.__DSH_DIRECTORY_PICKER_BACKEND__ = { kind: 'browse' }
   expect(f.window.__DSH_DIRECTORY_PICKER_BACKEND__).toEqual({ kind: 'native' })
 })
+
+it('detects half-open zombie WS on Wi-Fi roaming even while phase is connected, but spares live sockets', async () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' } })
+  const host = connectionFor(f)
+  const mux = host.openMux()
+  host.ready()
+  expect(host.runtime.getSnapshot().phase).toBe('connected')
+
+  // Network transition while socket appears connected: probes /rc/ping and replaces silent zombie after grace window.
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(50)
+  expect(f.requests.filter((r) => r.url === '/rc/ping')).toHaveLength(1)
+  f.pong()
+  await settle()
+  f.advance(2899)
+  expect(host.reconnect).not.toHaveBeenCalled()
+  f.advance(1)
+  expect(host.reconnect).toHaveBeenCalledOnce()
+
+  // On a second network change where the socket receives a message, liveness is proven -> do NOT reconnect.
+  const liveMux = host.openMux()
+  host.ready()
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(50)
+  f.pong()
+  await settle()
+  f.advance(1000)
+  liveMux.fire('message')
+  f.advance(3000)
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  void mux
+})
+
+it('keeps public reprobe alive past 2.5s up to 10s and replaces a stuck public mux via wakeCarrier', async () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public' } })
+  const host = connectionFor(f)
+  const stuck = host.openMux()
+  host.ready()
+  host.lost()
+  expect(host.runtime.getSnapshot().phase).toBe('reconnecting')
+
+  // Trigger public reprobe and verify /rc/ping is NOT aborted at 2.5s (aligned to 10s timeout).
+  const probing = f.window.__DSH_RC_CONNECTION__.reprobe()
+  f.advance(2500)
+  const pingReq = f.requests.find((r) => r.url === '/rc/ping')!
+  expect(pingReq.signal?.aborted).toBe(false)
+  f.advance(500)
+  expect(pingReq.signal?.aborted).toBe(false)
+  f.pong()
+  await probing
+
+  // Public wakeCarrier now replaces the stuck open mux after 2900ms instead of skipping non-LAN entries.
+  f.advance(2899)
+  expect(host.reconnect).not.toHaveBeenCalled()
+  f.advance(1)
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  void stuck
+})
+
+it('refreshes Waiting for LAN banner on Wi-Fi return and skips doomed LAN probeAuthorization on plain cellular', async () => {
+  let stateJson = '{"physical":"cellular","vpn":false}'
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'lan' },
+      native: nativeBridge({ getNetworkState: () => stateJson }),
+    },
+  )
+  const host = connectionFor(f)
+  const mux = host.openMux()
+  host.ready()
+  host.lost()
+  mux.fire('close')
+  await settle()
+
+  // On LAN + plain cellular, probeAuthorization must NOT issue a doomed /manage POST.
+  expect(f.requests.filter((r) => r.url.endsWith('/manage'))).toHaveLength(0)
+
+  f.advance(2000)
+  const label = () => connectionStatus(f)?.children.find((child) => child.tagName === 'BUTTON')?.textContent
+  expect(label()).toContain('等待局域网')
+
+  // Returning to Wi-Fi refreshes the banner immediately on dsh-rc-network-changed without waiting for dsh-rc-lan-reachable.
+  stateJson = '{"physical":"wifi","vpn":false}'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  expect(label()).not.toContain('等待局域网')
+  expect(label()).toContain('正在重新连接')
+
+  // Cellular + VPN (e.g. WireGuard/Tailscale) is allowed to probe authorization on LAN.
+  stateJson = '{"physical":"cellular","vpn":true}'
+  const vpnMux = host.openMux()
+  vpnMux.fire('close')
+  expect(f.requests.filter((r) => r.url.endsWith('/manage'))).toHaveLength(1)
+})

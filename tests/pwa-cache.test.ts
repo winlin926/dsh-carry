@@ -439,6 +439,25 @@ describe('unified service worker versioned asset cache', () => {
     expect(nav.response!.status).toBe(200)
     expect(await storage.has(ASSET_CACHE)).toBe(false)
     expect(await storage.has('unrelated-cache')).toBe(true)
+
+    // Deep-path navigation with ?rc_clear_cache=1 also clears asset caches (P2-12).
+    const deepRefilled = await storage.open(ASSET_CACHE)
+    await deepRefilled.put(get('/assets/index-BX2k3_a9.js'), new Response('stale', { status: 200 }))
+    const deepNav = await worker.dispatchFetch(
+      { url: `${ORIGIN}/chat/session-42?rc_clear_cache=1`, method: 'GET', mode: 'navigate' },
+      { preloadResponse: Promise.resolve(new Response('<html>chat</html>', { status: 200 })) },
+    )
+    expect(deepNav.intercepted).toBe(true)
+    expect(await deepNav.response!.text()).toBe('<html>chat</html>')
+    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(await storage.has('unrelated-cache')).toBe(true)
+
+    // Non-navigation API fetch with rc_clear_cache query does not wipe asset caches.
+    const apiRefilled = await storage.open(ASSET_CACHE)
+    await apiRefilled.put(get('/assets/index-BX2k3_a9.js'), new Response('keep-asset', { status: 200 }))
+    const apiReq = await worker.dispatchFetch(get('/api/state?rc_clear_cache=1'))
+    expect(apiReq.intercepted).toBe(false)
+    expect(await storage.has(ASSET_CACHE)).toBe(true)
   })
 
   it('enables navigation preload on activate and consumes preloadResponse on document navigations', async () => {

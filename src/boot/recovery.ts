@@ -1,6 +1,6 @@
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
-import { getNativeBridge } from '../shared/native-bridge.js'
+import { getNativeBridge, getNativeNetworkState } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
 
 const RECONNECT_BANNER_DELAY_MS = 1800
@@ -287,6 +287,13 @@ export function installRecovery(options: {
 
   let reachable = false
   let stopTrackingStatus: (() => void) | undefined
+  const isLanNetworkUnavailable = (): boolean => {
+    if (runtime.api.getSnapshot().entry !== 'lan') return false
+    if (navigator.onLine === false) return true
+    const nativeState = getNativeNetworkState()
+    if (!nativeState) return false
+    return nativeState.physical === 'none' || (nativeState.physical === 'cellular' && !nativeState.vpn)
+  }
   function connectionStatus(message: string, retry = false, duration = 2600): void {
     stopTrackingStatus?.()
     stopTrackingStatus = undefined
@@ -304,8 +311,7 @@ export function installRecovery(options: {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'connection-line'
-      const network = getNativeBridge()?.getNetworkType?.()
-      const waiting = runtime.api.getSnapshot().entry === 'lan' && (network === 'cellular' || network === 'none')
+      const waiting = isLanNetworkUnavailable()
       button.textContent = waiting
         ? say('等待局域网 · 重试', 'Waiting for LAN · Retry')
         : reachable
@@ -364,6 +370,13 @@ export function installRecovery(options: {
     reachable = true
     if (lastMessage) connectionStatus(lastMessage, true)
   })
+  const refreshNetworkStatus = () => {
+    if (runtime.api.getSnapshot().phase !== 'reconnecting') return
+    if (isLanNetworkUnavailable()) reachable = false
+    if (lastMessage) connectionStatus(lastMessage, true)
+  }
+  window.addEventListener('dsh-rc-network-changed', refreshNetworkStatus)
+  window.addEventListener('online', refreshNetworkStatus)
   window.addEventListener('offline', () => {
     reachable = false
     if (lastMessage && runtime.api.getSnapshot().phase === 'reconnecting') connectionStatus(lastMessage, true)
@@ -460,7 +473,7 @@ export function installRecovery(options: {
   // Failed reconnects can reveal a revoked session after the initial network failure.
   let probing: Promise<unknown> | undefined
   const probeAuthorization = (): void => {
-    if (probing || runtime.api.getSnapshot().phase === 'blocked') return
+    if (probing || runtime.api.getSnapshot().phase === 'blocked' || isLanNetworkUnavailable()) return
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
     probing = originalFetch('/api/dsh-remote-connect/manage', {
