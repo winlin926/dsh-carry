@@ -8,7 +8,7 @@ import { ACME_CHALLENGE_PREFIX } from './acme-certificate.js'
 import { BOOT_PATH, type BootContext } from './boot.js'
 import { DIRECT_SIGNAL_PATH } from './direct/protocol.js'
 import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
-import { GatewayProxy } from './gateway/proxy.js'
+import { GatewayProxy, immutableAssetCacheControl } from './gateway/proxy.js'
 import { GatewayRoutes } from './gateway/routes.js'
 import type { AndroidApkDownloadHandler } from './host/android-apk.js'
 import { isLoopback, json, sameOrigin } from './http.js'
@@ -87,6 +87,13 @@ export interface GatewayOptions {
 }
 
 const ANDROID_APP_DOWNLOAD_PREFIX = '/rc/app-download/'
+const HIGH_CARDINALITY_RATE_BUCKETS = new Set(['pair-request:ticket', 'pair-claim:ticket', 'boot-report:identity'])
+const DEVICE_RATE_BUCKETS = new Set(['manage', 'direct-signal'])
+const MAX_RATE_ENTRIES = 20_000
+
+function clearDeviceCookieHeader(secure: boolean, ephemeral = false): string {
+  return `dsh_rc=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure || ephemeral ? '; Secure' : ''}`
+}
 
 /** Any proxy/CDN forwarding header means the request did not originate on the LAN. */
 export function hasForwardingHeaders(req: IncomingMessage): boolean {
@@ -141,6 +148,8 @@ export class Gateway {
   private ws!: typeof import('ws')
   private wss!: WebSocketServer
   private readonly rates = new Map<string, { count: number; until: number }>()
+  private readonly deviceRates = new Map<string, { count: number; until: number }>()
+  private readonly subjectRates = new Map<string, Map<string, { count: number; until: number }>>()
   private readonly authorities = new Set<string>()
   private readonly previews = new WorkspacePreviews()
   private readonly auth: GatewayAuth
@@ -310,21 +319,36 @@ export class Gateway {
     for (const cancel of [...(this.active.get(id) ?? [])]) cancel()
     this.active.delete(id)
   }
-  private rate(bucket: string, subject: string, limit: number): boolean {
-    const key = `${bucket}:${subject}`
+  private rateIn(store: Map<string, { count: number; until: number }>, key: string, limit: number): boolean {
     const now = Date.now()
-    if (this.rates.size > 1024)
-      for (const [entryKey, row] of this.rates) if (row.until < now) this.rates.delete(entryKey)
-    let row = this.rates.get(key)
+    if (store.size > 1024) {
+      for (const [entryKey, row] of store) if (row.until < now) store.delete(entryKey)
+    }
+    let row = store.get(key)
     if (!row || row.until < now) {
-      if (this.rates.size >= 20_000) {
-        const oldest = this.rates.keys().next().value
-        if (oldest !== undefined) this.rates.delete(oldest)
+      if (row) store.delete(key)
+      if (store.size >= MAX_RATE_ENTRIES) {
+        const oldest = store.keys().next().value
+        if (oldest !== undefined) store.delete(oldest)
       }
       row = { count: 0, until: now + 60_000 }
-      this.rates.set(key, row)
+      store.set(key, row)
     }
     return ++row.count <= limit
+  }
+  private rate(bucket: string, subject: string, limit: number): boolean {
+    if (HIGH_CARDINALITY_RATE_BUCKETS.has(bucket)) {
+      let store = this.subjectRates.get(bucket)
+      if (!store) {
+        store = new Map()
+        this.subjectRates.set(bucket, store)
+      }
+      return this.rateIn(store, subject, limit)
+    }
+    if (DEVICE_RATE_BUCKETS.has(bucket)) {
+      return this.rateIn(this.deviceRates, `${bucket}:${subject}`, limit)
+    }
+    return this.rateIn(this.rates, `${bucket}:${subject}`, limit)
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -451,13 +475,16 @@ export class Gateway {
         this.rate('direct-signal', device.id, 120),
       )
     }
+    const immutableStaticRequest =
+      (req.method === 'GET' || req.method === 'HEAD') && immutableAssetCacheControl(req.url) !== undefined
+    const cookieSecure = !!this.lanTls || publicRequest
     // Renew the browser expiry along with the durable 30-day idle authorization; a temporary entry
     // renews only its 24-hour cookie, because the authorization itself dies with this process.
-    if (source === 'cookie')
-      res.setHeader(
-        'set-cookie',
-        deviceCookieHeader(authorization.credential, !!this.lanTls || publicRequest, device.ephemeral),
-      )
+    // Never emit Set-Cookie on public immutable static assets, and let manage decide between renew
+    // and cookie clearing (e.g. unpairSelf).
+    if (source === 'cookie' && !immutableStaticRequest && pathname !== MANAGE_PATH) {
+      res.setHeader('set-cookie', deviceCookieHeader(authorization.credential, cookieSecure, device.ephemeral))
+    }
     const untrack = this.track(device.id, () => {
       req.destroy()
       res.destroy()
@@ -476,7 +503,18 @@ export class Gateway {
         const origin = this.lanTls?.origin ?? (req.headers.host ? `http://${req.headers.host}` : undefined)
         if (origin) context.origin = origin
       }
-      return this.localRoutes.manage(req, res, device.id, context)
+      return this.localRoutes.manage(
+        req,
+        res,
+        device.id,
+        context,
+        source === 'cookie'
+          ? {
+              renew: deviceCookieHeader(authorization.credential, cookieSecure, device.ephemeral),
+              clear: clearDeviceCookieHeader(cookieSecure, device.ephemeral),
+            }
+          : undefined,
+      )
     }
     if (url.pathname === '/rc/preview-access') {
       return this.previews.access(url, req, res, device.id)

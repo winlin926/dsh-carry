@@ -318,7 +318,11 @@ const PROXY_PUSH_SUFFIXES = ['.push.apple.com', '.notify.windows.com']
  */
 export function isProxyAllowedPushHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/\.$/, '')
-  return PROXY_PUSH_HOSTS.has(host) || PROXY_PUSH_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  if (!host || host.startsWith('.') || isIP(host.replace(/^\[|\]$/g, '')) !== 0) return false
+  return (
+    PROXY_PUSH_HOSTS.has(host) ||
+    PROXY_PUSH_SUFFIXES.some((suffix) => host.length > suffix.length && host.endsWith(suffix))
+  )
 }
 
 /**
@@ -679,16 +683,19 @@ export class WebPushEngine {
 
   async send(target: WebPushTarget, payload: unknown, options: WebPushSendOptions = {}): Promise<WebPushSendResult> {
     let endpointUrl: URL
-    let pinnedAddresses: PushResolvedAddress[]
+    let pinnedAddresses: PushResolvedAddress[] | undefined
     let proxyUrl: string | undefined
     let encrypted: Buffer
     let authorization: string
     try {
       endpointUrl = validatePushEndpoint(target.endpoint)
-      pinnedAddresses = await this.assertPublicHost(endpointUrl)
       proxyUrl = await this.resolveProxy?.()
-      if (proxyUrl && !isProxyAllowedPushHost(endpointUrl.hostname)) {
-        throw new Error('Push endpoint hostname is not allowed through the configured outbound proxy.')
+      if (proxyUrl) {
+        if (!isProxyAllowedPushHost(endpointUrl.hostname)) {
+          throw new Error('Push endpoint hostname is not allowed through the configured outbound proxy.')
+        }
+      } else {
+        pinnedAddresses = await this.assertPublicHost(endpointUrl)
       }
       const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
       encrypted = encryptWebPushPayload(serialized, target.keys.p256dh, target.keys.auth)

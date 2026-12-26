@@ -210,6 +210,13 @@ export class KeepAwakeController {
   private childUsesStdin = false
   /** The current helper has been asked to exit and must not be reused by a concurrent on request. */
   private childClosing = false
+  private spawning:
+    | {
+        child: ChildProcess
+        useStdin: boolean
+        cancel: () => void
+      }
+    | undefined
   private queue: Promise<void> = Promise.resolve()
 
   constructor(options: KeepAwakeOptions = {}) {
@@ -228,6 +235,10 @@ export class KeepAwakeController {
       })
     }
     this.exitHook = () => {
+      if (this.spawning) {
+        releaseChildSync(this.spawning.child, this.spawning.useStdin)
+        this.spawning = undefined
+      }
       if (this.child) {
         releaseChildSync(this.child, this.childUsesStdin)
         this.child = undefined
@@ -259,14 +270,21 @@ export class KeepAwakeController {
     if (this.disposed) return this.status()
     this.desired = shouldInhibit
     const ticket = ++this.generation
-    if (!shouldInhibit && this.child) {
-      // Begin releasing immediately so stale inhibitors cannot linger while waiting for the queue.
-      if (this.childUsesStdin) {
-        this.childClosing = true
-        try {
-          this.child.stdin?.end()
-        } catch {
-          /* ignore */
+    if (!shouldInhibit) {
+      if (this.spawning) {
+        const pending = this.spawning
+        this.spawning = undefined
+        pending.cancel()
+      }
+      if (this.child) {
+        // Begin releasing immediately so stale inhibitors cannot linger while waiting for the queue.
+        if (this.childUsesStdin) {
+          this.childClosing = true
+          try {
+            this.child.stdin?.end()
+          } catch {
+            /* ignore */
+          }
         }
       }
     }
@@ -302,6 +320,11 @@ export class KeepAwakeController {
     this.desired = false
     ++this.generation
     process.removeListener('exit', this.exitHook)
+    if (this.spawning) {
+      const pending = this.spawning
+      this.spawning = undefined
+      pending.cancel()
+    }
     if (this.child) {
       this.childClosing = true
       releaseChildSync(this.child, this.childUsesStdin)
@@ -387,7 +410,7 @@ export class KeepAwakeController {
   > {
     return new Promise((resolve) => {
       let settled = false
-      let child: ChildProcess
+      let child: ChildProcess | undefined
       let stderrText = ''
       let stdoutText = ''
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -400,6 +423,7 @@ export class KeepAwakeController {
         if (settled) return
         settled = true
         if (timer) clearTimeout(timer)
+        if (child && this.spawning?.child === child) this.spawning = undefined
         resolve(result)
       }
 
@@ -421,6 +445,17 @@ export class KeepAwakeController {
         })
         return
       }
+
+      const cancelSpawn = () => {
+        if (settled) return
+        releaseChildSync(child, spec.useStdin)
+        finish({ ok: false, missing: false })
+      }
+      if (this.disposed || ticket !== this.generation || !this.desired) {
+        cancelSpawn()
+        return
+      }
+      this.spawning = { child, useStdin: spec.useStdin, cancel: cancelSpawn }
 
       child.stdin?.on('error', () => {
         /* ignore EPIPE when helper exits early */

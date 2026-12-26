@@ -223,6 +223,72 @@ describe('certificate manager', () => {
     await expect(manager.ensure()).rejects.toThrow('公网监听已停止')
     expect(existsSync(join(paths.deployDir, 'dsh.example.com.crt'))).toBe(false)
   })
+
+  it('skips scheduled auto-renewal without polluting status.error when shouldAutoRenew returns false', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const paths = workspace()
+      let allowRenew = false
+      const beforeIssue = vi.fn(async () => {
+        if (!allowRenew) throw new Error('请先开启固定外网连接，再申请证书。')
+      })
+      const issue = vi.fn(async () => ({ certificate: ISSUED, key: 'PRIVATE KEY' }))
+      const log = vi.fn()
+      const manager = createCertificateManager({
+        ...paths,
+        domain: () => 'dsh.example.com',
+        beforeIssue,
+        issue,
+        log,
+        shouldAutoRenew: () => allowRenew,
+      })
+      manager.startAutoRenew()
+      try {
+        vi.advanceTimersByTime(12 * 60 * 60 * 1000)
+        vi.advanceTimersByTime(12 * 60 * 60 * 1000)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        expect(beforeIssue).not.toHaveBeenCalled()
+        expect(issue).not.toHaveBeenCalled()
+        expect(log).not.toHaveBeenCalled()
+        expect((await manager.status()).error).toBeUndefined()
+
+        // Once fixed-domain public access becomes active, the next scheduled tick renews normally.
+        allowRenew = true
+        vi.advanceTimersByTime(12 * 60 * 60 * 1000)
+        await vi.waitFor(() => expect(issue).toHaveBeenCalledTimes(1))
+        await manager.stop()
+        const status = await manager.status()
+        expect(status.error).toBeUndefined()
+        expect(status.restartRequired).toBe(true)
+      } finally {
+        await manager.stop()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('defaults shouldAutoRenew to true when omitted', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const paths = workspace()
+      const issue = vi.fn(async () => ({ certificate: ISSUED, key: 'PRIVATE KEY' }))
+      const manager = createCertificateManager({
+        ...paths,
+        domain: () => 'dsh.example.com',
+        issue,
+      })
+      manager.startAutoRenew()
+      try {
+        vi.advanceTimersByTime(12 * 60 * 60 * 1000)
+        await vi.waitFor(() => expect(issue).toHaveBeenCalledTimes(1))
+      } finally {
+        await manager.stop()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('certificate deployment and migration', () => {

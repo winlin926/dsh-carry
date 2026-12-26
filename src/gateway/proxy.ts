@@ -21,9 +21,24 @@ const PACKAGE_HASHED_ASSET_PATH =
 const STATIC_ASSET_EXT = /\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
 const ASSET_REV = /^[\w-]{1,64}$/
 const NO_STORE_DIRECTIVE = /(?:^|,)\s*no-store\s*(?:,|$)/i
+const S_MAXAGE_DIRECTIVE = /(?:^|,)\s*s-maxage\s*=\s*[^,\s]+(?=\s*(?:,|$))/gi
 const MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
 const MAX_CACHE_TOTAL_BYTES = 16 * 1024 * 1024
 const COMPRESSIBLE_MIME = /^(text\/|application\/(javascript|json|manifest\+json|xml)|image\/svg)/
+
+function privatizeCacheControl(value: string | string[]): string {
+  const joined = Array.isArray(value) ? value.join(', ') : value
+  const directives = joined
+    .replace(S_MAXAGE_DIRECTIVE, '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => (part.toLowerCase() === 'public' ? 'private' : part))
+  if (!directives.some((part) => /^(?:private|no-store|no-cache)$/i.test(part))) {
+    directives.unshift('private')
+  }
+  return directives.join(', ')
+}
 
 interface CacheEntry {
   body: Buffer
@@ -156,6 +171,7 @@ export class GatewayProxy {
         const { key, entry } = hit
         this.cache.delete(key)
         this.cache.set(key, entry)
+        res.removeHeader('set-cookie')
         if (entry.etag !== undefined && req.headers['if-none-match'] === entry.etag) {
           res.writeHead(304, {
             ...entry.headers304,
@@ -195,7 +211,12 @@ export class GatewayProxy {
             ? immutableAssetCacheControl(req.url)
             : undefined
         const hasNoStore = NO_STORE_DIRECTIVE.test(String(headers['cache-control'] ?? ''))
-        if (immutable && !hasNoStore) headers['cache-control'] = immutable
+        if (immutable && !hasNoStore) {
+          res.removeHeader('set-cookie')
+          headers['cache-control'] = immutable
+        } else if (res.getHeader('set-cookie') !== undefined && headers['cache-control'] !== undefined) {
+          headers['cache-control'] = privatizeCacheControl(headers['cache-control'])
+        }
         // The Host now answers with ETag and 304, and a 304 must arrive without a body: it tells the
         // phone to reuse the copy it already has, which was this plugin's gzip variant.
         // A 304 carries no representation type, so it is always treated as the variant this gateway

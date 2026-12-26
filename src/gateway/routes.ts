@@ -350,6 +350,7 @@ export class GatewayRoutes {
     res: ServerResponse,
     callerDeviceId: string,
     context?: ManageRequestContext,
+    cookies?: { renew: string; clear: string },
   ): Promise<void> {
     if (req.method !== 'POST') {
       json(res, 405, { error: 'POST only' })
@@ -368,9 +369,19 @@ export class GatewayRoutes {
         res.once('close', run)
       }
     }
+    let action: unknown
     try {
-      json(res, 200, await this.options.manage(await body(req), false, callerDeviceId, afterResponse, context))
+      const input = await body(req)
+      action = input.action
+      const result = await this.options.manage(input, false, callerDeviceId, afterResponse, context)
+      if (cookies) {
+        res.setHeader('set-cookie', action === 'unpairSelf' ? cookies.clear : cookies.renew)
+      }
+      json(res, 200, result)
     } catch (error) {
+      if (cookies && action !== 'unpairSelf') {
+        res.setHeader('set-cookie', cookies.renew)
+      }
       if (error instanceof LocalizedManageError) {
         json(res, error.status, error.toPayload())
       } else {
