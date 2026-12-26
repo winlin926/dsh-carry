@@ -1304,7 +1304,7 @@ test('WS proxy enforces client.bufferedAmount hard cap and skips idle refresh wh
 
     const wsProxy = (node.app.services.tunnelProxy as any).ws
     const exchange = wsProxy.exchanges.get(ws.id)
-    assert.ok(exchange && exchange.client)
+    assert.ok(exchange?.client)
 
     // Simulate a backpressured client above high-water mark: Host frames and client ping/pong must NOT re-arm idle timer.
     const originalTimer = exchange.timer

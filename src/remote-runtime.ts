@@ -157,7 +157,7 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
     const owner = connection
     const attempt = mux
     if (options?.checkZombie && snapshot.phase === 'connected') {
-      if (!owner || !attempt || !attempt.open || !available() || document.hidden) return
+      if (!owner || !attempt?.open || !available() || document.hidden) return
       const seenActivity = attempt.lastActivityAt
       const timer = setTimeout(() => {
         if (

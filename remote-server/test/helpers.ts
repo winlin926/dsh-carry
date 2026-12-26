@@ -218,7 +218,7 @@ export function hostRegistration(overrides: Record<string, unknown> = {}): Recor
     clientVersion: '0.6.0-test',
     ...overrides,
   }
-  if (!Object.prototype.hasOwnProperty.call(overrides, 'proof')) {
+  if (!Object.hasOwn(overrides, 'proof')) {
     const key = typeof base.identityKey === 'string' ? privateKeyForIdentity(base.identityKey) : undefined
     if (
       key &&
