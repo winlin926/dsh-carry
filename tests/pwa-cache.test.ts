@@ -758,7 +758,7 @@ describe('gateway proxy versioned asset passthrough', () => {
       headers: { cookie: f.cookie, 'accept-encoding': 'identity' },
     })
     expect(proxied.status).toBe(200)
-    expect(proxied.headers.get('set-cookie')).not.toContain('host-secret')
+    expect(proxied.headers.get('set-cookie')).toBeNull()
     expect(f.upstreamCalls()).toBe(before + 1)
   })
 })

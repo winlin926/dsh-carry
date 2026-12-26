@@ -123,7 +123,7 @@ it('serves LAN HTTPS only at the canonical Host with a Secure device cookie', as
   const response = await f.call('/api/asset', { cookie: f.cookie, origin: f.material.origin })
   expect(response.status).toBe(200)
   expect(response.headers['set-cookie']?.[0]).toContain('; Secure')
-  expect(response.headers['cache-control']).toBe('public, max-age=31536000, immutable')
+  expect(response.headers['cache-control']).toBe('private, max-age=31536000, immutable')
   expect(JSON.parse(response.body)).toEqual({
     cookie: 'host-private=secret',
     origin: expect.stringMatching(/^http:\/\/127\.0\.0\.1:/),
