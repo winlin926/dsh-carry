@@ -3,6 +3,7 @@ package com.winlin926.dshcarry.update
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInstaller
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -92,16 +93,12 @@ object AppUpdateManager {
     private var initialized = false
 
     private var checkRunning = false
-    private class Download(
-        val manifest: UpdateManifest,
-        val origin: String?,
-        val method: InstallMethod,
-        val transfer: UpdateTransfer = UpdateTransfer(),
-        var started: Boolean = false,
-    )
-    private var activeDownload: Download? = null
+    private var activeDownload: UpdateTransfer? = null
+    private data class InstallSession(val id: Int, val manifest: UpdateManifest)
+    private var installSession: InstallSession? = null
+    private var showInstallFailure = false
 
-    internal fun isActive(id: Long): Boolean = synchronized(lock) { activeDownload?.transfer?.id == id }
+    internal fun isActive(id: Long): Boolean = synchronized(lock) { activeDownload?.id == id }
 
     private var foregroundUiActivity: WeakReference<Activity>? = null
     private var sheetExpandHandler: (() -> Unit)? = null
@@ -174,8 +171,9 @@ object AppUpdateManager {
             foregroundUiActivity = WeakReference(activity)
             sheetExpandHandler = onRequestOpenSheet
         }
-        ApkInstallSessionBus.attachForeground(activity) { event ->
-            handleInstallSessionEvent(activity, event)
+        if (showInstallFailure) {
+            showInstallFailure = false
+            if (snapshot.phase is AppUpdatePhase.InstallFailed) requestForegroundSheetOpen()
         }
     }
 
@@ -186,7 +184,6 @@ object AppUpdateManager {
                 sheetExpandHandler = null
             }
         }
-        ApkInstallSessionBus.detachForeground(activity)
     }
 
     private fun foregroundActivityOrNull(): Activity? {
@@ -213,7 +210,7 @@ object AppUpdateManager {
             val result = try {
                 UpdateChecker(appContext).checkBlocking(
                     force = force,
-                    hostFallback = { AppUpdateHelper.fetchManifestFromPairedHosts(appContext, preferredOrigin) },
+                    hostFallback = { HostUpdateRelay.fetchManifestFromPairedHosts(appContext, preferredOrigin) },
                 )
             } catch (_: Throwable) {
                 UpdateCheckResult.Error(UpdateCheckError.NETWORK)
@@ -333,7 +330,7 @@ object AppUpdateManager {
                 }
                 return
             }
-            Download(manifest, preferredOrigin, method).also { activeDownload = it }
+            UpdateTransfer(manifest, preferredOrigin, method).also { activeDownload = it }
         }
         updateSnapshot {
             it.copy(
@@ -350,10 +347,10 @@ object AppUpdateManager {
 
         // Start foreground download service for notification progress & background survival;
         // if the OS restricts FGS start, gracefully fall back to in-process background thread.
-        val startedService = ApkUpdateDownloadService.startDownload(appContext, download.transfer.id)
+        val startedService = ApkUpdateDownloadService.startDownload(appContext, download.id)
         if (!startedService) {
             Thread({
-                runActiveDownload(appContext, download.transfer.id, onProgressNotification = null, onFinished = null)
+                runActiveDownload(appContext, download.id, onProgressNotification = null, onFinished = null)
             }, "dsh-update-download-fallback").start()
         }
     }
@@ -374,7 +371,7 @@ object AppUpdateManager {
         val job = synchronized(lock) {
             val current = activeDownload ?: return
             if (snapshot.phase !is AppUpdatePhase.Downloading) return
-            current.transfer.cancel()
+            current.cancel()
             activeDownload = null
             current
         }
@@ -391,7 +388,7 @@ object AppUpdateManager {
         onFinished: ((readyManifest: UpdateManifest?, postReadyNotification: Boolean) -> Unit)?,
     ) {
         val job = synchronized(lock) {
-            val current = activeDownload?.takeIf { it.transfer.id == id && !it.started } ?: return
+            val current = activeDownload?.takeIf { it.id == id && !it.started } ?: return
             current.started = true
             current
         }
@@ -409,11 +406,10 @@ object AppUpdateManager {
         }
         val prepared = try {
             installer.prepareAndVerifyApk(
-                manifest = manifest,
-                transfer = job.transfer,
+                transfer = job,
                 lanDownloadProvider = {
                     try {
-                        AppUpdateHelper.prepareLanApkDownload(appContext, job.origin, manifest, job.transfer) {
+                        HostUpdateRelay.prepareLanApkDownload(appContext, job) {
                             progress { it.copy(preparingOnHost = true) }
                         }
                     } finally {
@@ -479,6 +475,8 @@ object AppUpdateManager {
                 val activity = foregroundActivityOrNull()
                 when (result) {
                     is InstallResult.SessionCommitted -> {
+                        // A fast installer may already have delivered the final result.
+                        if (synchronized(lock) { installSession?.id } != result.sessionId) return@post
                         updateSnapshot {
                             it.copy(
                                 availableManifest = manifest,
@@ -580,45 +578,61 @@ object AppUpdateManager {
         }, "dsh-update-launch").start()
     }
 
-    private fun handleInstallSessionEvent(activity: Activity, event: ApkInstallEvent) {
-        if (activity.isDestroyed || activity.isFinishing) return
-        val appContext = activity.applicationContext ?: activity
-        when (event) {
-            is ApkInstallEvent.PendingUserAction -> Unit
-            is ApkInstallEvent.Succeeded -> {
-                AppUpdateStore(appContext).clearCachedManifest()
-                ApkUpdateDownloadService.cancelReadyNotification(appContext)
-                updateSnapshot { AppUpdateSnapshot() }
-            }
-            is ApkInstallEvent.Aborted -> {
-                val manifest = snapshot.activeManifest
-                if (manifest != null && ApkUpdateInstaller(appContext).findVerifiedReadyApk(manifest) != null) {
-                    updateSnapshot {
-                        it.copy(
-                            availableManifest = manifest,
-                            phase = AppUpdatePhase.ReadyToInstall(manifest),
-                        )
-                    }
-                } else {
-                    updateSnapshot { it.copy(phase = AppUpdatePhase.Idle) }
-                }
-            }
-            is ApkInstallEvent.Failed -> {
-                val manifest = event.manifest ?: snapshot.activeManifest ?: return
-                updateSnapshot {
-                    it.copy(
-                        availableManifest = manifest,
-                        phase = AppUpdatePhase.InstallFailed(
-                            manifest = manifest,
-                            message = AppUpdateHelper.sessionFailureMessage(appContext, event.reason),
-                            retryMethod = ApkInstallPolicy.alternateMethod(event.method),
-                            showBrowserFallback = true,
-                        ),
-                    )
-                }
-                requestForegroundSheetOpen()
-            }
+    internal fun registerInstallSession(id: Int, manifest: UpdateManifest) {
+        synchronized(lock) { installSession = InstallSession(id, manifest) }
+    }
+
+    internal fun forgetInstallSession(id: Int) {
+        synchronized(lock) { if (installSession?.id == id) installSession = null }
+    }
+
+    /** Called on the main thread by the explicit PackageInstaller result receiver. */
+    internal fun installResult(appContext: Context, id: Int, status: Int, confirm: Intent?) {
+        val session = synchronized(lock) {
+            val active = installSession
+            if (active != null && active.id != id) return
+            active
         }
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && confirm != null) {
+            val activity = foregroundActivityOrNull()
+            if (activity != null && runCatching { activity.startActivity(confirm) }.isSuccess) return
+            if (runCatching { appContext.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+        }
+        forgetInstallSession(id)
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            ApkUpdateInstaller.cleanupAllStaleUpdates(appContext)
+            AppUpdateStore(appContext).clearCachedManifest()
+            ApkUpdateDownloadService.cancelReadyNotification(appContext)
+            updateSnapshot { AppUpdateSnapshot() }
+            return
+        }
+        val current = snapshot
+        val manifest = session?.manifest ?: current.activeManifest ?: return
+        if (current.activeManifest != manifest || current.phase is AppUpdatePhase.Downloading) return
+        if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
+            // Recheck the cache off the receiver thread without overwriting a newer attempt.
+            Thread({
+                val ready = ApkUpdateInstaller(appContext).findVerifiedReadyApk(manifest) != null
+                updateSnapshot {
+                    if (it.phase !== current.phase) return@updateSnapshot it
+                    it.copy(phase = if (ready) AppUpdatePhase.ReadyToInstall(manifest) else AppUpdatePhase.Idle)
+                }
+            }, "dsh-update-recheck").start()
+            return
+        }
+        val reason = ApkInstallPolicy.classifySessionFailure(status)
+        updateSnapshot {
+            it.copy(
+                availableManifest = manifest,
+                phase = AppUpdatePhase.InstallFailed(
+                    manifest = manifest,
+                    message = AppUpdateHelper.sessionFailureMessage(appContext, reason),
+                    retryMethod = ApkInstallPolicy.alternateMethod(InstallMethod.SESSION),
+                    showBrowserFallback = true,
+                ),
+            )
+        }
+        if (foregroundActivityOrNull() == null) showInstallFailure = true else requestForegroundSheetOpen()
     }
 
     private fun requestForegroundSheetOpen() {

@@ -10,8 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -96,7 +94,7 @@ sealed interface InstallResult {
     /**
      * The verified APK was streamed into a system-managed PackageInstaller session and committed.
      * [ApkInstallResultReceiver] will deliver the confirmation prompt or terminal status via
-     * [ApkInstallSessionBus].
+     * [AppUpdateManager].
      */
     data class SessionCommitted(val versionName: String, val versionCode: Int, val sessionId: Int) : InstallResult
 
@@ -131,7 +129,7 @@ sealed interface InstallResult {
  * Any mismatch deletes the temporary/final APK and never invokes the installer.
  *
  * The optional progress callback receives monotonically non-decreasing percentages 0..100 on the
- * thread executing the download (Dispatchers.IO for [install], the caller's thread for [installBlocking]).
+ * worker thread executing [prepareAndVerifyApk].
  */
 class ApkUpdateInstaller(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
@@ -147,14 +145,6 @@ class ApkUpdateInstaller(context: Context) {
         Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${appContext.packageName}")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-
-    /** Suspending download + verification + installer preparation; safe to call from a lifecycle coroutine. */
-    suspend fun install(
-        manifest: UpdateManifest,
-        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
-        lanDownloadProvider: (() -> Pair<String, String>?)? = null,
-        onProgress: ((Int) -> Unit)? = null,
-    ): InstallResult = withContext(Dispatchers.IO) { installBlocking(manifest, method, lanDownloadProvider, onProgress) }
 
     /** Returns the final verified APK file if already present on disk with matching size and SHA-256. */
     fun findVerifiedReadyApk(manifest: UpdateManifest): File? {
@@ -197,12 +187,12 @@ class ApkUpdateInstaller(context: Context) {
      */
     @Synchronized
     internal fun prepareAndVerifyApk(
-        manifest: UpdateManifest,
+        transfer: UpdateTransfer,
         lanDownloadProvider: (() -> Pair<String, String>?)? = null,
-        transfer: UpdateTransfer = UpdateTransfer(),
         onProgressBytes: ((downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit)? = null,
         onVerifying: (() -> Unit)? = null,
     ): PreparedApkResult {
+        val manifest = transfer.manifest
         if (transfer.cancelled) return PreparedApkResult.Cancelled
         val installedCode = runCatching { UpdateChecker.installedVersionCode(appContext) }.getOrNull()
         if (installedCode != null && manifest.versionCode <= installedCode) {
@@ -388,37 +378,6 @@ class ApkUpdateInstaller(context: Context) {
     }
 
     /**
-     * Blocking variant for callers that already manage their own background thread.
-     *
-     * When [lanDownloadProvider] supplies `(expectedLanOrigin, rawLanDownloadUrl)` from the paired
-     * computer's `androidAppPrepareLan`, the APK is streamed over local LAN first and automatically
-     * falls back to [UpdateManifest.apkUrl] (GitHub HTTPS) on any LAN failure. Regardless of source,
-     * the file must still pass versionCode (no downgrade), byte size, SHA-256, and signing certificate
-     * verification against the currently installed APK.
-     */
-    @Synchronized
-    fun installBlocking(
-        manifest: UpdateManifest,
-        method: InstallMethod = ApkInstallPolicy.preferredMethod(),
-        lanDownloadProvider: (() -> Pair<String, String>?)? = null,
-        onProgress: ((Int) -> Unit)? = null,
-    ): InstallResult {
-        if (!canRequestPackageInstalls()) {
-            return InstallResult.NeedsInstallPermission(createInstallPermissionIntent())
-        }
-        val prepared = prepareAndVerifyApk(
-            manifest = manifest,
-            lanDownloadProvider = lanDownloadProvider,
-            onProgressBytes = { _, _, percent -> onProgress?.invoke(percent) },
-        )
-        return when (prepared) {
-            is PreparedApkResult.Ready -> launchVerifiedApk(manifest, prepared.apkFile, method)
-            PreparedApkResult.Cancelled -> InstallResult.Failed(InstallError.NETWORK, "Cancelled")
-            is PreparedApkResult.Failed -> InstallResult.Failed(prepared.code, prepared.detail)
-        }
-    }
-
-    /**
      * Streams [finalFile] into a system-managed [PackageInstaller.Session] and commits it with an
      * explicit FLAG_MUTABLE PendingIntent targeting [ApkInstallResultReceiver]. Returns null when
      * session creation/staging fails synchronously so the caller can fall back to [buildLegacyLaunchResult].
@@ -459,7 +418,7 @@ class ApkUpdateInstaller(context: Context) {
             }
 
             // Register before commit so fast ROM callbacks always resolve the active manifest.
-            ApkInstallSessionBus.registerActiveSession(sessionId, manifest, InstallMethod.SESSION)
+            AppUpdateManager.registerInstallSession(sessionId, manifest)
 
             val callbackIntent = Intent(appContext, ApkInstallResultReceiver::class.java).apply {
                 action = ApkInstallResultReceiver.ACTION_INSTALL_RESULT
@@ -487,6 +446,7 @@ class ApkUpdateInstaller(context: Context) {
         } catch (_: Throwable) {
             runCatching { session?.close() }
             if (sessionId >= 0) {
+                AppUpdateManager.forgetInstallSession(sessionId)
                 runCatching { packageInstaller.abandonSession(sessionId) }
             }
             null

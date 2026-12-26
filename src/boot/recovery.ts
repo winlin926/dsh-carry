@@ -1,3 +1,4 @@
+import { hostDom as dom } from '../shared/host-dom.js'
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import { getNativeBridge, getNativeNetworkState } from '../shared/native-bridge.js'
@@ -193,7 +194,7 @@ export function installRecovery(options: {
     const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
     const seat =
       native || window.matchMedia?.('(pointer:coarse)').matches
-        ? document.querySelector<HTMLElement>('[data-composer-seat]')
+        ? document.querySelector<HTMLElement>(dom.composerSeat)
         : null
     if (seat?.getClientRects().length) {
       seat.prepend(bar)

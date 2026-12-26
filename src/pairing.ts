@@ -71,6 +71,7 @@ export interface PairingFailure {
   at: number
   name: string
   reason: string
+  reasonLocalized?: { zh: string; en: string }
 }
 export interface PublicDeviceMigration {
   marked: number
@@ -377,11 +378,12 @@ export class PairingService {
       .length
   }
   /** Records a refused confirmation so the panel can say why, instead of failing silently. */
-  reportFailure(name: string, reason: string): void {
+  reportFailure(name: string, reason: string, en?: string): void {
     this.failureState = {
       at: this.now(),
       name: name.trim().slice(0, DEVICE_NAME_MAX_LENGTH),
       reason: reason.slice(0, 200),
+      ...(en && { reasonLocalized: { zh: reason.slice(0, 200), en } }),
     }
   }
   failure(): PairingFailure | undefined {

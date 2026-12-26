@@ -1,7 +1,8 @@
 import * as React from 'react'
 import {
   address,
-  hostMessage,
+  diagnostic,
+  localizedMessage,
   nodeHost,
   publicDomainHealth,
   resolveActivePublicChannel,
@@ -376,7 +377,8 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       lanCertificate &&
       (lanCertificate.error || lanCertificateDue) ? (
         <InlineNotice tone="warn" action={{ label: text('去重载', 'Reload'), onClick: () => openPublic('proxy') }}>
-          {(lanCertificate.error && hostMessage(lanCertificate.error, locale)) ||
+          {(lanCertificate.error &&
+            diagnostic(lanCertificate.error, locale, 'Check the LAN certificate and key paths.')) ||
             text(
               '局域网 HTTPS 证书即将到期，请续期后在“外网访问 → 网络代理”中重载。',
               'LAN HTTPS certificate expires soon. Renew and reload under Remote Access.',
@@ -385,14 +387,14 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       ) : null}
 
       {state.error && !identityChangePending ? (
-        <InlineNotice tone="danger">{hostMessage(state.error, locale)}</InlineNotice>
+        <InlineNotice tone="danger">{localizedMessage(state.errorLocalized, state.error, locale)}</InlineNotice>
       ) : null}
 
       {state.pairingFailure ? (
         <InlineNotice tone="danger">
           {text(
             `配对被拒绝${state.pairingFailure.name ? `（${state.pairingFailure.name}）` : ''}：${state.pairingFailure.reason}`,
-            `Pairing declined${state.pairingFailure.name ? ` (${state.pairingFailure.name})` : ''}. ${hostMessage(state.pairingFailure.reason, locale, 'Check the pairing details and scan again.')}`,
+            `Pairing declined${state.pairingFailure.name ? ` (${state.pairingFailure.name})` : ''}. ${state.pairingFailure.reasonLocalized?.en ?? diagnostic(state.pairingFailure.reason, locale, 'Check the pairing details and scan again.')}`,
           )}
         </InlineNotice>
       ) : null}

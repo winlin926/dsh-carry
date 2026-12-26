@@ -88,13 +88,7 @@ export interface UpdateSnapshot {
   latest: string | null
   checkedAt: number | null
   progress: 'checking' | 'removing' | 'installing' | 'restoring' | null
-  /** One line the card shows as its status (Chinese default kept for compatibility). */
-  message: string
-  /** Structured bilingual status line. */
   messageText: LocalizedText
-  /** A second line with the reason for an unsupported installation or a failure (Chinese default). */
-  detail: string
-  /** Structured bilingual detail line. */
   detailText: LocalizedText
   /** The user asked to update and must answer before anything is installed. */
   confirm: boolean
@@ -155,9 +149,7 @@ export class PluginUpdate {
     latest: null,
     checkedAt: null,
     progress: null,
-    message: '尚未检查更新',
     messageText: t('尚未检查更新', 'Not checked yet'),
-    detail: '',
     detailText: EMPTY_TEXT,
     confirm: false,
     busy: false,
@@ -199,10 +191,7 @@ export class PluginUpdate {
     }
   }
   private patch(change: Partial<UpdateSnapshot>): void {
-    const next: UpdateSnapshot = { ...this.state, ...change }
-    if (change.messageText) next.message = change.messageText.zh
-    if (change.detailText) next.detail = change.detailText.zh
-    this.state = next
+    this.state = { ...this.state, ...change }
     for (const listener of this.listeners) listener()
   }
   /** The resolver is user code: a lazy remote member can throw while the Host is still starting. */
@@ -678,11 +667,7 @@ export function updateCard(snapshot: UpdateSnapshot, locale?: Pick<ClientLocale,
         : snapshot.phase === 'error'
           ? clientText(locale, '重新检查', 'Retry check')
           : clientText(locale, '检查更新', 'Check for updates')
-  const status = snapshot.messageText
-    ? clientText(locale, snapshot.messageText.zh, snapshot.messageText.en)
-    : snapshot.message
-  const detail = snapshot.detailText
-    ? clientText(locale, snapshot.detailText.zh, snapshot.detailText.en)
-    : snapshot.detail
+  const status = clientText(locale, snapshot.messageText.zh, snapshot.messageText.en)
+  const detail = clientText(locale, snapshot.detailText.zh, snapshot.detailText.en)
   return { version, status, detail, tone, action }
 }

@@ -109,6 +109,7 @@ export interface ServiceNodeStatus {
   origin: string
   connected: boolean
   lastError?: string
+  lastErrorLocalized?: { zh: string; en: string }
   pendingPairings: ServicePairing[]
 }
 
@@ -143,7 +144,7 @@ export class ServiceNode {
   private active = false
   private generation = 0
   private connected = false
-  private lastError: string | undefined
+  private lastError: ServiceNodeError | undefined
   private pendingForget?: Promise<void>
   private proxyAgent?: { url: string; agent: import('node:http').Agent }
   private credentialsError: string | undefined
@@ -199,11 +200,14 @@ export class ServiceNode {
       this.credentialsError = undefined
     } catch (failure) {
       if (generation !== this.generation) return
-      this.lastError = failure instanceof Error ? failure.message : '服务节点凭据读取失败。'
-      this.credentialsError = this.lastError
+      this.lastError = new ServiceNodeError(
+        failure instanceof Error ? failure.message : '服务节点凭据读取失败。',
+        'Could not read relay credentials. Check the file and its permissions.',
+      )
+      this.credentialsError = this.lastError.message
       this.nodes = {}
       this.active = false
-      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
+      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError.message })
       return
     }
     const persistedRevocations = await readPendingRevocations(this.revocationsFile, this.origin, this.hostId)
@@ -290,7 +294,10 @@ export class ServiceNode {
     return {
       origin: this.origin,
       connected: this.connected,
-      ...(this.lastError ? { lastError: this.lastError } : {}),
+      ...(this.lastError && { lastError: this.lastError.message }),
+      ...(this.lastError?.english && {
+        lastErrorLocalized: { zh: this.lastError.message, en: this.lastError.english },
+      }),
       pendingPairings: [...this.pairings].map(([requestId, pairing]) => ({
         requestId,
         deviceName: pairing.deviceName,
@@ -348,9 +355,15 @@ export class ServiceNode {
       this.lastError = undefined
       return ticket
     } catch (failure) {
-      this.lastError = failure instanceof Error && failure.message ? failure.message : '签发配对票据失败。'
-      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
-      throw failure instanceof ServiceNodeError ? failure : new ServiceNodeError(this.lastError)
+      this.lastError =
+        failure instanceof ServiceNodeError
+          ? failure
+          : new ServiceNodeError(
+              failure instanceof Error && failure.message ? failure.message : '签发配对票据失败。',
+              'Could not issue a pairing ticket. Try again.',
+            )
+      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError.message })
+      throw this.lastError
     }
   }
 
@@ -440,8 +453,8 @@ export class ServiceNode {
       await this.connect(generation)
     } catch (failure) {
       if (!this.active || generation !== this.generation) return
-      this.lastError = this.describe(failure)
-      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
+      this.lastError = failure instanceof ServiceNodeError ? failure : new ServiceNodeError(this.describe(failure))
+      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError.message })
       this.scheduleReconnect(generation)
     }
   }
@@ -617,8 +630,11 @@ export class ServiceNode {
     this.heartbeatWatchdog = setInterval(() => {
       if (!this.socket) return
       if (this.now() - this.lastFrameAt < TUNNEL_HEARTBEAT_TIMEOUT_MS) return
-      this.lastError = '长时间没有收到节点的数据，正在重新连接。'
-      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError })
+      this.lastError = new ServiceNodeError(
+        '长时间没有收到节点的数据，正在重新连接。',
+        'The relay timed out. Reconnecting…',
+      )
+      this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError.message })
       try {
         this.socket?.terminate()
       } catch {
@@ -813,7 +829,10 @@ export class ServiceNode {
 
   private abortTunnel(socket: TunnelSocket, failure: unknown): void {
     const message = failure instanceof Error ? failure.message : '无法解析节点的数据。'
-    this.lastError = '与节点的通信格式不正确，正在重新连接。'
+    this.lastError = new ServiceNodeError(
+      '与节点的通信格式不正确，正在重新连接。',
+      'The relay sent an invalid frame. Reconnecting…',
+    )
     this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message })
     try {
       socket.terminate()

@@ -50,8 +50,10 @@
       },
       "style": {
         "noNonNullAssertion": "off",
-        "useConst": "error"
+        "useConst": "error",
+        "noDescendingSpecificity": "error"
       },
+      "complexity": { "noImportantStyles": "error" },
       "suspicious": {
         "noExplicitAny": "off",
         "noControlCharactersInRegex": "off"
@@ -71,20 +73,5 @@
         "organizeImports": "off"
       }
     }
-  },
-  "overrides": [
-    {
-      "includes": ["src/client/styles/*.css", "src/boot/*.css", "src/pages/style.css"],
-      "linter": {
-        "rules": {
-          "style": {
-            "noDescendingSpecificity": "off"
-          },
-          "complexity": {
-            "noImportantStyles": "off"
-          }
-        }
-      }
-    }
-  ]
+  }
 }

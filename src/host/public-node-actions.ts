@@ -1,7 +1,38 @@
+import { LocalizedManageError } from '../shared/manage-contract.js'
 import { createOutboundProxy } from '../outbound-proxy.js'
 import type { PublicNodeConfig, PublicNodeRecord } from '../public-node-config.js'
-import { PUBLIC_NODE_PROTOCOL_V2, detectPublicNode, type PublicNodeDetection } from '../public-node.js'
+import {
+  PUBLIC_NODE_PROTOCOL_V2,
+  detectPublicNode,
+  type PublicNodeDetection,
+  type PublicNodeErrorCode,
+} from '../public-node.js'
 import { DOWNGRADE_CHECK, IDENTITY_CHANGE_CHECK, IDENTITY_CHANGE_ERROR } from './types.js'
+
+const discoveryErrors: Record<PublicNodeErrorCode, string> = {
+  'bad-url': 'Enter a valid server URL.',
+  'not-https': 'The server must use HTTPS.',
+  unreachable: 'Cannot reach the server. Check the address and network.',
+  redirect: 'Use the final server address without redirects.',
+  'bad-tls': 'Check the server certificate and domain.',
+  'bad-identity': 'The server did not provide a valid identity. Check its address and version.',
+  'bad-protocol': 'The server uses an incompatible protocol. Check its version.',
+  'bad-kind': 'This server type is not supported.',
+  'bad-capability': 'The server does not support the required features.',
+  'bad-response': 'Invalid server response. Check the server address and version.',
+}
+
+function nodeFailure(code: PublicNodeErrorCode | 'duplicate' | 'identity-change' | 'downgrade', message: string) {
+  const en =
+    code === 'duplicate'
+      ? 'This server has already been added.'
+      : code === 'identity-change'
+        ? 'The server identity changed. Check its fingerprint before continuing.'
+        : code === 'downgrade'
+          ? 'The server protocol changed. Verify the server identity before reconnecting.'
+          : discoveryErrors[code]
+  return { ok: false, code, message, localized: { zh: message, en } }
+}
 
 export interface PublicNodeDeps {
   nodeStore: () => PublicNodeConfig
@@ -32,14 +63,14 @@ async function detectWithProxy(deps: PublicNodeDeps, url: string): Promise<Publi
 export async function handleAddPublicNode(deps: PublicNodeDeps, input: Record<string, unknown>): Promise<unknown> {
   const store = deps.nodeStore()
   const url = typeof input.url === 'string' ? input.url.trim() : ''
-  if (!url) throw new Error('请填写自建服务器地址。')
+  if (!url) throw new LocalizedManageError('INVALID_INPUT', '请填写自建服务器地址。', 'Enter the server address.')
   const detected = await detectWithProxy(deps, url)
-  if (!detected.ok) return { ok: false, message: detected.message }
+  if (!detected.ok) return nodeFailure(detected.code, detected.message)
   // A protocol-2 service node may advertise a placeholder identity until this Host registers
   // there, so this only records what the node published; ServiceNode asserts the real hostId
   // during registration. The record is written only after a successful probe.
   if (store.list().some((record) => record.url === detected.node.url))
-    return { ok: false, message: '该自建服务器已存在。' }
+    return nodeFailure('duplicate', '该自建服务器已存在。')
   const record = store.add({
     url: detected.node.url,
     kind: detected.node.kind,
@@ -60,27 +91,32 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
   const store = deps.nodeStore()
   const id = String(input.id ?? '')
   const record = store.list().find((item) => item.id === id)
-  if (!record) throw new Error('自建服务器不存在。')
+  if (!record)
+    throw new LocalizedManageError(
+      'INVALID_INPUT',
+      '自建服务器不存在。',
+      'This server was removed. Select another server.',
+    )
   const detected = await detectWithProxy(deps, record.url)
   const checkedAt = Date.now()
   if (!detected.ok) {
     store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: detected.message })
-    return { ok: false, message: detected.message }
+    return nodeFailure(detected.code, detected.message)
   }
   const found = detected.node
   // Rule 5: a confirmed protocol-2 node never falls back to the flat protocol-1 shape in silence.
   if (found.protocol !== PUBLIC_NODE_PROTOCOL_V2) {
     if (record.node !== null) {
       store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: DOWNGRADE_CHECK })
-      return { ok: false, message: DOWNGRADE_CHECK }
+      return nodeFailure('downgrade', DOWNGRADE_CHECK)
     }
     if (record.identityChange !== null) {
       store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
-      return { ok: false, message: IDENTITY_CHANGE_ERROR }
+      return nodeFailure('identity-change', IDENTITY_CHANGE_ERROR)
     }
     const flat =
       found.hostId !== null && found.fingerprint !== null ? { id: found.hostId, fingerprint: found.fingerprint } : null
-    if (!flat) return { ok: false, message: '节点身份无效：协议 1 的发现文档缺少 hostId 或 fingerprint。' }
+    if (!flat) return nodeFailure('bad-identity', '节点身份无效：协议 1 的发现文档缺少 hostId 或 fingerprint。')
     // A recorded flat identity is never overwritten by a different one: record the change and block.
     if (
       (record.hostId !== null && record.hostId !== flat.id) ||
@@ -89,7 +125,7 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
       store.markIdentityChange(id, flat)
       store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
       await deps.reconcile()
-      return { ok: false, message: IDENTITY_CHANGE_CHECK }
+      return nodeFailure('identity-change', IDENTITY_CHANGE_CHECK)
     }
     const node = store.update(id, {
       url: found.url,
@@ -109,18 +145,18 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
     return { ok: true, node }
   }
   const identity = found.node
-  if (!identity) return { ok: false, message: '节点身份无效：协议 2 的发现文档缺少 node 身份对象。' }
+  if (!identity) return nodeFailure('bad-identity', '节点身份无效：协议 2 的发现文档缺少 node 身份对象。')
   // Already waiting for a user decision: never rotate the recorded identity on our own.
   if (record.identityChange !== null) {
     store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
-    return { ok: false, message: IDENTITY_CHANGE_ERROR }
+    return nodeFailure('identity-change', IDENTITY_CHANGE_ERROR)
   }
   // Rule 3: a different identity is recorded beside the old one and blocks the node until confirmed.
   if (record.node !== null && record.node.id !== identity.id) {
     store.markIdentityChange(id, identity)
     store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
     await deps.reconcile()
-    return { ok: false, message: IDENTITY_CHANGE_CHECK }
+    return nodeFailure('identity-change', IDENTITY_CHANGE_CHECK)
   }
   // Rule 2: a protocol-2 answer may only replace a flat protocol-1 identity when the two
   // identity values match; otherwise it is a new key that needs explicit confirmation.
@@ -131,7 +167,7 @@ export async function handleCheckPublicNode(deps: PublicNodeDeps, input: Record<
       store.markIdentityChange(id, identity)
       store.update(id, { lastCheckAt: checkedAt, lastCheckOk: false, lastCheckError: IDENTITY_CHANGE_CHECK })
       await deps.reconcile()
-      return { ok: false, message: IDENTITY_CHANGE_CHECK }
+      return nodeFailure('identity-change', IDENTITY_CHANGE_CHECK)
     }
     store.adoptIdentity(id, identity)
   }
@@ -263,12 +299,27 @@ export async function handleSetCurrentPublicNode(
   const store = deps.nodeStore()
   const id = String(input.id ?? '')
   const record = store.list().find((item) => item.id === id)
-  if (!record) throw new Error('自建服务器不存在。')
+  if (!record)
+    throw new LocalizedManageError(
+      'INVALID_INPUT',
+      '自建服务器不存在。',
+      'This server was removed. Select another server.',
+    )
   // An unconfirmed identity change means the node the user chose may not be the node at that
   // address any more; it cannot become the current node.
-  if (record.identityChange !== null) throw new Error(IDENTITY_CHANGE_ERROR)
+  if (record.identityChange !== null)
+    throw new LocalizedManageError(
+      'INVALID_INPUT',
+      IDENTITY_CHANGE_ERROR,
+      'The server identity changed. Check its fingerprint before continuing.',
+    )
   const { enabledPublic, busy } = deps.isPublicActiveAndBusy()
-  if (busy) throw new Error('请等待当前连接操作完成。')
+  if (busy)
+    throw new LocalizedManageError(
+      'INVALID_INPUT',
+      '请等待当前连接操作完成。',
+      'Wait for the current connection change to finish.',
+    )
   // A gateway node's public entry still rides on the saved domain; a service node's entry is the
   // tunnel itself and leaves PublicAccess alone (clearing any domain owned by a saved gateway node).
   if (record.kind === 'gateway') await deps.onSelectGatewayDomain(record.url)
@@ -284,11 +335,21 @@ export async function handleRemovePublicNode(
 ): Promise<{ origin: string }> {
   const store = deps.nodeStore()
   const id = String(input.id ?? '')
-  if (deps.isPublicActiveAndBusy().busy) throw new Error('请等待当前连接操作完成。')
+  if (deps.isPublicActiveAndBusy().busy)
+    throw new LocalizedManageError(
+      'INVALID_INPUT',
+      '请等待当前连接操作完成。',
+      'Wait for the current connection change to finish.',
+    )
   const record = store.list().find((item) => item.id === id)
   const selected = store.current === id
   const removed = store.remove(id)
-  if (!removed) throw new Error('自建服务器不存在。')
+  if (!removed)
+    throw new LocalizedManageError(
+      'INVALID_INPUT',
+      '自建服务器不存在。',
+      'This server was removed. Select another server.',
+    )
   try {
     if (record?.kind === 'service') await deps.onRemoveServiceNode(removed.origin, selected)
     else {

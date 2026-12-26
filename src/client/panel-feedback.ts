@@ -1,4 +1,4 @@
-import { hostMessage, localizedMessage, type ClientLocale, type Status } from './model.js'
+import { diagnostic, localizedMessage, type ClientLocale, type Status } from './model.js'
 
 const urlOrigin = (raw: string | null | undefined): string => {
   if (!raw) return ''
@@ -95,7 +95,7 @@ export function panelFeedback(
     else
       setError(
         chk?.error
-          ? hostMessage(chk.error, locale, 'Check the domain and forwarding settings.')
+          ? diagnostic(chk.error, locale, 'Check the domain and forwarding settings.')
           : text('电脑暂时无法验证外网，可用手机流量试连。', 'Try the public address using mobile data.'),
       )
   } else if (action === 'probeRoutes') {

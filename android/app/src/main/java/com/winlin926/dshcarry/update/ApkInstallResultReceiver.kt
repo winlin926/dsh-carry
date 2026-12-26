@@ -17,40 +17,8 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
         if (intent == null || intent.action != ACTION_INSTALL_RESULT) return
         val sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-        val rawMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-
-        when (status) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val confirmIntent = readConfirmIntent(intent)
-                if (confirmIntent != null) {
-                    ApkInstallSessionBus.dispatchPendingUserAction(
-                        appContext = context.applicationContext ?: context,
-                        sessionId = sessionId,
-                        confirmIntent = confirmIntent,
-                    )
-                } else {
-                    ApkInstallSessionBus.dispatchFailure(
-                        sessionId = sessionId,
-                        reason = InstallFailureReason.GENERIC,
-                        rawMessage = rawMessage ?: "Missing confirmation intent",
-                    )
-                }
-            }
-            PackageInstaller.STATUS_SUCCESS -> {
-                ApkUpdateInstaller.cleanupAllStaleUpdates(context.applicationContext ?: context)
-                ApkInstallSessionBus.dispatchSuccess(sessionId)
-            }
-            PackageInstaller.STATUS_FAILURE_ABORTED -> {
-                ApkInstallSessionBus.dispatchAborted(sessionId)
-            }
-            else -> {
-                ApkInstallSessionBus.dispatchFailure(
-                    sessionId = sessionId,
-                    reason = ApkInstallPolicy.classifySessionFailure(status),
-                    rawMessage = rawMessage,
-                )
-            }
-        }
+        val confirm = if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) readConfirmIntent(intent) else null
+        AppUpdateManager.installResult(context.applicationContext ?: context, sessionId, status, confirm)
     }
 
     private fun readConfirmIntent(intent: Intent): Intent? =

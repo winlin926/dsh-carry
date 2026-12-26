@@ -1,4 +1,4 @@
-import { GatewayTransitions } from './gateway-transitions.js'
+import { GatewayTransitions, type GatewaySession } from './gateway-transitions.js'
 import { Usage } from './usage.js'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -18,6 +18,7 @@ import {
   type AndroidAppInfoResult,
   type AndroidLanDownloadInfo,
   type ManageRequestContext,
+  type LocalizedText,
   type PushSubscriptionPayload,
   type Status,
 } from '../shared/manage-contract.js'
@@ -97,27 +98,17 @@ export class HostController {
   private readonly upstreamAuth: HostUpstreamAuth
   private pushBridge: PushBridge | undefined
   private publicNodes: PublicNodeConfig | undefined
-  private publicNodesError: string | undefined
+  private publicNodesError: LocalizedText | undefined
   private preferences: Preferences
   private prefsMigrated: boolean
   private credentialTimer: ReturnType<typeof setInterval>
-  private monitor: ReturnType<typeof setInterval> | undefined
-  private probing: LaunchPlan | undefined
   private detectedProxy: { at: number; value: SystemProxy | null } | undefined
-  private gateway: Gateway | undefined
-  private lanTls: LanTlsMaterial | undefined
   private lanTlsError: string | undefined
   private readonly transitions = new GatewayTransitions()
   private disposed = false
-  private activePlan: LaunchPlan | undefined
   private preferredLanBase: string | undefined
-  private manualLanQr = false
-  private lastShownEntry: Mode | undefined
-  private generation = 0
   private deferredDisconnect: string | undefined
-  private qr: { token: string; expiresAt: number } | undefined
-  private directHost: DirectHost | undefined
-  private error: string | undefined
+  private error: LocalizedText | undefined
   private readonly routeProbes = new RouteProbes(() => this.routeTargets())
   private readonly keepAwake: KeepAwakeController
   private readonly androidApk: AndroidApkService
@@ -138,7 +129,11 @@ export class HostController {
     const loadedPrefs = loadPreferences(this.prefsFile)
     this.preferences = loadedPrefs.preferences
     this.prefsMigrated = loadedPrefs.migrated === true
-    this.error = loadedPrefs.error
+    if (loadedPrefs.error)
+      this.error = {
+        zh: loadedPrefs.error,
+        en: 'Settings were reset because the file was damaged. Your paired devices are unchanged.',
+      }
 
     try {
       this.publicNodes = new PublicNodeConfig({
@@ -146,7 +141,10 @@ export class HostController {
         legacyFile: join(options.storage, 'public-url.json'),
       })
     } catch (failure) {
-      this.publicNodesError = failure instanceof Error ? failure.message : '自建服务器配置文件读取失败。'
+      this.publicNodesError = {
+        zh: failure instanceof Error ? failure.message : '自建服务器配置文件读取失败。',
+        en: 'Could not read the server configuration. Check the settings file.',
+      }
       this.error = this.publicNodesError
     }
 
@@ -241,7 +239,8 @@ export class HostController {
         }
       },
       issueQr: () => {
-        this.qr = this.pairing.issue()
+        const active = this.transitions.active
+        if (active) active.qr = this.pairing.issue()
       },
       startMonitor: (immediate) => this.startMonitor(immediate),
     })
@@ -262,16 +261,11 @@ export class HostController {
 
   /** On-demand lookup only: never called at startup or during status polling. */
   androidAppInfo(lanDirect = true): Promise<AndroidAppInfoResult> {
-    return getAndroidAppInfo(this.androidApk, Boolean(this.gateway && this.activePlan), () => this.lanURLs(), lanDirect)
+    return getAndroidAppInfo(this.androidApk, this.enabled, () => this.lanURLs(), lanDirect)
   }
 
   androidAppPrepareLan(preferredBase?: string): Promise<AndroidLanDownloadInfo> {
-    return prepareAndroidAppLan(
-      this.androidApk,
-      Boolean(this.gateway && this.activePlan),
-      () => this.lanURLs(),
-      preferredBase,
-    )
+    return prepareAndroidAppLan(this.androidApk, this.enabled, () => this.lanURLs(), preferredBase)
   }
 
   private persistConnectionState(enabled: boolean, quickProvider?: 'tailscale'): void {
@@ -314,12 +308,16 @@ export class HostController {
     }
     await this.start().catch((failure) => {
       if (this.disposed) return
-      const message = failure instanceof Error ? failure.message : '启动失败。'
-      this.error =
-        this.preferences.mode === 'public' && /请先填写固定公网域名/.test(message)
-          ? '未开启远程连接：旧版临时公共隧道已移除，请配置自定义域名后再开启。'
-          : message
+      this.error = this.launchError(failure)
     })
+  }
+
+  private launchError(failure: unknown): LocalizedText {
+    if (failure instanceof LocalizedManageError) return failure.localized
+    return {
+      zh: failure instanceof Error ? failure.message : '启动失败。',
+      en: 'Remote access could not start. Check the connection settings and try again.',
+    }
   }
 
   markDisposed(): void {
@@ -347,8 +345,16 @@ export class HostController {
     return this.enabled
   }
 
+  private get activePlan() {
+    return this.transitions.active?.plan
+  }
+
+  private get gateway() {
+    return this.transitions.active?.gateway
+  }
+
   private get enabled(): boolean {
-    return this.activePlan !== undefined
+    return this.transitions.active !== undefined
   }
 
   private get activeMode(): Mode | undefined {
@@ -385,7 +391,7 @@ export class HostController {
     if (!this.publicNodes)
       throw new LocalizedManageError(
         'INTERNAL_ERROR',
-        this.publicNodesError ?? '自建服务器配置不可用。',
+        this.publicNodesError?.zh ?? '自建服务器配置不可用。',
         'Could not read the server configuration. Check the settings file.',
       )
     return this.publicNodes
@@ -395,7 +401,10 @@ export class HostController {
     try {
       this.pairing.migratePublicDevices(this.access.domain ? [this.access.domain] : [])
     } catch (failure) {
-      this.error = failure instanceof Error ? failure.message : '旧外网设备授权迁移失败。'
+      this.error = {
+        zh: failure instanceof Error ? failure.message : '旧外网设备授权迁移失败。',
+        en: 'Could not migrate existing device authorizations.',
+      }
     }
   }
 
@@ -409,17 +418,18 @@ export class HostController {
   }
 
   private lanURLs(): string[] {
-    return lanOrigins(this.activePlan?.port, this.lanTls?.origin, this.preferredLanBase)
+    return lanOrigins(this.activePlan?.port, this.transitions.active?.lanTls?.origin, this.preferredLanBase)
   }
 
   private discoveryDocument(): PublicNodeDiscovery {
-    const routes = discoveryRoutes(this.activePlan, this.lanTls?.origin, this.preferredLanBase)
+    const routes = discoveryRoutes(this.activePlan, this.transitions.active?.lanTls?.origin, this.preferredLanBase)
     return { ...this.options.discovery, name: this.hostDisplayName(), routes }
   }
 
   selectLanAddress(base: unknown): void {
+    const active = this.transitions.active
     if (base === null) {
-      this.manualLanQr = false
+      if (active) active.manualLanQr = false
       return
     }
     const urls = this.lanURLs()
@@ -431,19 +441,18 @@ export class HostController {
           'No LAN address is available. Check your network connection.',
         )
       if (!this.preferredLanBase || !urls.includes(this.preferredLanBase)) this.preferredLanBase = urls[0]
-      if (this.activePlan && this.activePlan.kind !== 'lan') this.manualLanQr = true
-      if (this.enabled && !this.qr && !this.pairing.outstanding()) this.qr = this.pairing.issue()
-      return
+    } else {
+      if (typeof base !== 'string' || !urls.includes(base))
+        throw new LocalizedManageError(
+          'INVALID_INPUT',
+          '该局域网地址已不可用，请选择当前可用的地址。',
+          'This LAN address is no longer available. Select another address.',
+        )
+      this.preferredLanBase = base
     }
-    if (typeof base !== 'string' || !urls.includes(base))
-      throw new LocalizedManageError(
-        'INVALID_INPUT',
-        '该局域网地址已不可用，请选择当前可用的地址。',
-        'This LAN address is no longer available. Select another address.',
-      )
-    this.preferredLanBase = base
-    if (this.activePlan && this.activePlan.kind !== 'lan') this.manualLanQr = true
-    if (this.enabled && !this.qr && !this.pairing.outstanding()) this.qr = this.pairing.issue()
+    if (!active) return
+    active.manualLanQr = active.plan.kind !== 'lan'
+    if (!active.qr && !this.pairing.outstanding()) active.qr = this.pairing.issue()
   }
 
   private async systemProxy(fresh = false, signal?: AbortSignal): Promise<SystemProxy | null> {
@@ -461,10 +470,11 @@ export class HostController {
     return undefined
   }
 
-  private direct(): DirectHost {
-    this.directHost ??= new DirectHost({
-      port: () => this.activePlan?.port ?? 0,
-      onLatency: (deviceId, ms) => this.gateway?.recordLatency(deviceId, ms, 'direct'),
+  private direct(session: GatewaySession | undefined): DirectHost {
+    if (!session || this.transitions.active !== session) throw new Error('Gateway is no longer active')
+    session.direct ??= new DirectHost({
+      port: () => session.plan.port,
+      onLatency: (deviceId, ms) => session.gateway.recordLatency(deviceId, ms, 'direct'),
       log: (message) => {
         try {
           this.options.logWarn?.(`[direct] ${message}`)
@@ -473,7 +483,7 @@ export class HostController {
         }
       },
     })
-    return this.directHost
+    return session.direct
   }
 
   private logServiceNode(event: string, fields: Record<string, unknown>): void {
@@ -530,8 +540,7 @@ export class HostController {
   }
 
   private stopMonitor(): void {
-    if (this.monitor) clearInterval(this.monitor)
-    this.monitor = undefined
+    clearInterval(this.transitions.active?.monitor)
   }
 
   private get toleratedMiss(): boolean {
@@ -545,9 +554,10 @@ export class HostController {
   }
 
   private async probeDomain(): Promise<void> {
-    const plan = this.publicGatewayPlan
-    if (!plan || this.probing === plan) return
-    this.probing = plan
+    const active = this.transitions.active
+    const plan = active?.plan
+    if (!active || !plan || (plan.kind !== 'gateway' && plan.kind !== 'quick') || active.probing) return
+    active.probing = true
     try {
       let started = performance.now()
       let result = await this.access.checkDomain(undefined, plan.origin, { countMiss: false })
@@ -561,39 +571,30 @@ export class HostController {
     } catch {
       /* the check reports its own failures */
     } finally {
-      if (this.probing === plan) this.probing = undefined
+      active.probing = false
     }
   }
 
   private startMonitor(immediate = true): void {
+    const active = this.transitions.active
+    if (!active) return
     this.stopMonitor()
-    this.monitor = setInterval(() => void this.probeDomain(), 30_000)
-    this.monitor.unref()
+    active.monitor = setInterval(() => void this.probeDomain(), 30_000)
+    active.monitor.unref()
     if (immediate) void this.probeDomain()
   }
 
-  private async stopGateway(): Promise<void> {
-    ++this.generation
-    this.activePlan = undefined
-    this.lanTls = undefined
-    this.manualLanQr = false
-    this.lastShownEntry = undefined
-    this.access.setActive(false)
-    this.access.setRuntimeDomain(null)
-    this.qr = undefined
-    this.pairing.invalidate()
-    this.stopMonitor()
-    const current = this.gateway
-    this.gateway = undefined
-    await current?.close()
-    const channels = this.directHost
-    this.directHost = undefined
-    await channels?.close()
+  private async stopGateway(restarting = false): Promise<void> {
+    await this.transitions.close(restarting, () => {
+      this.access.setActive(false)
+      this.access.setRuntimeDomain(null)
+      this.pairing.invalidate()
+    })
     await this.serviceCoordinator.reconcile()
   }
 
   async stop(options: { persist?: boolean } = {}): Promise<void> {
-    ++this.generation
+    this.transitions.invalidate()
     this.error = undefined
     // Abort a quick attempt synchronously: its own launch may be occupying the transition queue.
     this.quickCoordinator.requestStop()
@@ -601,12 +602,13 @@ export class HostController {
       this.error = undefined
       await this.quickCoordinator.abortActive('stop')
       await this.stopGateway()
-      const ticket = this.generation
+      const ticket = this.transitions.generation
       this.preferredLanBase = undefined
-      if (ticket === this.generation && options.persist !== false && !this.disposed) this.persistConnectionState(false)
-      if (ticket !== this.generation) return
+      if (ticket === this.transitions.generation && options.persist !== false && !this.disposed)
+        this.persistConnectionState(false)
+      if (ticket !== this.transitions.generation) return
       await this.keepAwake.sync(false)
-      if (ticket !== this.generation) return
+      if (ticket !== this.transitions.generation) return
       await this.quickCoordinator.closeTunnel()
     })
   }
@@ -660,7 +662,7 @@ export class HostController {
 
     await this.transitions.run(async () => {
       this.error = undefined
-      let ticket = this.generation
+      let ticket = this.transitions.generation
       let next: Gateway | undefined
       let stopped = false
       try {
@@ -674,18 +676,18 @@ export class HostController {
             throw failure
           }
         }
-        if (this.disposed || ticket !== this.generation) return
+        if (this.disposed || ticket !== this.transitions.generation) return
         signal?.throwIfAborted()
-        const stopping = this.stopGateway()
-        ticket = this.generation
+        const stopping = this.stopGateway(true)
+        ticket = this.transitions.generation
         stopped = true
         await stopping
         if (replaceQuick) await this.quickCoordinator.closeTunnel()
         signal?.throwIfAborted()
-        if (this.disposed || ticket !== this.generation) return
+        if (this.disposed || ticket !== this.transitions.generation) return
 
         this.upstreamAuth.refresh()
-        let activePlan: LaunchPlan | undefined
+        let session: GatewaySession | undefined
         const create = () =>
           new Gateway({
             pairing: this.pairing,
@@ -700,7 +702,7 @@ export class HostController {
             addresses: lanAddresses,
             public: publicGateway
               ? () =>
-                  activePlan && this.activePlan === activePlan && !this.planNode(activePlan)?.identityChange
+                  session && this.transitions.active === session && !this.planNode(session.plan)?.identityChange
                     ? this.access
                     : undefined
               : undefined,
@@ -708,10 +710,10 @@ export class HostController {
             websocketCompression: this.options.config.websocketCompression !== false,
             relayDevice: (mark) => this.serviceCoordinator.resolveRelayDevice(mark),
             direct: {
-              offer: (deviceId, sdp) => this.direct().offer(deviceId, sdp),
-              resolve: (mark) => this.directHost?.mark(mark),
+              offer: (deviceId, sdp) => this.direct(session).offer(deviceId, sdp),
+              resolve: (mark) => session?.direct?.mark(mark),
               preference: () => this.preferences.line,
-              closeDevice: (deviceId) => this.directHost?.closeDevice(deviceId),
+              closeDevice: (deviceId) => session?.direct?.closeDevice(deviceId),
             },
             onBootReport: (report, device) =>
               appendBootReport(join(this.options.storage, 'boot-reports.jsonl'), report, device).catch(() => undefined),
@@ -745,7 +747,7 @@ export class HostController {
         }
 
         signal?.throwIfAborted()
-        if (this.disposed || ticket !== this.generation) {
+        if (this.disposed || ticket !== this.transitions.generation) {
           await next.close()
           return
         }
@@ -772,14 +774,12 @@ export class HostController {
           }
         }
 
-        this.gateway = next
-        if (tls) this.lanTls = tls
-        else this.lanTlsError = undefined
-        activePlan = { ...plan, port: next.port }
-        this.activePlan = activePlan
+        session = { gateway: next, plan: { ...plan, port: next.port }, lanTls: tls, manualLanQr: false }
+        this.transitions.activate(ticket, session)
+        if (!tls) this.lanTlsError = undefined
         this.access.setRuntimeDomain(publicGateway ? plan.origin : null)
         this.access.setActive(plan.kind === 'gateway')
-        this.qr = signal ? undefined : this.pairing.issue()
+        session.qr = signal ? undefined : this.pairing.issue()
         this.serviceCoordinator.resetQr()
         if (plan.kind === 'gateway') this.startMonitor()
         if (this.preferences.keepAwake) void this.keepAwake.sync(true)
@@ -793,9 +793,9 @@ export class HostController {
           })
         }
       } catch (failure) {
-        await next?.close()
-        if (ticket === this.generation && !this.disposed) {
-          if (!signal?.aborted) this.error = failure instanceof Error ? failure.message : '启动失败。'
+        if (this.gateway !== next) await next?.close()
+        if (ticket === this.transitions.generation && !this.disposed) {
+          if (!signal?.aborted) this.error = this.launchError(failure)
           if (stopped) {
             await this.stopGateway()
             void this.keepAwake.sync(false)
@@ -947,20 +947,20 @@ export class HostController {
     if (!this.options.config.lanTls || !this.enabled || this.activeMode !== 'lan' || !this.gateway)
       throw new LocalizedManageError('INVALID_INPUT', '请先开启局域网 HTTPS。', 'Enable LAN HTTPS first.')
     await this.transitions.run(async () => {
-      const current = this.gateway
-      const ticket = this.generation
+      const current = this.transitions.active
+      const ticket = this.transitions.generation
       if (!this.options.config.lanTls || !current)
         throw new LocalizedManageError('INVALID_INPUT', '请先开启局域网 HTTPS。', 'Enable LAN HTTPS first.')
       try {
         const next = await readLanTls(this.options.config.lanTls, this.options.config.gatewayPort ?? 0)
-        if (this.disposed || ticket !== this.generation || this.gateway !== current)
+        if (this.disposed || ticket !== this.transitions.generation || this.transitions.active !== current)
           throw new LocalizedManageError(
             'INVALID_INPUT',
             '连接状态已变化，请重新开启后再重载证书。',
             'The connection changed. Reconnect before reloading the certificate.',
           )
-        current.reloadLanCertificate(next)
-        this.lanTls = next
+        current.gateway.reloadLanCertificate(next)
+        current.lanTls = next
         this.lanTlsError = undefined
       } catch (failure) {
         this.lanTlsError = failure instanceof Error ? failure.message : '证书重载失败。'
@@ -988,10 +988,10 @@ export class HostController {
         IDENTITY_CHANGE_ERROR,
         'The server identity changed. Check its fingerprint before continuing.',
       )
-    if (!this.enabled)
-      throw new LocalizedManageError('INVALID_INPUT', '请先开启远程连接。', 'Turn on Remote Control first.')
+    const active = this.transitions.active
+    if (!active) throw new LocalizedManageError('INVALID_INPUT', '请先开启远程连接。', 'Turn on Remote Control first.')
     this.requireQuickIdle()
-    if (!this.manualLanQr && this.serviceCoordinator.isConnected) {
+    if (!active.manualLanQr && this.serviceCoordinator.isConnected) {
       await this.serviceCoordinator.issueServiceQr()
       const ticket = this.serviceCoordinator.ticket
       if (ticket && ticket.expiresAt > Date.now()) return
@@ -1002,7 +1002,7 @@ export class HostController {
         '还有配对请求在等待确认，请先处理后再刷新二维码。',
         'Review pending requests before refreshing the QR code.',
       )
-    this.qr = this.pairing.issue()
+    if (this.transitions.active === active) active.qr = this.pairing.issue()
   }
 
   approvePairing(input: Record<string, unknown>): void {
@@ -1016,7 +1016,7 @@ export class HostController {
       )
     const reject = (reason: string, en: string): never => {
       this.pairing.reject(id)
-      this.pairing.reportFailure(pending.name, reason)
+      this.pairing.reportFailure(pending.name, reason, en)
       throw new LocalizedManageError('INVALID_INPUT', reason, en)
     }
     if (String(input.name ?? '') !== pending.name)
@@ -1037,7 +1037,7 @@ export class HostController {
 
   revokeAllDevices(): { revoked: true } {
     this.pairing.revokeAll()
-    this.qr = undefined
+    if (this.transitions.active) this.transitions.active.qr = undefined
     return { revoked: true }
   }
 
@@ -1198,7 +1198,10 @@ export class HostController {
         'Set the forwarding target to the port shown under Custom domain.',
       )
     void this.access.certificates.ensure(true).catch((failure: unknown) => {
-      this.error = failure instanceof Error && failure.message ? failure.message : '证书申请失败，请稍后重试。'
+      this.error = {
+        zh: failure instanceof Error && failure.message ? failure.message : '证书申请失败，请稍后重试。',
+        en: 'Certificate request failed. Check the domain and try again.',
+      }
     })
   }
 
@@ -1269,7 +1272,8 @@ export class HostController {
 
   async status(local: boolean, callerDeviceId?: string): Promise<Status> {
     const record = this.currentNode()
-    const plan = this.activePlan
+    const session = this.transitions.active
+    const plan = session?.plan
     const activeNode = this.planNode(plan)
     const identityBlocked = !!(plan ? activeNode?.identityChange : record?.identityChange)
     const tunnel = this.serviceCoordinator.tunnelStatus(identityBlocked, plan?.kind === 'service')
@@ -1289,13 +1293,13 @@ export class HostController {
       toleratedMiss: this.toleratedMiss,
     })
     const lanUrls = local ? this.lanURLs() : []
-    const { entry, expiresAt, links } = pairingEntryStatus(local, this.qr, () => lanUrls, publicEntry, {
-      preferLan: this.manualLanQr,
-      holdEntry: this.lastShownEntry,
+    const { entry, expiresAt, links } = pairingEntryStatus(local, session?.qr, () => lanUrls, publicEntry, {
+      preferLan: session?.manualLanQr,
+      holdEntry: session?.lastShownEntry,
       hasPendingPairing: this.pairing.outstanding() > 0,
     })
-    if (local && this.enabled) this.lastShownEntry = entry
-    const active = new Set(this.gateway?.onlineIds() ?? [])
+    if (local && session) session.lastShownEntry = entry
+    const active = new Set(session?.gateway.onlineIds() ?? [])
     const devices = this.pairing.list()
     const publicNodeList = this.publicNodes?.list() ?? []
     const service = this.serviceCoordinator.panelStatus(record, activeNode, tunnel)
@@ -1306,10 +1310,13 @@ export class HostController {
       activeNode,
       tunnelConnected: tunnel?.connected,
       enabled: this.enabled,
-      error: this.error,
+      error: this.error?.zh,
     })
-    const lastError = identityBlocked ? IDENTITY_CHANGE_ERROR : this.error
-    const isSecureContext = Boolean(this.lanTls || (plan && plan.kind !== 'lan'))
+    const errorLocalized = identityBlocked
+      ? { zh: IDENTITY_CHANGE_ERROR, en: 'The server identity changed. Check its fingerprint before continuing.' }
+      : this.error
+    const lastError = errorLocalized?.zh
+    const isSecureContext = Boolean(session?.lanTls || (plan && plan.kind !== 'lan'))
     const activePublicChannel = resolveActivePublicChannel(plan, quick)
     return {
       enabled: this.enabled,
@@ -1349,7 +1356,7 @@ export class HostController {
       publicUrlCheck: local ? this.access.lastCheck : undefined,
       certificate: local && this.access.savedDomain ? await this.access.certificateStatus() : undefined,
       lanTls: this.options.config.lanTls
-        ? { origin: this.lanTls?.origin, expiresAt: this.lanTls?.expiresAt, error: this.lanTlsError }
+        ? { origin: session?.lanTls?.origin, expiresAt: session?.lanTls?.expiresAt, error: this.lanTlsError }
         : undefined,
       publicNodes: {
         current: this.publicNodes?.current ?? null,
@@ -1359,12 +1366,13 @@ export class HostController {
       serviceNode: service,
       phase,
       error: lastError,
+      errorLocalized,
       lastError,
       version: this.options.nodeVersion,
       gatewayPort: plan?.port ?? 0,
       local,
       lanAvailable: local ? lanUrls.length > 0 : undefined,
-      manualLanQr: local ? this.manualLanQr : undefined,
+      manualLanQr: local ? (session?.manualLanQr ?? false) : undefined,
       expiresAt,
       links,
       qr: local && links[0]?.url ? await this.qrImage(links[0].url) : undefined,
@@ -1373,8 +1381,8 @@ export class HostController {
         devices,
         active,
         domain,
-        (id) => this.gateway?.route(id),
-        (id) => this.gateway?.latency(id),
+        (id) => session?.gateway.route(id),
+        (id) => session?.gateway.latency(id),
       ),
       lanHint: this.options.config.lanTls
         ? '手机需在同一局域网，并将 HTTPS 域名解析到电脑的局域网地址。证书需由手机信任；插件不修改 DNS、防火墙或证书信任。'

@@ -1,3 +1,4 @@
+import { hostDom as dom } from '../shared/host-dom.js'
 import type { SayFn } from './types.js'
 
 import css from './mobile-composer.css?carry-inline'
@@ -20,8 +21,8 @@ function pickerButton(label: string, path: string, action: () => void, iconOnly 
 
 // Keep DSH's own buttons, focus, permission checks and in-progress actions intact.
 function installMessageActions(say: SayFn) {
-  const selector = '[data-clock="start"],[data-clock="end"]'
-  const scopeSelector = '[data-conversation-content], [data-phase], main'
+  const selector = dom.actionRow
+  const scopeSelector = dom.actionScope
   const setExpanded = (more: Element, expanded: boolean) => {
     more.setAttribute('aria-expanded', String(expanded))
     more.parentElement?.toggleAttribute('data-carry-collapsed', !expanded)
@@ -59,7 +60,7 @@ function installMessageActions(say: SayFn) {
         })
       : null
   const enhance = (row: Element) => {
-    if (!row.closest('[data-chat-flow]')) return
+    if (!row.closest(dom.flow)) return
     const existing = row.querySelector('.carry-more')
     const copy = row.querySelector(':scope > button:first-of-type')
     if (
@@ -99,7 +100,7 @@ function installMessageActions(say: SayFn) {
   const pending = new Set<Element>()
   let flushScheduled = false
   let inCooldown = false
-  let activeFlow: Element | null = document.querySelector('[data-chat-flow]')
+  let activeFlow: Element | null = document.querySelector(dom.flow)
   const scheduleFrame =
     typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn: () => void) => setTimeout(fn, 16)
   const endCooldown = () => {
@@ -117,25 +118,25 @@ function installMessageActions(say: SayFn) {
         continue
       }
       if (!node.childElementCount) continue
-      if (node.matches('[data-chat-flow]')) {
+      if (node.matches(dom.flow)) {
         activeFlow = node
         node.querySelectorAll(selector).forEach(enhance)
         continue
       }
-      const closestFlow = node.closest('[data-chat-flow]')
+      const closestFlow = node.closest(dom.flow)
       if (closestFlow) {
         activeFlow = closestFlow
         node.querySelectorAll(selector).forEach(enhance)
         continue
       }
-      if (!activeFlow?.isConnected) activeFlow = document.querySelector('[data-chat-flow]')
+      if (!activeFlow?.isConnected) activeFlow = document.querySelector(dom.flow)
       if (
         (activeFlow && node.contains(activeFlow)) ||
         node.matches(scopeSelector) ||
         node.closest(scopeSelector) ||
         !activeFlow
       ) {
-        for (const flow of node.querySelectorAll('[data-chat-flow]')) {
+        for (const flow of node.querySelectorAll(dom.flow)) {
           activeFlow = flow
           flow.querySelectorAll(selector).forEach(enhance)
         }
@@ -187,7 +188,7 @@ export function installMobileComposer(say: SayFn) {
     'click',
     (event) => {
       if (!event.isTrusted || !(event.target instanceof Element)) return
-      const opener = event.target.closest<HTMLButtonElement>('[data-composer-card] button[aria-haspopup="listbox"]')
+      const opener = event.target.closest<HTMLButtonElement>(dom.attachmentOpener)
       const input = opener?.nextElementSibling
       // Leave unknown DSH layouts, read-only sessions and open command menus untouched.
       if (

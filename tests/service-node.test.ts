@@ -2,6 +2,7 @@ import { loopbackOrigin } from '../src/upstream-http.js'
 import { resolveForwardTarget } from '../src/service-node/forward-shared.js'
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
 import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
+import { handleRemovePublicNode } from '../src/host/public-node-actions.js'
 import { HostController } from '../src/host/controller.js'
 import { ServiceNodeCoordinator } from '../src/host/service-node-coordinator.js'
 import type { LaunchPlan } from '../src/host/types.js'
@@ -1812,79 +1813,68 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
       onManage: async () => ({}),
       logWarn: () => {},
     })
-    cleanups.push(() => controller.disposeResources())
-
+    cleanups.push(
+      () => vi.restoreAllMocks(),
+      () => controller.disposeResources(),
+      () => controller.stop(),
+    )
     const origin = 'https://relay.example.com'
-    let issuedCount = 0
-    let stoppedNode = 0
-    let unregistered = 0
-    let forgotten = 0
-    let gatewayClosed = 0
-    const fakeServiceNode = {
-      status: () => ({ origin, connected: true, pendingPairings: [] }),
-      issueTicket: async () => {
-        issuedCount++
-        return { url: `${origin}/pair#ticket=${issuedCount}`, expiresAt: Date.now() + 300_000 }
-      },
-      stop: async () => {
-        stoppedNode++
-      },
-      unregister: async () => {
-        unregistered++
-      },
-      forget: async () => {
-        forgotten++
-      },
-      notifyDeviceRevoked: (_clientId: string) => {},
-    }
-
-    // Set up connected service node with an EXPIRED serviceQr and active gateway.
-    const internal = controller as unknown as Record<string, any>
-    const coord = internal.serviceCoordinator as Record<string, any>
-    internal.gateway = {
-      close: async () => {
-        gatewayClosed++
-      },
-      onlineIds: () => [],
-      revoke: () => {},
-    }
-    internal.activePlan = { kind: 'service', origin, port: 43128 }
-    coord.serviceNode = fakeServiceNode
-    coord.relayScope = 'scope-1'
-    coord.serviceQr = { url: `${origin}/pair#expired`, expiresAt: Date.now() - 10_000 }
-
-    await controller.refresh()
-    expect(issuedCount).toBe(1)
-    expect(coord.serviceQr.url).toBe(`${origin}/pair#ticket=1`)
-    expect(coord.serviceQr.expiresAt).toBeGreaterThan(Date.now())
-
-    // Admit a relay device with the service node origin and verify revoking notifies the service node,
-    // and onRemoveServiceNode replaces the public gateway with a LAN gateway.
-    const revokedClientIds: string[] = []
-    fakeServiceNode.notifyDeviceRevoked = (clientId: string) => revokedClientIds.push(clientId)
-    const relayId = internal.pairing.admitRelay('scope-1', { id: 'relay_client_1234567890', name: 'Phone' }, origin)
-    expect(relayId).toMatch(/^relay-/)
-    expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId)).toBe(true)
-
-    internal.pairing.revoke(relayId)
-    expect(revokedClientIds).toEqual(['relay_client_1234567890'])
-
-    const relayId2 = internal.pairing.admitRelay('scope-1', { id: 'relay_client_9999999999', name: 'Phone 2' }, origin)
-    expect(relayId2).toMatch(/^relay-/)
-
     const deps = controller.publicNodeDeps()
-    await deps.onRemoveServiceNode(origin)
-    deps.onPruneDevicesForOrigin(origin)
+    const record = deps.nodeStore().add({
+      url: origin,
+      kind: 'service',
+      name: 'Relay',
+      version: '1.0.0',
+      protocol: 1,
+      capabilities: ['pairing'],
+      hostId: hostIdentity.hostId,
+      fingerprint: hostIdentity.fingerprint,
+    })
+    const listen = Gateway.prototype.listen
+    vi.spyOn(Gateway.prototype, 'listen').mockImplementation(function (this: Gateway) {
+      return listen.call(this, '127.0.0.1')
+    })
+    const closed = vi.spyOn(Gateway.prototype, 'close')
+    vi.spyOn(ServiceNode.prototype, 'start').mockResolvedValue(undefined)
+    vi.spyOn(ServiceNode.prototype, 'status').mockReturnValue({ origin, connected: true, pendingPairings: [] })
+    const tickets = vi
+      .spyOn(ServiceNode.prototype, 'issueTicket')
+      .mockResolvedValueOnce({ url: `${origin}/pair#expired`, expiresAt: 1 })
+      .mockResolvedValue({ url: `${origin}/pair#fresh`, expiresAt: Date.now() + 300_000 })
+    const stopped = vi.spyOn(ServiceNode.prototype, 'stop').mockResolvedValue(undefined)
+    const unregistered = vi.spyOn(ServiceNode.prototype, 'unregister').mockResolvedValue(undefined)
+    const forgotten = vi.spyOn(ServiceNode.prototype, 'forget').mockResolvedValue(undefined)
+    const revoked = vi.spyOn(ServiceNode.prototype, 'notifyDeviceRevoked').mockImplementation(() => {})
+    await controller.activatePublicNode(record.id)
+    await controller.refresh()
+    expect(tickets).toHaveBeenCalledTimes(2)
+    const refreshed = await controller.status(true)
+    expect(refreshed.links[0]?.url).toBe(`${origin}/pair#fresh`)
+    expect(refreshed.expiresAt).toBeGreaterThan(Date.now())
 
-    expect(stoppedNode).toBe(1)
-    expect(gatewayClosed).toBe(1)
-    expect(unregistered).toBe(1)
-    expect(forgotten).toBe(1)
-    expect(internal.gateway).toBeDefined()
-    expect(internal.activePlan.kind).toBe('lan')
-    expect(internal.preferences.mode).toBe('lan')
+    const pairing = controller['pairing']
+    const relayId = pairing.admitRelay(
+      hostIdentity.fingerprint,
+      { id: 'relay_client_1234567890', name: 'Phone' },
+      origin,
+    )
+    expect(relayId).toMatch(/^relay-/)
+    controller.revokeDevice(relayId!)
+    expect(revoked).toHaveBeenCalledWith('relay_client_1234567890')
+    const second = pairing.admitRelay(
+      hostIdentity.fingerprint,
+      { id: 'relay_client_9999999999', name: 'Phone 2' },
+      origin,
+    )
+    expect(second).toMatch(/^relay-/)
+    await handleRemovePublicNode(deps, { id: record.id })
+    expect(stopped).toHaveBeenCalledOnce()
+    expect(closed).toHaveBeenCalledOnce()
+    expect(unregistered).toHaveBeenCalledOnce()
+    expect(forgotten).toHaveBeenCalledWith(origin)
+    expect(await controller.status(true)).toMatchObject({ enabled: true, mode: 'lan', activeMode: 'lan', devices: [] })
     await controller.stop()
-    expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId2)).toBe(false)
+    expect(controller.isEnabled()).toBe(false)
   })
 })
 
@@ -1936,9 +1926,10 @@ describe('tunnel protocol validation', () => {
     expect(frame).toMatchObject({ t: 'http.request', headers: { accept: 'text/plain' } })
     expect((frame as { headers: Record<string, unknown> }).headers.broken).toBeUndefined()
     const hello = decodeTunnelFrame(
-      rawFrame({ t: 'hello', hostId: 'h', version: '1', tunnelProtocol: 2, capabilities: ['http'] }),
+      rawFrame({ t: 'hello', hostId: 'h', version: '1', tunnelProtocol: 2, capabilities: ['http', 'future'] }),
     )
-    expect(hello.frame).toMatchObject({ t: 'hello', tunnelProtocol: 2 })
+    expect(hello.frame).toMatchObject({ t: 'hello', tunnelProtocol: 2, capabilities: ['http'] })
+    expectInvalid({ t: 'hello', hostId: 'h', version: '1', tunnelProtocol: 2, capabilities: [1] })
   })
 
   it('drops a single FRAME_INVALID frame without terminating the tunnel', async () => {

@@ -1,3 +1,4 @@
+import { hostDom as dom } from '../shared/host-dom.js'
 import MOBILE_UX_CSS from './mobile-gestures.css?carry-inline'
 import { getNativeBridge } from '../shared/native-bridge.js'
 
@@ -34,7 +35,7 @@ function isVisibleElement(el: Element | null): el is HTMLElement {
 }
 
 function getDrawerFrame(doc: Document): HTMLElement | null {
-  return doc.querySelector<HTMLElement>('[data-sidebar-drawer]')
+  return doc.querySelector<HTMLElement>(dom.drawer)
 }
 
 function getLeftParts(frame: HTMLElement): {
@@ -42,7 +43,7 @@ function getLeftParts(frame: HTMLElement): {
   mask: HTMLElement | null
   sidebarCol: HTMLElement | null
 } {
-  const mask = frame.querySelector<HTMLElement>('[data-sidebar-mask]')
+  const mask = frame.querySelector<HTMLElement>(dom.sidebarMask)
   const sidebarCol = mask?.nextElementSibling instanceof HTMLElement ? mask.nextElementSibling : null
   return {
     open: !frame.hasAttribute('data-sidebar-collapsed'),
@@ -58,22 +59,15 @@ function getRightParts(doc: Document): {
   expandBtn: HTMLButtonElement | null
   toggleBtn: HTMLButtonElement | null
 } {
-  const visibleSession = doc.querySelector<HTMLElement>(
-    '[data-rightbar-col] [data-sidebar-right-session]:not([hidden])',
-  )
-  const hasSessionContainers =
-    visibleSession !== null || doc.querySelector('[data-rightbar-col] [data-sidebar-right-session]') !== null
+  const visibleSession = doc.querySelector<HTMLElement>(dom.visibleRightSession)
+  const hasSessionContainers = visibleSession !== null || doc.querySelector(dom.rightSession) !== null
   // When a global panel hides every session view, do not fall back to a hidden session's open rightbar.
   const activeSession =
-    visibleSession ?? (hasSessionContainers ? null : doc.querySelector<HTMLElement>('[data-rightbar-col]'))
-  const panel = activeSession?.querySelector<HTMLElement>('[data-sidebar-right-panel]') ?? null
-  const layers = panel
-    ? Array.from(
-        panel.querySelectorAll<HTMLElement>("[data-dockkit-host='dock'], [data-dockkit-empty], [data-dockkit-divider]"),
-      )
-    : []
-  const expandBtn = doc.querySelector<HTMLButtonElement>('[data-sidebar-right-expand]')
-  const toggleBtn = activeSession?.querySelector<HTMLButtonElement>('[data-sidebar-right-toggle]') ?? null
+    visibleSession ?? (hasSessionContainers ? null : doc.querySelector<HTMLElement>(dom.rightColumn))
+  const panel = activeSession?.querySelector<HTMLElement>(dom.rightPanel) ?? null
+  const layers = panel ? Array.from(panel.querySelectorAll<HTMLElement>(dom.dockPanels)) : []
+  const expandBtn = doc.querySelector<HTMLButtonElement>(dom.rightExpand)
+  const toggleBtn = activeSession?.querySelector<HTMLButtonElement>(dom.rightToggle) ?? null
   return {
     open: Boolean(panel?.hasAttribute('data-sidebar-right-open')),
     panel,
@@ -90,7 +84,7 @@ function isNonDrawerOverlay(el: Element): boolean {
 
 function hasBlockingOverlay(doc: Document): boolean {
   if (doc.querySelector('.dsrc-dialog[open]') || doc.querySelector('#dsh-rc-attachments[open]')) return true
-  const modals = doc.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="menu"], [data-menu-popup]')
+  const modals = doc.querySelectorAll(dom.modalLayer)
   for (const el of modals) {
     if (isNonDrawerOverlay(el) && isVisibleElement(el)) return true
   }
@@ -158,17 +152,13 @@ export function dismissTopWebLayer(doc: Document = document): boolean {
   }
 
   // 2. Any open modal dialog, settings overlay, or menu (excluding the left sidebar drawer itself)
-  const overlayCandidates = Array.from(
-    doc.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="menu"], [data-menu-popup]'),
-  )
+  const overlayCandidates = Array.from(doc.querySelectorAll(dom.modalLayer))
   for (let i = overlayCandidates.length - 1; i >= 0; i--) {
     const el = overlayCandidates[i]!
     if (!isNonDrawerOverlay(el) || !isVisibleElement(el)) continue
     dispatchEscape(doc)
     if (isVisibleElement(el)) {
-      const closeBtn = el.querySelector<HTMLElement>(
-        'button[aria-label*="关闭"], button[aria-label*="Close" i], button[data-close]',
-      )
+      const closeBtn = el.querySelector<HTMLElement>(dom.closeButton)
       closeBtn?.click()
     }
     return true
@@ -177,8 +167,8 @@ export function dismissTopWebLayer(doc: Document = document): boolean {
   // 3. Open left sidebar drawer
   const frame = getDrawerFrame(doc)
   if (frame && !frame.hasAttribute('data-sidebar-collapsed')) {
-    const mask = frame.querySelector<HTMLElement>('[data-sidebar-mask]')
-    const toggle = frame.querySelector<HTMLElement>('[data-sidebar-toggle]')
+    const mask = frame.querySelector<HTMLElement>(dom.sidebarMask)
+    const toggle = frame.querySelector<HTMLElement>(dom.sidebarToggle)
     if (mask) mask.click()
     else toggle?.click()
     return true
@@ -193,17 +183,15 @@ export function dismissTopWebLayer(doc: Document = document): boolean {
   }
 
   // 5. Non-conversation global panel (plugins, schedules, etc.)
-  const globalPanel = doc.querySelector<HTMLElement>('[data-global-panel]')
+  const globalPanel = doc.querySelector<HTMLElement>(dom.globalPanel)
   if (globalPanel) {
-    const closeBtn = globalPanel.querySelector<HTMLElement>(
-      'button[aria-label*="关闭"], button[aria-label*="Close" i], button[aria-label*="返回"], button[aria-label*="Back" i]',
-    )
+    const closeBtn = globalPanel.querySelector<HTMLElement>(dom.closePanel)
     if (closeBtn) {
       closeBtn.click()
       return true
     }
     dispatchEscape(doc)
-    return !doc.querySelector('[data-global-panel]')
+    return !doc.querySelector(dom.globalPanel)
   }
 
   return false
@@ -456,13 +444,13 @@ export function installMobileGestures(): () => void {
     if (shouldCommit) {
       const frame = getDrawerFrame(document)
       if (drag.mode === 'open-left') {
-        document.querySelector<HTMLElement>('[data-sidebar-opener]')?.click()
+        document.querySelector<HTMLElement>(dom.sidebarOpener)?.click()
       } else if (drag.mode === 'close-left') {
-        const mask = frame?.querySelector<HTMLElement>('[data-sidebar-mask]')
+        const mask = frame?.querySelector<HTMLElement>(dom.sidebarMask)
         if (mask) mask.click()
-        else frame?.querySelector<HTMLElement>('[data-sidebar-toggle]')?.click()
+        else frame?.querySelector<HTMLElement>(dom.sidebarToggle)?.click()
       } else if (drag.mode === 'open-right') {
-        document.querySelector<HTMLButtonElement>('[data-sidebar-right-expand]')?.click()
+        document.querySelector<HTMLButtonElement>(dom.rightExpand)?.click()
       } else if (drag.mode === 'close-right') {
         const right = getRightParts(document)
         if (right.toggleBtn) right.toggleBtn.click()

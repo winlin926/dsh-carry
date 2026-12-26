@@ -63,6 +63,7 @@ export function serviceNodeStatus(
       origin: record.url,
       connected: tunnel?.connected ?? false,
       ...(lastError ? { lastError } : {}),
+      ...(tunnel?.lastErrorLocalized && { lastErrorLocalized: tunnel.lastErrorLocalized }),
       ...(notice ? { unregisterNotice: notice } : {}),
       pendingPairings: tunnel?.pendingPairings ?? [],
     }

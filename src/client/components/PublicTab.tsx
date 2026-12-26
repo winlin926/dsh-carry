@@ -2,7 +2,7 @@ import * as React from 'react'
 import {
   publicDomainHealth,
   quickPublicFallback,
-  hostMessage,
+  diagnostic,
   quickPublicFailure,
   relayUnregisterNotice,
   resolveActivePublicChannel,
@@ -379,7 +379,7 @@ export function PublicTab({
           tone="warn"
           action={{ label: text('查看节点', 'Review'), onClick: () => setActiveMethod('relay') }}
         >
-          {hostMessage(
+          {diagnostic(
             unregisterNotice.message,
             locale,
             'Removed locally. Verify that the relay also removed this computer.',
@@ -392,7 +392,7 @@ export function PublicTab({
           tone="danger"
           action={{ label: text('查看域名', 'Review'), onClick: () => setActiveMethod('domain') }}
         >
-          {hostMessage(state.publicUrlCheck.error, locale, 'Check the domain and its forwarding target.')}
+          {diagnostic(state.publicUrlCheck.error, locale, 'Check the domain and its forwarding target.')}
         </InlineNotice>
       ) : null}
 

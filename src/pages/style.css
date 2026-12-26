@@ -149,8 +149,8 @@ code {
   word-break: break-all;
 }
 
-[hidden] {
-  display: none !important;
+body [hidden] {
+  display: none;
 }
 
 @media (prefers-color-scheme:dark) {

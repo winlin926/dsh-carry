@@ -167,9 +167,7 @@
   box-sizing: border-box;
 }
 
-.dsrc h2,
-.dsrc h3,
-.dsrc p {
+.dsrc :where(h2, h3, p) {
   margin: 0;
 }
 
@@ -212,7 +210,7 @@
 }
 
 .dsrc-tabpanel-anim {
-  animation: dsrc-tab-fade .16s ease;
+  animation: var(--rc-motion, dsrc-tab-fade .16s ease);
 }
 
 @keyframes dsrc-tab-fade {
@@ -261,7 +259,7 @@
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transition: opacity .18s ease,transform .22s cubic-bezier(.22,1,.36,1),visibility .18s ease;
+  transition: var(--rc-motion, opacity .18s ease,transform .22s cubic-bezier(.22,1,.36,1),visibility .18s ease);
   text-align: left;
 }
 
@@ -288,13 +286,6 @@
   height: 10.5px;
 }
 
-.dsrc-net-hero > .dsrc-actions,
-.dsrc-drawer-line,
-.dsrc-device-card .dsrc-card-head,
-.dsrc-net-row[data-hint] {
-  position: relative;
-}
-
 .dsrc [data-hint]::after {
   content: attr(data-hint);
   position: absolute;
@@ -319,7 +310,7 @@
   opacity: 0;
   visibility: hidden;
   transform: translateY(3px);
-  transition: opacity .16s ease,transform .16s ease,visibility .16s ease;
+  transition: var(--rc-motion, opacity .16s ease,transform .16s ease,visibility .16s ease);
 }
 
 .dsrc [data-hint]:hover::after,
@@ -328,6 +319,12 @@
   visibility: visible;
   transform: translateY(0);
   transition-delay: .22s;
+}
+
+.dsrc .dsrc-actions [data-hint]::after,
+.dsrc .dsrc-fp-toggle[data-hint]::after {
+  left: auto;
+  right: 0;
 }
 
 .dsrc .dsrc-net-hero [data-hint]::after {
@@ -341,14 +338,34 @@
   transform: translateY(0);
 }
 
-.dsrc .dsrc-actions [data-hint]::after,
-.dsrc .dsrc-fp-toggle[data-hint]::after {
-  left: auto;
-  right: 0;
-}
-
 .dsrc .dsrc-net-row[data-hint]::after {
   left: 18px;
   max-width: min(280px,calc(100% - 36px));
   bottom: calc(100% - 4px);
+}
+
+@keyframes dsrc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes dsrc-pulse {
+  50% {
+    opacity: .35;
+  }
+}
+
+@media (max-width:560px),(pointer:coarse) {
+  .dsrc {
+    font-size: 15px;
+  }
+
+  .dsrc h3 {
+    font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion:reduce) {
+  .dsrc, .dsrc-dialog, .dsrc-confirm-dialog { --rc-motion: none; }
 }

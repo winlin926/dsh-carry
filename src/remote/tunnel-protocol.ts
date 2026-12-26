@@ -301,34 +301,6 @@ export interface DecodedTunnelFrame {
 
 const EMPTY = new Uint8Array(0)
 
-const KNOWN_FRAME_TYPES: ReadonlySet<string> = new Set<TunnelFrameType>([
-  'hello',
-  'http.request',
-  'http.body',
-  'http.body.end',
-  'http.response',
-  'http.chunk',
-  'http.end',
-  'http.error',
-  'http.cancel',
-  'http.response.pause',
-  'http.response.resume',
-  'http.request.pause',
-  'http.request.resume',
-  'ws.open',
-  'ws.ack',
-  'ws.frame',
-  'ws.close',
-  'ws.pause',
-  'ws.resume',
-  'ping',
-  'pong',
-  'pair.request',
-  'pair.approve',
-  'pair.reject',
-  'pair.complete',
-  'pair.revoked',
-])
 const TUNNEL_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
 function invalidFrame(message: string): never {
@@ -339,75 +311,71 @@ function isFrameRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function requireFrameId(row: Record<string, unknown>): void {
+function frameId(row: Record<string, unknown>) {
   if (typeof row.id !== 'string' || !TUNNEL_ID_PATTERN.test(row.id)) invalidFrame('隧道帧的 id 不合法。')
+  return row.id
 }
 
-function requireFrameString(row: Record<string, unknown>, field: string): void {
-  if (typeof row[field] !== 'string') invalidFrame(`隧道帧的 ${field} 不合法。`)
+function frameString(row: Record<string, unknown>, field: string) {
+  const value = row[field]
+  if (typeof value !== 'string') invalidFrame(`隧道帧的 ${field} 不合法。`)
+  return value
 }
 
-function requireFrameNumber(row: Record<string, unknown>, field: string): void {
-  if (typeof row[field] !== 'number' || !Number.isFinite(row[field])) invalidFrame(`隧道帧的 ${field} 不合法。`)
+function frameNumber(row: Record<string, unknown>, field: string) {
+  const value = row[field]
+  if (typeof value !== 'number' || !Number.isFinite(value)) invalidFrame(`隧道帧的 ${field} 不合法。`)
+  return value
 }
 
-function optionalFrameNumber(row: Record<string, unknown>, field: string): void {
-  if (row[field] !== undefined) requireFrameNumber(row, field)
+function frameBoolean(row: Record<string, unknown>, field: string) {
+  const value = row[field]
+  if (typeof value !== 'boolean') invalidFrame(`隧道帧的 ${field} 不合法。`)
+  return value
 }
 
-function optionalFrameString(row: Record<string, unknown>, field: string): void {
-  if (row[field] !== undefined) requireFrameString(row, field)
+function stringList(row: Record<string, unknown>, field: string): string[] {
+  const values = row[field]
+  if (!Array.isArray(values) || !values.every((item) => typeof item === 'string'))
+    invalidFrame(`隧道帧的 ${field} 不合法。`)
+  return values
 }
 
-function requireFrameHeaders(row: Record<string, unknown>): TunnelHeaders {
+function frameHeaders(row: Record<string, unknown>): TunnelHeaders {
   if (!isFrameRecord(row.headers)) invalidFrame('隧道帧的 headers 不合法。')
   return asTunnelHeaders(row.headers)
 }
 
-function requireFrameProtocols(row: Record<string, unknown>): void {
-  const protocols = row.protocols
-  if (protocols === undefined) return
-  if (!Array.isArray(protocols) || !protocols.every((item) => typeof item === 'string'))
-    invalidFrame('隧道帧的 protocols 不合法。')
-}
-
-function requireFrameRelayDevice(row: Record<string, unknown>): void {
+function requestFields(row: Record<string, unknown>) {
+  const fields = { id: frameId(row), path: frameString(row, 'path'), headers: frameHeaders(row) }
   const device = row.relayDevice
-  if (device === undefined) return
+  if (device === undefined) return fields
   if (!isFrameRecord(device) || typeof device.id !== 'string' || typeof device.name !== 'string')
     invalidFrame('隧道帧的 relayDevice 不合法。')
+  return { ...fields, relayDevice: { id: device.id, name: device.name } }
 }
 
-function validateTunnelFrame(row: Record<string, unknown>, type: string): TunnelFrame {
-  switch (type) {
-    case 'hello': {
-      requireFrameString(row, 'hostId')
-      requireFrameString(row, 'version')
-      requireFrameNumber(row, 'tunnelProtocol')
-      if (!Array.isArray(row.capabilities) || !row.capabilities.every((item) => typeof item === 'string'))
-        invalidFrame('隧道帧的 capabilities 不合法。')
-      return row as unknown as TunnelFrame
-    }
-    case 'http.request': {
-      requireFrameId(row)
-      requireFrameString(row, 'method')
-      requireFrameString(row, 'path')
-      row.headers = requireFrameHeaders(row)
-      requireFrameRelayDevice(row)
-      return row as unknown as TunnelFrame
-    }
-    case 'http.response': {
-      requireFrameId(row)
-      requireFrameNumber(row, 'status')
-      row.headers = requireFrameHeaders(row)
-      return row as unknown as TunnelFrame
-    }
-    case 'http.error': {
-      requireFrameId(row)
-      requireFrameString(row, 'code')
-      requireFrameString(row, 'message')
-      return row as unknown as TunnelFrame
-    }
+function validateTunnelFrame(row: Record<string, unknown>): TunnelFrame {
+  const t = row.t
+  if (typeof t !== 'string' || !t) invalidFrame('隧道帧缺少类型。')
+  switch (t) {
+    case 'hello':
+      return {
+        t,
+        hostId: frameString(row, 'hostId'),
+        version: frameString(row, 'version'),
+        tunnelProtocol: frameNumber(row, 'tunnelProtocol'),
+        // Future peers may advertise additional capabilities. Only negotiate ones we implement.
+        capabilities: stringList(row, 'capabilities').filter(
+          (item) => item === 'http' || item === 'ws' || item === 'assets' || item === 'direct',
+        ),
+      }
+    case 'http.request':
+      return { t, ...requestFields(row), method: frameString(row, 'method') }
+    case 'http.response':
+      return { t, id: frameId(row), status: frameNumber(row, 'status'), headers: frameHeaders(row) }
+    case 'http.error':
+      return { t, id: frameId(row), code: frameString(row, 'code'), message: frameString(row, 'message') }
     case 'http.body':
     case 'http.body.end':
     case 'http.chunk':
@@ -418,68 +386,62 @@ function validateTunnelFrame(row: Record<string, unknown>, type: string): Tunnel
     case 'http.request.pause':
     case 'http.request.resume':
     case 'ws.pause':
-    case 'ws.resume': {
-      requireFrameId(row)
-      return row as unknown as TunnelFrame
-    }
-    case 'ws.open': {
-      requireFrameId(row)
-      requireFrameString(row, 'path')
-      row.headers = requireFrameHeaders(row)
-      requireFrameProtocols(row)
-      requireFrameRelayDevice(row)
-      return row as unknown as TunnelFrame
-    }
-    case 'ws.ack': {
-      requireFrameId(row)
-      if (typeof row.ok !== 'boolean') invalidFrame('隧道帧的 ok 不合法。')
-      optionalFrameNumber(row, 'status')
-      optionalFrameString(row, 'protocol')
-      optionalFrameString(row, 'message')
-      if (row.headers !== undefined) row.headers = requireFrameHeaders(row)
-      return row as unknown as TunnelFrame
-    }
-    case 'ws.frame': {
-      requireFrameId(row)
-      if (typeof row.binary !== 'boolean') invalidFrame('隧道帧的 binary 不合法。')
-      if (row.fin !== undefined && typeof row.fin !== 'boolean') invalidFrame('隧道帧的 fin 不合法。')
-      return row as unknown as TunnelFrame
-    }
-    case 'ws.close': {
-      requireFrameId(row)
-      optionalFrameNumber(row, 'code')
-      optionalFrameString(row, 'reason')
-      return row as unknown as TunnelFrame
-    }
+    case 'ws.resume':
+      return { t, id: frameId(row) }
+    case 'ws.open':
+      return {
+        t,
+        ...requestFields(row),
+        ...(row.protocols !== undefined && { protocols: stringList(row, 'protocols') }),
+      }
+    case 'ws.ack':
+      return {
+        t,
+        id: frameId(row),
+        ok: frameBoolean(row, 'ok'),
+        ...(row.status !== undefined && { status: frameNumber(row, 'status') }),
+        ...(row.protocol !== undefined && { protocol: frameString(row, 'protocol') }),
+        ...(row.message !== undefined && { message: frameString(row, 'message') }),
+        ...(row.headers !== undefined && { headers: frameHeaders(row) }),
+      }
+    case 'ws.frame':
+      return {
+        t,
+        id: frameId(row),
+        binary: frameBoolean(row, 'binary'),
+        ...(row.fin !== undefined && { fin: frameBoolean(row, 'fin') }),
+      }
+    case 'ws.close':
+      return {
+        t,
+        id: frameId(row),
+        ...(row.code !== undefined && { code: frameNumber(row, 'code') }),
+        ...(row.reason !== undefined && { reason: frameString(row, 'reason') }),
+      }
     case 'ping':
-    case 'pong': {
-      requireFrameNumber(row, 'at')
-      return row as unknown as TunnelFrame
-    }
-    case 'pair.request': {
-      requireFrameString(row, 'requestId')
-      requireFrameString(row, 'clientDeviceId')
-      requireFrameString(row, 'clientName')
-      requireFrameString(row, 'clientIdentityKey')
-      requireFrameString(row, 'verificationCode')
-      requireFrameNumber(row, 'expiresAt')
-      return row as unknown as TunnelFrame
+    case 'pong':
+      return { t, at: frameNumber(row, 'at') }
+    case 'pair.request':
+    case 'pair.complete': {
+      const identity = {
+        requestId: frameString(row, 'requestId'),
+        clientDeviceId: frameString(row, 'clientDeviceId'),
+        clientIdentityKey: frameString(row, 'clientIdentityKey'),
+      }
+      if (t === 'pair.complete') return { t, ...identity }
+      return {
+        t,
+        ...identity,
+        clientName: frameString(row, 'clientName'),
+        verificationCode: frameString(row, 'verificationCode'),
+        expiresAt: frameNumber(row, 'expiresAt'),
+      }
     }
     case 'pair.approve':
-    case 'pair.reject': {
-      requireFrameString(row, 'requestId')
-      return row as unknown as TunnelFrame
-    }
-    case 'pair.complete': {
-      requireFrameString(row, 'requestId')
-      requireFrameString(row, 'clientDeviceId')
-      requireFrameString(row, 'clientIdentityKey')
-      return row as unknown as TunnelFrame
-    }
-    case 'pair.revoked': {
-      requireFrameString(row, 'clientDeviceId')
-      return row as unknown as TunnelFrame
-    }
+    case 'pair.reject':
+      return { t, requestId: frameString(row, 'requestId') }
+    case 'pair.revoked':
+      return { t, clientDeviceId: frameString(row, 'clientDeviceId') }
     default:
       return invalidFrame('未知的隧道帧类型。')
   }
@@ -523,14 +485,8 @@ export function decodeTunnelFrame(data: Uint8Array): DecodedTunnelFrame {
   } catch {
     throw new TunnelFrameError('FRAME_INVALID', '隧道帧头不是 JSON。')
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new TunnelFrameError('FRAME_INVALID', '隧道帧头不是对象。')
-  }
-  const type = (parsed as { t?: unknown }).t
-  if (typeof type !== 'string' || type.length === 0) throw new TunnelFrameError('FRAME_INVALID', '隧道帧缺少类型。')
-  if (!KNOWN_FRAME_TYPES.has(type)) throw new TunnelFrameError('FRAME_INVALID', '未知的隧道帧类型。')
-  const frame = validateTunnelFrame(parsed as Record<string, unknown>, type)
-  return { frame, payload: payload as Uint8Array }
+  if (!isFrameRecord(parsed)) invalidFrame('隧道帧头不是对象。')
+  return { frame: validateTunnelFrame(parsed), payload }
 }
 
 /** Split a body chunk into frame-sized payload slices; an empty chunk produces no frames. */
@@ -614,11 +570,10 @@ export function toTunnelHeaders(headers: Record<string, string | string[] | numb
 /** Validate headers decoded from a frame; anything unexpected is dropped (never trusted). */
 export function asTunnelHeaders(value: unknown): TunnelHeaders {
   const output: TunnelHeaders = {}
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return output
-  for (const [name, entry] of Object.entries(value as Record<string, unknown>)) {
+  if (!isFrameRecord(value)) return output
+  for (const [name, entry] of Object.entries(value)) {
     if (typeof entry === 'string') output[name] = entry
-    else if (Array.isArray(entry) && entry.every((item) => typeof item === 'string'))
-      output[name] = [...entry] as string[]
+    else if (Array.isArray(entry) && entry.every((item) => typeof item === 'string')) output[name] = [...entry]
   }
   return output
 }

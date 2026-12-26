@@ -597,9 +597,7 @@ it('labels an uncertain update distinctly from a failed update check', () => {
     latest: '1.0.2',
     checkedAt: now,
     progress: null,
-    message: '更新结果不确定',
     messageText: { zh: '更新结果不确定', en: 'Update status uncertain' },
-    detail: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
     detailText: {
       zh: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
       en: 'timeout Open DSH Plugin Manager to check the installed version before retrying.',

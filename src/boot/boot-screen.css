@@ -3,13 +3,13 @@
 #dsh-rc-boot-screen[data-theme=dark]{color-scheme:dark}
 #dsh-rc-boot-screen .theme{position:absolute;top:max(16px,env(safe-area-inset-top));right:max(16px,env(safe-area-inset-right));display:flex;align-items:center;padding:4px;gap:2px;border:1px solid color-mix(in srgb,CanvasText 12%,Canvas);border-radius:999px;background:color-mix(in srgb,CanvasText 5%,Canvas);box-shadow:0 3px 14px color-mix(in srgb,CanvasText 8%,transparent);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);pointer-events:auto}
 #dsh-rc-boot-screen .theme button{appearance:none;display:flex;align-items:center;justify-content:center;gap:5px;border:1px solid transparent;border-radius:999px;min-width:44px;min-height:40px;padding:0 10px;background:transparent;color:GrayText;font:inherit;font-size:12px;font-weight:550;white-space:nowrap;cursor:pointer}
+#dsh-rc-boot-screen .whale svg{display:block;width:100%;height:100%}
 #dsh-rc-boot-screen .theme button svg{width:14px;height:14px;flex:none}
+#dsh-rc-boot-screen .theme button:focus-visible{outline:2px solid CanvasText;outline-offset:2px}
 #dsh-rc-boot-screen .theme button:hover:not([aria-pressed=true]){background:color-mix(in srgb,CanvasText 6%,Canvas);color:CanvasText}
 #dsh-rc-boot-screen .theme button[aria-pressed=true]{border-color:color-mix(in srgb,CanvasText 9%,Canvas);background:Canvas;color:CanvasText;box-shadow:0 1px 4px color-mix(in srgb,CanvasText 10%,transparent)}
-#dsh-rc-boot-screen .theme button:focus-visible{outline:2px solid CanvasText;outline-offset:2px}
 #dsh-rc-boot-screen .content{display:grid;justify-items:center;grid-template-rows:auto auto minmax(30px,auto) minmax(22px,auto) minmax(22px,auto) 6px;row-gap:3px;width:min(100%,320px);min-width:0;text-align:center;overflow-wrap:anywhere}
 #dsh-rc-boot-screen .whale{width:88px;height:88px;color:CanvasText}
-#dsh-rc-boot-screen .whale svg{display:block;width:100%;height:100%}
 #dsh-rc-boot-screen .brand{margin:0 0 23px;color:GrayText;font-size:12px;font-weight:600}
 #dsh-rc-boot-screen .stage{font-size:21px;font-weight:600}
 #dsh-rc-boot-screen .count{font-size:14px;font-variant-numeric:tabular-nums}

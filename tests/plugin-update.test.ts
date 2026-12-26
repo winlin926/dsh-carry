@@ -143,7 +143,7 @@ describe('check', () => {
     const { update } = store(face)
     const snapshot = await update.check()
     expect(snapshot.phase).toBe('current')
-    expect(snapshot.message).toBe('已是最新版本')
+    expect(snapshot.messageText.zh).toBe('已是最新版本')
     expect(updateCard(snapshot)).toMatchObject({ tone: 'ok', action: '检查更新' })
   })
 
@@ -151,8 +151,8 @@ describe('check', () => {
     const { update } = store(null)
     const snapshot = await update.check()
     expect(snapshot.phase).toBe('unsupported')
-    expect(snapshot.message).toBe('请通过 DSH 插件管理器手动更新')
-    expect(snapshot.detail).toContain('没有连到 DSH 插件管理器')
+    expect(snapshot.messageText.zh).toBe('请通过 DSH 插件管理器手动更新')
+    expect(snapshot.detailText.zh).toContain('没有连到 DSH 插件管理器')
     expect(updateCard(snapshot)).toMatchObject({ action: '检查更新', tone: 'neutral' })
   })
 
@@ -161,8 +161,8 @@ describe('check', () => {
     const { update } = store(face)
     const snapshot = await update.check()
     expect(snapshot.phase).toBe('unsupported')
-    expect(snapshot.message).toBe('请通过 DSH 插件管理器手动更新')
-    expect(snapshot.detail).toContain('本地链接或 Git 固定提交')
+    expect(snapshot.messageText.zh).toBe('请通过 DSH 插件管理器手动更新')
+    expect(snapshot.detailText.zh).toContain('本地链接或 Git 固定提交')
   })
 
   it('ignores other bundles and reports a plugin the manager does not list', async () => {
@@ -183,7 +183,7 @@ describe('check', () => {
     const { update } = store(face)
     const snapshot = await update.check()
     expect(snapshot.phase).toBe('unsupported')
-    expect(snapshot.detail).toBe('link: dependency')
+    expect(snapshot.detailText.zh).toBe('link: dependency')
   })
 
   it('reports network failures and rejected queries as errors the user can retry', async () => {
@@ -192,11 +192,11 @@ describe('check', () => {
     })
     const networkSnapshot = await store(network.face).update.check()
     expect(networkSnapshot.phase).toBe('error')
-    expect(networkSnapshot.detail).toContain('网络')
+    expect(networkSnapshot.detailText.zh).toContain('网络')
 
     const refused = manager({ bundles: async () => ({ ok: false, error: { message: '拒绝访问' } }) })
     const refusedSnapshot = await store(refused.face).update.check()
-    expect(refusedSnapshot).toMatchObject({ phase: 'error', detail: '拒绝访问' })
+    expect(refusedSnapshot).toMatchObject({ phase: 'error', detailText: { zh: '拒绝访问' } })
     expect(updateCard(refusedSnapshot)).toMatchObject({ action: '重新检查', tone: 'danger' })
 
     const broken = manager({
@@ -204,7 +204,7 @@ describe('check', () => {
         throw new Error('连接被重置')
       },
     })
-    expect((await store(broken.face).update.check()).detail).toBe('连接被重置')
+    expect((await store(broken.face).update.check()).detailText.zh).toBe('连接被重置')
   })
 
   it('turns a missing-runtime stack into one actionable line', async () => {
@@ -214,7 +214,7 @@ describe('check', () => {
     const snapshot = await store(broken.face).update.check()
     expect(snapshot).toMatchObject({
       phase: 'error',
-      detail: 'DSH 安装缺少内置运行时（找不到 pnpm），请重装或修复 DSH 后重试。',
+      detailText: { zh: 'DSH 安装缺少内置运行时（找不到 pnpm），请重装或修复 DSH 后重试。' },
     })
   })
 
@@ -257,7 +257,7 @@ describe('update', () => {
     expect(calls.updates).toEqual([
       { version: '0.7.0', registry: 'https://registry.npmjs.org', requestId: 'request-1' },
     ])
-    expect(snapshot).toMatchObject({ phase: 'installed', installed: '0.7.0', message: '已更新到 0.7.0' })
+    expect(snapshot).toMatchObject({ phase: 'installed', installed: '0.7.0', messageText: { zh: '已更新到 0.7.0' } })
     expect(updateCard(snapshot)).toMatchObject({ version: '0.7.0' })
   })
 
@@ -268,8 +268,8 @@ describe('update', () => {
     const { update } = store(face)
     await update.check()
     const snapshot = await update.update()
-    expect(snapshot.message).toBe('已更新到 0.7.0，重启 DSH 后生效')
-    expect(snapshot.detail).toContain('手动重启 DSH')
+    expect(snapshot.messageText.zh).toBe('已更新到 0.7.0，重启 DSH 后生效')
+    expect(snapshot.detailText.zh).toContain('手动重启 DSH')
   })
 
   it('surfaces a failed installation with the manager message', async () => {
@@ -281,7 +281,11 @@ describe('update', () => {
     })
     const { update } = store(face)
     await update.check()
-    expect(await update.update()).toMatchObject({ phase: 'error', message: '更新失败', detail: '权限不足' })
+    expect(await update.update()).toMatchObject({
+      phase: 'error',
+      messageText: { zh: '更新失败' },
+      detailText: { zh: '权限不足' },
+    })
   })
 
   it.each([
@@ -294,7 +298,7 @@ describe('update', () => {
     })
     const { update } = store(face)
     await update.check()
-    expect(await update.update()).toMatchObject({ phase: 'error', detail })
+    expect(await update.update()).toMatchObject({ phase: 'error', detailText: { zh: detail } })
   })
 
   it('returns to the offer when the user cancels inside the manager', async () => {
@@ -303,7 +307,7 @@ describe('update', () => {
     })
     const { update } = store(face)
     await update.check()
-    expect(await update.update()).toMatchObject({ phase: 'available', message: '已取消更新，仍在 0.6.0。' })
+    expect(await update.update()).toMatchObject({ phase: 'available', messageText: { zh: '已取消更新，仍在 0.6.0。' } })
   })
 
   it('recovers an unknown outcome by asking what is installed instead of installing again', async () => {
@@ -323,11 +327,11 @@ describe('update', () => {
       phase: 'installed',
       statusCode: 'installed-restart',
       installed: '0.7.0',
-      message: '已更新到 0.7.0，重启 DSH 后生效',
+      messageText: { zh: '已更新到 0.7.0，重启 DSH 后生效' },
     })
     // The new bytes are on disk, but the running Host still executes the old code until it restarts.
-    expect(snapshot.detail).toContain('不需要重复安装')
-    expect(snapshot.detail).toContain('重启 DSH 后生效')
+    expect(snapshot.detailText.zh).toContain('不需要重复安装')
+    expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
     expect(updateCard(snapshot)).toMatchObject({ version: '0.7.0', tone: 'warn' })
   })
 
@@ -351,10 +355,10 @@ describe('update', () => {
       installed: '0.7.0',
       latest: '0.7.0',
       busy: false,
-      message: '已更新到 0.7.0，重启 DSH 后生效',
+      messageText: { zh: '已更新到 0.7.0，重启 DSH 后生效' },
     })
-    expect(snapshot.detail).toContain('连接已关闭')
-    expect(snapshot.detail).toContain('重启 DSH 后生效')
+    expect(snapshot.detailText.zh).toContain('连接已关闭')
+    expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
     const en = { resolveText: ({ en: text }: { zh: string; en: string }) => text }
     expect(updateCard(snapshot, en)).toMatchObject({
       version: '0.7.0',
@@ -374,9 +378,9 @@ describe('update', () => {
     await update.check()
     const snapshot = await update.update()
     expect(calls.updates).toHaveLength(1)
-    expect(snapshot).toMatchObject({ phase: 'error', message: '更新结果不确定' })
-    expect(snapshot.detail).toContain('不要重复更新')
-    expect(snapshot.detail).toContain('重启 DSH 后生效')
+    expect(snapshot).toMatchObject({ phase: 'error', messageText: { zh: '更新结果不确定' } })
+    expect(snapshot.detailText.zh).toContain('不要重复更新')
+    expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
   })
 
   it('does nothing when no update was offered', async () => {
@@ -399,7 +403,7 @@ describe('plugin manager RPC timeouts', () => {
       await vi.advanceTimersByTimeAsync(UPDATE_RPC_TIMEOUT_MS)
       const snapshot = await pending
       expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'check-failed', busy: false })
-      expect(snapshot.detail).toBe('插件管理器响应超时，请稍后重试。')
+      expect(snapshot.detailText.zh).toBe('插件管理器响应超时，请稍后重试。')
       expect(updateCard(snapshot).action).toBe('重新检查')
       hung.resolve({ ok: true, value: [bundle()] })
       await Promise.resolve()
@@ -419,7 +423,7 @@ describe('plugin manager RPC timeouts', () => {
       await vi.advanceTimersByTimeAsync(UPDATE_RPC_TIMEOUT_MS)
       const snapshot = await pending
       expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'check-failed', busy: false })
-      expect(snapshot.detail).toBe('插件管理器响应超时，请稍后重试。')
+      expect(snapshot.detailText.zh).toBe('插件管理器响应超时，请稍后重试。')
       expect(updateCard(snapshot).action).toBe('重新检查')
     } finally {
       vi.useRealTimers()
@@ -438,8 +442,8 @@ describe('plugin manager RPC timeouts', () => {
       await vi.advanceTimersByTimeAsync(UPDATE_RPC_TIMEOUT_MS)
       const snapshot = await pending
       expect(snapshot).toMatchObject({ phase: 'error', statusCode: 'uncertain', busy: false })
-      expect(snapshot.detail).toContain('插件管理器响应超时，请稍后重试。')
-      expect(snapshot.detail).toContain('重启 DSH 后生效')
+      expect(snapshot.detailText.zh).toContain('插件管理器响应超时，请稍后重试。')
+      expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
       expect(updateCard(snapshot).action).toBe('重新检查')
       expect(calls.bundles).toBe(1)
       hung.resolve({
@@ -483,7 +487,7 @@ describe('resolvePluginManager', () => {
       },
     })
     const { update } = store(resolvePluginManager({ manager: face }))
-    expect(await update.check()).toMatchObject({ phase: 'error', detail: 'unavailable' })
+    expect(await update.check()).toMatchObject({ phase: 'error', detailText: { zh: 'unavailable' } })
     expect(calls).toEqual({ bundles: 1, versions: 0, updates: [] })
   })
 

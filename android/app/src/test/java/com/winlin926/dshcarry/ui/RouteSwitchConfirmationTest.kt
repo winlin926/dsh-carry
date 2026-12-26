@@ -57,6 +57,7 @@ class RouteSwitchConfirmationTest {
         assertTrue(confirmed is RouteSwitchConfirmation.Outcome.Confirmed)
         assertNull(confirmation.pending)
         assertNull(confirmation.rollbackId)
+        assertNull(confirmation.restoreFor(pub))
         assertNull(confirmation.notice)
     }
 
@@ -73,6 +74,7 @@ class RouteSwitchConfirmationTest {
         assertEquals(snapshot, rollback.pending.snapshot)
         assertNotNull(confirmation.rollbackId)
         assertEquals(rollback.rollbackId, confirmation.rollbackId)
+        assertEquals(PendingPageStateRestore(rollback.rollbackId, snapshot), confirmation.restoreFor(lan))
         assertNull(confirmation.pending)
         val notice = confirmation.notice!!
         assertTrue(notice.rolledBack)

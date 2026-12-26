@@ -14,90 +14,11 @@ declare function exportFunction(
 declare function cloneInto<T>(value: T, target: object): T
 type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { dshCarryNative?: object } }
 
+declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
+
 ;(() => {
   // biome-ignore lint/suspicious/noRedundantUseStrict: GeckoView executes this as a classic script.
   'use strict'
-  // Host integration contract. Unknown layouts must not prove chat home or authorize a reload.
-  const dom = {
-    navigationTrigger:
-      '[data-shortcut-modal="sidebar"], [role="menuitem"], [data-conversation-header-leading], header[data-window-drag]',
-    globalPanel: '[data-global-panel]',
-    sessionRow: '[data-row-key^="session:"][role="treeitem"]',
-    selected: '[aria-selected="true"]',
-    mainSession: '[data-conversation-variant="main"][data-conversation-session]',
-    hidden: '[hidden], [inert], [aria-hidden="true"]',
-    expandedActions: '[data-chat-flow] [data-clock] > button.carry-more[aria-expanded="true"]',
-    ongoingAction: '[data-action-ongoing]',
-    pluginPanel: '[data-plugin-panel]',
-    pluginRow: '[data-plugin-package], [data-plugin-item]',
-    pluginBody: '[data-plugin-body]',
-    headerButton: '[data-window-drag] button',
-    pluginDetail: '[data-plugin-detail], [data-plugin-item-detail]',
-    pluginGroup: '[data-plugin-group]',
-    panelBack:
-      'button[data-detail-back], button[aria-label="返回"], button[aria-label="Back" i], [data-plugin-panel] [data-window-drag] button:is([aria-label^="返回"], [aria-label^="Back to " i]), [data-testid="task-manager-page"] aside button:is([aria-label="关闭详情"], [aria-label="关闭创建页"], [aria-label="Close details" i], [aria-label="Close creation form" i])',
-    sidebarOpener: '[data-sidebar-opener]',
-    popups:
-      '[role="menu"], [data-menu-popup], [data-model-menu], [role="listbox"], [role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], :popover-open',
-    menus: '[role="menu"], [role="listbox"], [data-menu-popup], [data-model-menu]',
-    triggerMenu: '[data-trigger-menu]',
-    composer: '[data-composer-card]',
-    dialog: 'dialog[open]',
-    searchClear: '[data-sidebar-workspace-header] input[tabindex="0"] + button',
-    searchField: 'input:is([type="search"], [role="searchbox"], [data-files-search]):enabled:not([readonly])',
-    filesPage: '[data-files-page]',
-    searchToggle: '[data-files-search-toggle][aria-expanded="true"]',
-    alertClose: '[data-dsh-ctx-alert] [role="alert"] button',
-    leftDrawer: '[data-sidebar-drawer]:not([data-sidebar-collapsed])',
-    expandedPlugins: '[data-cordis-badge][aria-expanded="true"]',
-    sidebarMask: '[data-sidebar-mask]',
-    sidebarToggle: '[data-sidebar-toggle]',
-    rightDrawer: '[data-sidebar-right-panel][data-sidebar-right-open]',
-    filesNavigator: '[data-files-navigator-mode="overlay"], [data-files-navigator-mode="fill"]',
-    filesToggle: '[data-files-navigator-toggle][aria-expanded="true"]',
-    rightToggle: '[data-sidebar-right-toggle]',
-    reminderToggle: '[data-schedule-reminder-entry][aria-expanded="true"]',
-    sessionPanel: '[data-session-panel="overlay"]:not([data-session-panel-motion="exit"])',
-    sessionToggle: '[data-session-panel-toggle][aria-expanded="true"]',
-    bottomToggle: 'button[data-dsh-bottom-toggle]:is([data-active="true"], [aria-pressed="true"])',
-    bottomPanel: '[data-dsh-bottom-panel], [data-shell-bottom] [data-inspector-panel]',
-    inspectorClose: 'button[aria-label="关闭详情"], button[aria-label="Close details" i]',
-    foldable:
-      '[data-queue-dock] button[aria-controls][aria-expanded="true"]:enabled, [data-testid="todo-panel"] button[aria-expanded="true"]:enabled',
-    main: '[data-conversation-content][data-conversation-variant="main"]',
-    busy: '[aria-busy="true"]',
-    phase: '[data-phase]',
-    seatedInput: '[data-composer-seat] [data-composer-input]',
-    disabled: ':disabled, [aria-disabled="true"], [contenteditable="false"]',
-    flow: '[data-chat-flow]',
-    conversation: '[data-conversation-content]',
-    turnAnchor:
-      '[data-chat-flow-key], [data-chat-flow-kind], [data-chat-turn], [data-chat-anchor-key], [data-turn-tail]',
-    expandedPopup: 'button[aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"], [type="submit"]):enabled',
-    overlay: '[data-shell-overlay] > *, [data-shell-bottom] > *, [role="region"]',
-    overlayBack: 'button[data-detail-back], button[data-back]',
-    detailBack: 'button[data-detail-back]:enabled',
-    chatTab: '[data-conversation-tabs] > button[role="tab"]:first-child',
-    parentChat: 'header[data-window-drag] nav[aria-label] > span:not(:last-child) > button',
-    blockingLayer:
-      '[data-global-panel], [data-sidebar-drawer]:not([data-sidebar-collapsed]), [data-sidebar-right-open], [data-session-panel="overlay"], [data-shell-bottom] [data-inspector-panel], [data-trigger-menu], [data-dsh-bottom-toggle][aria-pressed="true"], [data-dsh-bottom-toggle][data-active="true"], [aria-expanded="true"][aria-haspopup]:not([aria-haspopup="false"]), [data-detail-back], [data-shell-overlay] [data-state="open"], [data-shell-overlay] [role="region"]',
-    headerLeading: '[data-conversation-header-leading]',
-    seatedComposer: '[data-composer-seat] [data-composer-card]',
-    tabs: '[data-conversation-tabs]',
-    input: '[data-composer-input]',
-    editor: '[data-composer-input], [data-composer-card]',
-    shell:
-      '[data-conversation-content], [data-sidebar-opener], [data-global-panel], [data-shell-overlay], [data-composer-card]',
-    richDraft: 'img, video, audio, [data-lexical-decorator], [data-mention], [contenteditable="false"]',
-    fileInput: 'input[type="file"]',
-    attachment:
-      '[data-attachment], [data-composer-attachment], [data-upload-item], [data-file-chip], img[src^="blob:"]',
-    composerCandidates: '[data-composer-seat] [data-composer-card], [data-composer-card]',
-    uploading:
-      '[aria-busy="true"], [role="progressbar"], [data-uploading="true"], [data-upload-status="uploading"], [data-action-ongoing]',
-    inputCandidates: '[data-composer-seat] [data-composer-input], [data-composer-input]',
-  } as const
-
   const DEFAULT_NOTIFY_STATE = '{"enabled":false,"permissionGranted":false}'
   const SHIMMER_FIX_STYLE_ID = 'dsh-carry-android-shimmer-fix'
   // GeckoView composites the upstream shimmer's two opposite translate layers on different
@@ -489,7 +410,7 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
       bottom.click()
       return true
     }
-    const inspector = visibleControl(document, '#trajectory-detail-panel')?.closest('aside')
+    const inspector = visibleControl(document, dom.trajectoryDetail)?.closest('aside')
     const close = inspector && visibleControl(inspector, dom.inspectorClose)
     if (close) {
       close.click()
@@ -906,7 +827,7 @@ type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { d
       visualCount = 0
     }
     try {
-      const previewButtons = composer.querySelectorAll('button:has(>img)').length
+      const previewButtons = composer.querySelectorAll(dom.previewButton).length
       if (previewButtons > visualCount) visualCount = previewButtons
     } catch (_err) {
       // :has() may be unsupported in minimal test stubs.

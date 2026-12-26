@@ -54,8 +54,14 @@ export interface ServiceNodeIdentity {
   hostId: string
 }
 
-/** A failure whose message is already the Chinese text shown by the panel. */
-export class ServiceNodeError extends Error {}
+export class ServiceNodeError extends Error {
+  constructor(
+    message: string,
+    readonly english?: string,
+  ) {
+    super(message)
+  }
+}
 
 function storedNodeOf(value: unknown): StoredNode | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -404,25 +410,39 @@ export async function registerHostOnNode(options: {
   if (response.status === 409) {
     const body = await response.text().catch(() => '')
     const { code } = parseRelayErrorBody(body)
-    if (code === 'IDENTITY_IN_USE') throw new ServiceNodeError('该主机身份已被其他注册占用，请检查节点配置。')
+    if (code === 'IDENTITY_IN_USE')
+      throw new ServiceNodeError(
+        '该主机身份已被其他注册占用，请检查节点配置。',
+        'This identity is already registered. Check your relay configuration.',
+      )
     if (code === 'HOST_ALREADY_REGISTERED')
       throw new ServiceNodeError(
         '节点上已存在该主机的注册记录，但本机没有保存凭据。请在节点上重置该主机，或恢复本机的服务节点凭据文件。',
+        'Restore the credentials file or reset the existing computer registration on the server.',
       )
     throw new ServiceNodeError('节点拒绝了本机注册（HTTP 409）。')
   }
   if (response.status === 426) {
     response.body?.cancel().catch(() => undefined)
-    throw new ServiceNodeError('该自建中继需要新版主机签名注册，请更新电脑端插件后重试。')
+    throw new ServiceNodeError(
+      '该自建中继需要新版主机签名注册，请更新电脑端插件后重试。',
+      'Update the desktop plugin to register this computer.',
+    )
   }
   if (response.status === 400 || response.status === 401) {
     const body = await response.text().catch(() => '')
     const { code, message } = parseRelayErrorBody(body)
     if (code === 'CLIENT_UPGRADE_REQUIRED') {
-      throw new ServiceNodeError('该自建中继需要新版主机签名注册，请更新电脑端插件后重试。')
+      throw new ServiceNodeError(
+        '该自建中继需要新版主机签名注册，请更新电脑端插件后重试。',
+        'Update the desktop plugin to register this computer.',
+      )
     }
     if (code === 'HOST_PROOF_INVALID') {
-      throw new ServiceNodeError('本机注册签名校验失败，请检查主机身份文件后重试。')
+      throw new ServiceNodeError(
+        '本机注册签名校验失败，请检查主机身份文件后重试。',
+        'Registration failed. Check the computer identity file.',
+      )
     }
     // Legacy relay nodes use strict schema validation and reject the new `proof` field with 400 INVALID_REQUEST.
     if (
@@ -433,13 +453,22 @@ export async function registerHostOnNode(options: {
       /unrecognized key/iu.test(message) &&
       /\bproof\b/iu.test(message)
     ) {
-      throw new ServiceNodeError('该自建中继版本过旧，不支持新版主机签名注册，请更新自建中继后重试。')
+      throw new ServiceNodeError(
+        '该自建中继版本过旧，不支持新版主机签名注册，请更新自建中继后重试。',
+        'Update your self-hosted relay to register this computer.',
+      )
     }
-    throw new ServiceNodeError(`节点注册失败（HTTP ${response.status}）。`)
+    throw new ServiceNodeError(
+      `节点注册失败（HTTP ${response.status}）。`,
+      `Registration failed (HTTP ${response.status}).`,
+    )
   }
   if (response.status !== 201) {
     response.body?.cancel().catch(() => undefined)
-    throw new ServiceNodeError(`节点注册失败（HTTP ${response.status}）。`)
+    throw new ServiceNodeError(
+      `节点注册失败（HTTP ${response.status}）。`,
+      `Registration failed (HTTP ${response.status}).`,
+    )
   }
   let body: unknown
   try {

@@ -212,7 +212,11 @@ export class GatewayRoutes {
           const expected = this.hostIdentity()?.fingerprint
           if (!expected || String(input.fingerprint ?? '') !== expected) {
             const reason = '配对页面的主机指纹与这台电脑不一致，请重新打开配对页。'
-            this.options.pairing.reportFailure('', reason)
+            this.options.pairing.reportFailure(
+              '',
+              reason,
+              'The host fingerprint does not match. Reopen the pairing page.',
+            )
             json(res, 403, { error: reason, code: 'fingerprint_mismatch' })
             return
           }

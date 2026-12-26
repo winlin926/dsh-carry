@@ -1,25 +1,5 @@
-[hidden] {
-  display: none !important;
-}
-
-.dsrc-card-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.dsrc-card-head h3 {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-
-.dsrc-card-head .dsrc-tag,
-.dsrc-card-head .dsrc-count-quiet {
-  flex: none;
-}
-
 .dsrc-count-quiet {
+  flex: none;
   font-size: 12px;
   font-weight: 500;
   color: var(--rc-muted);
@@ -57,7 +37,7 @@
   color: var(--rc-muted);
   font-size: 12px;
   line-height: 1.6;
-  margin-top: 7px !important;
+  margin-top: 7px;
   overflow-wrap: anywhere;
 }
 
@@ -95,7 +75,27 @@
   white-space: nowrap;
   text-decoration: none;
   color: inherit;
-  transition: background .14s,border-color .14s,transform .1s,box-shadow .14s;
+  transition: var(--rc-motion, background .14s,border-color .14s,transform .1s,box-shadow .14s);
+}
+
+/* Desktop controls share the compact reference type scale. */
+
+.dsrc-desktop .dsrc-button {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 20px;
+}
+
+.dsrc-confirm-dialog .dsrc-button {
+  cursor: pointer;
+  font: inherit;
+}
+
+.dsrc-confirm-dialog .dsrc-button:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: 2px;
 }
 
 .dsrc-button:hover:not(:disabled) {
@@ -110,7 +110,7 @@
 .dsrc-primary {
   background: var(--rc-action);
   border-color: var(--rc-action);
-  color: var(--rc-accent-ink) !important;
+  color: var(--rc-accent-ink);
   font-weight: 600;
   box-shadow: 0 2px 5px color-mix(in srgb,var(--rc-action) 18%,transparent);
 }
@@ -121,16 +121,17 @@
   filter: brightness(.93);
 }
 
-.dsrc-danger {
+.dsrc-ghost-sm.dsrc-danger {
   border-color: transparent;
-  color: var(--rc-danger) !important;
+  color: var(--rc-danger);
   padding-right: 8px;
   padding-left: 8px;
 }
 
-.dsrc-danger:hover:not(:disabled) {
+.dsrc-ghost-sm.dsrc-danger:hover:not(:disabled) {
   background: color-mix(in srgb,var(--rc-danger) 9%,transparent);
   border-color: transparent;
+  color: var(--rc-danger);
 }
 
 .dsrc .dsrc-stop {
@@ -158,7 +159,7 @@
   color: var(--rc-muted);
   font-size: 12px;
   text-decoration: none;
-  transition: background .14s,color .14s;
+  transition: var(--rc-motion, background .14s,color .14s);
 }
 
 .dsrc-mini-btn {
@@ -316,7 +317,7 @@
 }
 
 .dsrc-loading .dsrc-note {
-  margin-top: 3px !important;
+  margin-top: 3px;
 }
 
 .dsrc-loading-mark {
@@ -326,23 +327,112 @@
   border: 2px solid var(--rc-indigo-soft);
   border-top-color: var(--rc-indigo);
   border-radius: 50%;
-  animation: dsrc-spin .9s linear infinite;
+  animation: var(--rc-motion, dsrc-spin .9s linear infinite);
 }
 
-.dsrc-dialog[open],
-.dsrc-confirm-dialog[open] {
-  overscroll-behavior: contain;
+.dsrc-dialog .dsrc-desktop-body > .dsrc-inline-notice,
+.dsrc-dialog .dsrc-desktop-body > .dsrc-panel-message {
+  margin-top: 0;
+  margin-bottom: 12px;
 }
 
-.dsrc-dialog:modal,
-.dsrc-confirm-dialog:modal {
-  overscroll-behavior: contain;
+.dsrc-entry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  border-radius: 8px;
+  padding: 8px;
+  min-width: 36px;
+  min-height: 36px;
+  font: inherit;
+  cursor: pointer;
+  position: relative;
+  flex: none;
 }
 
-.dsrc-dialog::backdrop,
-.dsrc-confirm-dialog::backdrop {
-  overflow: hidden;
-  overscroll-behavior: contain;
+.dsrc-entry:hover {
+  background: color-mix(in srgb,var(--rc-ink) 7%,transparent);
+}
+
+.dsrc-entry-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rc-accent,#D97757);
+  box-shadow: 0 0 0 2px var(--dsw-alias-bg-base,#fff);
+}
+
+.dsrc-entry svg {
+  width: 18px;
+  height: 18px;
+}
+
+.dsrc-dialog {
+  box-sizing: border-box;
+  border: 1px solid var(--rc-dialog-border);
+  background: var(--rc-frame-bg,#f4f3ee);
+  color: var(--rc-ink);
+  border-radius: 18px;
+  --rc-top: 24px;
+  --rc-inset: 28px;
+  padding: var(--rc-top) var(--rc-inset) var(--rc-inset);
+  width: min(780px,calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  font: 13px/1.55 var(--dsh-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);
+  box-shadow: 0 24px 80px #00000038;
+}
+
+.dsrc-close {
+  position: absolute;
+  top: 24px;
+  right: 21px;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--rc-muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+}
+
+.dsrc-close:focus-visible {
+  outline: 2px solid var(--rc-accent);
+  outline-offset: 1px;
+}
+
+.dsrc-close:hover {
+  background: var(--rc-fill);
+  color: var(--rc-ink);
+}
+
+.dsrc-dialog.dsrc-prompt {
+  width: min(400px,calc(100vw - 32px));
+  background: var(--rc-paper);
+}
+
+.dsrc-prompt-device {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 12px;
+}
+
+.dsrc-prompt-actions {
+  justify-content: flex-end;
+  margin-top: 18px;
 }
 
 .dsrc-confirm-dialog {
@@ -357,7 +447,15 @@
   font: 13px/1.55 var(--dsh-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif);
 }
 
+.dsrc-dialog[open],
+.dsrc-confirm-dialog[open] {
+  overscroll-behavior: contain;
+}
+
+.dsrc-dialog::backdrop,
 .dsrc-confirm-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
   background: rgba(20,24,38,.44);
   backdrop-filter: blur(4px);
 }
@@ -394,21 +492,10 @@
   margin-top: 8px;
 }
 
-.dsrc-confirm-dialog .dsrc-button {
-  cursor: pointer;
-  color: var(--rc-ink);
-  font: inherit;
-}
-
-.dsrc-confirm-dialog .dsrc-button:focus-visible {
-  outline: 2px solid var(--rc-accent);
-  outline-offset: 2px;
-}
-
 .dsrc-button-danger {
   background: var(--rc-danger);
   border-color: var(--rc-danger);
-  color: #ffffff !important;
+  color: #ffffff;
   font-weight: 650;
 }
 
@@ -416,4 +503,47 @@
   background: var(--rc-danger);
   border-color: var(--rc-danger);
   filter: brightness(.92);
+}
+
+@media (max-width:560px),(pointer:coarse) {
+  .dsrc-dialog {
+    --rc-top: 16px;
+    --rc-inset: 16px;
+  }
+
+  .dsrc-close {
+    width: 44px;
+    height: 44px;
+    top: 9px;
+    right: 8px;
+  }
+
+  .dsrc-entry {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .dsrc-button {
+    font-size: 15px;
+    min-height: 44px;
+  }
+
+  .dsrc .dsrc-stop,
+  .dsrc-desktop .dsrc-button {
+    min-height: 44px;
+  }
+
+  .dsrc-mini-btn,
+  .dsrc-ghost-sm,
+  .dsrc-notice-action {
+    min-height: 44px;
+    font-size: 14px;
+  }
+
+  .dsrc-muted,
+  .dsrc-note,
+  .dsrc-inline-notice,
+  .dsrc-panel-message {
+    font-size: 13.5px;
+  }
 }

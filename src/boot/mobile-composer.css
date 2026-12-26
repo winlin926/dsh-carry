@@ -13,16 +13,16 @@
   [data-chat-flow] [data-clock="start"][data-carry-actions] { max-width:100%; justify-content:flex-end }
   [data-chat-flow] [data-clock="start"][data-carry-actions] > :not(.carry-more) { max-width:100% }
   [data-chat-flow] [data-clock][data-carry-actions] > button { flex:none; min-width:40px; min-height:40px }
-  [data-chat-flow] [data-clock] > .carry-more[hidden],
-  [data-chat-flow] [data-clock]:has([data-action-ongoing]) > .carry-more { display:none }
   [data-chat-flow] [data-clock] > .carry-more {
     display:inline-grid; place-items:center; width:40px; height:40px; padding:0;
     border:none; border-radius:14px; background:none; color:var(--dsw-alias-label-secondary,currentColor);
   }
+  [data-chat-flow] [data-clock] > .carry-more:active { background:color-mix(in srgb,currentColor 9%,transparent) }
+  [data-chat-flow] [data-clock] > .carry-more[hidden],
+  [data-chat-flow] [data-clock]:has([data-action-ongoing]) > .carry-more { display:none }
   [data-clock] > .carry-more svg { width:22px; height:22px; stroke:currentColor; stroke-width:3; stroke-linecap:round }
-  [data-clock] > .carry-more:active { background:color-mix(in srgb,currentColor 9%,transparent) }
   [data-chat-flow] [data-clock][data-carry-collapsed]:not(:has([data-action-ongoing]))
-    > button[aria-label]:not(.carry-more, button:first-of-type) { display:none !important }
+    > button[aria-label]:not(.carry-more, button:first-of-type) { display:none }
 }
 @media not all and (pointer:coarse) { [data-chat-flow] .carry-more { display:none } }
 #dsh-rc-attachments {

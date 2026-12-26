@@ -367,7 +367,13 @@ it('adds a detected service node, refuses duplicates, and shows it as the connec
     expect(stored.nodes).toHaveLength(1)
     expect(stored.nodes[0]).toMatchObject({ protocol: 2, node: NODE_A, hostId: null, fingerprint: null })
     const duplicate = await command('addPublicNode', { url: 'https://service.example.com' })
-    expect(duplicate).toMatchObject({ status: 200, ok: false, message: '该自建服务器已存在。' })
+    expect(duplicate).toMatchObject({
+      status: 200,
+      ok: false,
+      code: 'duplicate',
+      message: '该自建服务器已存在。',
+      localized: { en: 'This server has already been added.' },
+    })
     const state = await command('status')
     expect(state.publicNodes).toMatchObject({ current: null, pendingReview: false })
     expect(state.publicNodes.list).toHaveLength(1)

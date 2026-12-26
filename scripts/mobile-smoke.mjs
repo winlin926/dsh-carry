@@ -1,3 +1,4 @@
+import { hostDom } from '../src/shared/host-dom.ts'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
@@ -32,6 +33,34 @@ function assertFreshBuild() {
   }
   if (statSync(join(root, 'lib/client.js')).mtimeMs < latestMtime(join(root, 'src/client')))
     throw new Error('lib/client.js is older than src/client; run pnpm build before pnpm qa:mobile')
+}
+
+// Only require elements present in a fresh workspace. Menus, transcripts and popups are conditional.
+async function checkHostDom(page, version) {
+  const required = [
+    'mainSession',
+    'main',
+    'seatedComposer',
+    'seatedInput',
+    'attachmentOpener',
+    'sidebarToggle',
+    'rightPanel',
+  ]
+  const missing = await page.evaluate(
+    ({ selectors, required }) => {
+      const missing = []
+      for (const [key, selector] of Object.entries(selectors)) {
+        try {
+          if (!document.querySelector(selector) && required.includes(key)) missing.push(key)
+        } catch {
+          throw new Error(`Invalid host selector: ${key}`)
+        }
+      }
+      return missing
+    },
+    { selectors: hostDom, required },
+  )
+  assert.deepEqual(missing, [], `DSH ${version} missing host elements: ${missing.join(', ')}`)
 }
 
 // Exercise the compiled Android adapter against the DSH slots it consumes.
@@ -673,6 +702,7 @@ try {
   const powerOff = page.locator('.dsrc-dialog[open] .dsrc-host[data-state="off"] .dsrc-power').first()
   if (await powerOff.count()) await powerOff.click()
   await waitForPairingQr(page)
+  await checkHostDom(page, connection.hostVersion)
 
   const reports = []
   for (const width of [390, 320]) {

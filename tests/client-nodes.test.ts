@@ -509,6 +509,13 @@ describe('command', () => {
     )
   })
 
+  it('renders a structured node error in English independently of the original wording', async () => {
+    respond({ ok: false, code: 'duplicate', message: '地址重复', localized: { zh: '地址重复', en: 'Already added.' } })
+    await expect(command({ action: 'addPublicNode' }, { resolveText: ({ en }) => en })).rejects.toThrow(
+      'Already added.',
+    )
+  })
+
   it('passes a successful payload through', async () => {
     respond({ ok: true, node: { id: 'node-1' } })
     const result = (await command({ action: 'checkPublicNode', id: 'node-1' })) as unknown as { ok: boolean }
@@ -681,9 +688,7 @@ describe('NodeRow per-action busy state and English i18n', () => {
         ...base,
         phase: 'available',
         statusCode: 'available',
-        message: '可更新到 0.9.1',
         messageText: { zh: '可更新到 0.9.1', en: 'Update available: 0.9.1' },
-        detail: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
         detailText: {
           zh: '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
           en: 'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
@@ -693,9 +698,7 @@ describe('NodeRow per-action busy state and English i18n', () => {
         ...base,
         phase: 'unsupported',
         statusCode: 'manual',
-        message: '请通过 DSH 插件管理器手动更新',
         messageText: { zh: '请通过 DSH 插件管理器手动更新', en: 'Update manually through DSH Plugin Manager' },
-        detail: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
         detailText: {
           zh: '插件管理器里没有 @winlin926/dsh-carry，可能不是通过插件源安装的。',
           en: '@winlin926/dsh-carry is not registered in Plugin Manager; it may not have been installed from a registry.',
@@ -705,9 +708,7 @@ describe('NodeRow per-action busy state and English i18n', () => {
         ...base,
         phase: 'error',
         statusCode: 'uncertain',
-        message: '更新结果不确定',
         messageText: { zh: '更新结果不确定', en: 'Update status uncertain' },
-        detail: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
         detailText: {
           zh: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
           en: 'timeout Open DSH Plugin Manager to check the installed version before retrying.',
@@ -717,9 +718,7 @@ describe('NodeRow per-action busy state and English i18n', () => {
         ...base,
         phase: 'error',
         statusCode: 'check-failed',
-        message: '检查更新失败',
         messageText: { zh: '检查更新失败', en: 'Update check failed' },
-        detail: '读取版本列表时网络出错。 offline',
         detailText: {
           zh: '读取版本列表时网络出错。 offline',
           en: 'Network error while fetching available versions. offline',

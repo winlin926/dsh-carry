@@ -331,23 +331,32 @@ internal class RouteSwitchConfirmation {
         data class OriginalRestored(val restored: Boolean, val notice: Notice) : Outcome
     }
 
-    var pending: Pending? = null
-        private set
-    var rollbackId: String? = null
-        private set
+    private sealed interface Restore {
+        data class Switching(val target: Pending) : Restore
+        data class Recovering(val restore: PendingPageStateRestore) : Restore
+    }
+
+    @Volatile private var restore: Restore? = null
+    val pending: Pending? get() = (restore as? Restore.Switching)?.target
+    val rollbackId: String? get() = (restore as? Restore.Recovering)?.restore?.id
+
+    fun restoreFor(origin: String): PendingPageStateRestore? = when (val state = restore) {
+        is Restore.Switching -> state.target.takeIf { it.toOrigin == origin }?.let { PendingPageStateRestore(it.id, it.snapshot) }
+        is Restore.Recovering -> state.restore
+        null -> null
+    }
+
     var notice: Notice? = null
         private set
 
     /** Arms a new switch. Any previous unconfirmed switch is superseded. */
     fun begin(pending: Pending) {
-        this.pending = pending
-        rollbackId = null
+        restore = Restore.Switching(pending)
         notice = null
     }
 
     fun reset() {
-        pending = null
-        rollbackId = null
+        restore = null
         notice = null
     }
 
@@ -360,9 +369,7 @@ internal class RouteSwitchConfirmation {
      * next document on whichever origin the retry picks.
      */
     fun abandonForRetry(nextId: () -> String): String? {
-        val hadPending = pending != null
-        pending = null
-        if (hadPending) rollbackId = nextId()
+        pending?.let { restore = Restore.Recovering(PendingPageStateRestore(nextId(), it.snapshot)) }
         if (rollbackId != null) {
             // The retry may pick another origin; the hint now describes the page that receives the snapshot.
             notice = Notice(rolledBack = false, offerPublic = false, originalRestored = null)
@@ -384,16 +391,14 @@ internal class RouteSwitchConfirmation {
             // A result for a document that is no longer the active target is stale: keep the switch armed.
             if (activeOrigin != current.toOrigin) return Outcome.None
             if (result.ok && result.workspace) {
-                pending = null
-                rollbackId = null
-                notice = null
+                reset()
                 return Outcome.Confirmed(current)
             }
             return fail(current, canGoBack, activeOrigin, publicFallbackFor, nextId)
         }
         val rollback = rollbackId
         if (rollback != null && result.id == rollback) {
-            rollbackId = null
+            restore = null
             val updated = (notice ?: Notice(rolledBack = false, offerPublic = false)).copy(originalRestored = result.ok && result.workspace)
             notice = updated
             return Outcome.OriginalRestored(result.ok && result.workspace, updated)
@@ -419,9 +424,8 @@ internal class RouteSwitchConfirmation {
         publicFallbackFor: (String) -> String?,
         nextId: () -> String,
     ): Outcome {
-        pending = null
         val id = nextId()
-        rollbackId = id
+        restore = Restore.Recovering(PendingPageStateRestore(id, current.snapshot))
         if (activeOrigin == current.toOrigin && canGoBack && current.fromOrigin != current.toOrigin) {
             val offer = publicFallbackFor(current.fromOrigin)?.let { it != current.fromOrigin } == true
             val notice = Notice(rolledBack = true, offerPublic = offer, originalRestored = null)

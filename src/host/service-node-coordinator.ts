@@ -139,7 +139,7 @@ export class ServiceNodeCoordinator {
         // The node may have been stopped or swapped while the ticket request was in flight.
         if (this.serviceNode === node) this.serviceQr = ticket
       } catch {
-        /* ServiceNode.lastError carries the Chinese reason the panel shows */
+        /* The tunnel status carries the failure back to the panel. */
       } finally {
         if (this.serviceNode === node) this.serviceQrInflight = undefined
       }

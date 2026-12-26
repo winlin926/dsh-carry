@@ -189,6 +189,7 @@ export interface ServiceNodeState {
   origin: string
   connected: boolean
   lastError?: string
+  lastErrorLocalized?: LocalizedText
   pendingPairings: ServicePairing[]
   /** Present when removing a relay node failed to unregister this Host remotely. */
   unregisterNotice?: ServiceNodeUnregisterNotice
@@ -235,7 +236,7 @@ export interface Status {
   /** What the public pairing page shows and what the panel confirms: the same name and fingerprint. */
   node: { name: string; kind: 'gateway' | 'service'; protocol: number; fingerprint: string; fingerprintGroups: string }
   /** Why the last pairing attempt was rejected; the panel is the place that has to explain it. */
-  pairingFailure?: { at: number; name: string; reason: string }
+  pairingFailure?: { at: number; name: string; reason: string; reasonLocalized?: LocalizedText }
   /** Authorizations from a public entry recorded before the double-confirmation flow. */
   repairRequired: number
   publicUrlCheck?: {
@@ -257,6 +258,7 @@ export interface Status {
   lanTls?: { origin?: string; expiresAt?: number; error?: string }
   phase: string
   error?: string
+  errorLocalized?: LocalizedText
   /** Mirror of the current error for older panels; the Host sends both fields. */
   lastError?: string
   gatewayPort: number

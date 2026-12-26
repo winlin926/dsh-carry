@@ -77,6 +77,7 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.net.LanPrefetch
 import com.winlin926.dshcarry.net.ParallelPrefetchHandle
+import com.winlin926.dshcarry.ui.SessionPageState.Delay
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 import com.winlin926.dshcarry.notify.NotificationMonitorService
@@ -127,18 +128,16 @@ class SessionWebViewActivity : ComponentActivity() {
     private var deletedNotificationLaunch = false
     private var requestedEntryOrigin: String? = null
     private var engine: GeckoSessionEngine? = null
-    private var pageError by mutableStateOf<SessionFailure?>(null)
-    private var pageLoaded by mutableStateOf(false)
+    private var page by mutableStateOf<SessionPageState>(SessionPageState.Idle)
+    private val loading get() = page as? SessionPageState.Loading
+    private val pageError get() = (page as? SessionPageState.Failed)?.failure
+    private val bootState get() = page.boot
+    private val loadingShown get() = loading != null
     private var currentPageUrl by mutableStateOf<String?>(null)
-    private var bootState by mutableStateOf<SessionBootState?>(null)
-    private var loadingShown by mutableStateOf(false)
-    private var launchStalled by mutableStateOf(false)
-    private var launchSlow by mutableStateOf(false)
     private var launchAttempt by mutableStateOf(0)
     private var launchFirstRun by mutableStateOf(false)
     private var launchModeResolved = false
     private var isNewHostLaunch = false
-    private var loadingHomeTarget by mutableStateOf(false)
     private var nonWorkspaceDocument = false
     private var failureDocument by mutableStateOf(false)
     private data class ExitHint(val home: WebBackResult.Home, val pressedAt: Long)
@@ -164,62 +163,40 @@ class SessionWebViewActivity : ComponentActivity() {
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
-    @Volatile private var lanProbeCandidates: List<String> = emptyList()
-    @Volatile private var lanProbeNetworkState: NetworkState = NetworkState.UNKNOWN
-    @Volatile private var lanProbeHandle: ParallelPrefetchHandle? = null
+    private data class EntryProbe(val candidates: List<String>, val network: NetworkState, val handle: ParallelPrefetchHandle)
+    private val entryProbe = java.util.concurrent.atomic.AtomicReference<EntryProbe?>()
     @Volatile private var unauthorizedAlternateEntry: String? = null
     @Volatile private var lanProbeRequest = Any()
     @Volatile private var networkSwitchEpoch = 0
-    @Volatile private var pendingPageStateRestore: PageStateSnapshot? = null
     private val routeConfirmation = RouteSwitchConfirmation()
     private var routeSwitchNotice by mutableStateOf<RouteSwitchConfirmation.Notice?>(null)
     private var restoreSeq = 0
     private val lanProbeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val loadingTimeoutRunnable = Runnable {
-        if (!isDestroyed && loadingShown && loadingHomeTarget) {
-            // Never uncover the official loading DOM: keep the native mask and offer recovery,
-            // even when an old host never reports any boot state.
-            if (bootState == null) {
-                launchStalled = true
-                launchSlow = false
-                cancelSlowHint()
-                LaunchTiming.mark("launch_stalled", mapOf("reason" to "legacy_timeout"))
-            } else {
-                launchStalled = true
-                launchSlow = false
-                LaunchTiming.mark("launch_stalled", mapOf("reason" to "active_timeout"))
-            }
-        }
+        showDelay(Delay.STALLED, if (bootState == null) "legacy_timeout" else "active_timeout")
     }
+    private val stallTimeoutRunnable = Runnable { showDelay(Delay.STALLED, "no_progress") }
+    private val slowHintRunnable = Runnable { showDelay(Delay.SLOW) }
 
-    private val stallTimeoutRunnable = Runnable {
-        if (!isDestroyed && loadingShown && loadingHomeTarget) {
-            val stage = bootState?.stage
-            if (stage != BootStage.READY && stage != BootStage.FAILED) {
-                launchStalled = true
-                launchSlow = false
-                LaunchTiming.mark("launch_stalled", mapOf("reason" to "no_progress"))
-            }
-        }
-    }
-
-    private val slowHintRunnable = Runnable {
-        if (!isDestroyed && loadingShown && loadingHomeTarget && !launchStalled) {
-            val stage = bootState?.stage
-            if (stage != BootStage.READY && stage != BootStage.FAILED) {
-                launchSlow = true
-                LaunchTiming.mark("launch_slow_hint")
-            }
+    private fun showDelay(delay: Delay, reason: String? = null) {
+        if (isDestroyed) return
+        val current = loading ?: return
+        val next = current.delayed(delay)
+        if (next == current) return
+        page = next
+        if (reason == null) LaunchTiming.mark("launch_slow_hint") else {
+            cancelSlowHint()
+            LaunchTiming.mark("launch_stalled", mapOf("reason" to reason))
         }
     }
 
     private var reserveBannerSpace = false
     private var nextHostOrigin: String? = null
-    private var retriedLaunch = false
-    private var retryPending = false
+    private enum class StartupRetry { AVAILABLE, PENDING, USED }
+    private var startupRetry = StartupRetry.AVAILABLE
     private val retryStartup = Runnable {
-        if (retryPending && !isFinishing && !isDestroyed && loadingShown && pageError == null) retryLoad()
+        if (startupRetry == StartupRetry.PENDING && !isFinishing && !isDestroyed && loadingShown && pageError == null) retryLoad()
     }
     private var dismissedUpdate: Int? = null
     private val sessionUpdateListener: (AppUpdateSnapshot) -> Unit = { snapshot ->
@@ -331,7 +308,7 @@ class SessionWebViewActivity : ComponentActivity() {
     @Composable
     private fun SessionOverlays(overlays: ComposeView) {
         val validLaunch = engine != null
-        val launch = validLaunch && loadingShown && loadingHomeTarget
+        val launch = validLaunch && loading?.home == true
         val requiredVersion = requiredUpdateVersion?.takeIf { validLaunch && !loadingShown && pageError == null }
         val blocking = !validLaunch || pageError != null || launch || requiredVersion != null
         val update = availableUpdate?.takeIf { validLaunch && !loadingShown && pageError == null && requiredVersion == null }
@@ -475,8 +452,8 @@ class SessionWebViewActivity : ComponentActivity() {
                         firstRun = launchFirstRun,
                         chinese = chinese,
                         bootState = bootState,
-                        stalled = launchStalled,
-                        slow = launchSlow,
+                        stalled = loading?.delay == Delay.STALLED,
+                        slow = loading?.delay == Delay.SLOW,
                         hosts = remember(launchAttempt) { store.getAll() },
                         currentOrigin = hostOrigin.ifEmpty { expectedOrigin },
                         onRetry = { retryLoad() },
@@ -499,7 +476,7 @@ class SessionWebViewActivity : ComponentActivity() {
         invalidLaunchKind = SessionErrorKind.GENERIC
         deletedNotificationLaunch = false
         requestedEntryOrigin = null
-        pageLoaded = false
+        page = SessionPageState.Idle
         isNewHostLaunch = false
         val pairingRaw = intent?.getStringExtra(EXTRA_PAIRING_URL)
         val originRaw = intent?.getStringExtra(EXTRA_ORIGIN)
@@ -555,7 +532,7 @@ class SessionWebViewActivity : ComponentActivity() {
         includeExplicitEntry: Boolean = true,
     ): List<String> {
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        if (!loadingHomeTarget || canonical.isEmpty()) return emptyList()
+        if (loading?.home != true || canonical.isEmpty()) return emptyList()
         if (intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true) return emptyList()
         val record = store.findByOriginOrRoute(canonical) ?: return emptyList()
         return LanEntryPolicy.alternateEntries(
@@ -576,10 +553,7 @@ class SessionWebViewActivity : ComponentActivity() {
             alternateEntryCandidates(networkState, includeExplicitEntry = true)
         }
         unauthorizedAlternateEntry = null
-        lanProbeNetworkState = networkState
-        lanProbeCandidates = candidates
-        lanProbeHandle?.cancel()
-        lanProbeHandle = null
+        entryProbe.getAndSet(null)?.handle?.cancel()
         lanProbeRequest = Any()
         if (candidates.isEmpty()) {
             LanPrefetch.clear()
@@ -591,35 +565,26 @@ class SessionWebViewActivity : ComponentActivity() {
             SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
         }
         val prefetched = LanPrefetch.consumeCandidates(canonical, candidates)
-        if (prefetched != null) {
-            lanProbeHandle = prefetched
-            LaunchTiming.mark(
-                "lan_probe_start",
-                mapOf("candidates" to candidates.size, "prefetched" to true, "physical" to networkState.physical, "vpn" to networkState.vpn),
-            )
-            return
-        }
         LaunchTiming.mark(
             "lan_probe_start",
-            mapOf("candidates" to candidates.size, "prefetched" to false, "physical" to networkState.physical, "vpn" to networkState.vpn),
+            mapOf("candidates" to candidates.size, "prefetched" to (prefetched != null), "physical" to networkState.physical, "vpn" to networkState.vpn),
         )
-        LanPrefetch.startCandidates(canonical, candidates, budget)
-        lanProbeHandle = LanPrefetch.consumeCandidates(canonical, candidates)
+        val handle = prefetched ?: run {
+            LanPrefetch.startCandidates(canonical, candidates, budget)
+            LanPrefetch.consumeCandidates(canonical, candidates)
+        } ?: return
+        entryProbe.set(EntryProbe(candidates, networkState, handle))
     }
 
-
-    internal val hasAlternateEntryProbe: Boolean get() = lanProbeCandidates.isNotEmpty()
+    internal val hasAlternateEntryProbe: Boolean get() = entryProbe.get() != null
 
     internal fun awaitAuthorizedAlternateEntry(timeoutMs: Long): String? {
-        val handle = lanProbeHandle ?: return null
-        lanProbeHandle = null
+        val (candidates, networkState, handle) = entryProbe.getAndSet(null) ?: return null
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical) ?: run {
             handle.cancel()
             return null
         }
-        val networkState = lanProbeNetworkState
-        val candidates = lanProbeCandidates
         val started = SystemClock.uptimeMillis()
         val unauthorized = java.util.concurrent.CopyOnWriteArrayList<String>()
         val winner = runCatching {
@@ -772,7 +737,7 @@ class SessionWebViewActivity : ComponentActivity() {
         }
         val lanUnavailableWithInternet = (state.physical == "cellular" && !state.vpn) ||
             (state.needsVpnLanProbe() && lanReachableOverVpn == false)
-        if (!lanUnavailableWithInternet || !pageLoaded || loadingShown || pageError != null) return
+        if (!lanUnavailableWithInternet || !page.loaded || loadingShown || pageError != null) return
         val publicTarget = currentPublicFallbackOrigin() ?: return
         verifyAndSwitchToOrigin(publicTarget, isPublicFallback = true, automatic = true)
     }
@@ -790,14 +755,7 @@ class SessionWebViewActivity : ComponentActivity() {
         )
     }
 
-    /** Peek only: the armed snapshot is dropped after a confirmed restore or a settled rollback. */
-    internal fun pendingPageStateRestore(): PendingPageStateRestore? {
-        val snapshot = pendingPageStateRestore ?: return null
-        val id = routeConfirmation.rollbackId
-            ?: routeConfirmation.pending?.takeIf { it.toOrigin == expectedOrigin }?.id
-            ?: return null
-        return PendingPageStateRestore(id, snapshot)
-    }
+    internal fun pendingPageStateRestore() = routeConfirmation.restoreFor(expectedOrigin)
 
     internal fun onPageStateRestoreResult(result: PageStateRestoreResult) {
         if (isFinishing || isDestroyed) return
@@ -811,7 +769,6 @@ class SessionWebViewActivity : ComponentActivity() {
         routeSwitchNotice = routeConfirmation.notice
         when (outcome) {
             is RouteSwitchConfirmation.Outcome.Confirmed -> {
-                pendingPageStateRestore = null
                 LaunchTiming.mark("route_switch_confirmed")
             }
             is RouteSwitchConfirmation.Outcome.RollBack -> {
@@ -819,12 +776,9 @@ class SessionWebViewActivity : ComponentActivity() {
                 performRouteRollback(outcome)
             }
             is RouteSwitchConfirmation.Outcome.Stay -> {
-                // Keep the snapshot armed for the next document on this origin.
-                pendingPageStateRestore = outcome.pending.snapshot
                 LaunchTiming.mark("route_restore_unconfirmed")
             }
             is RouteSwitchConfirmation.Outcome.OriginalRestored -> {
-                pendingPageStateRestore = null
                 LaunchTiming.mark("route_restore_rollback_result", mapOf("ok" to outcome.restored))
             }
             RouteSwitchConfirmation.Outcome.None -> Unit
@@ -850,10 +804,6 @@ class SessionWebViewActivity : ComponentActivity() {
                 performRouteRollback(outcome)
                 true
             }
-            is RouteSwitchConfirmation.Outcome.Stay -> {
-                pendingPageStateRestore = outcome.pending.snapshot
-                false
-            }
             else -> false
         }
     }
@@ -862,13 +812,9 @@ class SessionWebViewActivity : ComponentActivity() {
         val pending = outcome.pending
         engine?.cancelPageStateRestore()
         // The snapshot survives the failed target and is restored on the original page instead.
-        pendingPageStateRestore = pending.snapshot
         expectedOrigin = pending.fromOrigin
         initialUrlValue = pending.fromUrl
         currentPageUrl = pending.fromUrl
-        pageError = null
-        pageLoaded = false
-        bootState = null
         lastTimedBootStage = null
         nonWorkspaceDocument = false
         failureDocument = false
@@ -901,12 +847,12 @@ class SessionWebViewActivity : ComponentActivity() {
             val auth = if (probeOk) authorizeEntryDetailed(normalized) else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
             mainHandler.post {
                 if (isDestroyed || isFinishing || !current() || hostOrigin != canonical || expectedOrigin != previous) return@post
-                if (automatic && (!pageLoaded || loadingShown || pageError != null)) return@post
+                if (automatic && (!page.loaded || loadingShown || pageError != null)) return@post
                 when (auth) {
                     RouteAccess.AuthCheckResult.AUTHORIZED -> {
                         publicSwitchPrompt = null
                         unauthorizedRoutePrompt = null
-                        if (!pageLoaded) {
+                        if (!page.loaded) {
                             executeVerifiedRouteSwitch(normalized, null)
                             return@post
                         }
@@ -949,7 +895,6 @@ class SessionWebViewActivity : ComponentActivity() {
         val restore = snapshot?.takeIf {
             it.draftText.isNotEmpty() || !it.sessionId.isNullOrBlank() || (!it.atBottom && it.scrollTop > 0)
         }
-        pendingPageStateRestore = restore
         routeSwitchNotice = null
         if (restore != null) {
             // The switch stays unconfirmed until the target workspace reports a successful restore.
@@ -967,9 +912,6 @@ class SessionWebViewActivity : ComponentActivity() {
         }
         publicSwitchPrompt = null
         unauthorizedRoutePrompt = null
-        pageError = null
-        pageLoaded = false
-        bootState = null
         lastTimedBootStage = null
         beginLoading(true)
         expectedOrigin = normalized
@@ -1117,27 +1059,30 @@ class SessionWebViewActivity : ComponentActivity() {
                     returnToHostList(clearTask = false)
                     return
                 }
-                pageError = null
-                pageLoaded = false
                 recreate()
             }
         }
     }
 
     private fun retryTransientStartup(): Boolean {
-        if (retryPending) return true
-        if (retriedLaunch || !loadingShown || !loadingHomeTarget || bootState != null || pageError != null ||
+        if (startupRetry == StartupRetry.PENDING) return true
+        if (startupRetry != StartupRetry.AVAILABLE || loading?.home != true || bootState != null || pageError != null ||
             isFinishing || isDestroyed || intent.hasExtra(EXTRA_PAIRING_URL)
         ) return false
-        retriedLaunch = true
-        retryPending = true
+        startupRetry = StartupRetry.PENDING
         mainHandler.postDelayed(retryStartup, 500L)
         return true
     }
 
     private fun cancelStartupRetry() {
-        retryPending = false
+        if (startupRetry == StartupRetry.PENDING) startupRetry = StartupRetry.USED
         mainHandler.removeCallbacks(retryStartup)
+    }
+
+    private fun failPage(failure: SessionFailure) {
+        cancelStartupRetry()
+        hideLoadingImmediately()
+        page = SessionPageState.Failed(failure)
     }
 
     internal fun onPageError(message: String) {
@@ -1146,29 +1091,20 @@ class SessionWebViewActivity : ComponentActivity() {
             // A failed target must not surface as a plain offline error: recover the original page instead.
             if (handleRouteSwitchInterrupted("load_error")) return@post
             if (retryTransientStartup()) return@post
-            pageLoaded = false
-            bootState = null
-            hideLoadingImmediately()
-            pageError = SessionFailure(SessionErrorKind.OFFLINE, message)
+            failPage(SessionFailure(SessionErrorKind.OFFLINE, message))
         }
     }
 
     internal fun onEngineStopped() {
         if (isFinishing || isDestroyed) return
-        pageLoaded = false
-        bootState = null
-        hideLoadingImmediately()
-        pageError = SessionFailure(SessionErrorKind.ENGINE)
+        failPage(SessionFailure(SessionErrorKind.ENGINE))
     }
 
     internal fun onSslError() {
         mainHandler.post {
             cancelStartupRetry()
             if (handleRouteSwitchInterrupted("ssl_error")) return@post
-            pageLoaded = false
-            bootState = null
-            hideLoadingImmediately()
-            pageError = SessionFailure(SessionErrorKind.SSL)
+            failPage(SessionFailure(SessionErrorKind.SSL))
         }
     }
 
@@ -1177,23 +1113,12 @@ class SessionWebViewActivity : ComponentActivity() {
         mainHandler.post {
             if (pageError?.kind == SessionErrorKind.ENGINE) return@post
             cancelStartupRetry()
-            val continuingLaunch = loadingShown && loadingHomeTarget && bootState == null
-            pageError = null
-            pageLoaded = false
+            val continuingLaunch = loading?.home == true && bootState == null
             currentPageUrl = url
-            bootState = null
             nonWorkspaceDocument = false
             failureDocument = false
             val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
-            if (continuingLaunch && home) {
-                launchStalled = false
-                launchSlow = false
-                scheduleLoadingTimeout()
-                scheduleStallTimeout()
-                scheduleSlowHint()
-            } else {
-                beginLoading(home)
-            }
+            beginLoading(home, restartExperience = !(continuingLaunch && home))
         }
     }
 
@@ -1201,17 +1126,15 @@ class SessionWebViewActivity : ComponentActivity() {
         mainHandler.post {
             if (success) {
                 cancelStartupRetry()
-                pageLoaded = true
-                val home = loadingHomeTarget && !nonWorkspaceDocument &&
+                page = page.documentLoaded()
+                val home = loading?.home == true && !nonWorkspaceDocument &&
                     SessionPagePolicy.isWorkspaceHome(currentPageUrl ?: initialUrlValue, expectedOrigin)
                 // Pairing, host list, 403 and every other non-workspace page reveal immediately.
                 if (!home) hideLoadingImmediately()
             } else {
                 if (handleRouteSwitchInterrupted("load_failed")) return@post
                 if (retryTransientStartup()) return@post
-                pageLoaded = false
-                hideLoadingImmediately()
-                if (pageError == null) pageError = SessionFailure(SessionErrorKind.OFFLINE)
+                if (pageError == null) failPage(SessionFailure(SessionErrorKind.OFFLINE))
             }
         }
     }
@@ -1235,7 +1158,7 @@ class SessionWebViewActivity : ComponentActivity() {
             nonWorkspaceDocument = true
             failureDocument = SessionPagePolicy.isFailurePage(title)
             if (SessionPagePolicy.isRevokedTitle(title)) onAccessRevoked()
-            if (pageLoaded) hideLoadingImmediately()
+            if (page.loaded) hideLoadingImmediately()
         }
     }
 
@@ -1245,8 +1168,9 @@ class SessionWebViewActivity : ComponentActivity() {
 
     internal fun onBootState(state: SessionBootState) {
         mainHandler.post {
-            if (!loadingShown || !loadingHomeTarget || pageError != null) return@post
-            if (bootState?.stage == BootStage.FAILED && state.stage != BootStage.READY) return@post
+            val current = loading ?: return@post
+            val next = current.progress(state)
+            if (next === current) return@post
             if (lastTimedBootStage != state.stage) {
                 lastTimedBootStage = state.stage
                 LaunchTiming.mark(
@@ -1259,31 +1183,16 @@ class SessionWebViewActivity : ComponentActivity() {
                 )
             }
             cancelStartupRetry()
-            bootState = state
-            when (state.stage) {
-                BootStage.READY -> {
-                    // A reachable, authenticated route proves stale revoked markers for this host obsolete.
-                    store.clearRevokedForHost(expectedOrigin)
-                    launchStalled = false
-                    launchSlow = false
-                    cancelLoadingTimeout()
-                    cancelStallTimeout()
-                    cancelSlowHint()
-                }
-                BootStage.FAILED -> {
-                    launchStalled = true
-                    launchSlow = false
-                    cancelLoadingTimeout()
-                    cancelStallTimeout()
-                    cancelSlowHint()
-                }
-                else -> {
-                    launchStalled = false
-                    launchSlow = false
-                    scheduleLoadingTimeout(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
-                    scheduleStallTimeout()
-                    scheduleSlowHint()
-                }
+            page = next
+            if (state.stage == BootStage.READY || state.stage == BootStage.FAILED) {
+                if (state.stage == BootStage.READY) store.clearRevokedForHost(expectedOrigin)
+                cancelLoadingTimeout()
+                cancelStallTimeout()
+                cancelSlowHint()
+            } else {
+                scheduleLoadingTimeout(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
+                scheduleStallTimeout()
+                scheduleSlowHint()
             }
         }
     }
@@ -1431,11 +1340,6 @@ class SessionWebViewActivity : ComponentActivity() {
             recreate()
             return
         }
-        pageError = null
-        pageLoaded = false
-        bootState = null
-        launchStalled = false
-        launchSlow = false
         lastTimedBootStage = null
         LaunchTiming.mark("launch_retry")
         // A manual retry abandons the unconfirmed switch but keeps its snapshot armed for the next page.
@@ -1456,8 +1360,7 @@ class SessionWebViewActivity : ComponentActivity() {
             return
         }
         RouteReachabilityCache.shared.invalidateHost(canonical)
-        lanProbeHandle?.cancel()
-        lanProbeHandle = null
+        entryProbe.getAndSet(null)?.handle?.cancel()
         lanProbeRequest = Any()
         if (publicOnly) {
             val publicTarget = currentPublicFallbackOrigin() ?: canonical
@@ -1472,7 +1375,6 @@ class SessionWebViewActivity : ComponentActivity() {
         }
         val request = Any()
         lanProbeRequest = request
-        lanProbeCandidates = candidates
         val budget = if (networkState.needsVpnLanProbe()) {
             SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS
         } else {
@@ -1594,7 +1496,7 @@ class SessionWebViewActivity : ComponentActivity() {
         val hasError = pageError != null || bootState?.stage == BootStage.FAILED
         val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
         val pairingPage = SessionPagePolicy.isPairingPage(currentPageUrl ?: initialUrlValue, expectedOrigin)
-        if (SessionBackPolicy.returnFromFailure(active?.hasPopup() == true, failureDocument, loadingShown && loadingHomeTarget)) {
+        if (SessionBackPolicy.returnFromFailure(active?.hasPopup() == true, failureDocument, loading?.home == true)) {
             returnToHostList(clearTask = false)
             return
         }
@@ -1652,10 +1554,7 @@ class SessionWebViewActivity : ComponentActivity() {
         cancelLoadingTimeout()
         cancelStallTimeout()
         cancelSlowHint()
-        loadingHomeTarget = homeTarget
-        loadingShown = true
-        launchStalled = false
-        launchSlow = false
+        page = SessionPageState.Loading(homeTarget)
         if (restartExperience) {
             launchAttempt += 1
             if (homeTarget) resolveLaunchMode()
@@ -1718,11 +1617,11 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun hideLoadingImmediately() {
-        val wasHomeOverlay = loadingShown && loadingHomeTarget
+        val wasHomeOverlay = loading?.home == true
         cancelLoadingTimeout()
         cancelStallTimeout()
         cancelSlowHint()
-        loadingShown = false
+        page = page.reveal()
         if (wasHomeOverlay) LaunchTiming.mark("launch_overlay_hidden")
     }
 
@@ -1870,8 +1769,7 @@ class SessionWebViewActivity : ComponentActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        lanProbeHandle?.cancel()
-        lanProbeHandle = null
+        entryProbe.getAndSet(null)?.handle?.cancel()
         lanProbeScope.cancel()
         engine?.destroy()
         engine = null

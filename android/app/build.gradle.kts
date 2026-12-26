@@ -44,7 +44,7 @@ val bridgeAssets = layout.buildDirectory.dir("generated/bridgeAssets")
 val compileBridge by tasks.registering(Exec::class) {
     val script = rootProject.file("../scripts/build-bridge.mjs")
     val output = bridgeAssets.get().file("extensions/dsh-carry-bridge/content.js").asFile
-    inputs.files(script, rootProject.file("bridge/content.ts"))
+    inputs.files(script, rootProject.file("bridge/content.ts"), rootProject.file("../src/shared/host-dom.ts"))
     outputs.file(output)
     commandLine("node", script.absolutePath, output.absolutePath)
 }

@@ -1,7 +1,65 @@
+import type { DirectHost } from '../direct/peer.js'
+import type { Gateway } from '../gateway.js'
+import type { LanTlsMaterial } from '../lan-tls.js'
+import type { PairingService } from '../pairing.js'
+import type { LaunchPlan, Mode } from './types.js'
 import { LocalizedManageError } from '../shared/manage-contract.js'
+
+export interface GatewaySession {
+  readonly gateway: Gateway
+  readonly plan: LaunchPlan
+  lanTls?: LanTlsMaterial
+  direct?: DirectHost
+  qr?: ReturnType<PairingService['issue']>
+  manualLanQr: boolean
+  lastShownEntry?: Mode
+  monitor?: ReturnType<typeof setInterval>
+  probing?: boolean
+}
+
+type GatewayState = { phase: 'off' | 'stopping' | 'starting' } | { phase: 'active'; session: GatewaySession }
 
 /** Stops must drain behind an in-progress start. Interactive mutations instead fail fast. */
 export class GatewayTransitions {
+  private state: GatewayState = { phase: 'off' }
+  private revision = 0
+  get active() {
+    return this.state.phase === 'active' ? this.state.session : undefined
+  }
+
+  get generation() {
+    return this.revision
+  }
+
+  // A queued stop must invalidate an in-flight listen or certificate read immediately.
+  invalidate() {
+    this.revision++
+  }
+
+  async close(restarting: boolean, onDetached: () => void) {
+    const previous = this.active
+    const closing = { phase: 'stopping' } as const
+    this.state = closing
+    const ticket = ++this.revision
+    clearInterval(previous?.monitor)
+    try {
+      onDetached()
+      await previous?.gateway.close()
+    } finally {
+      try {
+        await previous?.direct?.close()
+      } finally {
+        if (this.state === closing) this.state = { phase: 'off' }
+      }
+    }
+    if (restarting && ticket === this.revision) this.state = { phase: 'starting' }
+  }
+
+  activate(ticket: number, session: GatewaySession) {
+    if (this.state.phase !== 'starting' || this.revision !== ticket) throw new Error('Gateway start was superseded')
+    this.state = { phase: 'active', session }
+  }
+
   private transitionQueue: Promise<void> = Promise.resolve()
   private mutating = false
   private transitionDepth = 0

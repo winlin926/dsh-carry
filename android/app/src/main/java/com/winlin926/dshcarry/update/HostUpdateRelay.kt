@@ -1,5 +1,12 @@
 package com.winlin926.dshcarry.update
 
+import android.content.Context
+import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
+import com.winlin926.dshcarry.engine.LaunchTiming
+import com.winlin926.dshcarry.net.HttpProbeCall
+import com.winlin926.dshcarry.net.RouteAccess
+import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -24,6 +31,64 @@ import java.util.Locale
  * Never logs cookies, URLs, tokens, or response bodies.
  */
 object HostUpdateRelay {
+    private fun candidateUpdateOrigins(appContext: Context, preferredOrigin: String?, transfer: UpdateTransfer? = null): Sequence<String> {
+        val ordered = LinkedHashSet<String>()
+        val records = HostStore(appContext).getAll()
+        val network = LaunchTiming.detectNetworkState(appContext)
+        preferredOrigin?.let { raw ->
+            HostUrlPolicy.normalizeHostOrigin(raw)?.let { normalized ->
+                ordered.add(normalized)
+                records.firstOrNull { it.origin == normalized || it.effectiveRoutes().any { r -> r.origin == normalized } }
+                    ?.effectiveRoutes()
+                    ?.forEach { ordered.add(it.origin) }
+            }
+        }
+        for (record in records) {
+            record.effectiveRoutes().forEach { ordered.add(it.origin) }
+        }
+        return ordered.asSequence().takeWhile { transfer?.cancelled != true }.filter { origin ->
+            val host = runCatching { URI(origin).host }.getOrNull() ?: return@filter false
+            if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) return@filter true
+            if (network.physical == "none" || (network.physical == "cellular" && !network.vpn)) return@filter false
+            // A private IP may now belong to a different computer. Never send a cookie to an
+            // unverified candidate, including when a cellular VPN exposes a remote LAN.
+            val separate = records.firstOrNull { it.origin == origin }
+            val record = separate ?: records.firstOrNull { hostRecord ->
+                hostRecord.effectiveRoutes().any { it.origin == origin }
+            }
+            RouteAccess.candidate(record, origin, separate) &&
+                HttpProbeCall(origin, 450, 450).execute().matches(record?.fingerprint)
+        }
+    }
+
+    fun fetchManifestFromPairedHosts(appContext: Context, preferredOrigin: String?): UpdateManifest? {
+        for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
+            val cookie = runCatching { GeckoRuntimeHolder.getCookieHeader(origin) }.getOrNull() ?: continue
+            if (cookie.isBlank()) continue
+            val manifest = fetchManifestFromHost(origin, cookie)
+            if (manifest != null) return manifest
+        }
+        return null
+    }
+
+    internal fun prepareLanApkDownload(
+        appContext: Context,
+        transfer: UpdateTransfer,
+        onPreparing: () -> Unit,
+    ): Pair<String, String>? {
+        for (origin in candidateUpdateOrigins(appContext, transfer.origin, transfer)) {
+            if (transfer.cancelled) break
+            val host = runCatching { URI(origin).host }.getOrNull() ?: continue
+            if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) continue
+            val cookie = runCatching { GeckoRuntimeHolder.getCookieHeader(origin) }.getOrNull() ?: continue
+            if (cookie.isBlank()) continue
+            onPreparing()
+            val lanUrl = prepareLanApkUrl(origin, cookie, transfer.manifest, transfer)
+            if (lanUrl != null) return origin to lanUrl
+        }
+        return null
+    }
+
     private const val MANAGE_PATH = "/api/dsh-remote-connect/manage"
     private const val INFO_TIMEOUT_MS = 10_000
     private const val PREPARE_TIMEOUT_MS = 125_000
