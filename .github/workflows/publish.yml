@@ -73,14 +73,19 @@ jobs:
             TARBALL=$(node -p 'require("./package-manifest.json")[0].filename')
             npm publish "$TARBALL" --access public --provenance
           fi
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         if: ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TARBALL=$(node -p 'require("./package-manifest.json")[0].filename')
           node --input-type=module -e "import { readFileSync, writeFileSync } from 'node:fs'; import { extractReleaseSection } from './scripts/make-android-update-manifest.mjs'; const version = JSON.parse(readFileSync('package.json','utf8')).version; const { body } = extractReleaseSection(readFileSync('CHANGELOG.md','utf8'), { version }); writeFileSync(process.env.RUNNER_TEMP + '/release-notes.md', body + '\n', 'utf8');"
-          gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release upload "$GITHUB_REF_NAME" "$TARBALL" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
   android-release:
     if: ${{ github.event_name == 'push' }}
     needs: publish
