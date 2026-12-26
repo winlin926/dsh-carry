@@ -1306,11 +1306,13 @@ test('WS proxy enforces client.bufferedAmount hard cap and skips idle refresh wh
     const exchange = wsProxy.exchanges.get(ws.id)
     assert.ok(exchange && exchange.client)
 
-    // Simulate a backpressured client above high-water mark: Host frames must NOT re-arm the idle timer.
+    // Simulate a backpressured client above high-water mark: Host frames and client ping/pong must NOT re-arm idle timer.
     const originalTimer = exchange.timer
     exchange.hostPaused = true
     Object.defineProperty(exchange.client, 'bufferedAmount', { value: 2 * 1024 * 1024, configurable: true })
     host.send({ t: 'ws.frame', id: ws.id, binary: false }, Buffer.from('while-backpressured'))
+    exchange.client.emit('pong')
+    exchange.client.emit('ping')
     await delay(40)
     assert.equal(exchange.timer, originalTimer, 'idle timer must not refresh while client is backpressured')
 

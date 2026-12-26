@@ -33,6 +33,7 @@ import {
   type ResolveOutboundProxy,
   type ServiceNodeIdentity,
   type StoredNode,
+  clearPendingRevocations,
   deleteHostRegistration,
   forgetServiceNode,
   isConfirmedNodeAuthRejection,
@@ -42,7 +43,7 @@ import {
   registerHostOnNode,
   unregisterServiceNode,
   updateNodes,
-  writePendingRevocations,
+  updatePendingRevocations,
 } from './service-node/credentials.js'
 import { bytesOf, resolveForwardTarget, type ServiceTunnelIo } from './service-node/forward-shared.js'
 import { ServiceHttpForwarder } from './service-node/http-forwarder.js'
@@ -319,7 +320,11 @@ export class ServiceNode {
   notifyDeviceRevoked(clientDeviceId: string): void {
     if (!clientDeviceId) return
     this.pendingRevocations.add(clientDeviceId)
-    this.persistPendingRevocations()
+    this.mutatePersistedRevocations((devices) => {
+      if (devices.has(clientDeviceId)) return false
+      devices.add(clientDeviceId)
+      return true
+    })
     this.flushControlFrames()
   }
 
@@ -353,8 +358,8 @@ export class ServiceNode {
   async forget(origin: string): Promise<void> {
     if (origin === this.origin) {
       this.pendingRevocations.clear()
-      await writePendingRevocations(this.revocationsFile, origin, this.hostId, []).catch(() => undefined)
     }
+    await clearPendingRevocations(this.revocationsFile, origin).catch(() => undefined)
     if (origin in this.nodes) {
       const updated = await updateNodes(this.file, (nodes) => {
         if (!(origin in nodes)) return false
@@ -421,9 +426,8 @@ export class ServiceNode {
     return this.wsModule
   }
 
-  private persistPendingRevocations(): void {
-    const snapshot = [...this.pendingRevocations]
-    const writing = writePendingRevocations(this.revocationsFile, this.origin, this.hostId, snapshot)
+  private mutatePersistedRevocations(update: (devices: Set<string>) => boolean): void {
+    const writing = updatePendingRevocations(this.revocationsFile, this.origin, this.hostId, update)
       .catch(() => undefined)
       .finally(() => {
         if (this.pendingRevocationsWrite === writing) this.pendingRevocationsWrite = undefined
@@ -863,7 +867,7 @@ export class ServiceNode {
         break
       case 'pair.revoked':
         if (this.pendingRevocations.delete(frame.clientDeviceId)) {
-          this.persistPendingRevocations()
+          this.mutatePersistedRevocations((devices) => devices.delete(frame.clientDeviceId))
         }
         if (frame.clientDeviceId !== '*') {
           this.options.relayPairRevoked?.(frame.clientDeviceId)
@@ -871,7 +875,7 @@ export class ServiceNode {
         break
       case 'pair.complete':
         if (this.pendingRevocations.delete(frame.clientDeviceId)) {
-          this.persistPendingRevocations()
+          this.mutatePersistedRevocations((devices) => devices.delete(frame.clientDeviceId))
         }
         this.pendingDecisions.delete(frame.requestId)
         this.options.relayPairComplete?.(frame.clientDeviceId)

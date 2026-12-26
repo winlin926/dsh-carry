@@ -154,49 +154,67 @@ async function readRevocationMap(file: string): Promise<Record<string, StoredRev
   }
 }
 
-/** Load persisted queued device revocations for one `(origin, hostId)` pair. */
+/** Load persisted queued device revocations for one `(origin, hostId)` pair (serialized after pending writes). */
 export async function readPendingRevocations(file: string, origin: string, hostId: string): Promise<string[]> {
+  const pending = revocationFileQueues.get(file)
+  if (pending) await pending.catch(() => undefined)
   const map = await readRevocationMap(file)
   const entry = map[origin]
   if (!entry || entry.hostId !== hostId) return []
   return entry.devices
 }
 
-/** Atomically update persisted queued device revocations for one `(origin, hostId)` pair. */
-export function writePendingRevocations(
+/**
+ * Atomically read-modify-write persisted queued revocations for one `(origin, hostId)` pair.
+ * Using merge updates (add/delete) ensures calls before `start()` never overwrite previously persisted entries.
+ */
+export function updatePendingRevocations(
   file: string,
   origin: string,
   hostId: string,
-  devices: readonly string[],
+  update: (devices: Set<string>) => boolean,
 ): Promise<void> {
-  const unique = [...new Set(devices.filter((item) => item.length > 0))]
   const previous = revocationFileQueues.get(file) ?? Promise.resolve()
-  const run = previous.then(
-    async () => {
-      const map = await readRevocationMap(file)
-      if (unique.length === 0) {
-        if (!(origin in map)) return
-        delete map[origin]
-      } else {
-        map[origin] = { hostId, devices: unique }
-      }
-      await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODE_REVOCATIONS_VERSION, revocations: map }), {
-        mode: 0o600,
-      })
-    },
-    async () => {
-      const map = await readRevocationMap(file)
-      if (unique.length === 0) {
-        if (!(origin in map)) return
-        delete map[origin]
-      } else {
-        map[origin] = { hostId, devices: unique }
-      }
-      await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODE_REVOCATIONS_VERSION, revocations: map }), {
-        mode: 0o600,
-      })
-    },
+  const apply = async (): Promise<void> => {
+    const map = await readRevocationMap(file)
+    const current = map[origin]?.hostId === hostId ? map[origin]!.devices : []
+    const next = new Set(current)
+    if (!update(next)) return
+    const unique = [...next].filter((item) => item.length > 0)
+    if (unique.length === 0) {
+      if (!(origin in map)) return
+      delete map[origin]
+    } else {
+      map[origin] = { hostId, devices: unique }
+    }
+    await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODE_REVOCATIONS_VERSION, revocations: map }), {
+      mode: 0o600,
+    })
+  }
+  const run = previous.then(apply, apply)
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
   )
+  revocationFileQueues.set(file, tail)
+  void tail.then(() => {
+    if (revocationFileQueues.get(file) === tail) revocationFileQueues.delete(file)
+  })
+  return run
+}
+
+/** Remove any persisted pending revocations for one origin (e.g. when the user forgets that node). */
+export function clearPendingRevocations(file: string, origin: string): Promise<void> {
+  const previous = revocationFileQueues.get(file) ?? Promise.resolve()
+  const apply = async (): Promise<void> => {
+    const map = await readRevocationMap(file)
+    if (!(origin in map)) return
+    delete map[origin]
+    await writeFileAtomic(file, JSON.stringify({ version: SERVICE_NODE_REVOCATIONS_VERSION, revocations: map }), {
+      mode: 0o600,
+    })
+  }
+  const run = previous.then(apply, apply)
   const tail = run.then(
     () => undefined,
     () => undefined,
@@ -281,6 +299,7 @@ export async function forgetServiceNode(storage: string, origin: string): Promis
     delete nodes[origin]
     return true
   })
+  await clearPendingRevocations(join(storage, SERVICE_NODE_REVOCATIONS_FILE), origin).catch(() => undefined)
 }
 
 /**

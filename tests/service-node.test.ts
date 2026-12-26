@@ -20,7 +20,13 @@ import { RELAY_MARK } from '../src/direct/protocol.js'
 import { identityOfPublicKey } from '../src/host-identity.js'
 import { hostRegistrationTranscript } from '../src/remote/node-api.js'
 import { SERVICE_NODE_REVOCATIONS_FILE } from '../src/service-node/credentials.js'
-import { SERVICE_NODES_FILE, ServiceNode, unregisterServiceNode, type ServiceNodeOptions } from '../src/service-node.js'
+import {
+  SERVICE_NODES_FILE,
+  ServiceNode,
+  forgetServiceNode,
+  unregisterServiceNode,
+  type ServiceNodeOptions,
+} from '../src/service-node.js'
 import {
   TUNNEL_FRAME_PAYLOAD_MAX,
   TUNNEL_PATH,
@@ -1305,22 +1311,27 @@ describe('service node tunnel', () => {
     }
     expect(persisted.revocations[fake.origin]?.devices).toEqual(['offline-client-1', '*'])
 
-    // Fresh ServiceNode instance after restart loads persisted revocations and flushes them on connect.
+    // Fresh ServiceNode instance after restart: calling notifyDeviceRevoked() BEFORE start()
+    // (as ServiceNodeCoordinator does for expired clients) must merge with, not overwrite,
+    // previously persisted manual/wildcard revocations on disk.
     const second = serviceNode(fake.origin, storage, upstream.port, {
       hostId: first.identity.hostId,
       identityKey: first.identity.identityKey,
       privateKey: first.identity.privateKey,
     })
+    second.node.notifyDeviceRevoked('before-start')
     await second.start()
     await waitFor(() => second.node.status().connected, '重启后隧道已连接')
     const tunnel = await fake.waitTunnel(1)
     const sentDevices: string[] = []
     sentDevices.push((await tunnel.waitFrame('pair.revoked')).frame.clientDeviceId)
     sentDevices.push((await tunnel.waitFrame('pair.revoked')).frame.clientDeviceId)
-    expect(sentDevices.sort()).toEqual(['*', 'offline-client-1'])
+    sentDevices.push((await tunnel.waitFrame('pair.revoked')).frame.clientDeviceId)
+    expect(sentDevices.sort()).toEqual(['*', 'before-start', 'offline-client-1'])
 
-    // Acknowledge both revocations from the node; persisted queue must clear cleanly.
+    // Acknowledge all three revocations from the node; persisted queue must clear cleanly.
     tunnel.send({ t: 'pair.revoked', clientDeviceId: 'offline-client-1' })
+    tunnel.send({ t: 'pair.revoked', clientDeviceId: 'before-start' })
     tunnel.send({ t: 'pair.revoked', clientDeviceId: '*' })
     await waitFor(() => {
       try {
@@ -1332,6 +1343,15 @@ describe('service node tunnel', () => {
         return false
       }
     }, '确认撤销后清理持久化记录')
+
+    // Forgetting an inactive node via forgetServiceNode also clears any persisted revocations for that origin.
+    second.node.notifyDeviceRevoked('stale-after-forget')
+    await second.node.stop()
+    await forgetServiceNode(storage, fake.origin)
+    const afterForget = JSON.parse(await readFile(revocationsFile, 'utf8')) as {
+      revocations: Record<string, unknown>
+    }
+    expect(afterForget.revocations[fake.origin]).toBeUndefined()
   })
 
   it('preserves local credentials on transient 403/404/opaque-401 and only forgets on confirmed node 401', async () => {

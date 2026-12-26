@@ -456,8 +456,12 @@ export class WsTunnelProxy {
       // Tear down post-open socket errors cleanly rather than leaving the exchange open.
       if (!exchange.done) this.closeExchange(exchange, 1011, 'client socket error')
     })
-    client.on('pong', () => this.touch(exchange))
-    client.on('ping', () => this.touch(exchange))
+    client.on('pong', () => {
+      if (!exchange.hostPaused && client.bufferedAmount <= TUNNEL_BACKPRESSURE_HIGH_WATER) this.touch(exchange)
+    })
+    client.on('ping', () => {
+      if (!exchange.hostPaused && client.bufferedAmount <= TUNNEL_BACKPRESSURE_HIGH_WATER) this.touch(exchange)
+    })
   }
 
   private queueClientMessage(exchange: WsExchange, client: WebSocket, data: Buffer, binary: boolean): void {
