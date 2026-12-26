@@ -149,7 +149,7 @@ docker compose up -d --build
   撤销会立即断开该设备的连接，并通知自建服务器同步撤销对应的节点关系。节点接口 `DELETE /v1/hosts/:hostId/devices/:deviceId`（设备 Cookie）用于设备主动撤销自身与某台 Host 的关系。
 - 在电脑端删除某个自建服务器时，插件会先调用 `DELETE /v1/hosts/:hostId`（Host Bearer，只允许删除自己）
   撤销该 Host 在节点上的注册并级联清理设备、关系、会话与票据；撤销失败不阻断本地删除，面板会提示
-  「节点上的注册可能仍在…」，此时建议先停止自建服务器，在节点上执行 `npm run admin:reset -- <hostId>` 后重启自建服务器，再重试添加；重启可确保该 Host 的在线隧道与设备会话立即断开。
+  「节点上的注册可能仍在…」，此时建议先停止自建服务器，在节点上执行 `pnpm --filter dsh-remote-server run admin:reset -- <hostId>`（容器内可执行 `node dist/remote-server/src/tools/reset-host.js <hostId>`）后重启自建服务器，再重试添加；重启可确保该 Host 的在线隧道与设备会话立即断开。
 - 彻底下线：`docker compose down`（保留数据卷）或 `docker compose down -v`（同时删除数据，不可恢复）。
 
 ## 8. 安全说明

@@ -116,7 +116,7 @@ Your existing `data` volume (`node-identity.json` and SQLite database) and `cadd
 - **Remove a self-hosted server from DSH**: The plugin calls `DELETE /v1/hosts/:hostId` using the Host's bearer credential to cascade-delete its devices, sessions, and pairing requests. If the relay was temporarily unreachable and re-adding hits `409 HOST_ALREADY_REGISTERED`, stop the relay, purge that host row (then restart the relay):
   ```sh
   docker compose stop remote-server
-  docker compose run --rm remote-server npm run admin:reset -- <hostId>
+  docker compose run --rm remote-server node dist/remote-server/src/tools/reset-host.js <hostId>
   docker compose start remote-server
   ```
 - **Shut down completely**: `docker compose down` preserves `data` and certificates; `docker compose down -v` **deletes all volumes permanently**.

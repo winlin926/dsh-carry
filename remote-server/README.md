@@ -111,21 +111,21 @@ Host ───HTTPS/WSS──▶                                              �
 
 ## 自测
 
-在 `remote-server/` 目录内：
+在仓库根目录执行：
 
 ```powershell
-npm install
-npx tsc -p tsconfig.json --noEmit
-npm run build
-npm test
-node dist/remote-server/src/main.js   # 可用 PORT/DATA_DIR 临时指定
+pnpm install
+pnpm --filter dsh-remote-server run typecheck
+pnpm --filter dsh-remote-server run build
+pnpm --filter dsh-remote-server test
+node remote-server/dist/remote-server/src/main.js   # 可用 PORT/DATA_DIR 临时指定
 ```
 
-`npm test` 先 `tsc` 构建，再用 `node --test` 运行 `test/*.test.ts` 集成测试（Node 24 类型剥离，测试导入编译产物）。
+`pnpm --filter dsh-remote-server test` 先 `tsc` 构建，再用 `node --test` 运行 `test/*.test.ts` 集成测试（Node 24 类型剥离，测试导入编译产物）。
 
 ## 故障排查
 
-- 本机凭据丢失、节点仍保留该 Host 注册（重新注册返回 `409 HOST_ALREADY_REGISTERED`）：**建议先停止自建服务器，再在 `remote-server/` 目录运行 `npm run admin:reset -- <hostId>`（即 `node dist/remote-server/src/tools/reset-host.js <hostId>`），随后重启自建服务器**，以立即断开该 Host 的在线隧道与全部设备会话。该命令会用同一 `DATA_DIR` 直接打开 SQLite 删除该 Host 及级联数据并打印删除行数；若自建服务器仍在运行，它会在该 Host 下一次发送帧或下次心跳校验时发现记录已删除并自动断开。Host 正常运行时可改用 `DELETE /v1/hosts/:hostId`（Host Bearer）自助注销。
+- 本机凭据丢失、节点仍保留该 Host 注册（重新注册返回 `409 HOST_ALREADY_REGISTERED`）：**建议先停止自建服务器，再运行 `pnpm --filter dsh-remote-server run admin:reset -- <hostId>`（容器内可执行 `node dist/remote-server/src/tools/reset-host.js <hostId>`），随后重启自建服务器**，以立即断开该 Host 的在线隧道与全部设备会话。该命令会用同一 `DATA_DIR` 直接打开 SQLite 删除该 Host 及级联数据并打印删除行数；若自建服务器仍在运行，它会在该 Host 下一次发送帧或下次心跳校验时发现记录已删除并自动断开。Host 正常运行时可改用 `DELETE /v1/hosts/:hostId`（Host Bearer）自助注销。
 - 启动报「节点身份文件已损坏」：检查 `DATA_DIR/node-identity.json` 是否被截断或手改；修复文件或从备份恢复，不要直接删除（会更换节点指纹）。
 
 ## 目录

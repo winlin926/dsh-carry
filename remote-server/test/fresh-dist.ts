@@ -35,7 +35,7 @@ for (const { source, output } of pairs) {
 }
 if (stale.length > 0) {
   throw new Error(
-    `remote-server dist is stale or missing for: ${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ` (+${stale.length - 5} more)` : ''}. Run \`npm test\` or \`npm run build\` in remote-server first.`,
+    `remote-server dist is stale or missing for: ${stale.slice(0, 5).join(', ')}${stale.length > 5 ? ` (+${stale.length - 5} more)` : ''}. Run \`pnpm --filter dsh-remote-server test\` or \`pnpm --filter dsh-remote-server run build\` first.`,
   )
 }
 

@@ -20,13 +20,12 @@ jobs:
         with:
           version: 10.28.0
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: npm ci --prefix remote-server --ignore-scripts --no-audit --no-fund
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: npm --prefix remote-server run typecheck
+      - run: pnpm --filter dsh-remote-server run typecheck
       - run: pnpm test
       - run: node --test analytics/server.test.mjs
-      - run: npm --prefix remote-server test
+      - run: pnpm --filter dsh-remote-server test
       - run: pnpm build
       - run: npm pack --dry-run --ignore-scripts --json > package-manifest.json
       - run: node scripts/check-package.mjs package-manifest.json

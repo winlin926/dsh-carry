@@ -144,7 +144,7 @@ Click the version beside **Remote Control** to check for plugin updates. Restart
 
 - [Architecture](docs/architecture.en.md) · [Capabilities (ZH)](docs/features.md) · [Node protocol (ZH)](docs/public-node.md)
 - [AI setup](docs/ai-setup.en.md) · [Remote Linux / SSH server](docs/remote-linux.en.md) · [Self-hosting & upgrades](docs/self-host.en.md)
-- [Release notes](docs/release-notes.md) · [Changelog (ZH)](CHANGELOG.md) · [Issues](https://github.com/winlin926/dsh-carry/issues)
+- [Changelog (ZH)](CHANGELOG.md) · [Releases](https://github.com/winlin926/dsh-carry/releases) · [Issues](https://github.com/winlin926/dsh-carry/issues)
 
 When reporting issues, include DSH and plugin versions, mobile OS, connection method, and steps to reproduce. Redact QR codes, pairing links, and tokens.
 

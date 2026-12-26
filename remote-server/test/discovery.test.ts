@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { nodeDescriptorSchema, nodeIdentitySchema } from '#dist/remote-server/src/contract.js'
 import { api, hostIdentityFromKey, randomIdentityKey, registerHost, startNode, type TestNode } from './helpers.ts'
 
-const PACKAGE_VERSION = String(JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version)
+const PACKAGE_VERSION = String(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version)
 
 /** Independent expectation for a node identity: sha256(SPKI DER), 43 + 32 chars. */
 async function identityFromFile(dataDir: string): Promise<{ nodeId: string; fingerprint: string; publicKey: string }> {

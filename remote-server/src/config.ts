@@ -1,7 +1,6 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import pkg from '../package.json' with { type: 'json' }
 import { CAPABILITY_VALUES, type Capability } from './contract.js'
 import type { LogLevel } from './logger.js'
 
@@ -143,8 +142,24 @@ function readName(env: NodeJS.ProcessEnv): string {
   return raw
 }
 
+/** Read the single-source version from the nearest ancestor package.json that defines one. */
+function defaultPackageVersion(): string {
+  let directory = dirname(fileURLToPath(import.meta.url))
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = join(directory, 'package.json')
+    if (existsSync(candidate)) {
+      const parsed = JSON.parse(readFileSync(candidate, 'utf8')) as { version?: unknown }
+      if (typeof parsed.version === 'string' && parsed.version.trim().length > 0) return parsed.version.trim()
+    }
+    const parent = dirname(directory)
+    if (parent === directory) break
+    directory = parent
+  }
+  throw new ConfigError('Could not locate a package.json with a version field.')
+}
+
 function readVersion(env: NodeJS.ProcessEnv): string {
-  const raw = readString(env, 'NODE_VERSION') ?? pkg.version
+  const raw = readString(env, 'NODE_VERSION') ?? defaultPackageVersion()
   if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$/u.test(raw)) {
     throw new ConfigError('NODE_VERSION must match ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$.')
   }

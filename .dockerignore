@@ -1,11 +1,12 @@
 **
 !package.json
+!pnpm-workspace.yaml
+!pnpm-lock.yaml
 !src/
 !src/remote/
 !src/remote/**
 !remote-server/
 !remote-server/package.json
-!remote-server/package-lock.json
 !remote-server/tsconfig.json
 !remote-server/src/
 !remote-server/src/**

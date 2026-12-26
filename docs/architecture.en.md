@@ -178,7 +178,7 @@ pnpm build
 pnpm qa:mobile
 ```
 
-For shared protocol changes, also run `npm --prefix remote-server run typecheck` and `npm --prefix remote-server test`. For Android, use JDK 21 in `android/` and run `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`. Browser checks do not cover Android Back, file permissions, screen locking, or network handoffs. See also the [host interface map (Chinese)](features.md).
+For shared protocol changes, also run `pnpm --filter dsh-remote-server run typecheck` and `pnpm --filter dsh-remote-server test`. For Android, use JDK 21 in `android/` and run `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`. Browser checks do not cover Android Back, file permissions, screen locking, or network handoffs. See also the [host interface map (Chinese)](features.md).
 
 ### Build and verification boundaries
 

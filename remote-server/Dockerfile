@@ -4,18 +4,23 @@
 FROM node:24-alpine AS build
 WORKDIR /build
 
-# Server dependencies only: ws + zod (+ TypeScript for the build).
-COPY remote-server/package.json remote-server/package-lock.json ./remote-server/
-RUN cd remote-server && npm ci --no-audit --no-fund
+RUN npm install --global pnpm@10.28.0
 
-# Shared protocol sources and the server itself (node_modules/dist are rebuilt).
-# NodeNext needs the root package's ESM scope for the shared source.
-COPY package.json ./package.json
+# Server dependencies only: ws + zod (+ TypeScript for the build), without root plugin deps.
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY remote-server/package.json ./remote-server/package.json
+RUN pnpm --config.inject-workspace-packages=true --filter dsh-remote-server deploy --frozen-lockfile --ignore-scripts /build/remote-server-deps && \
+    mv /build/remote-server-deps/node_modules /build/remote-server/node_modules && \
+    rm -rf /build/remote-server-deps && \
+    pnpm --config.inject-workspace-packages=true --filter dsh-remote-server --prod deploy --frozen-lockfile --ignore-scripts /prod
+
+# Shared protocol sources and the server itself (dist is rebuilt).
 COPY src/remote ./src/remote
 COPY remote-server/tsconfig.json ./remote-server/tsconfig.json
 COPY remote-server/src ./remote-server/src
 COPY remote-server/web ./remote-server/web
-RUN cd remote-server && npm run build && npm prune --omit=dev
+RUN cd remote-server && ./node_modules/.bin/tsc -p tsconfig.json && \
+    node -e "const fs=require('node:fs'); const root=JSON.parse(fs.readFileSync('/build/package.json','utf8')); const srv=JSON.parse(fs.readFileSync('/prod/package.json','utf8')); srv.version=root.version; fs.writeFileSync('/prod/package.json', JSON.stringify(srv,null,2)+'\n')"
 
 FROM node:24-alpine AS runtime
 ENV NODE_ENV=production \
@@ -26,9 +31,9 @@ WORKDIR /app
 RUN mkdir -p /data && chown node:node /data
 
 COPY --from=build /build/remote-server/dist ./dist
-COPY --from=build /build/remote-server/node_modules ./node_modules
+COPY --from=build /prod/node_modules ./node_modules
 COPY --from=build /build/remote-server/web ./web
-COPY --from=build /build/remote-server/package.json ./package.json
+COPY --from=build /prod/package.json ./package.json
 
 USER node
 VOLUME ["/data"]

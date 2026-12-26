@@ -1,6 +1,5 @@
 {
   "name": "dsh-remote-server",
-  "version": "1.3.5",
   "private": true,
   "description": "Self-hostable public relay node for DeepSeek Harness remote control",
   "type": "module",

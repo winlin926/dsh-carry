@@ -178,7 +178,7 @@ pnpm build
 pnpm qa:mobile
 ```
 
-修改共享协议时，同时执行 `npm --prefix remote-server run typecheck` 和 `npm --prefix remote-server test`。Android 在 `android/` 下使用 JDK 21 执行 `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`。浏览器验收不能覆盖 Android 的系统返回、文件授权、锁屏和网络切换。进一步阅读[宿主接口对照表](features.md)。
+修改共享协议时，同时执行 `pnpm --filter dsh-remote-server run typecheck` 和 `pnpm --filter dsh-remote-server test`。Android 在 `android/` 下使用 JDK 21 执行 `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug`。浏览器验收不能覆盖 Android 的系统返回、文件授权、锁屏和网络切换。进一步阅读[宿主接口对照表](features.md)。
 
 ### 构建和验收边界
 

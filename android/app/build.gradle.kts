@@ -12,9 +12,27 @@ val envKeyAlias: String? = System.getenv("ANDROID_KEY_ALIAS")
 val envKeyPassword: String? = System.getenv("ANDROID_KEY_PASSWORD")
 val hasEnvSigning = listOf(envKeystorePath, envKeystorePassword, envKeyAlias, envKeyPassword).all { !it.isNullOrBlank() }
 
-// Optional version override (used by publish.yml for signed releases).
-val defaultVersionName = "1.3.5"
-val defaultVersionCode = 10305
+// Single source of truth for version: root package.json (with optional CI env overrides).
+val rootPackageJson = rootProject.file("../package.json")
+val defaultVersionName: String = run {
+    val parsed = groovy.json.JsonSlurper().parse(rootPackageJson) as? Map<*, *>
+    val version = (parsed?.get("version") as? String)?.trim()
+    require(!version.isNullOrEmpty()) { "Missing version in ${rootPackageJson.path}" }
+    version
+}
+val defaultVersionCode: Int = run {
+    val match = Regex("""^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$""").matchEntire(defaultVersionName)
+        ?: error("Invalid version '$defaultVersionName' in ${rootPackageJson.path}")
+    val major = match.groupValues[1].toInt()
+    val minor = match.groupValues[2].toInt()
+    val patch = match.groupValues[3].toInt()
+    require(minor in 0..99 && patch in 0..99) {
+        "versionCode formula requires minor and patch <= 99, got '$defaultVersionName'"
+    }
+    val code = major * 10000 + minor * 100 + patch
+    require(code > 0) { "Invalid Android versionCode $code for '$defaultVersionName'" }
+    code
+}
 val appVersionName: String = System.getenv("ANDROID_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultVersionName
 val appVersionCode: Int = System.getenv("ANDROID_VERSION_CODE")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
     val parsed = raw.toIntOrNull()

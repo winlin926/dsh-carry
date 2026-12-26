@@ -36,7 +36,6 @@ jobs:
           version: 10.28.0
       - run: npm install --global npm@^11
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: npm ci --prefix remote-server --ignore-scripts --no-audit --no-fund
       - run: pnpm lint
       - uses: actions/setup-java@v4
         with:
@@ -46,8 +45,8 @@ jobs:
       - name: Android tests and lint before publishing
         working-directory: android
         run: chmod +x gradlew && ./gradlew testDebugUnitTest lintDebug assembleRelease
-      - run: pnpm typecheck && npm --prefix remote-server run typecheck
-      - run: pnpm test && npm --prefix remote-server test && pnpm build
+      - run: pnpm typecheck && pnpm --filter dsh-remote-server run typecheck
+      - run: pnpm test && pnpm --filter dsh-remote-server test && pnpm build
         env:
           DSH_CARRY_STATS_ORIGIN: ${{ vars.DSH_CARRY_STATS_ORIGIN }}
       - name: Validate tag and package
@@ -80,9 +79,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TARBALL=$(node -p 'require("./package-manifest.json")[0].filename')
-          TITLE=$(sed -n '1s/^# //p' docs/release-notes.md)
-          NOTES=$(awk 'NR > 2 && /^# / { exit } NR > 2 { print }' docs/release-notes.md)
-          gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag --title "${TITLE:-$GITHUB_REF_NAME}" --notes "$NOTES"
+          node --input-type=module -e "import { readFileSync, writeFileSync } from 'node:fs'; import { extractReleaseSection } from './scripts/make-android-update-manifest.mjs'; const version = JSON.parse(readFileSync('package.json','utf8')).version; const { body } = extractReleaseSection(readFileSync('CHANGELOG.md','utf8'), { version }); writeFileSync(process.env.RUNNER_TEMP + '/release-notes.md', body + '\n', 'utf8');"
+          gh release create "$GITHUB_REF_NAME" "$TARBALL" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md"
   android-release:
     if: ${{ github.event_name == 'push' }}
     needs: publish
@@ -204,7 +202,7 @@ jobs:
             echo "::error::Signer #1 certificate SHA-256 digest is missing; refusing to publish an update manifest"
             exit 1
           fi
-          if [ ! -f scripts/make-android-update-manifest.mjs ] || [ ! -f docs/release-notes.md ]; then
+          if [ ! -f scripts/make-android-update-manifest.mjs ] || [ ! -f CHANGELOG.md ]; then
             echo "::error::Update manifest inputs are missing from the checked-out release source"
             exit 1
           fi
@@ -214,7 +212,7 @@ jobs:
             --version-name "$ANDROID_VERSION_NAME" \
             --version-code "$ANDROID_VERSION_CODE" \
             --tag "$RELEASE_TAG" \
-            --notes-file docs/release-notes.md \
+            --notes-file CHANGELOG.md \
             --output android-update.json
           test -s android-update.json
           node -e 'const fs=require("node:fs"); const m=JSON.parse(fs.readFileSync("android-update.json","utf8")); if(m.schemaVersion!==1||m.packageId!=="com.winlin926.dshcarry"||m.versionName!==process.env.ANDROID_VERSION_NAME||String(m.versionCode)!==process.env.ANDROID_VERSION_CODE||!m.apkUrl.endsWith("/"+process.env.RELEASE_TAG+"/dsh-carry-v"+m.versionName+".apk")){console.error("Generated update manifest does not match the release version or tag");process.exit(1)}; console.log(`android-update.json: ${m.versionName} (${m.versionCode}) ${m.size} bytes ${m.sha256}`)'

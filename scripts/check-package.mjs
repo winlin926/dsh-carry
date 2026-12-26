@@ -1,4 +1,11 @@
-import { computeVersionCode, MIN_SDK, PACKAGE_ID } from './make-android-update-manifest.mjs'
+import {
+  computeVersionCode,
+  fallbackChinese,
+  fallbackEnglish,
+  loadReleaseNotes,
+  MIN_SDK,
+  PACKAGE_ID,
+} from './make-android-update-manifest.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -9,24 +16,22 @@ import { isDeepStrictEqual } from 'node:util'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const expected = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const server = JSON.parse(readFileSync(join(root, 'remote-server', 'package.json'), 'utf8'))
-if (server.version !== expected.version) throw new Error('Plugin and service-node versions must match')
+if ('version' in server)
+  throw new Error('remote-server/package.json must not hardcode version; version comes from root package.json')
 const gradle = readFileSync(join(root, 'android/app/build.gradle.kts'), 'utf8')
-const versionCode = computeVersionCode(expected.version)
+computeVersionCode(expected.version)
 if (
-  /^val defaultVersionName = "([^"]+)"/m.exec(gradle)?.[1] !== expected.version ||
-  Number(/^val defaultVersionCode = (\d+)$/m.exec(gradle)?.[1]) !== versionCode ||
+  !gradle.includes('rootProject.file("../package.json")') ||
+  /^val defaultVersionName = "/m.test(gradle) ||
+  /^val defaultVersionCode = \d+$/m.test(gradle) ||
   /applicationId = "([^"]+)"/.exec(gradle)?.[1] !== PACKAGE_ID ||
   Number(/minSdk = (\d+)/.exec(gradle)?.[1]) !== MIN_SDK
 )
-  throw Error(`Android build must match ${PACKAGE_ID} ${expected.version} (${versionCode}), minSdk ${MIN_SDK}`)
-const releaseNotes = readFileSync(join(root, 'docs', 'release-notes.md'), 'utf8')
-  .trim()
-  .split(/\r?\n/)
-if (releaseNotes[0] !== `# v${expected.version}`)
-  throw new Error(`docs/release-notes.md must start with "# v${expected.version}"`)
-if (!releaseNotes.slice(2).join('\n').trim()) throw new Error('docs/release-notes.md must include release notes')
-const changelogVersion = /^#{2,3}\s+v([0-9A-Za-z.+-]+)/m.exec(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'))?.[1]
-if (changelogVersion !== expected.version) throw new Error(`CHANGELOG.md latest version must be v${expected.version}`)
+  throw Error(`Android build must derive version from ../package.json for ${PACKAGE_ID}, minSdk ${MIN_SDK}`)
+const releaseNotes = loadReleaseNotes(join(root, 'CHANGELOG.md'), { version: expected.version })
+if (releaseNotes.zh === fallbackChinese(expected.version) || releaseNotes.en === fallbackEnglish(expected.version)) {
+  throw new Error(`CHANGELOG.md v${expected.version} must include both Chinese and English sections`)
+}
 for (const language of ['zh', 'en']) {
   const description = JSON.parse(readFileSync(join(root, 'locale', `${language}.json`), 'utf8')).meta?.description
   if (typeof description !== 'string' || !description || !expected.description.includes(description))

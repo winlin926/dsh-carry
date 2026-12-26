@@ -15,7 +15,7 @@ export { PACKAGE_ID, APK_MAX_BYTES }
 export const MIN_SDK = 26
 export const RELEASE_REPOSITORY = 'winlin926/dsh-carry'
 export const DEFAULT_APK_PATH = 'android/app/build/outputs/apk/release/app-release.apk'
-export const DEFAULT_NOTES_PATH = 'docs/release-notes.md'
+export const DEFAULT_NOTES_PATH = 'CHANGELOG.md'
 export const DEFAULT_OUTPUT_PATH = 'android-update.json'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -132,12 +132,12 @@ function normalizeNotes(notes) {
   return { zh, en }
 }
 
-function fallbackEnglish(versionName) {
+export function fallbackEnglish(versionName) {
   const label = versionName ? `Dsh Carry v${versionName}` : 'Dsh Carry'
   return `${label} has been released. See the Chinese release notes for details.`
 }
 
-function fallbackChinese(versionName) {
+export function fallbackChinese(versionName) {
   const label = versionName ? `Dsh Carry v${versionName}` : 'Dsh Carry'
   return `${label} 已发布，更新内容详见英文说明。`
 }
@@ -152,25 +152,38 @@ function languageOf(label) {
   return null
 }
 
-export function extractReleaseNotes(markdown, options = {}) {
+const RELEASE_HEADING_PATTERN = /^(#{1,2})\s+v([0-9A-Za-z.+-]+)(?:\s+[—–-]\s+.*)?\s*$/
+
+export function extractReleaseSection(markdown, options = {}) {
   if (typeof markdown !== 'string') fail('Release notes must be a string')
   const versionName = options.version ?? null
   const lines = markdown
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
-  const start = lines.findIndex((line) => /^#\s+\S/.test(line))
-  if (start < 0) fail('Release notes must start with a "# v<version>" heading')
+  let start = -1
+  let match = null
+  for (let i = 0; i < lines.length; i++) {
+    const candidate = RELEASE_HEADING_PATTERN.exec(lines[i])
+    if (candidate) {
+      start = i
+      match = candidate
+      break
+    }
+  }
+  if (start < 0 || !match) fail('Release notes must start with a "# v<version>" or "## v<version>" heading')
+  const level = match[1].length
+  const headingVersion = match[2]
+  const heading = lines[start]
+  const boundary = new RegExp(`^#{1,${level}}\\s+\\S`)
   let end = lines.length
   for (let i = start + 1; i < lines.length; i++) {
-    if (/^#\s+\S/.test(lines[i])) {
+    if (boundary.test(lines[i])) {
       end = i
       break
     }
   }
-  const heading = lines[start]
-  const headingVersion = /^#\s+v([0-9A-Za-z.+-]+)\s*$/.exec(heading)?.[1]
-  if (versionName && headingVersion && headingVersion !== versionName) {
+  if (versionName && headingVersion !== versionName) {
     fail(`Latest release notes are for v${headingVersion}, not v${versionName}`)
   }
   const body = lines
@@ -178,6 +191,12 @@ export function extractReleaseNotes(markdown, options = {}) {
     .join('\n')
     .trim()
   if (!body) fail(`Release notes section ${heading} is empty`)
+  return { version: headingVersion, heading, body }
+}
+
+export function extractReleaseNotes(markdown, options = {}) {
+  const versionName = options.version ?? null
+  const { version: headingVersion, body } = extractReleaseSection(markdown, options)
 
   const sections = new Map()
   let currentLanguage = null

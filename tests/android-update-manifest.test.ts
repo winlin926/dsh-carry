@@ -26,6 +26,9 @@ import {
   buildUpdateManifest,
   computeVersionCode,
   extractReleaseNotes,
+  extractReleaseSection,
+  fallbackChinese,
+  fallbackEnglish,
   inspectApk,
   loadReleaseNotes,
   normalizePublishedAt,
@@ -370,15 +373,62 @@ describe('release notes extraction', () => {
     expect(() => parseNotesJson('{"zh":1,"en":"En"}')).toThrow(/zh summary/)
   })
 
-  it('extracts from the repository docs/release-notes.md without altering it', () => {
-    const docsPath = fileURLToPath(new URL('../docs/release-notes.md', import.meta.url))
-    const before = readFileSync(docsPath, 'utf8')
+  it('extracts CHANGELOG-style ## v<version> sections with preamble, date suffix, and nested headings', () => {
+    const markdown = [
+      '# 更新日志',
+      '',
+      '前言说明。',
+      '',
+      '## v1.3.5',
+      '',
+      '### 中文',
+      '',
+      '摘要。',
+      '',
+      '#### 修复',
+      '',
+      '- 修复甲',
+      '',
+      '### English',
+      '',
+      'Summary.',
+      '',
+      '#### Fixed',
+      '',
+      '- Fixed A',
+      '',
+      '## v1.3.4 — 2026-12-25',
+      '',
+      '旧版本。',
+    ].join('\n')
+    const section = extractReleaseSection(markdown, { version: '1.3.5' })
+    expect(section.version).toBe('1.3.5')
+    expect(section.heading).toBe('## v1.3.5')
+    expect(section.body).not.toContain('前言说明')
+    expect(section.body).not.toContain('旧版本')
+    expect(extractReleaseNotes(markdown, { version: '1.3.5' })).toEqual({
+      zh: '摘要。\n\n#### 修复\n\n- 修复甲',
+      en: 'Summary.\n\n#### Fixed\n\n- Fixed A',
+    })
+    const dated = '# 更新日志\n\n## v1.3.4 — 2026-12-25\n\n旧版本内容。\n\n## v1.3.3 — 2026-12-24\n\n更旧。\n'
+    expect(extractReleaseSection(dated, { version: '1.3.4' })).toEqual({
+      version: '1.3.4',
+      heading: '## v1.3.4 — 2026-12-25',
+      body: '旧版本内容。',
+    })
+  })
+
+  it('extracts from the repository CHANGELOG.md without altering it', () => {
+    const changelogPath = fileURLToPath(new URL('../CHANGELOG.md', import.meta.url))
+    const before = readFileSync(changelogPath, 'utf8')
     const version = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version
-    const notes = loadReleaseNotes(docsPath, { version })
+    const notes = loadReleaseNotes(changelogPath, { version })
     expect(notes.zh.length).toBeGreaterThan(0)
     expect(notes.en.length).toBeGreaterThan(0)
-    expect(before).toContain(`# v${version}`)
-    expect(readFileSync(docsPath, 'utf8')).toBe(before)
+    expect(notes.zh).not.toBe(fallbackChinese(version))
+    expect(notes.en).not.toBe(fallbackEnglish(version))
+    expect(before).toContain(`## v${version}`)
+    expect(readFileSync(changelogPath, 'utf8')).toBe(before)
   })
 })
 
