@@ -239,6 +239,7 @@
   }
 
   function dismissPopup(popup) {
+    if (popup.id === 'dsh-rc-disconnected' && postAction({ type: 'openHostList' })) return;
     if (popup.matches('#dsh-rc-attachments')) {
       popup.close();
       return;
@@ -702,6 +703,11 @@
       },
       bridge,
       { defineAs: 'openPreview' },
+    );
+    exportFunction(
+      () => isAuthorizedOrigin() && postAction({ type: 'accessRevoked' }),
+      bridge,
+      { defineAs: 'reportAccessRevoked' },
     );
     exportFunction(
       function openHostList() {

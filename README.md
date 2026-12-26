@@ -63,7 +63,7 @@ Verify the device name and click **Allow** on your computer. Your phone immediat
 
 - **Follow tasks live:** Read streaming replies and tool output, answer questions, and approve next steps.
 - **Remote workspaces:** Browse computer folders, switch drives, create folders, and add workspaces directly on your phone without desktop chooser dialogs.
-- **Preview outputs:** Download workspace files or render generated HTML directly on your phone.
+- **File previews** open interactive HTML and documents such as XML in a sandbox. Pages can load companion files and public HTTPS resources. If a page requests other local files, return to the chat to review them. Grant access for that preview only if you trust the page.
 - **Stay notified:** Receive alerts for approvals, questions, and finished runs. [Requirements](#common-questions)
 - **Dual-device controls:** Measure latency, pick route preferences, and toggle computer keep-awake and phone screen awake independently.
 
@@ -101,7 +101,9 @@ Test over cellular data before leaving your desk. In **Remote Access**, click **
 | Your own domain | [Custom domain](docs/public-access-caddy.en.md), compatible with [SakuraFrp](docs/public-access-sakura.en.md) and [Cloudflare Tunnel](docs/public-access-cloudflare.en.md). |
 | Self-managed relay | [Self-hosted server](docs/self-host.en.md) with `/hosts` multi-host switching (requires `1.1.0+` on both sides). |
 
-With multiple routes configured, click **Test latency** in the panel to compare speeds.
+With multiple routes configured, click **Test latency** in the panel to compare speeds. Removing the active or last public configuration returns to LAN mode and keeps the connection switch in its previous state. If an old configuration leaves you at **Set domain**, select **Use LAN only**.
+
+Android checks the computer's identity and access before switching addresses. It keeps public credentials off HTTP and supports independently paired LAN addresses. Retry a temporary failure or press Back to return to your computers. An explicit revocation pauses automatic connection to that address and keeps the computer's details.
 
 ## Security & privacy
 

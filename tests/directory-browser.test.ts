@@ -30,7 +30,16 @@ describe('directory-browser path and name validation', () => {
   it('accepts only fully qualified paths on Windows and POSIX', () => {
     expect(fullyQualifiedPath('C:\\Users\\admin', 'win32')).toBe(true)
     expect(fullyQualifiedPath('D:/Projects', 'win32')).toBe(true)
-    expect(fullyQualifiedPath('\\\\server\\share\\sub', 'win32')).toBe(true)
+    for (const value of [
+      '\\\\server\\share\\sub',
+      '/\\server/share',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe\\x',
+      'C:\\NUL',
+      'C:\\doc:meta',
+    ]) {
+      expect(fullyQualifiedPath(value, 'win32')).toBe(false)
+    }
     expect(fullyQualifiedPath('\\Users\\admin', 'win32')).toBe(false)
     expect(fullyQualifiedPath('/Users/admin', 'win32')).toBe(false)
     expect(fullyQualifiedPath('C:relative', 'win32')).toBe(false)

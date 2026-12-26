@@ -26,7 +26,6 @@ internal object LaunchTiming {
     private var appContext: Context? = null
     private var processStartUptimeMs = 0L
     private var sessionStartUptimeMs: Long? = null
-    private var origin: String? = null
     private var events = JSONArray()
     private val writer by lazy {
         Handler(HandlerThread("carry-timing", Process.THREAD_PRIORITY_BACKGROUND).apply { start() }.looper)
@@ -40,7 +39,6 @@ internal object LaunchTiming {
             JSONObject()
                 .put("schema", SCHEMA)
                 .put("version", BuildConfig.VERSION_NAME)
-                .put("origin", origin ?: "")
                 .put("network", network)
                 .put("events", JSONArray(List(events.length()) { events.get(it) }))
         }
@@ -57,13 +55,12 @@ internal object LaunchTiming {
             val processStart = runCatching { Process.getStartUptimeMillis() }.getOrDefault(0L)
             processStartUptimeMs = if (processStart in 1..uptime) processStart else uptime
             sessionStartUptimeMs = null
-            origin = null
             events = JSONArray()
             appendLocked("process_start", mapOf("network" to detectNetworkType(ctx)))
         }
     }
 
-    fun beginSession(expectedOrigin: String) {
+    fun beginSession() {
         synchronized(lock) {
             if (appContext == null) return
             if (sessionStartUptimeMs != null) {
@@ -72,11 +69,9 @@ internal object LaunchTiming {
                 sessionStartUptimeMs = null
             }
             sessionStartUptimeMs = SystemClock.uptimeMillis()
-            origin = expectedOrigin.takeIf { it.isNotBlank() }
             appendLocked(
                 "session_activity_create",
                 mapOf(
-                    "origin" to (origin ?: ""),
                     "network" to detectNetworkType(appContext),
                 ),
             )
@@ -86,7 +81,7 @@ internal object LaunchTiming {
     fun mark(name: String, fields: Map<String, Any?>? = null) {
         synchronized(lock) {
             if (appContext == null) return
-            appendLocked(name, fields)
+            if (TimingFields.allowedEvent(name)) appendLocked(name, fields)
         }
     }
 
@@ -98,8 +93,7 @@ internal object LaunchTiming {
         sessionStartUptimeMs?.let { event.put("sessionMs", (now - it).coerceAtLeast(0L)) }
         if (fields != null) {
             for ((key, value) in fields) {
-                if (key == "name" || key == "atMs" || key == "sessionMs") continue
-                event.put(key.take(40), value ?: JSONObject.NULL)
+                if (TimingFields.allowed(key, value)) event.put(key, value)
             }
         }
         if (events.length() >= 160) events.remove(0)

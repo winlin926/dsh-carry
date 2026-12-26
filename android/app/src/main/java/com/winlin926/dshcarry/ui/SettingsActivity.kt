@@ -241,7 +241,7 @@ class SettingsActivity : ComponentActivity() {
             mainHandler.post {
                 if (generation != probeGeneration || isDestroyed) return@post
                 val state = when (result.outcome) {
-                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L)
+                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L, result.fingerprint)
                     ProbeOutcome.OFFLINE -> RouteProbe(RouteHealth.OFFLINE)
                     ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it.health == RouteHealth.ONLINE } ?: RouteProbe(RouteHealth.UNKNOWN)
                 }

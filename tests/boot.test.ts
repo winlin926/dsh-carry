@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest'
+import { expect, inject, it, vi } from 'vitest'
 import { BOOT_PATH, bootScript, bootVersion, injectBoot, type BootContext } from '../src/boot.js'
 import { localFilePath } from '../src/local-file.js'
 import type { ConnectionFace, RemoteRuntime } from '../src/remote-runtime.js'
@@ -39,6 +39,7 @@ it('installs the transport ahead of Host head injections without changing their 
 
 it('leaves the Host mobile layout alone and only refuses the browser translate offer', () => {
   const script = bootScript()
+  expect(script.startsWith(inject('bootBundle'))).toBe(true)
   expect(script).toContain('__DSH_REMOTE_CONTROL__')
   expect(script).toContain('translate')
   // 0.2.2 owns the viewport, the theme colour, the document language and the keyboard policy.
@@ -138,6 +139,9 @@ class StandInElement {
   }
   focus(): void {
     this.focused = true
+  }
+  show(): void {
+    this.setAttribute('open', '')
   }
   showModal(): void {
     this.setAttribute('open', '')
@@ -1428,6 +1432,21 @@ it('backs a failing carrier off from 3s to 30s and resets after a live connectio
   expect(timers.at(-1)!.delay).toBe(3000)
 })
 
+it('lets Android return to the host list and only pauses an explicitly revoked entry', async () => {
+  const openHostList = vi.fn()
+  const reportAccessRevoked = vi.fn()
+  const f = bootPage(undefined, {}, { native: nativeBridge({ openHostList, reportAccessRevoked }) })
+  const socket = new f.window.WebSocket('/api/remote.mux')
+  socket.fire('open')
+  socket.fire('close')
+  f.answerWith(403, JSON.stringify({ code: 'unpaired' }))
+  await settle()
+  const back = dialog(f.elements)!.children.find((child) => child.textContent === '切换电脑或重新扫码')!
+  back.onclick!()
+  expect(openHostList).toHaveBeenCalledOnce()
+  expect(reportAccessRevoked).not.toHaveBeenCalled()
+})
+
 it('asks a revoked device to pair again in a modal with a clear reload/rescan action', async () => {
   const f = bootPage()
   f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
@@ -1906,6 +1925,29 @@ it.each(['declines', 'throws'] as const)(
 )
 
 const previewUrl = 'https://rc.example/rc/workspace-file?p=%2Fworkspace%2Fpreview.html'
+
+it.each([true, false])('reviews extra files in the chat only after returning, allow=%s', async (allow) => {
+  const openPreview = vi.fn(() => true)
+  const f = bootPage(undefined, {}, { native: nativeBridge({ openPreview }) })
+  const token = 'a'.repeat(43)
+  const files = ['extra.txt', 'table.csv']
+  clickHtmlFile(f)
+  expect(f.document.getElementById('dsh-rc-preview-access')).toBeNull()
+  f.fire('focus', new Event('focus'))
+  expect(f.requests.at(-1)?.url).toBe('/rc/preview-access?p=%2Fworkspace%2Fpreview.html')
+  f.answerWith(200, JSON.stringify({ token, entry: 'preview.html', files }))
+  await settle()
+  const dialog = f.document.getElementById('dsh-rc-preview-access')!
+  expect(dialog.attributes.open).toBe('')
+  expect(dialog.children.find((node) => node.tagName === 'UL')?.children.map((node) => node.textContent)).toEqual(files)
+  const buttons = dialog.children.filter((node) => node.tagName === 'BUTTON')
+  buttons[allow ? 1 : 0]!.onclick!()
+  expect(JSON.parse(f.requests.at(-1)!.body!)).toEqual({ allow, files, token })
+  f.pong()
+  await settle()
+  expect(openPreview).toHaveBeenCalledTimes(allow ? 2 : 1)
+  expect(f.document.getElementById('dsh-rc-preview-access')).toBeNull()
+})
 
 it('hands non-direct HTML previews to the native bridge with the full URL', async () => {
   const openPreview = vi.fn(() => true)

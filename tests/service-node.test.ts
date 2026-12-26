@@ -1388,7 +1388,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     expect(serverClosed[1]).toBe(1011)
   })
 
-  it('re-issues expired service QR on refresh() and stops gateway + prunes relay devices on remove', async () => {
+  it('re-issues expired service QR on refresh() and switches to LAN + prunes relay devices on remove', async () => {
     const storage = await folder()
     const keyPair = generateKeyPairSync('ed25519')
     const publicKey = keyPair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
@@ -1446,6 +1446,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     }
     internal.activePlan = { kind: 'service', origin, port: 43128 }
     coord.serviceNode = fakeServiceNode
+    coord.relayScope = 'scope-1'
     coord.serviceQr = { url: `${origin}/pair#expired`, expiresAt: Date.now() - 10_000 }
 
     await controller.refresh()
@@ -1454,7 +1455,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     expect(coord.serviceQr.expiresAt).toBeGreaterThan(Date.now())
 
     // Admit a relay device with the service node origin and verify revoking notifies the service node,
-    // and onRemoveServiceNode stops gateway & prunes it.
+    // and onRemoveServiceNode replaces the public gateway with a LAN gateway.
     const revokedClientIds: string[] = []
     fakeServiceNode.notifyDeviceRevoked = (clientId: string) => revokedClientIds.push(clientId)
     const relayId = internal.pairing.admitRelay('scope-1', { id: 'relay_client_1234567890', name: 'Phone' }, origin)
@@ -1475,8 +1476,10 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     expect(gatewayClosed).toBe(1)
     expect(unregistered).toBe(1)
     expect(forgotten).toBe(1)
-    expect(internal.gateway).toBeUndefined()
-    expect(internal.activePlan).toBeUndefined()
+    expect(internal.gateway).toBeDefined()
+    expect(internal.activePlan.kind).toBe('lan')
+    expect(internal.preferences.mode).toBe('lan')
+    await controller.stop()
     expect(internal.pairing.list().some((d: { id: string }) => d.id === relayId2)).toBe(false)
   })
 })

@@ -1,9 +1,5 @@
 package com.winlin926.dshcarry.net
 
-import android.util.Log
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,37 +18,19 @@ import kotlinx.coroutines.withContext
  * instead of delaying the public fallback.
  */
 internal object LanFastProbe {
-    private const val TAG = "DshCarryLanProbe"
-
     suspend fun probe(rawOrigin: String, timeoutMs: Long = 200L): ProbeResult {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return ProbeResult.OFFLINE
         val budget = timeoutMs.coerceIn(1L, 2_000L)
         return withContext(Dispatchers.IO) {
-            val active = AtomicReference<HttpURLConnection?>(null)
+            val call = HttpProbeCall(origin, budget.toInt(), budget.toInt())
             val timer = CoroutineScope(Dispatchers.Default).launch {
                 delay(budget)
-                runCatching { active.get()?.disconnect() }
+                call.cancel()
             }
             try {
-                val connection = URL("$origin/.well-known/dsh-remote").openConnection() as? HttpURLConnection
-                    ?: return@withContext ProbeResult.OFFLINE
-                active.set(connection)
-                connection.connectTimeout = budget.toInt()
-                connection.readTimeout = budget.toInt()
-                connection.instanceFollowRedirects = false
-                connection.useCaches = false
-                connection.requestMethod = "GET"
-                connection.setRequestProperty("Accept", "application/json")
-                val started = System.nanoTime()
-                val code = connection.responseCode
-                val elapsed = ((System.nanoTime() - started + 500_000L) / 1_000_000L).coerceAtLeast(0L)
-                if (code in 200..299) ProbeResult(online = true, latencyMs = elapsed) else ProbeResult.OFFLINE
-            } catch (error: Exception) {
-                Log.w(TAG, "LAN probe failed for " + origin, error)
-                ProbeResult.UNKNOWN
+                call.execute()
             } finally {
                 timer.cancel()
-                runCatching { active.getAndSet(null)?.disconnect() }
             }
         }
     }

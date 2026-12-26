@@ -8,6 +8,7 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.ts'],
     globalSetup: ['./tests/setup-boot.ts'],
+    setupFiles: ['./tests/use-boot.ts'],
     testTimeout: 15000,
     env: { DSH_RC_PUBLIC_PORT: '45871', DSH_PROFILE: 'default' },
   },

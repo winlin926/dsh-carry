@@ -11,7 +11,7 @@ import { DIRECT_SIGNAL_PATH } from '../direct/protocol.js'
 import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
 import type { AndroidApkDownloadFile } from '../host/android-apk.js'
-import { body, gzipFor, isLoopback, json } from '../http.js'
+import { body, cookie, gzipFor, isLoopback, json } from '../http.js'
 import { DEVICE_MODEL_HEADER, PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
@@ -289,6 +289,8 @@ export class GatewayRoutes {
   }
 
   deny(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const revoked = this.options.pairing.wasRevoked(cookie(req))
+    if (revoked) res.setHeader('x-dsh-access', 'revoked')
     if (req.headers.accept?.includes('text/html') && req.method === 'GET') {
       // A fallback landing without a LAN authorization is told to scan again on this same computer.
       const language = pageLanguage(req)
@@ -299,7 +301,7 @@ export class GatewayRoutes {
             : '这台设备没有这台电脑的局域网授权，不能从外网连接自动切换。'
           : undefined
       res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(deniedPage(reason, language))
+      res.end(deniedPage(reason, language, revoked))
     } else json(res, 403, { error: '设备尚未配对或授权已撤销。', code: 'unpaired' })
     req.resume()
   }

@@ -37,12 +37,16 @@ interface SessionEngineHost {
 
     /** Cold-start milestone reported by the web boot script over the native bridge. */
     fun onLaunchTiming(json: String)
+    fun onAccessRevoked() {}
 
     /** Remembered LAN route being probed in parallel with Gecko initialization, if any. */
     val lanEntryTarget: String? get() = null
 
     /** Blocks until the LAN probe settles (or timeout) and returns the healthy LAN origin, if any. */
     fun awaitLanEntry(timeoutMs: Long): String? = null
+
+    /** Called off the UI thread, after discovery and extension startup. */
+    fun authorizeEntry(origin: String): Boolean = false
 
     /** Switches this launch from the canonical Host origin to its verified LAN entry origin. */
     fun useLanEntry(origin: String) {}

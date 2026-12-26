@@ -5,15 +5,33 @@ import { writeFileAtomic } from '../shared/atomic-file.js'
 const BOOT_REPORT_LIMIT = 256 * 1024
 const writeQueues = new Map<string, Promise<void>>()
 
+function redactText(value: string): string {
+  return value
+    .replace(/https?:\/\/[^\s]+/gi, (raw) => {
+      try {
+        const url = new URL(raw)
+        return url.origin + url.pathname
+      } catch {
+        return '[URL]'
+      }
+    })
+    .replace(/(\/rc\/(?:workspace-preview|app-download)\/)[^\s?#]*/gi, '$1[redacted]')
+    .replace(/(?:#|\?)\S+/g, '[redacted]')
+    .replace(/\bbearer\s+[^\s,;]+/gi, '[redacted]')
+    .replace(/\b(?:cookie|authorization)\s*[:=].*/gi, '[redacted]')
+    .replace(/\b(?:dsh_rc|dsh_session|token|pair|ticket|key|pin|password)\s*[:=]\s*[^\s,;]+/gi, '[redacted]')
+}
+
 function redactBootReport(report: Record<string, unknown>): Record<string, unknown> {
-  const text = (value: unknown, limit: number) => (typeof value === 'string' ? value.slice(0, limit) : undefined)
+  const text = (value: unknown, limit: number) =>
+    typeof value === 'string' ? redactText(value).slice(0, limit) : undefined
   const address = (origin: unknown, path: unknown, rev?: unknown) => {
     try {
       const url = new URL(String(path ?? '/'), String(origin))
       if (!['http:', 'https:'].includes(url.protocol)) return {}
       return {
         origin: url.origin,
-        path: url.pathname.slice(0, 3000),
+        path: redactText(url.pathname).slice(0, 3000),
         ...(typeof rev === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(rev) ? { rev } : {}),
       }
     } catch {
@@ -26,19 +44,7 @@ function redactBootReport(report: Record<string, unknown>): Record<string, unkno
     ? report.errors
         .slice(0, 6)
         .filter((value): value is string => typeof value === 'string')
-        .map((value) =>
-          value
-            .replace(/https?:\/\/[^\s]+/g, (raw) => {
-              try {
-                const url = new URL(raw)
-                return url.origin + url.pathname
-              } catch {
-                return '[URL]'
-              }
-            })
-            .replace(/\b(token|key|pin|password|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
-            .slice(0, 400),
-        )
+        .map((value) => redactText(value).slice(0, 400))
     : []
   return {
     ...address(report.origin, report.path),
@@ -78,7 +84,7 @@ export function appendBootReport(
   report: Record<string, unknown>,
   device: { id: string; name: string } | undefined,
 ): Promise<void> {
-  const line = `${JSON.stringify({ time: new Date().toISOString(), device, ...redactBootReport(report) })}\n`
+  const line = `${JSON.stringify({ time: new Date().toISOString(), device: device && { id: device.id, name: redactText(device.name) }, ...redactBootReport(report) })}\n`
   const previousQueue = writeQueues.get(file) ?? Promise.resolve()
   const next = previousQueue
     .catch(() => undefined)

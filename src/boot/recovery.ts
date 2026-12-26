@@ -225,7 +225,10 @@ export function installRecovery(options: {
     dialog.id = 'dsh-rc-disconnected'
     dialog.setAttribute('aria-labelledby', 'dsh-rc-disconnected-title')
     dialog.setAttribute('aria-describedby', 'dsh-rc-disconnected-text')
-    dialog.addEventListener('cancel', (event) => event.preventDefault())
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault()
+      getNativeBridge()?.openHostList?.()
+    })
     const style = document.createElement('style')
     style.textContent = DISCONNECTED_STYLE
     const heading = document.createElement('h2')
@@ -270,6 +273,13 @@ export function installRecovery(options: {
       reload.onclick = () => location.reload()
       actions.append(reload)
       dialog.append(actions)
+    }
+    if (getNativeBridge()?.openHostList) {
+      const back = document.createElement('button')
+      back.type = 'button'
+      back.textContent = say('切换电脑或重新扫码', 'Switch computer or rescan')
+      back.onclick = () => getNativeBridge()?.openHostList?.()
+      dialog.append(back)
     }
     ;(document.body ?? document.documentElement).append(dialog)
     dialog.showModal()
@@ -340,7 +350,9 @@ export function installRecovery(options: {
     if (!retry) setTimeout(() => bar.remove(), duration)
   }
 
-  const revoke = (relayDetected = false) => {
+  const revoke = (response: Response) => {
+    const relayDetected = response.status === 401
+    if (response.headers.get('x-dsh-access') === 'revoked') getNativeBridge()?.reportAccessRevoked?.()
     if (runtime.api.getSnapshot().phase === 'blocked') return
     runtime.report('unpaired')
     document.getElementById('dsh-rc-disconnected')?.remove()
@@ -441,7 +453,7 @@ export function installRecovery(options: {
     } catch {
       sameOriginUrl = false
     }
-    if (sameOriginUrl && (await isUnpairedResponse(response))) revoke()
+    if (sameOriginUrl && (await isUnpairedResponse(response))) revoke(response)
     return response
   }
 
@@ -458,7 +470,7 @@ export function installRecovery(options: {
       signal: controller.signal,
     })
       .then(async (response) => {
-        if (await isUnpairedResponse(response, true)) revoke(response.status === 401)
+        if (await isUnpairedResponse(response, true)) revoke(response)
         else if ([502, 503, 504].includes(response.status)) runtime.report('host-unavailable')
       })
       .catch(() => window.dispatchEvent(new Event('dsh-rc-offline')))

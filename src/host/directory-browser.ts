@@ -1,4 +1,5 @@
 import { access, mkdir, opendir, stat } from 'node:fs/promises'
+import { localWindowsPath } from '../shared/local-path.js'
 import { homedir } from 'node:os'
 import { dirname, join, posix, resolve, win32 } from 'node:path'
 import {
@@ -51,7 +52,7 @@ export function normalizePathInput(raw: string, platform: NodeJS.Platform = proc
 export function fullyQualifiedPath(input: string, platform: NodeJS.Platform = process.platform): boolean {
   if (!input || input.includes('\0')) return false
   if (platform === 'win32') {
-    return win32.isAbsolute(input) && /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/.test(input)
+    return localWindowsPath(input)
   }
   return posix.isAbsolute(input)
 }

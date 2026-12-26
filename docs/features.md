@@ -22,7 +22,7 @@
 | 本机管理 | `MANAGE_PATH`（本机 HTTP 或桌面 IPC） | 带 `REMOTE_MARK` 或内部网关 cookie 的转发请求一律拒绝；配对批准、添加/检测/切换/删除自建服务器与证书管理只允许本机 |
 | 桌面面板 | `slots`（`settings.section`、`settings.section.icon`、`sidebar.footer.action`） | 官方侧栏底部按钮；宽屏双列、窄屏单列，不搬移宿主 DOM；随宿主语言切换中英文，手机端提供独立控制中心，管理操作仍由服务端校验 |
 | 自动化 | 宿主界面与原生接口 | 手机直接使用宿主的自动化管理；插件不另设创建任务的桥接接口 |
-| 手机文件预览 | `/rc/workspace-file` + 预览站点 | HTML 使用沙箱站点。在支持 Service Worker 的 HTTPS 页面上，已打开的手机会话可以通过直连传输沙箱预览。普通文件发送前检查 48 MiB 上限 |
+| 手机文件预览 | `/rc/workspace-file` + 预览站点 | HTML 保留脚本交互，XML 和 SVG 等文档也使用沙箱。额外文件在原会话中集中确认。在支持 Service Worker 的 HTTPS 页面上，已打开的手机会话可以通过直连传输沙箱预览。普通文件发送前检查 48 MiB 上限 |
 | boot 脚本 | `/rc/boot.js`（同源，非内联） | 本机文件链接、断线 / 撤销遮罩、boot 报告、拒绝浏览器翻译提示 |
 | 自有页面 | `pages.ts` | 配对页、拒绝页沿用宿主 0.2.2 的设计 token（#FFFFFF / #0F1115 / 12px 圆角等），只让主操作使用固定的陶土橙 `#D97757` |
 

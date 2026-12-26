@@ -478,6 +478,9 @@ export class Gateway {
       }
       return this.localRoutes.manage(req, res, device.id, context)
     }
+    if (url.pathname === '/rc/preview-access') {
+      return this.previews.access(url, req, res, device.id)
+    }
     if (url.pathname === '/rc/workspace-file') {
       await this.previews.serveFile(url, req, res, device.id, source === 'direct')
       return

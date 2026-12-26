@@ -114,12 +114,14 @@ class HostProbeClientTest {
         val requests = Collections.synchronizedList(mutableListOf<String>())
         withServer({ requestLine ->
             requests.add(requestLine.split(" ").take(2).joinToString(" "))
-            RawResponse(200, mapOf("Content-Type" to "application/json"), "{\"name\":\"probe-test\"}")
+            RawResponse(200, mapOf("Content-Type" to "application/json"), """{"name":"probe-test","node":{"fingerprint":"expected"}}""")
         }) { origin ->
             val client = HostProbeClient()
             try {
                 val result = client.probe(origin)
-                assertTrue("2xx must be online", result.online)
+                assertTrue(result.matches("expected"))
+                assertFalse(result.matches("different"))
+                assertFalse(result.matches(null))
                 val latency = result.latencyMs
                 assertNotNull("online probes must report latency", latency)
                 assertTrue("latency must be non-negative", latency!! >= 0L)
@@ -131,14 +133,28 @@ class HostProbeClientTest {
     }
 
     @Test
-    fun any2xxStatusCountsAsOnline() {
+    fun alternateRoutesRequireIdentityAndAuthenticatedPing() {
+        for (body in listOf("{}", "not JSON", """{"node":{"fingerprint":3}}""", "x".repeat(65537))) {
+            withServer({ RawResponse(200, body = body) }) { origin ->
+                assertFalse(HttpProbeCall(origin, 1000, 1000).execute().online)
+            }
+        }
+        for (status in listOf(200, 204, 302, 403, 502)) {
+            withServer({ request ->
+                if (request.startsWith("GET /rc/ping ")) RawResponse(status) else RawResponse(400)
+            }) { origin ->
+                assertEquals(status == 204, RouteAccess.authorized(origin, "dsh_rc=fixture"))
+            }
+        }
+    }
+
+    @Test
+    fun emptySuccessIsNotDiscovery() {
         withServer({ RawResponse(204) }) { origin ->
             val client = HostProbeClient()
             try {
                 val result = client.probe(origin)
-                assertTrue(result.online)
-                assertNotNull(result.latencyMs)
-                assertTrue(result.latencyMs!! >= 0L)
+                assertFalse(result.online)
             } finally {
                 client.close()
             }
@@ -283,7 +299,7 @@ class HostProbeClientTest {
         withServer({
             // Public tunnel + cold TLS was measured at 1.5-8.1s from a phone; the old 2.5s default failed here.
             Thread.sleep(2800)
-            RawResponse(200, body = "{\"name\":\"slow-public-host\"}")
+            RawResponse(200, body = """{"name":"slow-public-host","fingerprint":"expected"}""")
         }) { origin ->
             val client = HostProbeClient()
             try {

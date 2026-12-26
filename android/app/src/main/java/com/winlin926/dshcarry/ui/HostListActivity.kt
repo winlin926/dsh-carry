@@ -423,7 +423,7 @@ class HostListActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_SKIP_AUTO_CONNECT, false) == true) return false
         if (store.shouldStayOnHostList()) return false
         if (!store.isAutoConnectLastHost()) return false
-        val recent = store.getAll().firstOrNull() ?: return false
+        val recent = store.autoConnectHost() ?: return false
         return try {
             openOrigin(recent.origin)
             true
@@ -460,7 +460,7 @@ class HostListActivity : ComponentActivity() {
                 // Stale callbacks from a cancelled/superseded batch are dropped here as well.
                 if (generation != probeGeneration) return@post
                 val state = when (result.outcome) {
-                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L)
+                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L, result.fingerprint)
                     ProbeOutcome.OFFLINE -> RouteProbe(RouteHealth.OFFLINE)
                     ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it.health == RouteHealth.ONLINE } ?: RouteProbe(RouteHealth.UNKNOWN)
                 }
@@ -496,7 +496,6 @@ class HostListActivity : ComponentActivity() {
         val snapshot = hosts.distinctBy { it.origin }
         if (snapshot.isEmpty()) return
         val appContext = applicationContext
-        val onWifi = LaunchTiming.detectNetworkType(appContext) == "wifi"
         Thread({
             try {
                 val store = HostStore(appContext)
@@ -504,15 +503,7 @@ class HostListActivity : ComponentActivity() {
                 val before = store.getAll()
                 for (host in snapshot) {
                     try {
-                        val lanOrigin = if (onWifi) {
-                            host.effectiveRoutes()
-                                .firstOrNull { it.type == com.winlin926.dshcarry.model.HostRouteType.LAN && it.origin != host.origin }
-                                ?.origin
-                        } else {
-                            null
-                        }
-                        val viaLan = lanOrigin != null && discovery.discover(lanOrigin, storeOrigin = host.origin)
-                        if (!viaLan) discovery.discover(host.origin)
+                        discovery.discover(host.origin)
                     } catch (_: Exception) {
                         // Discovery is best-effort; keep the saved routes on failure.
                     }

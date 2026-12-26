@@ -303,15 +303,15 @@ it.each(['zh', 'en'] as const)(
       getSnapshot: () => ({ revision: 0 }),
       subscribe: () => () => {},
     }
-    const render = (enabled: boolean, disabled = false, keepAwake = true) => {
+    const render = (enabled: boolean, disabled = false, keepAwake = true, domainBlocked = false) => {
       beginRender()
       return HostControls({
         state: { ...status, enabled, keepAwake, keepAwakeState: { supported: true, active: enabled && keepAwake } },
         currentNode: null,
         disabled,
         workingAction: '',
-        domainBlocked: false,
-        connectionState: enabled ? 'ready' : 'off',
+        domainBlocked,
+        connectionState: enabled ? 'ready' : domainBlocked ? 'error' : 'off',
         start,
         stopConnection,
         onOpenPublic,
@@ -332,6 +332,10 @@ it.each(['zh', 'en'] as const)(
     expect(textOf(route)).toBe(language === 'zh' ? '局域网已就绪 · 192.168.0.3:1234' : 'LAN ready · 192.168.0.3:1234')
     ;(route.props.onClick as () => void)()
     expect(onOpenPublic).toHaveBeenCalledOnce()
+    const recovery = byClass(render(false, false, true, true), 'dsrc-host-status')
+    expect(textOf(recovery)).toBe(language === 'zh' ? '仅使用局域网' : 'Use LAN only')
+    ;(recovery.props.onClick as () => void)()
+    expect(act).toHaveBeenCalledWith('disablePublicAccess')
     const awakeWrap = byClass(tree, 'dsrc-host-awake')
     expect(String(awakeWrap.props.className)).toContain('is-active')
     const toggle = findElements(tree, (el) => el.props.role === 'switch')[0]!

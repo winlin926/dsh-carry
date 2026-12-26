@@ -56,21 +56,22 @@ export function HostControls({
       lanEndpoint = lanBase.replace(/^https?:\/\//, '').replace(/\/$/, '')
     }
   }
+  const useLanOnly = !enabled && domainBlocked
   const status =
     connectionState === 'busy'
       ? text('正在处理…', 'Working…')
-      : connectionState === 'error'
-        ? text('连接异常', 'Connection error')
-        : enabled
-          ? channel
-            ? channel.ms !== undefined
-              ? `${channel.short} · ${channel.ms} ms`
-              : channel.short
-            : lanEndpoint
-              ? text(`局域网已就绪 · ${lanEndpoint}`, `LAN ready · ${lanEndpoint}`)
-              : text('局域网已就绪', 'LAN ready')
-          : domainBlocked
-            ? text('需要配置域名', 'Domain required')
+      : useLanOnly
+        ? text('仅使用局域网', 'Use LAN only')
+        : connectionState === 'error'
+          ? text('连接异常', 'Connection error')
+          : enabled
+            ? channel
+              ? channel.ms !== undefined
+                ? `${channel.short} · ${channel.ms} ms`
+                : channel.short
+              : lanEndpoint
+                ? text(`局域网已就绪 · ${lanEndpoint}`, `LAN ready · ${lanEndpoint}`)
+                : text('局域网已就绪', 'LAN ready')
             : text('连接已关闭', 'Connection off')
 
   const awakeTip = text(
@@ -127,8 +128,9 @@ export function HostControls({
           <button
             type="button"
             className="dsrc-host-status"
-            onClick={onOpenPublic}
-            title={text('管理外网访问', 'Manage remote access')}
+            disabled={useLanOnly && disabled}
+            onClick={useLanOnly ? () => void act('disablePublicAccess') : onOpenPublic}
+            title={useLanOnly ? text('仅使用局域网', 'Use LAN only') : text('管理外网访问', 'Manage remote access')}
           >
             <span>{status}</span>
           </button>

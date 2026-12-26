@@ -22,7 +22,7 @@ internal class NotificationPollPolicy(
         ) : PollOutcome
 
         data object Failure : PollOutcome
-        data object Forbidden : PollOutcome
+        data object Revoked : PollOutcome
         data object SessionRequired : PollOutcome
     }
 
@@ -49,7 +49,7 @@ internal class NotificationPollPolicy(
 
     fun decide(outcome: PollOutcome, pollNowRequested: Boolean): NextAction {
         return when (outcome) {
-            PollOutcome.Forbidden -> NextAction.StopRevoked
+            PollOutcome.Revoked -> NextAction.StopRevoked
             PollOutcome.SessionRequired -> NextAction.PauseNeedsSession
             is PollOutcome.Success -> {
                 nextFailureDelayMs = initialBackoffMs
@@ -81,6 +81,8 @@ internal class NotificationPollPolicy(
     }
 
     companion object {
+        fun explicitlyRevoked(code: Int, signal: String?): Boolean = code == 403 && signal == "revoked"
+
         const val ACTIVE_POLL_INTERVAL_MS = 5_500L
         const val IDLE_POLL_INTERVAL_MS = 15_000L
         const val IDLE_SNAPSHOT_THRESHOLD = 10

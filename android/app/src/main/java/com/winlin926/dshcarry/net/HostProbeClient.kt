@@ -23,7 +23,10 @@ data class ProbeResult(
     val online: Boolean,
     val latencyMs: Long?,
     val outcome: ProbeOutcome = if (online) ProbeOutcome.ONLINE else ProbeOutcome.OFFLINE,
+    val fingerprint: String? = null,
 ) {
+    fun matches(expected: String?): Boolean = online && !expected.isNullOrBlank() && expected == fingerprint
+
     companion object {
         val OFFLINE = ProbeResult(online = false, latencyMs = null, outcome = ProbeOutcome.OFFLINE)
         val UNKNOWN = ProbeResult(online = false, latencyMs = null, outcome = ProbeOutcome.UNKNOWN)
@@ -44,7 +47,7 @@ fun interface ProbeTransport {
 /**
  * GET {origin}/.well-known/dsh-remote with the platform default TLS validation and no redirects.
  * Timeouts and unexpected transport failures are [ProbeOutcome.UNKNOWN]; only confirmed refusals,
- * non-2xx statuses (including 3xx) and rejected origins are [ProbeOutcome.OFFLINE].
+ * unexpected responses, missing identity and rejected origins are [ProbeOutcome.OFFLINE].
  */
 internal class HttpProbeCall(
     private val origin: String,
@@ -87,7 +90,10 @@ internal class HttpProbeCall(
             val elapsedMs = ((System.nanoTime() - startedAt + 500_000L) / 1_000_000L).coerceAtLeast(0L)
             when {
                 cancelled.get() -> ProbeResult.OFFLINE
-                code in 200..299 -> ProbeResult(online = true, latencyMs = elapsedMs)
+                code == HttpURLConnection.HTTP_OK -> {
+                    val identity = discoveryDocument(opened)?.let(::discoveryFingerprint) ?: return ProbeResult.OFFLINE
+                    ProbeResult(online = true, latencyMs = elapsedMs, fingerprint = identity)
+                }
                 else -> ProbeResult.OFFLINE
             }
         } catch (_: SocketTimeoutException) {

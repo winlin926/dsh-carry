@@ -7,7 +7,6 @@ import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.MAX_HOST_ROUTES
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -15,9 +14,8 @@ import java.nio.charset.StandardCharsets
 /** Fetches public, non-secret discovery metadata. Never logs URLs, cookies, or response bodies. */
 class DiscoveryClient(private val store: HostStore) {
 
-    fun discover(rawOrigin: String, storeOrigin: String = rawOrigin): Boolean {
+    fun discover(rawOrigin: String): Boolean {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return false
-        val targetOrigin = HostUrlPolicy.normalizeHostOrigin(storeOrigin) ?: return false
         var connection: HttpURLConnection? = null
         return try {
             val url = URL("$origin/.well-known/dsh-remote")
@@ -30,24 +28,15 @@ class DiscoveryClient(private val store: HostStore) {
             connection.setRequestProperty("Accept", "application/json")
             // Deliberately keep the platform default TLS socket factory and hostname verifier.
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
-            val body = readLimited(connection.inputStream, MAX_BYTES) ?: return false
-            val json = JSONObject(body)
+            val json = discoveryDocument(connection) ?: return false
             val name = json.optString("name", "")
                 .takeIf { it.isNotBlank() && it.length <= 80 && it.none { c -> c.isISOControl() } }
             val kind = json.optString("kind", "").takeIf { it == "gateway" || it == "service" }
-            val nodeFingerprint = json.optJSONObject("node")?.optString("fingerprint", "")?.takeIf { it.isNotBlank() }
-            val flatFingerprint = json.optString("fingerprint", "").takeIf { it.isNotBlank() }
-            val fingerprint = (nodeFingerprint ?: flatFingerprint)
-                ?.takeIf { it.length <= 128 && it.none { c -> c.isISOControl() } }
-            // When refreshing via an alternate route (e.g. LAN for a public host), require a matching
-            // host fingerprint so another device sharing the same private IP on another Wi-Fi cannot
-            // overwrite this host's saved metadata or routes.
-            if (origin != targetOrigin) {
-                val expectedFingerprint = store.findByOrigin(targetOrigin)?.fingerprint
-                if (expectedFingerprint.isNullOrBlank() || fingerprint == null || !fingerprint.equals(expectedFingerprint, ignoreCase = true)) {
-                    return false
-                }
-            }
+            val fingerprint = discoveryFingerprint(json)
+            // Only the saved address can update its route hints. A different LAN endpoint
+            // must never replace this record, even if it repeats the public fingerprint.
+            val expected = store.findByOrigin(origin)?.fingerprint
+            if (!expected.isNullOrBlank() && expected != fingerprint) return false
             val routes = parseRoutes(json)
             val appCompat = json.optJSONObject("appCompatibility")
             val minAppVersion = appCompat?.optString("minAppVersion", "")
@@ -59,29 +48,13 @@ class DiscoveryClient(private val store: HostStore) {
             if (name == null && kind == null && fingerprint == null && routes == null && minAppVersion == null && recommendedAppVersion == null) {
                 return false
             }
-            store.applyDiscovery(targetOrigin, name, kind, fingerprint, routes, minAppVersion, recommendedAppVersion) != null
+            store.applyDiscovery(origin, name, kind, fingerprint, routes, minAppVersion, recommendedAppVersion) != null
         } catch (e: Exception) {
             // Silent degradation for the UI; only the exception type is logged (never the URL).
             Log.w(TAG, "Discovery unavailable (${e.javaClass.simpleName})")
             false
         } finally {
             connection?.disconnect()
-        }
-    }
-
-    private fun readLimited(input: InputStream, maxBytes: Int): String? {
-        input.use { stream ->
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(4096)
-            var total = 0
-            while (true) {
-                val count = stream.read(buffer)
-                if (count < 0) break
-                total += count
-                if (total > maxBytes) return null
-                out.write(buffer, 0, count)
-            }
-            return out.toString(StandardCharsets.UTF_8.name())
         }
     }
 
@@ -103,7 +76,25 @@ class DiscoveryClient(private val store: HostStore) {
         const val CONNECT_TIMEOUT_MS = 5000
         /** Discovery shares the public tunnel's latency tail with the host list; allow a slower response. */
         const val READ_TIMEOUT_MS = 15000
-        private const val MAX_BYTES = 64 * 1024
         private const val TAG = "DshCarryDiscovery"
     }
+}
+
+internal fun discoveryDocument(connection: HttpURLConnection): JSONObject? {
+    connection.inputStream.use { stream ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        while (true) {
+            val count = stream.read(buffer)
+            if (count < 0) break
+            if (out.size() + count > 64 * 1024) return null
+            out.write(buffer, 0, count)
+        }
+        return runCatching { JSONObject(out.toString(StandardCharsets.UTF_8.name())) }.getOrNull()
+    }
+}
+
+internal fun discoveryFingerprint(json: JSONObject): String? {
+    val value = json.optJSONObject("node")?.opt("fingerprint") ?: json.opt("fingerprint")
+    return (value as? String)?.takeIf { it.isNotBlank() && it.length <= 128 && it.none(Char::isISOControl) }
 }

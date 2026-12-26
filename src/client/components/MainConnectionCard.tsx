@@ -172,7 +172,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   )
   const placeholder = !state.enabled
     ? domainBlocked
-      ? text('配置域名后即可配对', 'Set a domain to pair a phone')
+      ? text('选择仅使用局域网，或配置外网域名', 'Choose LAN only or set a public domain')
       : text('开启连接后，用手机扫码配对', 'Enable the connection to pair a phone')
     : expired && pending
       ? text('请先处理待确认的配对请求', 'Review pending requests first')

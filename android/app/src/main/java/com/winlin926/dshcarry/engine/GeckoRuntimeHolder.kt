@@ -394,6 +394,7 @@ internal object GeckoRuntimeHolder {
     fun mirrorCookie(fromRaw: String, toRaw: String, timeoutMs: Long = 450L): Boolean {
         val from = HostUrlPolicy.normalizeHostOrigin(fromRaw) ?: return false
         val to = HostUrlPolicy.normalizeHostOrigin(toRaw) ?: return false
+        if (!from.startsWith("https://") || !to.startsWith("https://")) return false
         if (from == to) return true
         if (cookieMirrorMemo.canSkip(from, to, cookieCache[from], cookieCache[to])) {
             LaunchTiming.mark("cookie_mirror_memo_hit", mapOf("skipped" to true))

@@ -9,6 +9,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionLoadingPolicyTest {
+    @Test
+    fun failurePagesDoNotImplyRevocation() {
+        assertTrue(SessionBackPolicy.returnFromFailure(false, true, false))
+        assertTrue(SessionBackPolicy.returnFromFailure(false, false, true))
+        assertFalse(SessionBackPolicy.returnFromFailure(true, true, false))
+        assertFalse(SessionBackPolicy.returnFromFailure(false, false, false))
+        assertTrue(SessionPagePolicy.isFailurePage("502 Bad Gateway"))
+        assertTrue(SessionPagePolicy.isFailurePage("设备尚未授权"))
+        assertFalse(SessionPagePolicy.isRevokedTitle("403 Forbidden"))
+        assertFalse(SessionPagePolicy.isRevokedTitle("Device not authorized"))
+        assertTrue(SessionPagePolicy.isRevokedTitle("Device access revoked"))
+        assertFalse(SessionPagePolicy.isFailurePage("我的电脑 · dsh-carry"))
+    }
+
     private val origin = "https://dsh2.sanlin.xin"
 
     @Test

@@ -95,4 +95,6 @@ dependencies {
         exclude(group = "com.google.android.gms", module = "play-services-fido")
     }
     testImplementation("junit:junit:4.13.2")
+    // Android provides JSONObject on-device. The local JVM stub cannot parse discovery documents.
+    testImplementation("org.json:json:20250517")
 }

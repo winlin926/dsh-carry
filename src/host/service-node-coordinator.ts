@@ -36,6 +36,7 @@ export interface ServiceNodeCoordinatorDeps {
 export class ServiceNodeCoordinator {
   private serviceNode: ServiceNode | undefined
   private relayMark = ''
+  private relayScope?: string
   private readonly relayDevices = new Set<string>()
   private readonly relayClientIds = new Map<string, string>()
   private serviceQr: { url: string; expiresAt: number } | undefined
@@ -70,8 +71,10 @@ export class ServiceNodeCoordinator {
 
   clearRelay(): void {
     this.relayMark = ''
+    this.relayScope = undefined
     for (const id of this.relayDevices) this.deps.revokeGatewayDevice(id)
     this.relayDevices.clear()
+    this.relayClientIds.clear()
   }
 
   /** Notify the active service node when a relay-paired device is revoked on the Host. */
@@ -79,7 +82,8 @@ export class ServiceNodeCoordinator {
     const clientId = knownClientId ?? this.relayClientIds.get(relayDeviceId)
     this.relayDevices.delete(relayDeviceId)
     this.relayClientIds.delete(relayDeviceId)
-    if (clientId) this.serviceNode?.notifyDeviceRevoked(clientId)
+    if (clientId && this.relayScope && this.deps.pairing.relayId(this.relayScope, clientId) === relayDeviceId)
+      this.serviceNode?.notifyDeviceRevoked(clientId)
   }
 
   async ensureServiceQr(): Promise<void> {
@@ -126,6 +130,7 @@ export class ServiceNodeCoordinator {
       return
 
     const scope = record.node?.id ?? record.fingerprint ?? wanted
+    this.relayScope = scope
     this.relayMark = `${randomUUID()}:`
     const mark = this.relayMark
     const node = new ServiceNode({
@@ -164,6 +169,7 @@ export class ServiceNodeCoordinator {
       },
     })
     this.serviceNode = node
+    for (const clientId of this.deps.pairing.expiredClients(scope)) node.notifyDeviceRevoked(clientId)
     // start() reports failures through status().lastError and keeps retrying; it never rejects.
     await node.start()
     // start() resolves after the first attempt; later connects ask for a ticket through the callback.
@@ -192,7 +198,15 @@ export class ServiceNodeCoordinator {
       this.clearRelay()
       await live.stop()
     }
-    if (wasActive) await stopHost()
+    // Local removal must finish even if LAN certificate preflight fails.
+    let fallbackError: unknown
+    if (wasActive) {
+      try {
+        await stopHost()
+      } catch (error) {
+        fallbackError = error
+      }
+    }
     try {
       if (live) await live.unregister()
       else
@@ -218,6 +232,7 @@ export class ServiceNodeCoordinator {
     // The local record is gone either way; the notice above explains a failed node cleanup.
     if (live) await live.forget(origin)
     else await forgetServiceNode(this.deps.storage, origin)
+    if (fallbackError) throw fallbackError
   }
 
   async forgetOrigin(origin: string): Promise<void> {

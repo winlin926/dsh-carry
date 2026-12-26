@@ -10,8 +10,8 @@ export interface PublicNodeDeps {
   clearUnregisterNoticeIfOrigin: (origin: string) => void
   onSelectGatewayDomain: (url: string) => Promise<void>
   onSwitchToServiceNode: () => Promise<void>
-  onRemoveGatewayNode: (origin: string) => Promise<void>
-  onRemoveServiceNode: (origin: string) => Promise<void>
+  onRemoveGatewayNode: (origin: string, selected?: boolean) => Promise<void>
+  onRemoveServiceNode: (origin: string, selected?: boolean) => Promise<void>
   onForgetNonServiceNode: (origin: string) => Promise<void>
   onPruneDevicesForOrigin: (origin: string) => void
   onRestartPublicGateway: () => Promise<void>
@@ -286,12 +286,21 @@ export async function handleRemovePublicNode(
   const id = String(input.id ?? '')
   if (deps.isPublicActiveAndBusy().busy) throw new Error('请等待当前连接操作完成。')
   const record = store.list().find((item) => item.id === id)
+  const selected = store.current === id
   const removed = store.remove(id)
   if (!removed) throw new Error('自建服务器不存在。')
-  if (record?.kind === 'gateway') await deps.onRemoveGatewayNode(removed.origin)
-  if (record?.kind === 'service') await deps.onRemoveServiceNode(removed.origin)
-  else await deps.onForgetNonServiceNode(removed.origin)
-  deps.onPruneDevicesForOrigin(removed.origin)
-  await deps.reconcile()
+  try {
+    if (record?.kind === 'service') await deps.onRemoveServiceNode(removed.origin, selected)
+    else {
+      try {
+        if (record?.kind === 'gateway') await deps.onRemoveGatewayNode(removed.origin, selected)
+      } finally {
+        await deps.onForgetNonServiceNode(removed.origin)
+      }
+    }
+  } finally {
+    deps.onPruneDevicesForOrigin(removed.origin)
+    await deps.reconcile()
+  }
   return removed
 }

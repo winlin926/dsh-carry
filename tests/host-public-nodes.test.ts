@@ -3,6 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import * as Plugin from '../src/index.js'
 import { Gateway, MANAGE_PATH } from '../src/gateway.js'
+import { IDLE_MS, PairingService } from '../src/pairing.js'
 import { PUBLIC_PORT } from '../src/public-access.js'
 import { ServiceNode } from '../src/service-node.js'
 import { TUNNEL_PATH, decodeTunnelFrame, encodeTunnelFrame, type TunnelFrame } from '../src/remote/tunnel-protocol.js'
@@ -136,6 +137,7 @@ interface FakeServiceNode {
   origin: string
   pairings: Array<{ authorization: string | undefined; body: Record<string, unknown> }>
   tickets: string[]
+  revocations: string[]
   unregistrations: Array<{ authorization: string | undefined; method: string; path: string }>
   sendFrame: (frame: TunnelFrame) => void
   close: () => Promise<void>
@@ -152,6 +154,7 @@ async function startFakeServiceNode(
   const cert = readFileSync(new URL('./fixtures/lan-tls/server.pem', import.meta.url))
   const pairings: FakeServiceNode['pairings'] = []
   const tickets: string[] = []
+  const revocations: string[] = []
   const unregistrations: FakeServiceNode['unregistrations'] = []
   let registrations = 0
   const server = createHttpsServer({ key, cert }, (req, res) => {
@@ -223,6 +226,10 @@ async function startFakeServiceNode(
           const buffer = Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data)
           const { frame } = decodeTunnelFrame(buffer)
           if (frame.t === 'ping') ws.send(encodeTunnelFrame({ t: 'pong', at: frame.at }))
+          if (frame.t === 'pair.revoked') {
+            revocations.push(frame.clientDeviceId)
+            ws.send(encodeTunnelFrame(frame))
+          }
         } catch {
           /* tests send only valid frames */
         }
@@ -236,6 +243,7 @@ async function startFakeServiceNode(
     origin: `https://127.0.0.1:${address.port}`,
     pairings,
     tickets,
+    revocations,
     unregistrations,
     sendFrame: (frame) => {
       const encoded = encodeTunnelFrame(frame)
@@ -819,7 +827,7 @@ it('removes a node, its Host credentials, and only the device authorizations sco
       )
       const removed = await command('removePublicNode', { id: added.node.id })
       expect(removed).toMatchObject({ status: 200, publicNodes: { current: null, list: [], pendingReview: false } })
-      expect(removed.devices.map((entry: { id: string }) => entry.id)).toEqual(['lan-device'])
+      expect(removed.devices.map((entry: { id: string }) => entry.id).sort()).toEqual(['lan-device', 'lan-same-host'])
       const stored = JSON.parse(readFileSync(join(storage, 'service-nodes.json'), 'utf8'))
       expect(stored.nodes['https://node.example.com']).toBeUndefined()
       expect(await command('removePublicNode', { id: 'missing' })).toMatchObject({
@@ -844,6 +852,7 @@ it('removes a node, its Host credentials, and only the device authorizations sco
           devices: [
             device('public-device', 'node.example.com', 'public'),
             device('lan-device', '192.168.1.5:45871', 'lan'),
+            device('lan-same-host', 'node.example.com', 'lan'),
           ],
         }),
       )
@@ -1125,6 +1134,86 @@ it('starts a service node without requiring PUBLIC_PORT to be free', async () =>
   }
 })
 
+it('starts on the first try with an expired relay and keeps valid pairings', () =>
+  withHost(
+    async ({ command, storage }) => {
+      const status = await command('status')
+      expect(status.devices.map((d: { name: string }) => d.name)).toEqual(['Current'])
+      const file = join(storage, 'devices.json')
+      const service = new PairingService({ file })
+      expect(service.expiredClients('other')).toEqual([])
+      expect(service.expiredClients('original')).toEqual(['relay_client_expired'])
+      expect(service.admitRelay('original', { id: 'relay_client_expired', name: 'Old' })).toBeUndefined()
+      service.revokeRelay('original', 'relay_client_expired')
+      expect(new PairingService({ file }).expiredClients('original')).toEqual([])
+    },
+    (storage) => {
+      let now = Date.now() - IDLE_MS - 1000
+      const service = new PairingService({ file: join(storage, 'devices.json'), now: () => now })
+      service.admitRelay('original', { id: 'relay_client_expired', name: 'Old' })
+      now = Date.now()
+      service.admitRelay('other', { id: 'relay_client_current', name: 'Current' })
+    },
+  ))
+
+it('delivers startup expiry only to the owning relay and persists its acknowledgement', async () => {
+  const restoreTls = allowSelfSignedTls()
+  const fake = await startFakeServiceNode()
+  try {
+    await withHost(
+      async ({ command, storage }) => {
+        stubDiscoveryAndNetwork()
+        const added = await command('addPublicNode', { url: fake.origin })
+        const file = join(storage, 'devices.json')
+        await command('setCurrentPublicNode', { id: added.node.id })
+        await command('preferences', { mode: 'public' })
+        await command('start')
+        await vi.waitFor(
+          () => {
+            expect(fake.revocations).toContain('relay_client_expired')
+            expect(new PairingService({ file }).expiredClients(NODE_A.id)).toEqual([])
+          },
+          { timeout: 6000 },
+        )
+        expect(fake.revocations).not.toContain('other_client_expired')
+        expect(new PairingService({ file }).expiredClients(NODE_B.id)).toEqual(['other_client_expired'])
+        await command('stop')
+        const previous = fake.revocations.length
+        await command('start')
+        expect(fake.revocations).toHaveLength(previous)
+        await command('stop')
+      },
+      (storage) => {
+        const service = new PairingService({
+          file: join(storage, 'devices.json'),
+          now: () => Date.now() - IDLE_MS - 1000,
+        })
+        service.admitRelay(NODE_A.id, { id: 'relay_client_expired', name: 'Expired' }, fake.origin)
+        service.admitRelay(NODE_B.id, { id: 'other_client_expired', name: 'Other' })
+      },
+    )
+  } finally {
+    restoreTls()
+    await fake.close()
+  }
+})
+
+it('keeps a disabled connection off when removing the selected node or last custom domain', () =>
+  withHost(async ({ command }) => {
+    stubDiscovery(() => discovery({ kind: 'gateway' }))
+    const gw = await command('addPublicNode', { url: 'https://gw.example.com' })
+    await command('setCurrentPublicNode', { id: gw.node.id })
+    await command('preferences', { mode: 'public' })
+    expect(await command('removePublicNode', { id: gw.node.id })).toMatchObject({ enabled: false, mode: 'lan' })
+    await command('addCustomDomain', { publicUrl: 'https://test.example.com' })
+    await command('preferences', { mode: 'public' })
+    expect(await command('removeCustomDomain', { publicUrl: 'https://test.example.com' })).toMatchObject({
+      status: 200,
+      enabled: false,
+      mode: 'lan',
+    })
+  }))
+
 it('clears gateway domain when switching to a service node or removing the active gateway node', () =>
   withHost(async ({ command }) => {
     stubDiscovery((url) =>
@@ -1152,9 +1241,15 @@ it('clears gateway domain when switching to a service node or removing the activ
     })
     try {
       expect((await command('start')).enabled).toBe(true)
+      const backup = await command('addPublicNode', { url: 'https://backup.example.com' })
+      expect(await command('removePublicNode', { id: backup.node.id })).toMatchObject({
+        enabled: true,
+        activeMode: 'public',
+        publicUrl: 'https://gw.example.com',
+      })
+      expect(listen).toHaveBeenCalledOnce()
       const removed = await command('removePublicNode', { id: gw.node.id })
-      expect(removed).toMatchObject({ status: 200, enabled: false, phase: 'off', publicUrl: null })
-      expect(removed.activeMode).toBeUndefined()
+      expect(removed).toMatchObject({ status: 200, enabled: true, mode: 'lan', activeMode: 'lan', publicUrl: null })
       expect(removed.publicNodes).toEqual({
         current: null,
         list: [expect.objectContaining({ id: svc.node.id })],

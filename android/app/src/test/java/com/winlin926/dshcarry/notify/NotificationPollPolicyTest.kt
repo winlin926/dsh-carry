@@ -51,10 +51,18 @@ class NotificationPollPolicyTest {
     }
 
     @Test
-    fun handlesForbiddenAndColdStartSessionRequired() {
+    fun temporaryProxyDenialsDoNotStopMonitoringOrPauseTheSavedHost() {
+        assertEquals(false, NotificationPollPolicy.explicitlyRevoked(403, null))
+        assertEquals(false, NotificationPollPolicy.explicitlyRevoked(403, "unpaired"))
+        assertEquals(false, NotificationPollPolicy.explicitlyRevoked(502, "revoked"))
+        assertEquals(true, NotificationPollPolicy.explicitlyRevoked(403, "revoked"))
+    }
+
+    @Test
+    fun handlesRevocationAndColdStartSessionRequired() {
         val policy = NotificationPollPolicy()
 
-        assertEquals(NextAction.StopRevoked, policy.decide(PollOutcome.Forbidden, pollNowRequested = false))
+        assertEquals(NextAction.StopRevoked, policy.decide(PollOutcome.Revoked, pollNowRequested = false))
         assertEquals(NextAction.PauseNeedsSession, policy.decide(PollOutcome.SessionRequired, pollNowRequested = false))
     }
 

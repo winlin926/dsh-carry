@@ -51,6 +51,21 @@ class HostStore(context: Context) {
         prefs.edit().putBoolean(KEY_STAY_ON_HOST_LIST, stay).apply()
     }
 
+    fun isRevoked(origin: String): Boolean = prefs.getBoolean("revoked:$origin", false)
+
+    fun setRevoked(origin: String, revoked: Boolean) {
+        val key = "revoked:$origin"
+        if (revoked) prefs.edit().putBoolean(key, true).apply() else prefs.edit().remove(key).apply()
+    }
+
+    fun autoConnectHost(): HostRecord? {
+        val recent = getAll().firstOrNull() ?: return null
+        if (!isRevoked(recent.origin)) return recent
+        return getAll().firstOrNull {
+            !recent.fingerprint.isNullOrBlank() && it.fingerprint == recent.fingerprint && !isRevoked(it.origin)
+        }
+    }
+
     fun findByOrigin(rawOrigin: String): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
         return synchronized(lock) { load().firstOrNull { it.origin == origin } }
@@ -181,6 +196,7 @@ class HostStore(context: Context) {
             save(records)
             removed.origin
         } ?: return false
+        setRevoked(origin, false)
         clearCookiesForOrigin(origin)
         return true
     }

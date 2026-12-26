@@ -180,17 +180,18 @@ const open = (
 ) => wire.send({ t: 'open', id, payload: controlPayload({ method, path, headers }) })
 
 describe('direct bridge', () => {
-  it('opens a direct SVG preview at a sandboxed capability URL', async () => {
+  it.each(['svg', 'xml'])('opens a direct %s preview at a sandboxed capability URL', async (ext) => {
     const f = await fixture()
-    const image = join(f.folder, 'preview.svg')
-    writeFileSync(image, '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    const image = join(f.folder, `preview.${ext}`)
+    writeFileSync(image, ext === 'xml' ? '<items/>' : '<svg xmlns="http://www.w3.org/2000/svg"/>')
     open(f.wire, 'resolve', 'GET', '/rc/workspace-file?p=' + encodeURIComponent(image) + '&preview=1')
     const frames = await f.wire.until((items) => items.some((frame) => frame.id === 'resolve' && frame.t === 'done'))
     const resolved = JSON.parse(
       Buffer.from(frames.find((frame) => frame.id === 'resolve' && frame.t === 'result')!.payload).toString(),
     )
     expect(resolved.status).toBe(303)
-    expect(resolved.headers.location).toMatch(/^\/rc\/workspace-preview\/.+\/preview\.svg$/)
+    expect(resolved.headers.location).toMatch(/^\/rc\/workspace-preview\/.+\/preview\.(?:svg|xml)$/)
+    expect(resolved.headers.location.endsWith('.' + ext)).toBe(true)
     open(f.wire, 'preview', 'GET', resolved.headers.location)
     const preview = await f.wire.until((items) => items.some((frame) => frame.id === 'preview' && frame.t === 'done'))
     const result = JSON.parse(

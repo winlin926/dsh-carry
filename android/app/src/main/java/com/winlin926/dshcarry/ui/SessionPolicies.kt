@@ -60,8 +60,16 @@ internal object SessionPagePolicy {
         return HTTP_ERROR_STATUS_TITLE.matches(normalized)
     }
 
+    fun isRevokedTitle(title: String?): Boolean = title == "Device access revoked" || title == "设备授权已撤销"
+
+    fun isFailurePage(title: String?): Boolean = isNonWorkspaceTitle(title) && title?.trim()?.lowercase(Locale.ROOT) !in
+        setOf("连接 deepseek harness", "connect to deepseek harness", "dsh remote 配对", "pair with dsh remote",
+            "dsh remote", "我的电脑 · dsh-carry", "my computers · dsh-carry")
+
     private val NON_WORKSPACE_TITLES = setOf(
         "设备尚未授权",
+        "设备授权已撤销",
+        "device access revoked",
         "device not authorized",
         "需要重新连接",
         "connect again",
@@ -104,6 +112,9 @@ internal enum class SessionBackAction { DISMISS_POPUP, WEB_BACK, RETURN_TO_HOSTS
 /** A missing handler or empty browser history never proves that the chat is in front. */
 internal object SessionBackPolicy {
     const val EXIT_HINT_WINDOW_MS = 2_000L
+
+    fun returnFromFailure(hasPopup: Boolean, failureDocument: Boolean, loadingHome: Boolean) =
+        !hasPopup && (failureDocument || loadingHome)
 
     fun isWithinExitWindow(lastHintAtMs: Long?, nowMs: Long): Boolean =
         lastHintAtMs != null && nowMs >= lastHintAtMs && nowMs - lastHintAtMs <= EXIT_HINT_WINDOW_MS

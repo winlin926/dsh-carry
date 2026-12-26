@@ -10,6 +10,7 @@ import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanPrefetch
+import com.winlin926.dshcarry.net.RouteAccess
 
 /** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
 internal object LaunchRouterPolicy {
@@ -45,7 +46,7 @@ class LaunchRouterActivity : ComponentActivity() {
             return
         }
         val store = HostStore(applicationContext)
-        val recent = store.getAll().firstOrNull()
+        val recent = store.autoConnectHost()
         val origin = LaunchRouterPolicy.autoConnectOrigin(
             autoConnect = store.isAutoConnectLastHost(),
             lastOrigin = recent?.origin,
@@ -53,7 +54,7 @@ class LaunchRouterActivity : ComponentActivity() {
         )?.let { HostUrlPolicy.normalizeHostOrigin(it) }
         try {
             if (origin != null) {
-                LaunchTiming.mark("launch_router_route", mapOf("target" to "session", "origin" to origin))
+                LaunchTiming.mark("launch_router_route", mapOf("target" to "session"))
                 // Start the process-wide extension while Android launches the session Activity.
                 BrowserEngineFactory.runtime(applicationContext)
                 val lanTarget = LanEntryPolicy.select(
@@ -62,8 +63,9 @@ class LaunchRouterActivity : ComponentActivity() {
                     networkType = LaunchTiming.detectNetworkType(applicationContext),
                     pairingLaunch = false,
                 )
-                if (lanTarget != null) {
-                    LaunchTiming.mark("lan_prefetch_start", mapOf("origin" to lanTarget))
+                if (lanTarget != null && !store.isRevoked(lanTarget) &&
+                    RouteAccess.candidate(recent, lanTarget, store.findByOrigin(lanTarget))) {
+                    LaunchTiming.mark("lan_prefetch_start")
                     LanPrefetch.start(origin, lanTarget, SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS)
                 }
                 startActivity(

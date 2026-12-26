@@ -29,6 +29,19 @@ class HostRouteTest {
     }
 
     @Test
+    fun aFastUnrelatedAddressCannotWinTheRouteList() {
+        val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
+        val pub = HostRoute(HostRouteType.PUBLIC, "https://pc.example.org")
+        val record = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), lan.origin)
+        val view = record.routeView(mapOf(
+            lan.origin to RouteProbe(RouteHealth.ONLINE, 1L, "other"),
+            pub.origin to RouteProbe(RouteHealth.ONLINE, 120L, "fp"),
+        ))
+        assertEquals(pub.origin, view.activeOrigin)
+        assertEquals(RouteHealth.OFFLINE, view.routes.last().health)
+    }
+
+    @Test
     fun showsEveryOnlineRouteAndPutsFastestGreenFirst() {
         val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
         val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.winlin.dev")

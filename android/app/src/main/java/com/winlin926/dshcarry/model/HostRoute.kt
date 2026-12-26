@@ -30,7 +30,11 @@ data class HostRoute(val type: HostRouteType, val origin: String)
 
 enum class RouteHealth { CHECKING, ONLINE, OFFLINE, UNKNOWN }
 
-data class RouteProbe(val health: RouteHealth = RouteHealth.CHECKING, val latencyMs: Long? = null)
+data class RouteProbe(
+    val health: RouteHealth = RouteHealth.CHECKING,
+    val latencyMs: Long? = null,
+    val fingerprint: String? = null,
+)
 
 data class HostRouteState(val route: HostRoute, val health: RouteHealth, val latencyMs: Long?)
 
@@ -66,7 +70,10 @@ fun HostRecord.effectiveRoutes(): List<HostRoute> {
 fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
     val states = effectiveRoutes().map { route ->
         val probe = probes[route.origin] ?: RouteProbe()
-        HostRouteState(route, probe.health, probe.latencyMs)
+        val mismatch = probe.fingerprint != null &&
+            (fingerprint != null || route.origin != origin) && probe.fingerprint != fingerprint
+        if (mismatch) HostRouteState(route, RouteHealth.OFFLINE, null)
+        else HostRouteState(route, probe.health, probe.latencyMs)
     }
     val fastest = states
         .filter { it.health == RouteHealth.ONLINE && it.latencyMs != null }

@@ -129,6 +129,7 @@ internal class GeckoSessionEngine(
                     }
                 }
                 "publicEntry" -> if (activeBridgePort === port) host.confirmPublicEntry()
+                "accessRevoked" -> if (activeBridgePort === port) host.onAccessRevoked()
                 "openHostList" -> {
                     host.returnToHostList(clearTask = true)
                 }
@@ -365,7 +366,7 @@ internal class GeckoSessionEngine(
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url == "about:blank") return
                 resolvePendingBack(WebBackResult.Unknown)
-                LaunchTiming.mark("page_started", mapOf("url" to url.substringBefore('?').take(160)))
+                LaunchTiming.mark("page_started")
                 host.onPageStarted(url)
             }
 
@@ -578,28 +579,28 @@ internal class GeckoSessionEngine(
 
     private fun startLanLoad(lanOrigin: String) {
         val navigation = initialNavigation
-        LaunchTiming.mark("lan_cookie_mirror_start", mapOf("from" to host.expectedOrigin, "to" to lanOrigin))
+        LaunchTiming.mark("route_authorization_start")
         Thread({
             val started = SystemClock.elapsedRealtime()
             // Extension installation can finish well before its background port starts.
             // Wait off the UI thread, returning immediately when the bridge answers.
-            val copied = GeckoRuntimeHolder.mirrorCookie(host.expectedOrigin, lanOrigin, 3_000L)
+            val authorized = host.authorizeEntry(lanOrigin)
             val elapsed = SystemClock.elapsedRealtime() - started
             mainHandler.post {
                 if (destroyed || initialNavigation !== navigation) return@post
-                if (copied) {
+                if (authorized) {
                     host.useLanEntry(lanOrigin)
                     LaunchTiming.mark(
                         "load_uri",
-                        mapOf("target" to "lan", "origin" to lanOrigin, "cookieMirrorMs" to elapsed),
+                        mapOf("target" to "lan", "authorizationMs" to elapsed),
                     )
                     loadSessionUri(host.initialUrl)
                 } else {
-                    LaunchTiming.mark("lan_entry_aborted", mapOf("reason" to "cookie_mirror_failed", "elapsedMs" to elapsed))
+                    LaunchTiming.mark("lan_entry_aborted", mapOf("reason" to "authorization_failed", "elapsedMs" to elapsed))
                     startUpstreamLoad()
                 }
             }
-        }, "dsh-lan-cookie").apply { isDaemon = true }.start()
+        }, "dsh-route-authorization").apply { isDaemon = true }.start()
     }
 
     override fun reloadOrLoadInitial() {
@@ -620,7 +621,7 @@ internal class GeckoSessionEngine(
     override fun loadUrl(url: String) {
         if (destroyed) return
         initialNavigation = null // Ignore a stale probe or cookie copy after an explicit retry.
-        LaunchTiming.mark("load_url", mapOf("url" to url.substringBefore('?').take(160)))
+        LaunchTiming.mark("load_url")
         loadSessionUri(url)
     }
 

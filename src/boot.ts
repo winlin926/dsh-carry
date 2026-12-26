@@ -1,32 +1,9 @@
 import { createHash } from 'node:crypto'
-import { readFileSync, statSync } from 'node:fs'
+import { readBootBundle } from './boot-bundle.js'
 import type { BootContext } from './boot/types.js'
 import { APPLE_TOUCH_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
 
 export type { BootContext, BootDirect } from './boot/types.js'
-
-const candidates = [new URL('./boot.js', import.meta.url), new URL('../lib/boot.js', import.meta.url)]
-let cachedBootBundle: { url: URL; modified: number; bytes: number; script: string } | undefined
-
-function readBootBundle(): string {
-  // Revalidate on page loads so a linked development build can refresh
-  // boot.js without interrupting active desktop sessions.
-  for (const url of candidates) {
-    const info = statSync(url, { throwIfNoEntry: false })
-    if (!info?.size) continue
-    if (
-      cachedBootBundle?.url === url &&
-      cachedBootBundle.modified === info.mtimeMs &&
-      cachedBootBundle.bytes === info.size
-    )
-      return cachedBootBundle.script
-    const script = readFileSync(url, 'utf8')
-    cachedBootBundle = { url, modified: info.mtimeMs, bytes: info.size, script }
-    return script
-  }
-  if (cachedBootBundle) return cachedBootBundle.script
-  throw new Error('缺少远程启动脚本产物 lib/boot.js，请先构建插件。')
-}
 
 /** The Host serves the compiled boot runtime as a self-contained browser script. */
 export function bootScript(context?: BootContext): string {

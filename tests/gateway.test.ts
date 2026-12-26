@@ -290,6 +290,79 @@ describe('gateway admission and transport', () => {
     f.pairing.revoke(f.pairing.list()[0]!.id)
     expect((await fetch(f.base + location, { headers: { cookie: f.cookie, origin: 'null' } })).status).toBe(404)
   })
+  it('keeps XML isolated in both file routes and grants only reviewed extra files to the page', async () => {
+    const f = await fixture()
+    const headers = { cookie: f.cookie }
+    const open = (file: string) =>
+      fetch(f.base + '/rc/workspace-file?p=' + encodeURIComponent(join(f.folder, file)), { headers })
+    mkdirSync(join(f.folder, 'charts'))
+    writeFileSync(
+      join(f.folder, 'demo.html'),
+      '<script type="module" src="./charts/render.js"></script><link href="site.css">',
+    )
+    mkdirSync(join(f.folder, 'data'))
+    writeFileSync(join(f.folder, 'data', 'rows.json'), '[]')
+    writeFileSync(join(f.folder, 'charts/render.js'), 'fetch("./charts/data.xml"); fetch("./data/" + fileName)')
+    writeFileSync(join(f.folder, 'charts/data.xml'), '<items/>')
+    writeFileSync(join(f.folder, 'site.css'), '@font-face{font-family:test;src:url(./test.woff2)}')
+    writeFileSync(join(f.folder, 'test.woff2'), 'test font')
+    writeFileSync(join(f.folder, 'notes.txt'), 'unrelated')
+    writeFileSync(join(f.folder, 'private.json'), '{}')
+    const page = await open('demo.html')
+    expect(page.status).toBe(200)
+    expect(page.headers.get('content-security-policy')).toContain("form-action 'none'")
+    expect(page.headers.get('content-security-policy')).toContain("connect-src 'self' https:")
+    const resource = (name: string) => fetch(new URL(name, page.url), { headers: { origin: 'null' } })
+    expect((await resource('site.css')).status).toBe(200)
+    expect((await resource('test.woff2')).status).toBe(200)
+    expect((await resource('charts/render.js')).status).toBe(200)
+    expect((await resource('data/rows.json')).status).toBe(200)
+    for (const response of [await open('charts/data.xml'), await resource('charts/data.xml')]) {
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toContain('application/xml')
+      expect(response.headers.get('content-security-policy')).toBe('sandbox')
+    }
+    for (const name of ['notes.txt', 'private.json']) expect((await resource(name)).status).toBe(404)
+    const endpoint = f.base + '/rc/preview-access'
+    const access = (path: string) => fetch(`${endpoint}?p=${encodeURIComponent(path)}`, { headers })
+    expect((await access(join(f.folder, 'other', 'demo.html'))).status).toBe(204)
+    const pending = await (await access(join(f.folder, 'demo.html'))).json()
+    expect(pending.files).toEqual(['notes.txt', 'private.json'])
+    const grant = (files: string[], origin = f.base) =>
+      fetch(endpoint, {
+        method: 'POST',
+        headers: { ...headers, origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ token: pending.token, files, allow: true }),
+      })
+    expect((await grant(pending.files, 'null')).status).toBe(403)
+    expect((await grant(['not-requested.txt'])).status).toBe(404)
+    expect((await grant(['notes.txt'])).status).toBe(204)
+    expect(await (await resource('notes.txt')).text()).toBe('unrelated')
+    expect((await resource('private.json')).status).toBe(404)
+    const other = await open('demo.html')
+    expect((await fetch(new URL('notes.txt', other.url))).status).toBe(404)
+    f.pairing.revoke(f.pairing.list()[0]!.id)
+    expect((await resource('notes.txt')).status).toBe(404)
+    const denied = await fetch(endpoint, { headers })
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('x-dsh-access')).toBe('revoked')
+    expect((await fetch(endpoint)).headers.has('x-dsh-access')).toBe(false)
+  })
+  it('rejects network and device names before opening workspace files', async () => {
+    const f = await fixture()
+    for (const name of [
+      '/\\server/share',
+      '//server/share',
+      '\\\\?\\C:\\doc',
+      '\\\\.\\pipe\\test',
+      'C:\\data.txt:stream',
+    ]) {
+      const response = await fetch(f.base + '/rc/workspace-file?p=' + encodeURIComponent(name), {
+        headers: { cookie: f.cookie },
+      })
+      expect(response.status).toBe(400)
+    }
+  })
   it('sandboxes SVG workspace files so their scripts cannot use the gateway origin', async () => {
     const f = await fixture(),
       file = join(f.folder, 'picture.svg')

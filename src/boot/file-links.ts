@@ -1,3 +1,4 @@
+import { checkPreviewAccess } from './preview-access.js'
 import { openRemoteFile } from '../boot-file.js'
 import type { remoteDirect } from '../boot-direct.js'
 import { localFilePath } from '../local-file.js'
@@ -23,6 +24,15 @@ export function installFileLinkInterceptor(options: {
   say: SayFn
 }): void {
   const { link, language, say } = options
+  let pendingPreview: string | undefined
+  const checkOnReturn = () => {
+    if (!pendingPreview || document.hidden) return
+    const path = pendingPreview
+    pendingPreview = undefined
+    void checkPreviewAccess(path, say, () => link?.line === 'direct', showNotice)
+  }
+  window.addEventListener('focus', checkOnReturn)
+  document.addEventListener('visibilitychange', checkOnReturn)
 
   /** Open computer files on the remote device instead of invoking the Desktop handler. */
   async function openLocalFile(href: string): Promise<void> {
@@ -32,7 +42,8 @@ export function installFileLinkInterceptor(options: {
       return
     }
     const address = `/rc/workspace-file?p=${encodeURIComponent(path)}`
-    if (/\.html?$/i.test(path) || /\.svg$/i.test(path)) {
+    if (/\.(?:html?|svg|xml)$/i.test(path)) {
+      pendingPreview = /\.html?$/i.test(path) ? path : undefined
       // These documents keep the gateway's sandbox CSP. A blob would drop that header.
       const native = link?.line === 'direct' ? null : getNativeBridge()
       if (typeof native?.openPreview === 'function') {
@@ -46,6 +57,7 @@ export function installFileLinkInterceptor(options: {
       }
       const preview = window.open('about:blank', '_blank')
       if (!preview) {
+        pendingPreview = undefined
         showNotice(
           say(
             '预览窗口被浏览器拦截。请允许此网站打开弹窗，再点一次文件链接。',

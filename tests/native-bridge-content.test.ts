@@ -98,6 +98,17 @@ function loadContentScript(env?: { document?: unknown; MutationObserver?: unknow
   }
 }
 
+it('accepts an explicit revocation only for the active native origin', () => {
+  const content = loadContentScript()
+  content.init()
+  const bridge = content.pageWindow.dshCarryNative
+  expect(bridge.reportAccessRevoked()).toBe(true)
+  expect(content.posted).toEqual([{ type: 'accessRevoked' }])
+  content.window.location.origin = 'https://other.example'
+  expect(bridge.reportAccessRevoked()).toBe(false)
+  expect(content.posted).toHaveLength(1)
+})
+
 it('exposes device name and boot reporting, and forwards native network events to the page', () => {
   const content = loadContentScript()
   content.message({ type: 'init', expectedOrigin: 'https://other.example', deviceName: 'Wrong' })

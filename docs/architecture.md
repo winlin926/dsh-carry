@@ -139,11 +139,11 @@ sequenceDiagram
 
 ## 6. Android、通知和文件
 
-- **启动与主机选择**　[HostStore](../android/app/src/main/java/com/winlin926/dshcarry/data/HostStore.kt) 保存主机元数据和最近使用信息，不在主机 JSON 中保存 Cookie。启动路由选择主机列表或最近的电脑。[会话 Activity](../android/app/src/main/java/com/winlin926/dshcarry/ui/SessionWebViewActivity.kt) 负责加载、进度、文件选择和返回行为。
+- **启动与主机选择**　[HostStore](../android/app/src/main/java/com/winlin926/dshcarry/data/HostStore.kt) 保存主机元数据和最近使用信息，不在主机 JSON 中保存 Cookie。启动时跳过明确撤销的地址，保留主机资料。[备用地址检查](../android/app/src/main/java/com/winlin926/dshcarry/net/RouteAccess.kt)结合已保存的指纹、目标入口的授权与 `/rc/ping`，禁止将公网 Cookie 复制到 HTTP。[会话 Activity](../android/app/src/main/java/com/winlin926/dshcarry/ui/SessionWebViewActivity.kt) 负责加载、进度、文件选择和返回行为。
 - **原生桥接**　网页通过 [native-bridge.ts](../src/shared/native-bridge.ts) 检测 v1 接口及可选方法。[内置扩展](../android/app/src/main/assets/extensions/dsh-carry-bridge/)负责页面与原生消息交互，[GeckoSessionEngine](../android/app/src/main/java/com/winlin926/dshcarry/engine/GeckoSessionEngine.kt) 校验发件页面来源。无桥接的浏览器和缺少新方法的旧客户端仍需能使用基本会话。
 - **触控**　[mobile-gestures.ts](../src/boot/mobile-gestures.ts)协调侧栏、选区和原生返回请求。[mobile-composer.ts](../src/boot/mobile-composer.ts)在受支持的 App 页面上增强附件与消息操作。宿主 DOM 变化时，应验证原生输入和 DSH 原按钮仍可访问。
-- **通知**　[会话观察器](../src/push/session-observer.ts)跟踪待处理事项。浏览器可按环境使用 Web Push 或前台提醒。Android 的[通知服务](../android/app/src/main/java/com/winlin926/dshcarry/notify/NotificationMonitorService.kt)使用对应来源的会话凭据请求 `pushHeartbeat`。缺少已就绪的会话时等待前台恢复，收到 403 时清除目标并停止轮询。
-- **文件**　[文件链接拦截](../src/boot/file-links.ts)将本地文件请求送到 `/rc/workspace-file`。[预览服务](../src/workspace-preview.ts)检查绝对路径、受保护目录、实际打开的文件和 48 MiB 大小限制。HTML 及其相对资源使用只读临时路径，按预览根目录限制访问。不要将其描述为工作区目录白名单。预览空闲 2 小时或存在 12 小时后失效，最多保留 32 个站点。Android 的[独立预览](../android/app/src/main/java/com/winlin926/dshcarry/ui/PreviewActivity.kt)不复用主会话的原生桥接。
+- **通知**　[会话观察器](../src/push/session-observer.ts)跟踪待处理事项。浏览器可按环境使用 Web Push 或前台提醒。Android 的[通知服务](../android/app/src/main/java/com/winlin926/dshcarry/notify/NotificationMonitorService.kt)使用对应来源的会话凭据请求 `pushHeartbeat`。缺少已就绪的会话时等待前台恢复。普通 403 会退避重试，只有同时收到 `X-DSH-Access: revoked` 才停止对应地址的监听。
+- **文件**　[文件链接拦截](../src/boot/file-links.ts)将本地文件请求送到 `/rc/workspace-file`。[预览服务](../src/workspace-preview.ts)检查绝对路径、受保护目录、实际打开的文件和 48 MiB 大小限制。HTML 可在沙箱中运行脚本并加载公开 HTTPS 资源，XML、SVG 等文档使用独立沙箱。临时路径只允许访问入口、识别出的配套资源与用户本次确认的额外文件。额外文件通过原会话的 `/rc/preview-access` 确认，受保护路径始终禁止。预览空闲 2 小时或存在 12 小时后失效，最多保留 32 个站点。Android 的[独立预览](../android/app/src/main/java/com/winlin926/dshcarry/ui/PreviewActivity.kt)不复用主会话的原生桥接。
 
 ## 7. 状态与交付
 
@@ -168,7 +168,7 @@ sequenceDiagram
 | Android 返回、附件或通知异常 | 桥接能力、来源匹配、Web 扩展与原生状态 | [桥接](../tests/native-bridge-content.test.ts)、[手势](../tests/mobile-gestures.test.ts)、[真机回归](android-regression.md) |
 | 预览失败或撤销后仍可访问 | 文件句柄、临时路径及设备撤销清理 | [预览安全](../tests/workspace-preview-security.test.ts)、[网关](../tests/gateway.test.ts) |
 
-按 [package.json](../package.json) 使用指定的 Node.js 和 pnpm。测试会生成 `lib/boot.js`，构建会替换宿主加载的产物。日常 DSH 正在链接开发目录时，请在包含当前改动的独立副本运行。
+按 [package.json](../package.json) 使用指定的 Node.js 和 pnpm。Vitest 通过 [全局初始化](../tests/setup-boot.ts)在内存中打包当前启动脚本，测试不会读写 `lib/boot.js`。正式构建会替换宿主正在加载的产物。日常 DSH 链接开发目录时，请在包含当前改动的独立副本中构建。
 
 ```sh
 pnpm lint

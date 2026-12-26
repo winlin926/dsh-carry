@@ -182,7 +182,25 @@ function hostName(value: string): string | undefined {
 /** Only hashes of device secrets reach disk. Pending claims live in memory. */
 export class PairingService {
   private readonly devices = new Map<string, Device>()
+  // Only an explicitly revoked credential can produce an affirmative signal to the phone.
+  private readonly removedDevices = new Map<string, string>()
+
+  wasRevoked(credential?: string): boolean {
+    if (!credential || credential.length > 128) return false
+    const [id, secret, extra] = credential.split('.')
+    const digest = id && this.removedDevices.get(id)
+    return !!digest && !!secret && extra === undefined && matches(secret, digest)
+  }
+
+  private rememberRemoval(device: Device): void {
+    if (device.ephemeral || device.relayClientId) return
+    this.removedDevices.set(device.id, device.hash)
+    if (this.removedDevices.size > 256) this.removedDevices.delete(this.removedDevices.keys().next().value!)
+  }
+
   private readonly revokedRelays = new Set<string>()
+  // Persist expiry until the owning relay acknowledges it, even if this Host starts offline.
+  private readonly expiredRelays = new Map<string, string>()
   private readonly pending = new Map<string, Pending>()
   /** One pending request per (ticket, client retry key), so an ambiguous timeout can be retried safely. */
   private readonly requestKeys = new Map<string, string>()
@@ -221,7 +239,14 @@ export class PairingService {
           throw new Error('自建服务器撤销记录损坏。')
         for (const id of input.revokedRelays) this.revokedRelays.add(id)
       }
-      this.expire()
+      if ('expiredRelays' in input) {
+        if (!Array.isArray(input.expiredRelays)) throw new Error('自建服务器过期记录损坏。')
+        for (const entry of input.expiredRelays) {
+          if (!Array.isArray(entry) || !this.revokedRelays.has(entry[0]) || typeof entry[1] !== 'string')
+            throw new Error('自建服务器过期记录损坏。')
+          this.expiredRelays.set(entry[0], entry[1])
+        }
+      }
     }
   }
   private save(): void {
@@ -231,22 +256,32 @@ export class PairingService {
         version: 1,
         // Temporary authorizations never reach disk: they must not outlive this process.
         devices: [...this.devices.values()].filter((device) => device.ephemeral !== true),
+        ...(this.expiredRelays.size ? { expiredRelays: [...this.expiredRelays] } : {}),
         ...(this.revokedRelays.size ? { revokedRelays: [...this.revokedRelays] } : {}),
       }),
       { mode: 0o600 },
     )
   }
-  private expire(): void {
+  expire(): void {
     const expired = [...this.devices.values()].filter((d) => this.now() - d.lastSeenAt >= this.idleMs)
     if (expired.length) {
       for (const device of expired) this.devices.delete(device.id)
       // Only a durable record has to be rewritten; a temporary one never left memory.
       const durable = expired.filter((device) => device.ephemeral !== true)
+      for (const device of durable) {
+        if (device.relayClientId && /^relay-[a-f0-9]{64}$/.test(device.id)) {
+          this.revokedRelays.add(device.id)
+          this.expiredRelays.set(device.id, device.relayClientId)
+        }
+      }
       if (durable.length)
         try {
           this.save()
         } catch (error) {
-          for (const device of expired) this.devices.set(device.id, device)
+          for (const device of expired) {
+            this.devices.set(device.id, device)
+            if (this.expiredRelays.delete(device.id)) this.revokedRelays.delete(device.id)
+          }
           throw error
         }
       for (const device of expired) this.disconnectDevice(device.id, device.relayClientId)
@@ -415,7 +450,10 @@ export class PairingService {
     else if (claim.state === 'rejected') this.forgetPending(id)
     return result
   }
-  private relayId(scope: string, clientId: string): string {
+  expiredClients(scope: string): string[] {
+    return [...this.expiredRelays].flatMap(([id, client]) => (this.relayId(scope, client) === id ? [client] : []))
+  }
+  relayId(scope: string, clientId: string): string {
     return 'relay-' + hash(JSON.stringify([scope, clientId]))
   }
   admitRelay(scope: string, input: { id: string; name: string }, origin?: string): string | undefined {
@@ -457,15 +495,26 @@ export class PairingService {
     return id
   }
   revokeRelay(scope: string, clientId: string): void {
-    this.revoke(this.relayId(scope, clientId), true)
+    const id = this.relayId(scope, clientId)
+    if (this.expiredRelays.delete(id)) {
+      try {
+        this.save()
+      } catch (error) {
+        this.expiredRelays.set(id, clientId)
+        throw error
+      }
+    }
+    this.revoke(id, true)
   }
   confirmRelay(scope: string, clientId: string): void {
     const id = this.relayId(scope, clientId)
     if (!this.revokedRelays.delete(id)) return
+    const expired = this.expiredRelays.delete(id)
     try {
       this.save()
     } catch (error) {
       this.revokedRelays.add(id)
+      if (expired) this.expiredRelays.set(id, clientId)
       throw error
     }
   }
@@ -520,6 +569,7 @@ export class PairingService {
       if (relay) this.revokedRelays.delete(id)
       throw error
     }
+    if (previous) this.rememberRemoval(previous)
     this.disconnectDevice(id, previous?.relayClientId, fromRelay)
   }
   /** Drop every memory-only authorization; used when the temporary public entry closes. */
@@ -628,7 +678,10 @@ export class PairingService {
       for (const device of previous) this.devices.set(device.id, device)
       throw error
     }
-    for (const device of previous) this.disconnectDevice(device.id, device.relayClientId)
+    for (const device of previous) {
+      this.rememberRemoval(device)
+      this.disconnectDevice(device.id, device.relayClientId)
+    }
     this.invalidate()
   }
 }

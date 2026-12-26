@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.ui.SessionWebViewActivity
 import org.json.JSONObject
@@ -35,8 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Every poll POSTs `pushHeartbeat` to the host's manage endpoint with the WebView cookie for that
  * exact origin, feeds the returned snapshot into [AttentionTracker], and only posts approval/task
  * notifications while the app is in the background. No push SDK, no custom TLS trust, no logging
- * of cookies/URLs/bodies. A 403 means this device was unpaired or revoked: state is cleared and the
- * service stops for good. Other failures retry with 6s -> 12s -> 24s -> 30s backoff.
+ * of cookies/URLs/bodies. Only an explicit revocation stops monitoring. Transient failures,
+ * including ordinary proxy denials, retry with 6s -> 12s -> 24s -> 30s backoff.
  */
 class NotificationMonitorService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -165,9 +166,11 @@ class NotificationMonitorService : Service() {
     }
 
     private fun handleRevoked() {
-        // HTTP 403: unpaired, revoked, or untrusted origin. Forget the target and never poll again.
-        prefs.setEnabled(false)
-        prefs.clearTarget()
+        val origin = activeOrigin
+        if (origin != null && origin == prefs.getHostOrigin()) {
+            HostStore(applicationContext).setRevoked(origin, true)
+            prefs.clear()
+        }
         stopMonitoringAndSelf(clearPausedNotice = true)
     }
 
@@ -294,8 +297,8 @@ class NotificationMonitorService : Service() {
             connection.setFixedLengthStreamingMode(body.size)
             connection.outputStream.use { it.write(body) }
             val code = connection.responseCode
-            if (code == HttpURLConnection.HTTP_FORBIDDEN) {
-                HeartbeatResult.Forbidden
+            if (NotificationPollPolicy.explicitlyRevoked(code, connection.getHeaderField("X-DSH-Access"))) {
+                HeartbeatResult.Revoked
             } else if (code == HttpURLConnection.HTTP_OK) {
                 val text = readLimited(connection.inputStream) ?: return HeartbeatResult.Failure
                 val snapshot = parseSnapshot(text) ?: return HeartbeatResult.Failure
@@ -360,7 +363,7 @@ class NotificationMonitorService : Service() {
             return
         }
         val outcome = when (result) {
-            HeartbeatResult.Forbidden -> NotificationPollPolicy.PollOutcome.Forbidden
+            HeartbeatResult.Revoked -> NotificationPollPolicy.PollOutcome.Revoked
             HeartbeatResult.SessionRequired -> NotificationPollPolicy.PollOutcome.SessionRequired
             HeartbeatResult.Failure -> NotificationPollPolicy.PollOutcome.Failure
             is HeartbeatResult.Success -> {
@@ -591,7 +594,7 @@ class NotificationMonitorService : Service() {
 
     private sealed interface HeartbeatResult {
         data class Success(val snapshot: AttentionTracker.Snapshot) : HeartbeatResult
-        data object Forbidden : HeartbeatResult
+        data object Revoked : HeartbeatResult
         data object SessionRequired : HeartbeatResult
         data object Failure : HeartbeatResult
     }

@@ -4,7 +4,9 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path'
-import { json } from './http.js'
+import { body, json } from './http.js'
+import { localWindowsPath } from './shared/local-path.js'
+import { PreviewResources } from './preview-resources.js'
 import { WORKSPACE_FILE_MAX_BYTES } from './shared/file-limits.js'
 
 export const PREVIEW_PREFIX = '/rc/workspace-preview/'
@@ -56,6 +58,8 @@ export const PREVIEW_MIME: Record<string, string> = {
   diff: 'text/plain; charset=utf-8',
   patch: 'text/plain; charset=utf-8',
   xml: 'application/xml; charset=utf-8',
+  geojson: 'application/geo+json',
+  tsv: 'text/tab-separated-values; charset=utf-8',
   png: 'image/png',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
@@ -279,8 +283,8 @@ function parseByteRange(header: string | undefined, size: number): ParsedByteRan
 
 /** Accept absolute Windows/Unix paths only; relative segments and UNC hosts stay out. */
 function validLocalPath(value: string): boolean {
-  if (/[\r\n]/.test(value) || value.startsWith('//')) return false
-  if (/^[a-zA-Z]:[\\/]/.test(value)) return !value.split(/[\\/]/).includes('..')
+  if (/[\r\n\0]/.test(value) || /^[\\/]{2}/.test(value)) return false
+  if (process.platform === 'win32' || /^[a-zA-Z]:/.test(value)) return localWindowsPath(value)
   if (value.startsWith('/')) return !value.split('/').includes('..')
   return false
 }
@@ -288,12 +292,14 @@ function validLocalPath(value: string): boolean {
 interface PreviewSite {
   deviceId: string
   root: string
+  resources: PreviewResources
   issued: number
   lastUsed: number
 }
 export interface PreviewRequest {
   deviceId: string
   root: string
+  resources: PreviewResources
   path: string
 }
 
@@ -301,11 +307,11 @@ export interface PreviewRequest {
 export class WorkspacePreviews {
   private readonly sites = new Map<string, PreviewSite>()
 
-  add(token: string, deviceId: string, root: string): void {
+  private add(token: string, deviceId: string, file: string, resources: PreviewResources): void {
     this.sites.delete(token)
     if (this.sites.size >= MAX_SITES) this.sites.delete(this.sites.keys().next().value!)
     const now = Date.now()
-    this.sites.set(token, { deviceId, root, issued: now, lastUsed: now })
+    this.sites.set(token, { deviceId, root: dirname(file), resources, issued: now, lastUsed: now })
   }
 
   match(pathname: string): PreviewRequest | undefined {
@@ -323,7 +329,52 @@ export class WorkspacePreviews {
     }
     this.sites.delete(token)
     this.sites.set(token, { ...site, lastUsed: now })
-    return { deviceId: site.deviceId, root: site.root, path: rest.slice(slash + 1) }
+    return { deviceId: site.deviceId, root: site.root, resources: site.resources, path: rest.slice(slash + 1) }
+  }
+
+  /** Only reachable through the authenticated, same-origin gateway, never from an opaque preview. */
+  async access(url: URL, req: IncomingMessage, res: ServerResponse, deviceId: string): Promise<void> {
+    const now = Date.now()
+    const current = (site: PreviewSite) =>
+      site.deviceId === deviceId && now - site.issued <= LIFETIME && now - site.lastUsed <= IDLE_TIME
+    if (req.method === 'GET') {
+      const input = url.searchParams.get('p')
+      if (!input || !validLocalPath(input)) {
+        res.writeHead(400).end()
+        return
+      }
+      const path = normalizeForComparison(input)
+      for (const [token, site] of [...this.sites].reverse()) {
+        const { entry, requested } = site.resources
+        if (!current(site) || normalizeForComparison(resolve(site.root, entry)) !== path) continue
+        if (requested.size) {
+          json(res, 200, { token, entry, files: [...requested] })
+          return
+        }
+        break
+      }
+      res.writeHead(204, { 'cache-control': 'no-store' }).end()
+      return
+    }
+    if (req.method !== 'POST' || !req.headers['content-type']?.startsWith('application/json')) {
+      res.writeHead(405).end()
+      return
+    }
+    const input = await body(req, 48_000).catch(() => undefined)
+    const site = typeof input?.token === 'string' && this.sites.get(input.token)
+    if (
+      !site ||
+      !current(site) ||
+      !Array.isArray(input?.files) ||
+      !input.files.length ||
+      !input.files.every((path) => typeof path === 'string' && site.resources.requested.has(path))
+    ) {
+      res.writeHead(404).end()
+      return
+    }
+    if (input.allow === true) site.resources.approve(input.files)
+    else for (const path of input.files) site.resources.requested.delete(path)
+    res.writeHead(204, { 'cache-control': 'no-store' }).end()
   }
 
   revoke(deviceId: string): void {
@@ -347,7 +398,7 @@ export class WorkspacePreviews {
       return
     }
     const requested = url.searchParams.get('p') ?? ''
-    const cleaned = requested.replace(/^\/+(?=[a-zA-Z]:[\\/])/, '').replace(/\0/g, '')
+    const cleaned = requested.replace(/^\/(?=[a-zA-Z]:[\\/])/, '')
     if (!cleaned || !validLocalPath(cleaned)) {
       json(res, 400, { error: '文件路径不正确。' })
       return
@@ -365,13 +416,23 @@ export class WorkspacePreviews {
     }
     if (
       /\.html?$/i.test(resolvedPath) ||
-      (direct && /\.svg$/i.test(resolvedPath) && url.searchParams.get('preview') === '1')
+      (direct && /\.(?:svg|xml)$/i.test(resolvedPath) && url.searchParams.get('preview') === '1')
     ) {
       try {
         const opened = await openVerifiedFile(resolvedPath)
-        await opened.file.close().catch(() => undefined)
+        const resources = new PreviewResources(basename(resolvedPath))
+        try {
+          if (opened.info.size > WORKSPACE_FILE_MAX_BYTES) {
+            json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
+            return
+          }
+          await resources.discover(resources.entry, opened.file, Number(opened.info.size))
+        } finally {
+          await opened.file.close().catch(() => undefined)
+        }
+        if (res.destroyed) return
         const token = randomBytes(32).toString('base64url')
-        this.add(token, deviceId, dirname(resolvedPath))
+        this.add(token, deviceId, resolvedPath, resources)
         const location = PREVIEW_PREFIX + token + '/' + previewEntry(resolvedPath)
         res.writeHead(303, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
         res.end()
@@ -407,7 +468,7 @@ export class WorkspacePreviews {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
           'referrer-policy': 'no-referrer',
-          ...(mime === 'image/svg+xml' ? { 'content-security-policy': 'sandbox' } : {}),
+          'content-security-policy': 'sandbox',
         }
         if (range) {
           const length = range.end - range.start + 1
@@ -454,6 +515,14 @@ export class WorkspacePreviews {
       res.end()
       return
     }
+    if (
+      /[\\:\0-\x1f\u202a-\u202e\u2066-\u2069]/.test(relativePath) ||
+      relativePath.split('/').some((part) => !part || part === '.' || part === '..') ||
+      (process.platform === 'win32' && !localWindowsPath('C:/' + relativePath))
+    ) {
+      res.writeHead(404).end()
+      return
+    }
     const candidate = resolve(preview.root, ...relativePath.split('/'))
     if (!inside(preview.root, candidate)) {
       res.writeHead(404)
@@ -466,7 +535,7 @@ export class WorkspacePreviews {
         if (!res.destroyed) json(res, 403, { error: '该文件属于受保护的敏感凭据路径，禁止远程预览。' })
         return
       }
-      if (!inside(preview.root, path)) {
+      if (!inside(preview.root, path) || normalizeForComparison(path) !== normalizeForComparison(candidate)) {
         if (!res.destroyed) {
           res.writeHead(404)
           res.end()
@@ -476,7 +545,7 @@ export class WorkspacePreviews {
       const opened = await openVerifiedFile(path)
       const file = opened.file
       try {
-        if (!inside(preview.root, path)) {
+        if (!inside(preview.root, path) || normalizeForComparison(path) !== normalizeForComparison(candidate)) {
           if (!res.destroyed) {
             res.writeHead(404)
             res.end()
@@ -499,6 +568,11 @@ export class WorkspacePreviews {
           res.end()
           return
         }
+        if (relativePath.split('/').some((part) => part.startsWith('.')) || !preview.resources.permits(relativePath)) {
+          res.writeHead(404, { 'cache-control': 'no-store' }).end()
+          return
+        }
+        if (relativePath !== preview.resources.entry) await preview.resources.discover(relativePath, file, size)
         const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
         const headers: Record<string, string | number> = {
           'content-type': mime,
@@ -509,12 +583,23 @@ export class WorkspacePreviews {
           'origin-agent-cluster': '?1',
           'access-control-allow-origin': 'null',
         }
-        // The opaque origin can run the artifact but cannot use DSH cookies, storage or APIs.
-        // SVG is a document too: without the sandbox its scripts would run in the gateway origin.
-        if (mime.startsWith('text/html'))
-          headers['content-security-policy'] =
-            "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads; connect-src 'self'"
-        else if (mime === 'image/svg+xml') headers['content-security-policy'] = 'sandbox'
+        // Navigating to any other document (including XML) starts a fresh sandbox.
+        headers['content-security-policy'] = mime.startsWith('text/html')
+          ? [
+              'sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads',
+              "default-src 'none'",
+              "base-uri 'self'",
+              "form-action 'none'",
+              "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https: blob: data:",
+              "style-src 'self' 'unsafe-inline' https: data:",
+              "connect-src 'self' https: data: blob:",
+              "img-src 'self' https: data: blob:",
+              "font-src 'self' https: data:",
+              "media-src 'self' https: blob: data:",
+              "worker-src 'self' blob:",
+              "frame-src 'self' https:",
+            ].join('; ')
+          : 'sandbox'
         if (range) {
           headers['content-length'] = range.end - range.start + 1
           headers['content-range'] = `bytes ${range.start}-${range.end}/${size}`

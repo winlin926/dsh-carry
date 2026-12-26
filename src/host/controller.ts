@@ -181,7 +181,6 @@ export class HostController {
       },
       isOnline: (id) => this.gateway?.onlineIds().includes(id) ?? false,
     })
-    this.pairing.prune((device) => !!device.host && /(?:\.trycloudflare\.com|\.lhr\.life)$/i.test(device.host))
 
     this.upstreamAuth = createHostUpstreamAuth(options.connection, options.upstreamOrigin, options.authentication)
     this.credentialTimer = setInterval(() => {
@@ -224,6 +223,10 @@ export class HostController {
       revokeGatewayDevice: (id) => this.gateway?.revoke(id),
       log: (event, fields) => this.logServiceNode(event, fields),
     })
+
+    // Expiry can synchronously disconnect devices and queue relay revocations.
+    this.pairing.expire()
+    this.pairing.prune((device) => !!device.host && /(?:\.trycloudflare\.com|\.lhr\.life)$/i.test(device.host))
 
     this.quickCoordinator = new QuickPublicCoordinator({
       access: this.access,
@@ -841,11 +844,19 @@ export class HostController {
     const origin = normalizePublicUrl(rawUrl)
     if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
     const wasActive = this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin
-    await this.access.removeDomain(origin)
-    if (wasActive) {
-      this.saveModePreference('lan')
-      await this.start()
+    const selected = this.access.savedDomain === origin && this.currentNode()?.kind !== 'service'
+    if (await this.access.removeDomain(origin)) await this.afterPublicRemoval(wasActive, selected)
+  }
+
+  private async afterPublicRemoval(active: boolean, selected: boolean): Promise<void> {
+    if (!active) {
+      if (this.enabled || this.preferences.mode !== 'public') return
+      if (!selected && (this.access.savedDomain || this.currentNode()?.kind === 'service')) return
     }
+    // Even if LAN TLS preflight fails, the deleted public listener must be gone.
+    if (active) await this.stop({ persist: false })
+    this.saveModePreference('lan')
+    if (active) await this.start()
   }
 
   /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */
@@ -871,9 +882,8 @@ export class HostController {
       await this.quickCoordinator.abortActive('cancel')
       await this.quickCoordinator.closeTunnel()
       this.saveModePreference('lan')
-      if (this.enabled) {
-        await this.start()
-      }
+      if (this.enabled) await this.start()
+      else this.error = this.publicNodesError
     })
   }
 
@@ -1205,26 +1215,21 @@ export class HostController {
           await this.access.saveDomain('')
         }
       },
-      onRemoveGatewayNode: async (origin) => {
-        if (this.access.savedDomain === origin) await this.access.saveDomain('')
-        if (this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin) await this.stop()
+      onRemoveGatewayNode: async (origin, selected = false) => {
+        const active = this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin
+        const current = this.access.savedDomain === origin && this.currentNode()?.kind !== 'service'
+        await this.access.removeDomain(origin)
+        await this.afterPublicRemoval(active, selected || current)
       },
-      onRemoveServiceNode: async (origin) => {
-        const wasActive = this.activePlan?.kind === 'service' && this.activePlan.origin === origin
-        await this.serviceCoordinator.removeServiceNode(origin, wasActive, () => this.stop())
+      onRemoveServiceNode: async (origin, selected = false) => {
+        const active = this.activePlan?.kind === 'service' && this.activePlan.origin === origin
+        await this.serviceCoordinator.removeServiceNode(origin, active, () => this.afterPublicRemoval(true, selected))
+        if (!active) await this.afterPublicRemoval(false, selected)
       },
       onForgetNonServiceNode: (origin) => this.serviceCoordinator.forgetOrigin(origin),
       onPruneDevicesForOrigin: (origin) => {
-        let hosts: string[] = []
-        try {
-          const parsed = new URL(origin)
-          hosts = [parsed.host.toLowerCase(), parsed.hostname.toLowerCase()]
-        } catch {
-          hosts = []
-        }
-        if (hosts.length) {
-          this.pairing.prune((device) => !!device.host && hosts.includes(device.host.toLowerCase()))
-        }
+        const host = URL.parse(origin)?.host.toLowerCase()
+        if (host) this.pairing.prune((device) => device.via !== 'lan' && device.host?.toLowerCase() === host)
       },
       onRestartPublicGateway: () => this.launch(this.savedLaunchPlan('public')),
       isPublicActiveAndBusy: () => ({

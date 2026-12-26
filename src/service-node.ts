@@ -770,6 +770,7 @@ export class ServiceNode {
         this.options.relayPairRevoked?.(frame.clientDeviceId)
         break
       case 'pair.complete':
+        this.pendingRevocations.delete(frame.clientDeviceId)
         this.pendingDecisions.delete(frame.requestId)
         this.options.relayPairComplete?.(frame.clientDeviceId)
         this.pairings.delete(frame.requestId)

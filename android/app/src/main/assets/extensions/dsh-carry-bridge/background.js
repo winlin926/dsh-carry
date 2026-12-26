@@ -71,12 +71,12 @@
     try {
       const [fromList, toList] = await Promise.all([
         browser.cookies.getAll({ url: fromOrigin + '/' }),
-        browser.cookies.getAll({ url: toOrigin + '/' }).catch(() => []),
+        browser.cookies.getAll({ url: toOrigin + '/' }),
       ]);
       for (const item of fromList) {
         if (!item || item.name !== 'dsh_rc' || typeof item.value !== 'string') continue;
         const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/';
-        const expectedSecure = typeof toOrigin === 'string' && toOrigin.startsWith('https://');
+        if (!item.secure || toList.some(existing => existing.name === 'dsh_rc' && existing.value !== item.value)) continue;
         const expectedHttpOnly = Boolean(item.httpOnly);
         const matched = Array.isArray(toList) && toList.some(
           (existing) =>
@@ -84,7 +84,7 @@
             existing.name === 'dsh_rc' &&
             existing.value === item.value &&
             (existing.path || '/') === path &&
-            Boolean(existing.secure) === expectedSecure &&
+            existing.secure === true &&
             Boolean(existing.httpOnly) === expectedHttpOnly,
         );
         if (matched) {
@@ -98,7 +98,7 @@
           name: item.name,
           value: item.value,
           path,
-          secure: expectedSecure,
+          secure: true,
           httpOnly: expectedHttpOnly,
         };
         if (item.sameSite) details.sameSite = item.sameSite;
@@ -140,7 +140,7 @@
         void pushCookies(origin, typeof message.id === 'string' ? message.id : null);
       } else if (message.type === 'mirrorCookie') {
         const toOrigin = typeof message.toOrigin === 'string' ? message.toOrigin : '';
-        if (!toOrigin) {
+        if (!origin.startsWith('https://') || !toOrigin.startsWith('https://')) {
           safePost({ type: 'cookieMirrorResult', id: message.id || null, ok: false, count: 0 });
           return;
         }
