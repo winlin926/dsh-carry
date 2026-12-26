@@ -749,6 +749,107 @@ describe('APK cache verification, streaming limits and LAN tokens', () => {
     expect(first.service.resolveDownload(token)).toBeDefined()
     expect(second.service.resolveDownload(token)).toBeUndefined()
   })
+
+  it('deduplicates concurrent prepareLanDownload requests with a single-flight lock', async () => {
+    const storage = tempDir()
+    const apkStarted = Promise.withResolvers<void>()
+    const releaseApk = Promise.withResolvers<void>()
+    let apkDownloads = 0
+    const f = fakeReleaseFetch({
+      apk: async () => {
+        apkDownloads += 1
+        apkStarted.resolve()
+        await releaseApk.promise
+        return new Response(APK_BYTES, {
+          status: 200,
+          headers: { 'content-length': String(APK_BYTES.length) },
+        })
+      },
+    })
+    const { service } = newService(storage, f.fetchImpl)
+    const p1 = service.prepareLanDownload('http://192.168.1.5:43128')
+    await apkStarted.promise
+    const p2 = service.prepareLanDownload('http://192.168.1.5:43128')
+    const p3 = service.prepareLanDownload('http://192.168.1.6:43128')
+    releaseApk.resolve()
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3])
+
+    expect(apkDownloads).toBe(1)
+    expect(f.calls).toEqual([ANDROID_RELEASE_INFO_SOURCES.primary, f.manifest.apkUrl])
+    const t1 = new URL(r1.url).pathname.split('/').at(-1)!
+    const t2 = new URL(r2.url).pathname.split('/').at(-1)!
+    const t3 = new URL(r3.url).pathname.split('/').at(-1)!
+    expect(t1).toBe(t2)
+    expect(t2).toBe(t3)
+    expect(r3.url.startsWith('http://192.168.1.6:43128/rc/app-download/')).toBe(true)
+    expect(service.resolveDownload(t1)).toBeDefined()
+    expect(readdirSync(join(storage, 'android-cache'))).toEqual(['dsh-carry-v1.2.3.apk'])
+  })
+
+  it('replaces existing cache atomically without preemptive rm and retries Windows lock errors', async () => {
+    const storage = tempDir()
+    const cacheDir = join(storage, 'android-cache')
+    const cachePath = join(cacheDir, 'dsh-carry-v1.2.3.apk')
+    const { mkdirSync } = await import('node:fs')
+    const { rename } = await import('node:fs/promises')
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(cachePath, Buffer.from('stale-corrupt-apk'))
+
+    const f = fakeReleaseFetch()
+    const lockCodes = ['EPERM', 'EACCES', 'EBUSY'] as const
+    let attempts = 0
+    let existedOnFirstAttempt = false
+    const { service } = newService(storage, f.fetchImpl, {
+      renameRetryDelayMs: 1,
+      renameFile: async (source, destination) => {
+        attempts += 1
+        if (attempts === 1) existedOnFirstAttempt = existsSync(destination)
+        const lockCode = lockCodes[attempts - 1]
+        if (lockCode) {
+          throw Object.assign(new Error(`${lockCode}: file locked`), { code: lockCode, syscall: 'rename' })
+        }
+        await rename(source, destination)
+      },
+    })
+
+    const info = await service.prepareLanDownload('http://192.168.1.5:43128')
+    expect(info.ok).toBe(true)
+    expect(existedOnFirstAttempt).toBe(true)
+    expect(attempts).toBe(4)
+    expect(readFileSync(cachePath).equals(APK_BYTES)).toBe(true)
+    expect(readdirSync(cacheDir)).toEqual(['dsh-carry-v1.2.3.apk'])
+  })
+
+  it('classifies filesystem and disk errors during staging as STORAGE rather than NETWORK', async () => {
+    const storage1 = tempDir()
+    const f1 = fakeReleaseFetch()
+    let renameAttempts = 0
+    const first = newService(storage1, f1.fetchImpl, {
+      renameRetryDelayMs: 1,
+      renameFile: async () => {
+        renameAttempts += 1
+        throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM', syscall: 'rename' })
+      },
+    })
+    await expect(first.service.prepareLanDownload('http://192.168.1.5:43128')).rejects.toMatchObject({
+      code: 'STORAGE',
+    })
+    expect(renameAttempts).toBe(5)
+    expect(readdirSync(join(storage1, 'android-cache'))).toEqual([])
+
+    const storage2 = tempDir()
+    const f2 = fakeReleaseFetch()
+    const second = newService(storage2, f2.fetchImpl, {
+      renameRetryDelayMs: 1,
+      renameFile: async () => {
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC', syscall: 'rename' })
+      },
+    })
+    await expect(second.service.prepareLanDownload('http://192.168.1.5:43128')).rejects.toMatchObject({
+      code: 'STORAGE',
+    })
+    expect(readdirSync(join(storage2, 'android-cache'))).toEqual([])
+  })
 })
 
 async function rawHttpCall(

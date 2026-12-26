@@ -151,123 +151,170 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       )
     }
     const manage = createManageHandler(() => activeController)
-    activeController = new HostController({
-      storage,
-      legacyStorage,
-      config: {
-        ...config,
-        certificateDir: config.certificateDir || process.env.DSH_RC_CERTIFICATE_DIR || FRPC_CERTIFICATE_DIR,
-      },
-      hostIdentity,
-      discovery,
-      nodeVersion: NODE_VERSION,
-      connection: ready.connection,
-      upstreamOrigin,
-      authentication,
-      logWarn: (message) => ready.logger?.warn?.(message),
-      onManage: manage,
-      pushBridge: pushService,
-    })
-    controller = activeController
-    if (disposed) activeController.markDisposed()
-
-    await activeController.init()
-
-    const localHandler = async (
-      req: IncomingMessage,
-      res: ServerResponse,
-      peer?: { readonly signal?: AbortSignal; readonly principal?: { readonly kind?: string } },
-    ) => {
-      const legacyReject = readConnectionService<(request: IncomingMessage) => number | undefined>(
-        ready,
-        ready.connection,
-        'requestRejection',
-      )
-      const rejection =
-        typeof legacyReject === 'function'
-          ? legacyReject.call(ready.connection, req)
-          : !peer || peer.signal?.aborted
-            ? 401
-            : peer.principal?.kind !== 'owner'
-              ? 403
-              : undefined
-      // The gateway is itself a loopback caller holding the Host session; what it forwards is never local.
-      if (
-        rejection ||
-        req.headers[REMOTE_MARK] !== undefined ||
-        activeController.isInternalRequest(req) ||
-        !isLoopback(req.socket.remoteAddress) ||
-        !sameOrigin(req)
-      ) {
-        json(res, rejection ?? 403, { error: '本机面板需要宿主认证和本机连接。' })
-        return
-      }
-      if (req.method !== 'POST') {
-        json(res, 405, { error: 'POST only' })
-        return
-      }
-      try {
-        json(res, 200, await manage(await body(req), true))
-      } catch (failure) {
-        if (failure instanceof LocalizedManageError) {
-          json(res, failure.status, failure.toPayload())
-        } else {
-          json(res, 400, { error: failure instanceof Error ? failure.message : '操作失败。' })
+    let scopeDisposed = false
+    let detachPush: (() => void) | undefined
+    let detachServiceWatch: (() => void) | undefined
+    let teardownPromise: Promise<void> | undefined
+    const isScopeInactive = (): boolean => disposed || scopeDisposed || !ready.get('webServer')
+    const teardown = (): Promise<void> => {
+      if (teardownPromise) return teardownPromise
+      scopeDisposed = true
+      detachServiceWatch?.()
+      detachServiceWatch = undefined
+      detachPush?.()
+      detachPush = undefined
+      activeController?.markDisposed()
+      if (controller === activeController) controller = undefined
+      teardownPromise = (async () => {
+        try {
+          await activeController?.stop({ persist: false })
+        } finally {
+          pushService?.dispose()
+          const proxy = cachedPushProxy?.client
+          cachedPushProxy = undefined
+          if (proxy) void proxy.close().catch(() => undefined)
+          activeController?.disposeResources()
         }
-      }
+      })()
+      return teardownPromise
     }
 
-    ready.effect(() => {
-      const detachPush = pushService?.attach(ready)
-      return () => {
-        detachPush?.()
-        pushService?.dispose()
-        const proxy = cachedPushProxy?.client
-        cachedPushProxy = undefined
-        if (proxy) void proxy.close().catch(() => undefined)
-        activeController.disposeResources()
-      }
-    }, 'remote-control public access')
-    ready.effect(
-      () =>
-        ready.webServer.register({
-          kind: 'exact',
-          path: MANAGE_PATH,
-          auth: 'required',
-          handler: localHandler,
-        } as Parameters<typeof ready.webServer.register>[0]),
-      'remote-control local management',
-    )
-    // Desktop's trusted IPC/Fetch carrier bypasses node:http. The outer gateway
-    // handles this exact route itself and never forwards remote approval requests.
-    ready.effect(
-      () =>
-        ready.connection.fetch.register({
-          path: MANAGE_PATH,
-          methods: ['POST'],
-          requestBody: 'buffered',
-          fetch: async (request) => {
-            if (request.headers.has(REMOTE_MARK))
-              return Response.json({ error: '本机面板需要宿主认证和本机连接。' }, { status: 403 })
-            try {
-              const input = await request.json()
-              return Response.json(await manage(input as Record<string, unknown>, true), {
-                headers: { 'cache-control': 'no-store' },
-              })
-            } catch (failure) {
-              if (failure instanceof LocalizedManageError) {
-                return Response.json(failure.toPayload(), { status: failure.status })
-              }
-              return Response.json(
-                { error: failure instanceof Error ? failure.message : '操作失败。' },
-                { status: 400 },
-              )
-            }
-          },
-        }),
-      'remote-control Desktop management',
-    )
+    try {
+      activeController = new HostController({
+        storage,
+        legacyStorage,
+        config: {
+          ...config,
+          certificateDir: config.certificateDir || process.env.DSH_RC_CERTIFICATE_DIR || FRPC_CERTIFICATE_DIR,
+        },
+        hostIdentity,
+        discovery,
+        nodeVersion: NODE_VERSION,
+        connection: ready.connection,
+        upstreamOrigin,
+        authentication,
+        logWarn: (message) => ready.logger?.warn?.(message),
+        onManage: manage,
+        pushBridge: pushService,
+      })
+      controller = activeController
+      if (disposed) activeController.markDisposed()
 
-    await activeController.restoreConnection()
+      // Register cleanup before any async initialization so webServer reloads, mid-init disposal,
+      // or init() failures always stop the gateway, tunnels, child processes, and push service.
+      ready.effect(() => {
+        detachServiceWatch = ready.on('internal/service', (serviceName: string) => {
+          if (serviceName === 'webServer') scopeDisposed = true
+        })
+        return teardown
+      }, 'remote-control public access')
+
+      await activeController.init()
+      if (isScopeInactive()) {
+        await teardown()
+        return
+      }
+
+      const localHandler = async (
+        req: IncomingMessage,
+        res: ServerResponse,
+        peer?: { readonly signal?: AbortSignal; readonly principal?: { readonly kind?: string } },
+      ) => {
+        const legacyReject = readConnectionService<(request: IncomingMessage) => number | undefined>(
+          ready,
+          ready.connection,
+          'requestRejection',
+        )
+        const rejection =
+          typeof legacyReject === 'function'
+            ? legacyReject.call(ready.connection, req)
+            : !peer || peer.signal?.aborted
+              ? 401
+              : peer.principal?.kind !== 'owner'
+                ? 403
+                : undefined
+        // The gateway is itself a loopback caller holding the Host session; what it forwards is never local.
+        if (
+          rejection ||
+          req.headers[REMOTE_MARK] !== undefined ||
+          activeController.isInternalRequest(req) ||
+          !isLoopback(req.socket.remoteAddress) ||
+          !sameOrigin(req)
+        ) {
+          json(res, rejection ?? 403, { error: '本机面板需要宿主认证和本机连接。' })
+          return
+        }
+        if (req.method !== 'POST') {
+          json(res, 405, { error: 'POST only' })
+          return
+        }
+        try {
+          json(res, 200, await manage(await body(req), true))
+        } catch (failure) {
+          if (failure instanceof LocalizedManageError) {
+            json(res, failure.status, failure.toPayload())
+          } else {
+            json(res, 400, { error: failure instanceof Error ? failure.message : '操作失败。' })
+          }
+        }
+      }
+
+      ready.effect(() => {
+        detachPush = pushService?.attach(ready)
+        return () => {
+          detachPush?.()
+          detachPush = undefined
+        }
+      }, 'remote-control web push')
+      ready.effect(
+        () =>
+          ready.webServer.register({
+            kind: 'exact',
+            path: MANAGE_PATH,
+            auth: 'required',
+            handler: localHandler,
+          } as Parameters<typeof ready.webServer.register>[0]),
+        'remote-control local management',
+      )
+      // Desktop's trusted IPC/Fetch carrier bypasses node:http. The outer gateway
+      // handles this exact route itself and never forwards remote approval requests.
+      ready.effect(
+        () =>
+          ready.connection.fetch.register({
+            path: MANAGE_PATH,
+            methods: ['POST'],
+            requestBody: 'buffered',
+            fetch: async (request) => {
+              if (request.headers.has(REMOTE_MARK))
+                return Response.json({ error: '本机面板需要宿主认证和本机连接。' }, { status: 403 })
+              try {
+                const input = await request.json()
+                return Response.json(await manage(input as Record<string, unknown>, true), {
+                  headers: { 'cache-control': 'no-store' },
+                })
+              } catch (failure) {
+                if (failure instanceof LocalizedManageError) {
+                  return Response.json(failure.toPayload(), { status: failure.status })
+                }
+                return Response.json(
+                  { error: failure instanceof Error ? failure.message : '操作失败。' },
+                  { status: 400 },
+                )
+              }
+            },
+          }),
+        'remote-control Desktop management',
+      )
+
+      if (isScopeInactive()) {
+        await teardown()
+        return
+      }
+      await activeController.restoreConnection()
+    } catch (failure) {
+      await teardown()
+      if (isScopeInactive()) return
+      throw failure
+    }
   })
 }

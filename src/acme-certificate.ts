@@ -149,6 +149,7 @@ export function createCertificateManager(options: CertificateManagerOptions): Ce
     startAutoRenew() {
       if (timer) return
       timer = setInterval(() => {
+        if (options.shouldAutoRenew && !options.shouldAutoRenew()) return
         void ensure().catch(() => undefined)
       }, RENEW_INTERVAL_MS)
       timer.unref?.()

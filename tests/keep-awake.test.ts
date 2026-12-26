@@ -203,4 +203,61 @@ describe('KeepAwakeController', () => {
       await controller.dispose()
     }
   })
+
+  it('terminates an in-flight spawning helper immediately on dispose instead of waiting for readyTimeoutMs', async () => {
+    const spawned: FakeChild[] = []
+    const spawn: KeepAwakeSpawn = () => {
+      // Never emits READY and ignores stdin EOF so only an immediate kill can terminate it.
+      const child = createFakeChild(false)
+      spawned.push(child)
+      return child as unknown as ChildProcess
+    }
+    const controller = new KeepAwakeController({
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      readyTimeoutMs: 10_000,
+      spawn,
+    })
+    const pendingSync = controller.sync(true)
+    await vi.waitFor(() => expect(spawned).toHaveLength(1))
+
+    const startedAt = Date.now()
+    await controller.dispose()
+    await pendingSync
+    const elapsedMs = Date.now() - startedAt
+
+    expect(elapsedMs).toBeLessThan(1_000)
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.stdin.writableEnded).toBe(true)
+    expect(spawned[0]!.kill).toHaveBeenCalledTimes(1)
+    expect(controller.status().active).toBe(false)
+  })
+
+  it('cancels an in-flight spawning helper promptly when sync(false) arrives', async () => {
+    const spawned: FakeChild[] = []
+    const spawn: KeepAwakeSpawn = () => {
+      const child = createFakeChild(false)
+      spawned.push(child)
+      return child as unknown as ChildProcess
+    }
+    const controller = new KeepAwakeController({
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      readyTimeoutMs: 10_000,
+      spawn,
+    })
+    try {
+      const pendingOn = controller.sync(true)
+      await vi.waitFor(() => expect(spawned).toHaveLength(1))
+      const startedAt = Date.now()
+      const offStatus = await controller.sync(false)
+      await pendingOn
+      expect(Date.now() - startedAt).toBeLessThan(1_000)
+      expect(spawned).toHaveLength(1)
+      expect(spawned[0]!.kill).toHaveBeenCalledTimes(1)
+      expect(offStatus.active).toBe(false)
+    } finally {
+      await controller.dispose()
+    }
+  })
 })

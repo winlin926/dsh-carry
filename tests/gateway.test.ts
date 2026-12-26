@@ -1382,4 +1382,154 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     await (await fetch(`${base}/assets/nostore-abc12345.js`, { headers: { cookie } })).text()
     expect(upstreamCalls).toBe(7)
   })
+
+  it('never emits Set-Cookie on public immutable static assets, privatizes public upstream Cache-Control when Set-Cookie is sent, and clears the cookie on unpairSelf', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-b1-'))
+    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const upstream = createServer((req, res) => {
+      if (req.url === '/assets/bundle-abc12345.js') {
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', etag: '"bundle-1"' })
+        res.end('console.log("immutable");')
+        return
+      }
+      if (req.url === '/api/public-cache') {
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'cache-control': 'public, s-maxage=600, max-age=3600',
+        })
+        res.end('{"ok":true}')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{"ok":true}')
+    })
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+    cleanup.push(async () => {
+      upstream.closeAllConnections()
+      await new Promise<void>((resolve) => upstream.close(() => resolve()))
+    })
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const claim = pairing.request(pairing.issue().token, 'Phone')
+    pairing.approve(claim.id)
+    const credential = pairing.claim(claim.id, claim.key).credential!
+    let unpairedId: string | undefined
+    const gateway = new Gateway({
+      pairing,
+      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamCookie: () => 'host=1',
+      manage: async (input, _local, callerDeviceId) => {
+        if (input.action === 'unpairSelf') {
+          unpairedId = callerDeviceId
+          return { revoked: true }
+        }
+        return { ok: true }
+      },
+      index: async () => '<!doctype html>',
+      boot: () => '',
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+    const base = `http://127.0.0.1:${gateway.port}`
+    const cookie = `dsh_rc=${credential}`
+
+    // 1. Immutable static asset: cache miss, cache hit, and 304 must NEVER emit Set-Cookie.
+    const miss = await fetch(`${base}/assets/bundle-abc12345.js`, { headers: { cookie } })
+    expect(miss.status).toBe(200)
+    expect(miss.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(miss.headers.get('set-cookie')).toBeNull()
+
+    const hit = await fetch(`${base}/assets/bundle-abc12345.js`, { headers: { cookie } })
+    expect(hit.status).toBe(200)
+    expect(hit.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(hit.headers.get('set-cookie')).toBeNull()
+
+    const notModified = await fetch(`${base}/assets/bundle-abc12345.js`, {
+      headers: { cookie, 'if-none-match': '"bundle-1"' },
+    })
+    expect(notModified.status).toBe(304)
+    expect(notModified.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(notModified.headers.get('set-cookie')).toBeNull()
+
+    // 2. Non-immutable proxied response with upstream `public` Cache-Control is rewritten to `private` when Set-Cookie is emitted.
+    const dyn = await fetch(`${base}/api/public-cache`, { headers: { cookie } })
+    expect(dyn.status).toBe(200)
+    expect(dyn.headers.get('set-cookie')).toContain(`dsh_rc=${credential}`)
+    expect(dyn.headers.get('set-cookie')).toContain('Max-Age=2592000')
+    const dynCc = dyn.headers.get('cache-control') ?? ''
+    expect(dynCc).toContain('private')
+    expect(dynCc).not.toMatch(/\bpublic\b/i)
+    expect(dynCc).not.toMatch(/\bs-maxage\b/i)
+
+    // 3. Normal manage action renews the 30-day cookie.
+    const statusRes = await fetch(`${base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: base, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'status' }),
+    })
+    expect(statusRes.status).toBe(200)
+    expect(statusRes.headers.get('set-cookie')).toContain(`dsh_rc=${credential}`)
+    expect(statusRes.headers.get('set-cookie')).toContain('Max-Age=2592000')
+
+    // 4. unpairSelf clears dsh_rc and MUST NOT emit a 30-day renewal cookie.
+    const unpairRes = await fetch(`${base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: base, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'unpairSelf' }),
+    })
+    expect(unpairRes.status).toBe(200)
+    expect(unpairedId).toBe(pairing.list()[0]!.id)
+    const unpairCookie = unpairRes.headers.get('set-cookie') ?? ''
+    expect(unpairCookie).toContain('dsh_rc=;')
+    expect(unpairCookie).toContain('Max-Age=0')
+    expect(unpairCookie).toContain('Expires=Thu, 01 Jan 1970 00:00:00 GMT')
+    expect(unpairCookie).not.toContain(credential)
+    expect(unpairCookie).not.toContain('Max-Age=2592000')
+  })
+
+  it('isolates global, proxy-ceiling, and per-device rate limits from high-cardinality pairing claim floods', async () => {
+    const f = await fixture()
+    const deviceId = f.pairing.list()[0]!.id
+    const internal = f.gateway as unknown as {
+      rates: Map<string, { count: number; until: number }>
+      deviceRates: Map<string, { count: number; until: number }>
+      subjectRates: Map<string, Map<string, { count: number; until: number }>>
+      rate(bucket: string, subject: string, limit: number): boolean
+    }
+    const until = Date.now() + 60_000
+    // Seed global, proxy-ceiling, and per-device buckets right near their ceilings.
+    internal.rates.set('pair-claim:proxy-ceiling:loopback', { count: 35_999, until })
+    internal.rates.set('pair-request:global:203.0.113.10', { count: 1_200, until })
+    internal.deviceRates.set(`manage:${deviceId}`, { count: 300, until })
+    internal.deviceRates.set(`direct-signal:${deviceId}`, { count: 120, until })
+
+    // Flood 25,000 unique high-cardinality pairing claim IDs (> 20,000 FIFO cap).
+    for (let i = 0; i < 25_000; i += 1) {
+      expect(internal.rate('pair-claim:ticket', `fake-claim-id-${i}`, 1000)).toBe(true)
+    }
+
+    // High-cardinality map is bounded at 20,000, while global/proxy-ceiling/device limits were NOT evicted.
+    expect(internal.subjectRates.get('pair-claim:ticket')?.size).toBe(20_000)
+    expect(internal.rates.get('pair-claim:proxy-ceiling:loopback')?.count).toBe(35_999)
+    expect(internal.rates.get('pair-request:global:203.0.113.10')?.count).toBe(1_200)
+    expect(internal.deviceRates.get(`manage:${deviceId}`)?.count).toBe(300)
+    expect(internal.deviceRates.get(`direct-signal:${deviceId}`)?.count).toBe(120)
+
+    // Real HTTP /rc/pair/claim hits the proxy ceiling after 1 more request (36,000 allowed, 36,001 -> 429).
+    const postClaim = (id: string) =>
+      fetch(`${f.base}/rc/pair/claim`, {
+        method: 'POST',
+        headers: { origin: f.base, 'content-type': 'application/json' },
+        body: JSON.stringify({ id, key: 'k' }),
+      })
+    expect((await postClaim('final-allowed-id')).status).toBe(400)
+    expect((await postClaim('over-ceiling-id')).status).toBe(429)
+
+    // Per-device manage rate limit also remained intact after the 25,000-entry ticket flood.
+    const manageRes = await fetch(`${f.base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: f.base, cookie: f.cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'status' }),
+    })
+    expect(manageRes.status).toBe(429)
+  })
 })

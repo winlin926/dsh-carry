@@ -919,6 +919,7 @@ describe('Web Push send-time SSRF protection', () => {
   it('uses the proxy transport only for allowlisted push providers', async () => {
     const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
     const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/a')
+    const lookup = vi.fn(async () => [{ address: '142.250.190.78', family: 4 }])
     const proxyFetch: PushProxyFetch = vi.fn(async (_input, _init, proxyUrl) => {
       expect(proxyUrl).toBe('http://127.0.0.1:7890')
       return new Response(null, { status: 201 })
@@ -929,12 +930,71 @@ describe('Web Push send-time SSRF protection', () => {
       fetchImpl: directFetch,
       proxyFetchImpl: proxyFetch,
       resolveProxy: async () => 'http://127.0.0.1:7890',
-      lookup: async () => [{ address: '142.250.190.78', family: 4 }],
+      lookup,
     })
     const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
     expect(result).toMatchObject({ ok: true, status: 201 })
     expect(proxyFetch).toHaveBeenCalledTimes(1)
     expect(directFetch).not.toHaveBeenCalled()
+    expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('delivers proxied push without local DNS even under DNS poisoning or proxy-only networks', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/poisoned')
+
+    // Case 1: local DNS is poisoned to loopback / private benchmark space.
+    const poisonedLookup = vi.fn(async () => [{ address: '127.0.0.1', family: 4 }])
+    const proxyFetch1: PushProxyFetch = vi.fn(async () => new Response(null, { status: 201 }))
+    const engine1 = new WebPushEngine({
+      vapid,
+      proxyFetchImpl: proxyFetch1,
+      resolveProxy: async () => 'http://127.0.0.1:7897',
+      lookup: poisonedLookup,
+    })
+    expect(await engine1.send({ endpoint: client.endpoint, keys: client.keys }, { ok: 1 })).toMatchObject({
+      ok: true,
+      status: 201,
+    })
+    expect(poisonedLookup).not.toHaveBeenCalled()
+    expect(proxyFetch1).toHaveBeenCalledTimes(1)
+
+    // Case 2: proxy-only intranet where local DNS cannot resolve external domains at all.
+    const failingLookup = vi.fn(async () => {
+      throw Object.assign(new Error('getaddrinfo ENOTFOUND fcm.googleapis.com'), { code: 'ENOTFOUND' })
+    })
+    const proxyFetch2: PushProxyFetch = vi.fn(async () => new Response(null, { status: 201 }))
+    const engine2 = new WebPushEngine({
+      vapid,
+      proxyFetchImpl: proxyFetch2,
+      resolveProxy: async () => 'http://127.0.0.1:7897',
+      lookup: failingLookup,
+    })
+    expect(await engine2.send({ endpoint: client.endpoint, keys: client.keys }, { ok: 2 })).toMatchObject({
+      ok: true,
+      status: 201,
+    })
+    expect(failingLookup).not.toHaveBeenCalled()
+    expect(proxyFetch2).toHaveBeenCalledTimes(1)
+
+    // Case 3: literal IPs, localhost, and non-allowlisted hosts are still refused without DNS lookup.
+    for (const badEndpoint of ['https://127.0.0.1/send', 'https://localhost/send', 'https://attacker.example/send']) {
+      const proxyFetchBad = vi.fn(async () => new Response(null, { status: 201 }))
+      const lookupBad = vi.fn(async () => [{ address: '93.184.216.34', family: 4 }])
+      const engineBad = new WebPushEngine({
+        vapid,
+        proxyFetchImpl: proxyFetchBad,
+        resolveProxy: async () => 'http://127.0.0.1:7897',
+        lookup: lookupBad,
+      })
+      const badClient = createClientSubscription(badEndpoint)
+      const res = await engineBad.send({ endpoint: badClient.endpoint, keys: badClient.keys }, { ok: 0 })
+      expect(res.ok, badEndpoint).toBe(false)
+      expect(lookupBad, badEndpoint).not.toHaveBeenCalled()
+      expect(proxyFetchBad, badEndpoint).not.toHaveBeenCalled()
+    }
+    expect(isProxyAllowedPushHost('.push.apple.com')).toBe(false)
+    expect(isProxyAllowedPushHost('127.0.0.1')).toBe(false)
   })
 
   it('pins the actual socket lookup to validated addresses while preserving the Host header', async () => {
