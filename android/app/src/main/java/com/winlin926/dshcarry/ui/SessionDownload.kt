@@ -6,7 +6,7 @@ import android.os.Environment
 import android.webkit.URLUtil
 import android.widget.Toast
 import com.winlin926.dshcarry.R
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.util.Locale
 
@@ -36,7 +36,7 @@ internal fun SessionWebViewActivity.downloadAttachment(
     val description = getString(R.string.session_download_description)
     // Fetch engine cookies off the main thread (GeckoView reads HttpOnly cookies via WebExtension).
     Thread({
-        val cookie = BrowserEngineFactory.cookieStore(appContext).getCookieHeader(url)
+        val cookie = GeckoRuntimeHolder.getCookieHeader(url)
         runOnUiThread {
             if (isDestroyed || isFinishing) return@runOnUiThread
             val request = DownloadManager.Request(cleanUri)

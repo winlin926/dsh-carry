@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bridgeScript } from './build-bridge.mjs'
 import { chromium } from 'playwright'
+import { chromiumArgs, readConnection, waitForPairingQr } from './qa-panel.mjs'
 
 // Real Chromium smoke for the compiled client rendered by an isolated QA Host.
 // Run `pnpm build` first; this script never modifies production source or the running GUI.
@@ -14,7 +14,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const qaRoot = join(root, '.qa')
 const runDirectory = `mobile-smoke-${Date.now().toString(36)}-${process.pid}`
 const runPath = join(qaRoot, runDirectory)
-const profileDir = mkdtempSync(join(tmpdir(), 'dsh-mobile-smoke-'))
 const delay = (ms) => new Promise((resolveDelay) => setTimeout(resolveDelay, ms))
 
 function latestMtime(directory) {
@@ -477,6 +476,13 @@ async function measure(page) {
       }
     }
     const dialog = document.querySelector('.dsrc-dialog[open]')
+    // The device actions use inline-flex and must disappear during a rename.
+    const actionsProbe = document.createElement('div')
+    actionsProbe.className = 'dsrc-device-right'
+    actionsProbe.hidden = true
+    dialog.append(actionsProbe)
+    const actionsHidden = getComputedStyle(actionsProbe).display === 'none'
+    actionsProbe.remove()
     const body = dialog?.querySelector('.dsrc-desktop-body')
     const qr = dialog?.querySelector('.dsrc-qr-code')
     const image = qr?.querySelector('img')
@@ -490,6 +496,7 @@ async function measure(page) {
         : null
     }
     return {
+      actionsHidden,
       viewport: { width: innerWidth, height: innerHeight },
       document: {
         scrollWidth: document.documentElement.scrollWidth,
@@ -539,6 +546,7 @@ async function measure(page) {
 
 function validate(metrics, width) {
   const { dialog, body, qr, actions, copy, refresh, close } = metrics
+  assert.ok(metrics.actionsHidden, 'hidden device actions are still visible')
   assert.equal(metrics.viewport.width, width, 'viewport width changed')
   assert.ok(
     metrics.document.scrollWidth <= metrics.document.clientWidth + 1,
@@ -628,7 +636,7 @@ try {
   let connection
   while (Date.now() < deadline) {
     if (existsSync(connectionFile)) {
-      connection = JSON.parse(readFileSync(connectionFile, 'utf8'))
+      connection = readConnection(runPath)
       break
     }
     if (launcher.exitCode !== null) throw new Error(`launch-qa exited before readiness (code ${launcher.exitCode})`)
@@ -637,7 +645,7 @@ try {
   if (!connection) throw new Error('isolated QA Host did not become ready within 75s')
   hostPid = connection.pid
 
-  browser = await chromium.launch({ headless: true, args: ['--proxy-server=direct://', '--proxy-bypass-list=*'] })
+  browser = await chromium.launch({ headless: true, args: chromiumArgs() })
   await checkComposer(browser)
   await checkDirectoryPicker(browser)
   await checkSessionBack(browser)
@@ -664,15 +672,7 @@ try {
   await page.waitForSelector('.dsrc-dialog[open] .dsrc-host', { state: 'visible', timeout: 30_000 })
   const powerOff = page.locator('.dsrc-dialog[open] .dsrc-host[data-state="off"] .dsrc-power').first()
   if (await powerOff.count()) await powerOff.click()
-  await page.waitForSelector('.dsrc-dialog[open] .dsrc-qr-code img', { state: 'visible', timeout: 20_000 })
-  await page.waitForFunction(
-    () => {
-      const image = document.querySelector('.dsrc-dialog[open] .dsrc-qr-code img')
-      return image?.complete === true && image.naturalWidth > 0
-    },
-    undefined,
-    { timeout: 10_000 },
-  )
+  await waitForPairingQr(page)
 
   const reports = []
   for (const width of [390, 320]) {
@@ -703,7 +703,6 @@ try {
   if (existsSync(runPath) && resolve(runPath) === join(root, '.qa', runDirectory)) {
     rmSync(runPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
-  rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 }
 if (failure) {
   console.error(failure.stack || failure)

@@ -62,7 +62,6 @@ import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeMode
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteState
 import com.winlin926.dshcarry.model.HostRouteType
@@ -1116,7 +1115,7 @@ private fun AboutSheet(
                 )
                 AboutInfoRow(
                     label = stringResource(R.string.settings_about_engine),
-                    value = BrowserEngineFactory.ENGINE_LABEL,
+                    value = "GeckoView 150",
                     mono = true,
                 )
                 HorizontalDivider(

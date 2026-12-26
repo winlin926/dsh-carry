@@ -10,7 +10,7 @@ import android.provider.Settings
 import android.widget.Toast
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HttpProbeCall
 import com.winlin926.dshcarry.net.RouteAccess
@@ -60,9 +60,8 @@ internal object AppUpdateHelper {
     }
 
     fun fetchManifestFromPairedHosts(appContext: Context, preferredOrigin: String?): UpdateManifest? {
-        val cookieStore = BrowserEngineFactory.cookieStore(appContext)
         for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
-            val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
+            val cookie = runCatching { GeckoRuntimeHolder.getCookieHeader(origin) }.getOrNull() ?: continue
             if (cookie.isBlank()) continue
             val manifest = HostUpdateRelay.fetchManifestFromHost(origin, cookie)
             if (manifest != null) return manifest
@@ -77,12 +76,11 @@ internal object AppUpdateHelper {
         transfer: UpdateTransfer,
         onPreparing: () -> Unit,
     ): Pair<String, String>? {
-        val cookieStore = BrowserEngineFactory.cookieStore(appContext)
         for (origin in candidateUpdateOrigins(appContext, preferredOrigin, transfer)) {
             if (transfer.cancelled) break
             val host = runCatching { URI(origin).host }.getOrNull() ?: continue
             if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) continue
-            val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
+            val cookie = runCatching { GeckoRuntimeHolder.getCookieHeader(origin) }.getOrNull() ?: continue
             if (cookie.isBlank()) continue
             onPreparing()
             val lanUrl = HostUpdateRelay.prepareLanApkUrl(origin, cookie, manifest, transfer)

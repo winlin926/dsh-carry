@@ -17,7 +17,7 @@ export const bootConfig: UserConfig = {
 }
 
 const host: UserConfig = {
-  entry: ['lib/types/index.js'],
+  entry: ['src/index.ts'],
   outDir: 'lib',
   format: 'esm',
   platform: 'node',
@@ -34,7 +34,7 @@ const host: UserConfig = {
 }
 
 const client: UserConfig = {
-  entry: { client: 'lib/types/client/index.js' },
+  entry: { client: 'src/client/index.tsx' },
   outDir: 'lib',
   format: 'cjs',
   platform: 'browser',

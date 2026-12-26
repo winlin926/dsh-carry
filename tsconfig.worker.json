@@ -3,10 +3,11 @@
   "compilerOptions": {
     "types": [],
     "lib": ["ES2024", "WebWorker"],
-    "rootDir": "scripts/browser",
+    "rootDir": "src/browser",
     "noEmit": true,
     "declaration": false,
     "moduleDetection": "legacy"
   },
-  "include": ["scripts/browser/worker.ts"]
+  "include": ["src/browser/worker.ts"],
+  "exclude": []
 }

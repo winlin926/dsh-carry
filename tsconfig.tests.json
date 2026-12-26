@@ -13,8 +13,7 @@
     "tests/**/*.ts",
     "tests/**/*.tsx",
     "*.config.ts",
-    "android/bridge/**/*.ts",
-    "scripts/browser/pairing.ts"
+    "android/bridge/**/*.ts"
   ],
-  "exclude": ["lib", "node_modules"]
+  "exclude": ["lib", "node_modules", "src/browser/worker.ts"]
 }

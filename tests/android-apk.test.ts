@@ -1,8 +1,8 @@
+import { tempDir, listenLoopback, availablePort } from './fixtures/resources.js'
 import { createHash, generateKeyPairSync } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -42,12 +42,6 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   vi.restoreAllMocks()
 })
-
-function tempDir(prefix = 'dsh-rc-android-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
 
 const APK_BYTES = Buffer.from('dsh-carry fake apk payload for tests\n'.repeat(40))
 const sha256 = (value: Buffer | string) => createHash('sha256').update(value).digest('hex')
@@ -911,12 +905,7 @@ async function gatewayFixture(
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end('<!doctype html><html><body>ok</body></html>')
   })
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  cleanups.push(async () => {
-    upstream.closeAllConnections()
-    await new Promise<void>((resolve) => upstream.close(() => resolve()))
-  })
-  const upstreamPort = (upstream.address() as { port: number }).port
+  const upstreamPort = await listenLoopback(upstream)
   const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: () => {} })
   const gateway = new Gateway({
     pairing,
@@ -1098,10 +1087,7 @@ describe('Gateway LAN-only APK download route', () => {
 
   it('rejects forwarded headers even when the gateway runs behind LAN TLS', async () => {
     const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/lan-tls/${name}.pem`, import.meta.url))
-    const probe = createServer()
-    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
-    const port = (probe.address() as { port: number }).port
-    await new Promise<void>((resolve) => probe.close(() => resolve()))
+    const port = await availablePort()
     const material = await readLanTls(
       { hostname: 'lan.example.test', certFile: fixture('server'), keyFile: fixture('key-1') },
       port,
@@ -1307,11 +1293,7 @@ describe('Android App manage action wiring and controller behavior', () => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
       res.end('<!doctype html><html><body>ok</body></html>')
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanups.push(async () => {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    })
+    const upstreamPort = await listenLoopback(upstream)
     const keyPair = generateKeyPairSync('ed25519')
     const der = keyPair.publicKey.export({ format: 'der', type: 'spki' })
     const derived = identityOfPublicKey(der)
@@ -1350,7 +1332,7 @@ describe('Android App manage action wiring and controller behavior', () => {
       nodeVersion: '0.11.1',
       connection: { createPeer: () => ({ principal: { kind: 'owner' }, dispose: () => {} }) } as never,
       authentication: { register: () => () => {} },
-      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       onManage: manage,
       androidApk: fakeService as unknown as AndroidApkService,
     })

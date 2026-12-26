@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tempDir } from './fixtures/resources.js'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
@@ -12,19 +12,7 @@ import {
 } from '../src/host/directory-browser.js'
 import { LocalizedManageError } from '../src/shared/manage-contract.js'
 
-const tempDirs: string[] = []
-function makeTempDir(prefix = 'dsh-rc-dir-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  resetDrivesCacheForTests()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+afterEach(resetDrivesCacheForTests)
 
 describe('directory-browser path and name validation', () => {
   it('accepts only fully qualified paths on Windows and POSIX', () => {
@@ -77,7 +65,7 @@ describe('directory-browser path and name validation', () => {
 
 describe('listHostDirectories and createHostDirectory', () => {
   it('lists sorted subdirectories, flags hidden entries, and skips regular files', async () => {
-    const root = makeTempDir()
+    const root = tempDir()
     mkdirSync(join(root, 'Desktop'))
     mkdirSync(join(root, 'zebra'))
     mkdirSync(join(root, 'alpha'))
@@ -101,7 +89,7 @@ describe('listHostDirectories and createHostDirectory', () => {
   })
 
   it('defaults to homeDir when path is omitted and bounds large directories', async () => {
-    const home = makeTempDir()
+    const home = tempDir()
     for (const name of ['d1', 'd2', 'd3', 'd4', 'd5']) {
       mkdirSync(join(home, name))
     }
@@ -118,7 +106,7 @@ describe('listHostDirectories and createHostDirectory', () => {
   })
 
   it('returns structured bilingual errors for missing, non-directory, or relative paths', async () => {
-    const root = makeTempDir()
+    const root = tempDir()
     const file = join(root, 'plain.txt')
     writeFileSync(file, 'not a dir')
 
@@ -137,7 +125,7 @@ describe('listHostDirectories and createHostDirectory', () => {
   })
 
   it('creates child directories and maps duplicate or invalid names cleanly', async () => {
-    const root = makeTempDir()
+    const root = tempDir()
     const created = await createHostDirectory(root, '  workspace-new  ')
     expect(created).toEqual({
       name: 'workspace-new',

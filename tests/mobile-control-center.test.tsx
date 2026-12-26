@@ -1,0 +1,385 @@
+// @vitest-environment jsdom
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { expect, it, vi } from 'vitest'
+import {
+  arrayBufferToBase64Url,
+  clearMobileAssetCaches,
+  parseNativeBackgroundNotifyState,
+  urlBase64ToUint8Array,
+  waitForPushRegistration,
+} from '../src/client/components/mobile-control-helpers.js'
+import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
+import { action, button, en, zh, transport } from './fixtures/panel.js'
+import { makeMobileStatus, panelStatus } from './fixtures/panel-status.js'
+import { mobile, native } from './fixtures/mobile-panel.js'
+import type { Status } from '../src/client/model.js'
+
+function panel(state: Status, locale = en) {
+  const request = vi.fn<typeof fetch>(async () => Response.json(state))
+  transport(request)
+  render(<RemoteControlPanel manager={() => null} locale={locale} />)
+  return request
+}
+const usage = { origin: 'https://stats.example.org', browser: false, app: false }
+
+it.each([en, zh])('shows only the current phone and omits desktop actions', async (language) => {
+  const state = makeMobileStatus({ usage, version: language === en ? undefined : '1.2.2' })
+  panel(state, language)
+  await screen.findByText(state.devices[0]!.name)
+  expect(screen.queryByText(state.devices[1]!.name)).toBeNull()
+  expect(screen.queryByRole('tablist')).toBeNull()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: /Turn off|关闭连接|撤销全部|Revoke all|Get the App|获取 App/ }),
+  ).toBeNull()
+  expect(screen.getByRole('link', { name: 'GitHub' }).getAttribute('href')).toBe(
+    'https://github.com/winlin926/dsh-carry',
+  )
+  expect(Boolean(screen.queryByText('v1.2.2'))).toBe(Boolean(state.version))
+  expect(action('rename-self')).toBeTruthy()
+  expect(action('unpair-self')).toBeTruthy()
+})
+
+it.each(['usage-allow', 'usage-decline', 'Escape'])('submits desktop consent once via %s', async (choice) => {
+  const request = panel(
+    { ...panelStatus(), usage: choice === 'Escape' ? { ...usage, choice: false, prompt: true } : usage },
+    choice === 'usage-allow' ? zh : en,
+  )
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog.dataset.section).toBe('usage-consent')
+  expect(document.activeElement).toBe(action('usage-allow'))
+  if (choice === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' })
+  else fireEvent.click(action(choice))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await waitFor(() =>
+    expect(
+      request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))).filter((body) => body.action === 'usage'),
+    ).toEqual([{ action: 'usage', enabled: choice === 'usage-allow' }]),
+  )
+})
+
+it.each([
+  { ...usage, choice: true, prompt: false },
+  { ...usage, choice: false, prompt: false },
+  { ...usage, origin: '' },
+])('omits consent for settled or unavailable sharing', async (settings) => {
+  panel({ ...panelStatus(), usage: settings })
+  await screen.findByRole('tablist')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(button('Get the App')).toBeTruthy()
+})
+
+it('renames only this phone and keeps a failed unpair open for retry', async () => {
+  const clear = vi.fn()
+  const { command, update } = mobile({ onClearError: clear })
+  fireEvent.click(action('rename-self'))
+  const name = screen.getByRole<HTMLInputElement>('textbox', { name: 'Phone name' })
+  expect(name.maxLength).toBe(40)
+  fireEvent.change(name, { target: { value: ' New phone ' } })
+  fireEvent.keyDown(name, { key: 'Enter' })
+  await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
+  expect(command).toHaveBeenCalledWith('renameSelf', { name: 'New phone' })
+  fireEvent.click(action('unpair-self'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  command.mockResolvedValueOnce(false)
+  await act(async () => {
+    fireEvent.click(button('Unpair'))
+  })
+  update({ error: 'disconnected' })
+  expect(within(screen.getByRole('dialog')).getByRole('alert').textContent).toBe('disconnected')
+  fireEvent.click(button('Unpair'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(command).toHaveBeenLastCalledWith('unpairSelf')
+  expect(clear).toHaveBeenCalled()
+})
+
+it('reprobes only after a successful route change and exposes diagnostics for degraded connections', async () => {
+  const reprobe = vi.fn(async () => 23)
+  vi.stubGlobal('__DSH_RC_CONNECTION__', { reprobe })
+  const { command, update } = mobile()
+  const diagnostic = () => screen.queryByRole('region', { name: 'Connection diagnostics' })
+  expect(diagnostic()).toBeNull()
+  fireEvent.click(screen.getByRole('button', { pressed: true }))
+  expect(command).not.toHaveBeenCalled()
+  fireEvent.click(button('Prefer Public'))
+  await waitFor(() => expect(reprobe).toHaveBeenCalledWith('public'))
+  expect(command).toHaveBeenCalledWith('preferences', { line: 'public' })
+  fireEvent.click(action('reprobe-route'))
+  await screen.findByText('23 ms')
+  for (const phase of ['reconnecting', 'blocked'] as const) {
+    update({ remote: { phase, reason: 'network' } })
+    expect(diagnostic()).toBeTruthy()
+    expect(action('toggle-keep-awake').disabled).toBe(true)
+  }
+})
+
+it('uses relay switching until the native host list and route picker become available', () => {
+  const state = makeMobileStatus({ serviceNode: { origin: location.origin, connected: true, pendingPairings: [] } })
+  const { update } = mobile({ state, remote: { phase: 'connected', route: 'public' } })
+  expect(action('switch-host').getAttribute('href')).toBe('/hosts')
+  expect(sessionStorage.getItem('dsh-rc-has-hosts')).toBe('1')
+  expect(action('toggle-wakelock').disabled).toBe(true)
+  const openHostList = vi.fn(),
+    openAppSettings = vi.fn(() => true)
+  native({ openHostList, openAppSettings, getRoutePreference: () => 'auto' })
+  fireEvent(window, new Event('dsh-rc-native-ready'))
+  expect(action('toggle-wakelock').disabled).toBe(false)
+  expect(document.querySelector('[data-action="toggle-push"]')).toBeNull()
+  expect(screen.getByText(/Update the app to enable/)).toBeTruthy()
+  fireEvent.click(action('switch-host'))
+  expect(openHostList).toHaveBeenCalledOnce()
+  fireEvent.click(action('open-app-settings'))
+  expect(openAppSettings).toHaveBeenCalledOnce()
+  fireEvent.click(action('choose-native-route'))
+  expect(openAppSettings).toHaveBeenLastCalledWith('routes')
+  expect(screen.queryByRole('group', { name: 'Route preference' })).toBeNull()
+  vi.stubGlobal('dshCarryNative', undefined)
+  update({ state })
+  expect(action('switch-host').getAttribute('href')).toBe('/hosts')
+})
+
+it('disables host keep-awake when offline or unsupported and localizes the reason', () => {
+  const { update, command } = mobile({ state: makeMobileStatus({ keepAwake: true }) })
+  fireEvent.click(action('toggle-keep-awake'))
+  expect(command).toHaveBeenCalledWith('keepAwake', { enabled: false })
+  update({ statusError: 'offline' })
+  expect(action('toggle-keep-awake').disabled).toBe(true)
+  update({
+    state: makeMobileStatus({
+      keepAwakeState: {
+        supported: false,
+        active: false,
+        error: '不支持',
+        errorLocalized: { zh: '不支持', en: 'Keep-awake unavailable' },
+      },
+    }),
+  })
+  expect(action('toggle-keep-awake').disabled).toBe(true)
+  expect(screen.getByText('Keep-awake unavailable')).toBeTruthy()
+  expect(screen.queryByText('不支持')).toBeNull()
+})
+
+it('writes the wake-lock preference and rolls it back after a runtime failure', () => {
+  vi.stubGlobal('navigator', { wakeLock: { request: vi.fn() }, userAgent: 'Firefox' })
+  vi.stubGlobal('__DSH_RC_INSTALL_PROMPT__', {})
+  mobile()
+  expect(screen.queryByText(/Install app/i)).toBeNull()
+  const change = vi.fn()
+  window.addEventListener('dsh-rc-wakelock-change', change, { once: true })
+  fireEvent.click(action('toggle-wakelock'))
+  expect(change).toHaveBeenCalledOnce()
+  expect(localStorage.getItem('dsh-rc-wakelock')).toBe('1')
+  fireEvent(window, new CustomEvent('dsh-rc-wakelock-state', { detail: { error: 'failed' } }))
+  expect(action('toggle-wakelock').getAttribute('aria-checked')).toBe('false')
+  expect(localStorage.getItem('dsh-rc-wakelock')).toBe('0')
+  expect(screen.getByRole('alert').textContent).toMatch(/wake lock/)
+})
+
+it('uses tab alerts over HTTP and the Home Screen guide on iOS', () => {
+  vi.stubGlobal('isSecureContext', false)
+  const { update } = mobile()
+  const change = vi.fn()
+  window.addEventListener('dsh-rc-http-alerts-change', change, { once: true })
+  fireEvent.click(screen.getByRole('switch', { name: /Tab alerts/ }))
+  expect(localStorage.getItem('dsh-rc-http-alerts')).toBe('1')
+  expect(change).toHaveBeenCalledOnce()
+  vi.stubGlobal('isSecureContext', true)
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone Safari')
+  update({})
+  expect(document.querySelector('[data-banner="ios-push-guide"]')).toBeTruthy()
+  expect(document.querySelector('[data-action="toggle-push"]')).toBeNull()
+})
+
+it('encodes and decodes base64url push key helpers accurately', () => {
+  const sample = 'SGVsbG8td29ybGRfMTIz'
+  const decoded = urlBase64ToUint8Array(sample)
+  expect(arrayBufferToBase64Url(decoded.buffer)).toBe(sample)
+})
+
+it('bounds service-worker activation and rejects a stuck worker', async () => {
+  const ready = Promise.withResolvers<typeof registration>()
+  vi.stubGlobal('navigator', { serviceWorker: { ready: ready.promise } })
+  const registration = { active: null as null | object }
+  const activating = waitForPushRegistration(registration, 100, 'Push worker timed out')
+  registration.active = {}
+  ready.resolve(registration)
+  await expect(activating).resolves.toBe(registration)
+
+  vi.stubGlobal('navigator', { serviceWorker: { ready: new Promise(() => {}) } })
+  await expect(waitForPushRegistration({ active: null }, 10, 'Push worker timed out')).rejects.toThrow(
+    'Push worker timed out',
+  )
+})
+
+function pushBrowser(permission: NotificationPermission = 'default') {
+  const requestPermission = vi.fn(async () => 'granted')
+  const unsubscribe = vi.fn()
+  const sub = { endpoint: 'https://push.example.test', getKey: () => new Uint8Array([1, 2, 3]).buffer, unsubscribe }
+  const subscribe = vi.fn(async () => sub)
+  const showNotification = vi.fn(async () => {})
+  const register = vi.fn(async () => ({
+    active: {},
+    pushManager: { getSubscription: async () => null, subscribe },
+    showNotification,
+  }))
+  vi.stubGlobal('navigator', {
+    userAgent: 'Firefox',
+    serviceWorker: { register, getRegistration: async () => ({ pushManager: { getSubscription: async () => sub } }) },
+  })
+  vi.stubGlobal('Notification', { permission, requestPermission })
+  vi.stubGlobal('PushManager', class {})
+  return { requestPermission, register, subscribe, showNotification, unsubscribe }
+}
+
+it('requests permission before registering and sends the subscription keys', async () => {
+  const { requestPermission, register } = pushBrowser()
+  const { command } = mobile()
+  fireEvent.click(action('toggle-push'))
+  expect(requestPermission).not.toHaveBeenCalled()
+  fireEvent.click(button('Allow'))
+  await waitFor(() =>
+    expect(command).toHaveBeenCalledWith('pushSubscribe', {
+      subscription: {
+        endpoint: 'https://push.example.test',
+        keys: { p256dh: 'AQID', auth: 'AQID' },
+        approvals: true,
+        taskComplete: true,
+      },
+    }),
+  )
+  expect(requestPermission).toHaveBeenCalledBefore(register)
+  expect(localStorage.getItem('dsh-rc-push-enabled')).toBe('1')
+})
+
+it('distinguishes dismissed from blocked permission', async () => {
+  const { requestPermission, register } = pushBrowser()
+  requestPermission.mockResolvedValueOnce('default')
+  mobile()
+  fireEvent.click(action('toggle-push'))
+  fireEvent.click(button('Allow'))
+  await screen.findByRole('alert')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  vi.stubGlobal('Notification', { permission: 'denied', requestPermission })
+  fireEvent.click(action('toggle-push'))
+  expect(button('Retry')).toBeTruthy()
+  expect(register).not.toHaveBeenCalled()
+})
+
+it('falls back to local notifications when the push service is unavailable', async () => {
+  const { subscribe, showNotification } = pushBrowser('granted')
+  subscribe.mockRejectedValueOnce(new Error('Registration failed - push service error'))
+  const { command } = mobile()
+  fireEvent.click(action('toggle-push'))
+  await waitFor(() => expect(showNotification).toHaveBeenCalledOnce())
+  expect(localStorage.getItem('dsh-rc-local-notify')).toBe('1')
+  expect(command).not.toHaveBeenCalled()
+})
+
+it('only unsubscribes locally after the host accepts', async () => {
+  const { unsubscribe } = pushBrowser('granted')
+  const state = makeMobileStatus()
+  state.push!.subscription!.enabled = true
+  const { command } = mobile({ state })
+  fireEvent.click(action('toggle-push-approvals'))
+  expect(command).toHaveBeenCalledWith('pushPreferences', { approvals: false, taskComplete: true })
+  command.mockResolvedValueOnce(false)
+  fireEvent.click(action('toggle-push'))
+  await screen.findByRole('alert')
+  expect(unsubscribe).not.toHaveBeenCalled()
+  fireEvent.click(action('toggle-push'))
+  await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce())
+  expect(command).toHaveBeenLastCalledWith('pushUnsubscribe')
+  expect(localStorage.getItem('dsh-rc-push-enabled')).toBe('0')
+})
+
+it('parses the native JSON defensively', () => {
+  expect(parseNativeBackgroundNotifyState('{"enabled":true,"permissionGranted":false}')).toEqual({
+    enabled: true,
+    permissionGranted: false,
+  })
+  for (const raw of [
+    '',
+    '{bad',
+    'null',
+    '[]',
+    '{"enabled":"yes","permissionGranted":true}',
+    '{"enabled":true}',
+    undefined,
+    null,
+    123,
+  ]) {
+    expect(parseNativeBackgroundNotifyState(raw)).toBeNull()
+  }
+})
+
+it('refreshes native alerts on foreground changes and detaches on unmount', () => {
+  let enabled = false
+  const getBackgroundNotifyState = vi.fn(() =>
+    JSON.stringify({ enabled, permissionGranted: enabled, targetName: 'Studio' }),
+  )
+  const setBackgroundNotifyEnabled = vi.fn((next: boolean) => {
+    enabled = next
+    return true
+  })
+  native({ getBackgroundNotifyState, setBackgroundNotifyEnabled })
+  const { unmount } = mobile()
+  const toggle = action('toggle-background-notify')
+  fireEvent.click(toggle)
+  expect(setBackgroundNotifyEnabled).toHaveBeenCalledWith(true)
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  expect(screen.getByText(/Receiving alerts from Studio/)).toBeTruthy()
+  enabled = false
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  fireEvent(document, new Event('visibilitychange'))
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  hidden.mockReturnValue(false)
+  fireEvent(document, new Event('visibilitychange'))
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  enabled = true
+  fireEvent(window, new Event('focus'))
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  unmount()
+  getBackgroundNotifyState.mockClear()
+  fireEvent(window, new Event('focus'))
+  fireEvent(document, new Event('visibilitychange'))
+  expect(getBackgroundNotifyState).not.toHaveBeenCalled()
+})
+
+it.each(['refused', 'malformed', 'throws'])('shows a recoverable native alert error when %s', (failure) => {
+  const getBackgroundNotifyState = () => {
+    if (failure === 'throws') throw new Error('bridge gone')
+    return failure === 'refused' ? JSON.stringify({ enabled: false, permissionGranted: false }) : '{bad'
+  }
+  native({ getBackgroundNotifyState, setBackgroundNotifyEnabled: () => false })
+  mobile()
+  const toggle = action('toggle-background-notify')
+  if (failure === 'refused') fireEvent.click(toggle)
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+  expect(screen.getByRole('alert').textContent).toMatch(/background alert/)
+})
+
+it('clears only Carry asset caches and offers the fallback to older native versions', async () => {
+  const { update } = mobile()
+  const clear = () => document.querySelector('[data-action="clear-asset-cache"]')
+  expect(clear()).toBeNull()
+  const remove = vi.fn(async () => true)
+  vi.stubGlobal('caches', { keys: async () => ['dsh-rc-assets', 'other', 'dsh-rc-assets-v2'], delete: remove })
+  update({})
+  fireEvent.click(action('clear-asset-cache'))
+  expect(button('Clear & reload')).toBeTruthy()
+  fireEvent.click(button('Cancel'))
+  expect(remove).not.toHaveBeenCalled()
+  expect(await clearMobileAssetCaches()).toBe(2)
+  expect(remove.mock.calls).toEqual([['dsh-rc-assets'], ['dsh-rc-assets-v2']])
+  transport(async () => Response.json({ ok: true, status: 'not-published' }))
+  native({ getAppVersion: () => '1.3.3' })
+  await act(async () => {
+    update({})
+  })
+  expect(clear()).toBeTruthy()
+  native({ getAppVersion: () => '1.3.4' })
+  await act(async () => {
+    update({})
+  })
+  expect(clear()).toBeNull()
+})

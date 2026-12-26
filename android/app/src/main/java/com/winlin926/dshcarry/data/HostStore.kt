@@ -2,7 +2,7 @@ package com.winlin926.dshcarry.data
 
 import android.content.Context
 import android.net.Uri
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
@@ -237,7 +237,7 @@ class HostStore(context: Context) {
     }
 
     private fun clearCookiesForOrigin(origin: String) {
-        BrowserEngineFactory.cookieStore(appContext).clearForOrigin(origin)
+        GeckoRuntimeHolder.clearDataForOrigin(origin)
     }
 
     private fun load(): List<HostRecord> {

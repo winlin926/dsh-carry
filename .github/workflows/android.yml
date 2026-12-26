@@ -11,7 +11,7 @@ on:
       - 'scripts/build-bridge.mjs'
       - 'scripts/inline-assets.mjs'
       - 'src/host/android-apk.ts'
-      - 'scripts/browser/**'
+      - 'src/browser/**'
       - 'src/pwa-paths.ts'
       - 'scripts/make-android-update-manifest.mjs'
       - 'tests/native-*.test.ts'

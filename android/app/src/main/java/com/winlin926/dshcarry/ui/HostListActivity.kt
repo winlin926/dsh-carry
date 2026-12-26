@@ -69,7 +69,6 @@ import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.model.HostRecord
@@ -386,7 +385,7 @@ class HostListActivity : ComponentActivity() {
                 enginePrewarmScheduled = false
                 if (!isFinishing && !isDestroyed && !GeckoRuntimeHolder.isRuntimeInitialized()) {
                     LaunchTiming.mark("host_list_engine_prewarm")
-                    BrowserEngineFactory.runtime(applicationContext)
+                    GeckoRuntimeHolder.getOrCreate(applicationContext)
                 }
                 false
             }

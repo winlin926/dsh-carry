@@ -19,7 +19,7 @@ import android.os.IBinder
 import android.os.Looper
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.ui.SessionWebViewActivity
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -264,15 +264,13 @@ class NotificationMonitorService : Service() {
         if (exec.isShutdown) return
         val requestGeneration = generation
         val visible = appVisible.get()
-        val appCtx = applicationContext
         requestInFlight = true
         try {
             exec.execute {
                 // Read only this origin's engine cookies off the main thread without spawning GeckoRuntime on cold restarts.
-                val cookieStore = BrowserEngineFactory.cookieStore(appCtx)
-                val cookie = cookieStore.getCookieHeaderIfReady(origin)
+                val cookie = GeckoRuntimeHolder.getCookieHeader(origin, allowRuntimeBoot = false)
                 val result = if (cookie.isNullOrBlank()) {
-                    if (!cookieStore.isRuntimeReady()) {
+                    if (!GeckoRuntimeHolder.isRuntimeInitialized()) {
                         HeartbeatResult.SessionRequired
                     } else {
                         HeartbeatResult.Failure

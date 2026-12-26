@@ -1,20 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tempDir } from './fixtures/resources.js'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { PreviewResources } from '../src/preview-resources.js'
 
 // Page source under test uses a template literal; build its placeholder without writing one here.
 const id = '$' + '{id}'
-const dirs: string[] = []
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
-})
 
 async function discover(entry: string, files: Record<string, string>): Promise<PreviewResources> {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-rc-resources-'))
-  dirs.push(dir)
+  const dir = tempDir('dsh-rc-resources-')
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), content)

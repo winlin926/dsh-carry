@@ -1,8 +1,8 @@
+import { listenLoopback, tempDir as makeTempDir } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MANAGE_PATH } from '../src/gateway.js'
@@ -27,19 +27,13 @@ afterEach(async () => {
 })
 
 async function createTestHarness() {
-  const storage = mkdtempSync(join(tmpdir(), 'dsh-rc-perms-'))
-  cleanups.push(() => rmSync(storage, { recursive: true, force: true }))
+  const storage = makeTempDir('dsh-rc-perms-')
 
   const upstream = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end('<!doctype html><html><body>ok</body></html>')
   })
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  cleanups.push(async () => {
-    upstream.closeAllConnections()
-    await new Promise<void>((resolve) => upstream.close(() => resolve()))
-  })
-  const upstreamPort = (upstream.address() as { port: number }).port
+  const upstreamPort = await listenLoopback(upstream)
 
   const keyPair = generateKeyPairSync('ed25519')
   const der = keyPair.publicKey.export({ format: 'der', type: 'spki' })
@@ -515,8 +509,7 @@ describe('manage action permission matrix (local vs remote)', () => {
 
   it('allows paired devices and local callers to browse and create host directories while rejecting unpaired callers', async () => {
     const { manage, pairPhone } = await createTestHarness()
-    const tempDir = mkdtempSync(join(tmpdir(), 'dsh-rc-dir-perm-'))
-    cleanups.push(() => rmSync(tempDir, { recursive: true, force: true }))
+    const tempDir = makeTempDir('dsh-rc-dir-perm-')
     mkdirSync(join(tempDir, 'existing-sub'))
 
     // Unpaired remote call (no callerDeviceId) must be refused with CALLER_DEVICE_REQUIRED.

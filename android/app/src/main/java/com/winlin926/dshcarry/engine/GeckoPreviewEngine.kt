@@ -3,12 +3,15 @@ package com.winlin926.dshcarry.engine
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
-import androidx.activity.ComponentActivity
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.ui.PreviewActivity
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import java.util.Locale
 
@@ -17,21 +20,36 @@ import java.util.Locale
  * so `window.dshCarryNative` is never exposed inside preview pages.
  */
 internal class GeckoPreviewEngine(
-    activity: ComponentActivity,
-    private val host: PreviewEngineHost,
+    private val host: PreviewActivity,
     backgroundColor: Int,
-) : PreviewBrowserEngine {
-    private val runtime = BrowserEngineFactory.runtime(activity)
-    private val geckoView = BrowserEngineFactory.createPreviewView(activity)
+) {
+    private val runtime = GeckoRuntimeHolder.getOrCreate(host)
+    private val geckoView = GeckoView(host)
     private val session: GeckoSession
     private var canNavigateBack = false
     private var currentUrl: String? = null
     private var pendingWindowLoad: String? = null
 
-    override val view: View
+    val view: View
         get() = geckoView
 
     init {
+        // TextureView follows Compose IME insets. After a full stop its old buffer can stay
+        // black until the next page mutation. Replace only the surface, keeping the session.
+        geckoView.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+        host.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            private var stopped = false
+
+            override fun onStop(owner: LifecycleOwner) {
+                stopped = true
+            }
+
+            override fun onStart(owner: LifecycleOwner) {
+                if (!stopped) return
+                stopped = false
+                geckoView.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
+            }
+        })
         geckoView.layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -142,11 +160,11 @@ internal class GeckoPreviewEngine(
         geckoView.setSession(session)
     }
 
-    override fun setBackgroundColor(color: Int) {
+    fun setBackgroundColor(color: Int) {
         geckoView.setBackgroundColor(color)
     }
 
-    override fun ensureLayoutParams() {
+    fun ensureLayoutParams() {
         val lp = geckoView.layoutParams
         if (lp == null || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
             geckoView.layoutParams = ViewGroup.LayoutParams(
@@ -156,29 +174,29 @@ internal class GeckoPreviewEngine(
         }
     }
 
-    override fun loadInitial() {
+    fun loadInitial() {
         session.loadUri(host.initialUrl)
     }
 
-    override fun reloadOrLoadInitial() {
+    fun reloadOrLoadInitial() {
         if (currentUrl != null) session.reload() else session.loadUri(host.initialUrl)
     }
 
-    override fun canGoBack(): Boolean = canNavigateBack
+    fun canGoBack(): Boolean = canNavigateBack
 
-    override fun goBack() {
+    fun goBack() {
         session.goBack()
     }
 
-    override fun onResume() {
+    fun onResume() {
         session.setActive(true)
     }
 
-    override fun onPause() {
+    fun onPause() {
         session.setActive(false)
     }
 
-    override fun destroy() {
+    fun destroy() {
         runCatching { geckoView.releaseSession() }
         runCatching {
             session.stop()

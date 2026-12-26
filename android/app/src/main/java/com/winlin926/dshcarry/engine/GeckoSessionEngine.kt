@@ -17,6 +17,7 @@ import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.ui.SessionWebViewActivity
 import com.winlin926.dshcarry.ui.PageStateSnapshot
 import com.winlin926.dshcarry.ui.PageStateRestoreResult
 import com.winlin926.dshcarry.ui.PendingPageStateRestore
@@ -37,19 +38,18 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * GeckoView implementation of [SessionBrowserEngine] for the `gecko` flavor.
  * Only the primary session registers the built-in `dshCarryNative` message delegate;
  * popup sessions and PreviewActivity never receive it.
  */
 internal class GeckoSessionEngine(
-    private val activity: ComponentActivity,
-    private val host: SessionEngineHost,
+    private val host: SessionWebViewActivity,
     backgroundColor: Int,
-) : SessionBrowserEngine {
+) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val runtime = BrowserEngineFactory.runtime(activity)
-    private val geckoView = BrowserEngineFactory.createSessionView(activity)
-    private val blobDownloads = BlobDownloads(activity)
+    private val runtime = GeckoRuntimeHolder.getOrCreate(host)
+    // Keep the default SurfaceView so its display rebinds when resuming.
+    private val geckoView = GeckoView(host)
+    private val blobDownloads = BlobDownloads(host)
     private var pageColor = backgroundColor
     private val session: GeckoSession
     private var canNavigateBack = false
@@ -80,7 +80,7 @@ internal class GeckoSessionEngine(
     private var lastLanReachableOverVpn: Boolean? = null
     private val userAgent = GeckoUserAgent.build(Build.VERSION.RELEASE, BuildConfig.VERSION_NAME)
     private val deviceName: String by lazy {
-        runCatching { DeviceNameResolver.resolve(activity) }
+        runCatching { DeviceNameResolver.resolve(host) }
             .getOrNull()
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -99,7 +99,7 @@ internal class GeckoSessionEngine(
 
     private var networkChangePending = false
     private val networkMonitor = SessionNetworkMonitor(
-        activity.applicationContext,
+        host.applicationContext,
         mainHandler,
         pauseLan = {
             activeBridgePort?.let { port ->
@@ -117,7 +117,7 @@ internal class GeckoSessionEngine(
         popupSession?.setActive(false)
     }
 
-    override val view: View
+    val view: View
         get() = geckoView
 
     private val bridgePortDelegate = object : WebExtension.PortDelegate {
@@ -369,7 +369,7 @@ internal class GeckoSessionEngine(
                     // Security invariant: never bypass TLS/certificate errors.
                     host.onSslError()
                 } else {
-                    host.onPageError(activity.getString(R.string.session_error_load_failed, error.code))
+                    host.onPageError(host.getString(R.string.session_error_load_failed, error.code))
                 }
                 return null
             }
@@ -411,7 +411,7 @@ internal class GeckoSessionEngine(
                 if (clearEpoch > 0L && clearOrigin != null && HostUrlPolicy.sameOrigin(url, clearOrigin)) {
                     // Reaching a page (including a proxy error) does not prove that CacheStorage was cleared.
                     clearAssetCaches { cleared ->
-                        if (cleared) AppCacheState.markSwCacheCleared(activity, clearOrigin, clearEpoch)
+                        if (cleared) AppCacheState.markSwCacheCleared(host, clearOrigin, clearEpoch)
                     }
                     pendingNavCacheClearEpoch = 0L
                     pendingNavCacheClearOrigin = null
@@ -451,8 +451,8 @@ internal class GeckoSessionEngine(
                         prompt.capture != GeckoSession.PromptDelegate.FilePrompt.Capture.NONE ->
                             Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
                         prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE ->
-                            ActivityResultContracts.PickMultipleVisualMedia().createIntent(activity, request)
-                        else -> ActivityResultContracts.PickVisualMedia().createIntent(activity, request)
+                            ActivityResultContracts.PickMultipleVisualMedia().createIntent(host, request)
+                        else -> ActivityResultContracts.PickVisualMedia().createIntent(host, request)
                     }
                 } else intent
                 val launched = host.launchFileChooser(picker) ||
@@ -552,7 +552,7 @@ internal class GeckoSessionEngine(
             }
         }
         // onNewSession requires an unopened session. Gecko opens it with the parent's runtime.
-        val pv = BrowserEngineFactory.createSessionView(activity).apply {
+        val pv = GeckoView(host).apply {
             setBackgroundColor(pageColor)
             coverUntilFirstPaint(pageColor)
             setSession(popup)
@@ -567,13 +567,13 @@ internal class GeckoSessionEngine(
         return popup
     }
 
-    override fun setBackgroundColor(color: Int) {
+    fun setBackgroundColor(color: Int) {
         pageColor = color
         geckoView.setBackgroundColor(color)
         popupView?.setBackgroundColor(color)
     }
 
-    override fun loadInitial() {
+    fun loadInitial() {
         if (destroyed || initialNavigation != null) return
         LaunchTiming.mark("load_initial")
         // Install the extension first (or in parallel with LAN probing). Never load a page that
@@ -582,7 +582,7 @@ internal class GeckoSessionEngine(
             if (lan == null) startUpstreamLoad() else startLanLoad(lan)
         }
         initialNavigation = navigation
-        GeckoRuntimeHolder.ensureBridgeExtension(activity) { extension ->
+        GeckoRuntimeHolder.ensureBridgeExtension(host) { extension ->
             if (destroyed || navigation !== initialNavigation) return@ensureBridgeExtension
             if (extension == null) {
                 host.onEngineStopped()
@@ -633,9 +633,9 @@ internal class GeckoSessionEngine(
 
     private fun loadSessionUri(url: String) {
         val origin = HostUrlPolicy.normalizeHostOrigin(url)
-        if (origin != null && AppCacheState.needsSwCacheClear(activity, origin)) {
+        if (origin != null && AppCacheState.needsSwCacheClear(host, origin)) {
             val target = SessionPagePolicy.appendClearCacheQuery(url, host.expectedOrigin)
-            pendingNavCacheClearEpoch = AppCacheState.currentEpoch(activity)
+            pendingNavCacheClearEpoch = AppCacheState.currentEpoch(host)
             pendingNavCacheClearOrigin = origin
             session.load(
                 GeckoSession.Loader()
@@ -680,11 +680,11 @@ internal class GeckoSessionEngine(
         }, "dsh-route-authorization").apply { isDaemon = true }.start()
     }
 
-    override fun reloadOrLoadInitial() {
+    fun reloadOrLoadInitial() {
         val current = currentUrl
         if (current != null) {
             val origin = HostUrlPolicy.normalizeHostOrigin(current)
-            if (origin != null && AppCacheState.needsSwCacheClear(activity, origin)) {
+            if (origin != null && AppCacheState.needsSwCacheClear(host, origin)) {
                 loadSessionUri(current)
             } else {
                 session.reload()
@@ -695,20 +695,20 @@ internal class GeckoSessionEngine(
         }
     }
 
-    override fun loadUrl(url: String) {
+    fun loadUrl(url: String) {
         if (destroyed) return
         initialNavigation = null // Ignore a stale probe or cookie copy after an explicit retry.
         LaunchTiming.mark("load_url")
         loadSessionUri(url)
     }
 
-    override fun canGoBack(): Boolean = canNavigateBack
+    fun canGoBack(): Boolean = canNavigateBack
 
-    override fun goBack() {
+    fun goBack() {
         session.goBack()
     }
 
-    override fun dispatchBackToWeb(timeoutMs: Long, onResult: (WebBackResult) -> Unit) {
+    fun dispatchBackToWeb(timeoutMs: Long = 500L, onResult: (WebBackResult) -> Unit) {
         val port = activeBridgePort
         if (destroyed || port == null) {
             onResult(WebBackResult.Unknown)
@@ -747,14 +747,14 @@ internal class GeckoSessionEngine(
         cb(result)
     }
 
-    override fun onKeyboardHidden() {
+    fun onKeyboardHidden() {
         if (destroyed || hasPopup()) return
         val port = activeBridgePort ?: return
         // One-way notification. Older extensions can ignore it. Never synthesize Back here.
         runCatching { port.postMessage(JSONObject().put("type", "imeHidden")) }
     }
 
-    override fun clearTextSelection(): Boolean {
+    fun clearTextSelection(): Boolean {
         // Finishing the floating toolbar alone can leave the Gecko selection highlighted.
         val delegate = (popupSession ?: session).selectionActionDelegate as? BasicSelectionActionDelegate
             ?: return false
@@ -763,9 +763,9 @@ internal class GeckoSessionEngine(
         return true
     }
 
-    override fun hasPopup(): Boolean = popupSession != null
+    fun hasPopup(): Boolean = popupSession != null
 
-    override fun dismissPopup() {
+    fun dismissPopup() {
         val pv = popupView
         val ps = popupSession
         popupView = null
@@ -786,7 +786,7 @@ internal class GeckoSessionEngine(
         }
     }
 
-    override fun deliverFileChooserResult(resultCode: Int, data: Intent?) {
+    fun deliverFileChooserResult(resultCode: Int, data: Intent?) {
         val prompt = pendingFilePrompt ?: return
         val result = pendingFileResult ?: return
         if (resultCode != ComponentActivity.RESULT_OK || data == null) {
@@ -812,26 +812,26 @@ internal class GeckoSessionEngine(
         }
         val generation = filePromptGeneration
         fileStagingExecutor.execute {
-            val staged = runCatching { PickedFileStager(activity.applicationContext).stage(uris) }
+            val staged = runCatching { PickedFileStager(host.applicationContext).stage(uris) }
                 .getOrDefault(emptyList())
             mainHandler.post {
                 if (destroyed || generation != filePromptGeneration) return@post
                 pendingFilePrompt = null
                 pendingFileResult = null
                 if (staged.size < uris.size) {
-                    Toast.makeText(activity, activity.getString(R.string.pick_read_failed, uris.size - staged.size), Toast.LENGTH_LONG).show()
+                    Toast.makeText(host, host.getString(R.string.pick_read_failed, uris.size - staged.size), Toast.LENGTH_LONG).show()
                 }
                 val response = if (staged.isEmpty()) {
                     prompt.dismiss()
                 } else {
-                    prompt.confirm(activity.applicationContext, staged.toTypedArray())
+                    prompt.confirm(host.applicationContext, staged.toTypedArray())
                 }
                 result.complete(response)
             }
         }
     }
 
-    override fun clearAssetCaches(onComplete: (Boolean) -> Unit) {
+    fun clearAssetCaches(onComplete: (Boolean) -> Unit) {
         val port = activeBridgePort
         if (destroyed || port == null) {
             onComplete(false)
@@ -868,7 +868,7 @@ internal class GeckoSessionEngine(
         cb(ok)
     }
 
-    override fun inspectPageState(timeoutMs: Long, onResult: (PageStateSnapshot?) -> Unit) {
+    fun inspectPageState(timeoutMs: Long, onResult: (PageStateSnapshot?) -> Unit) {
         val port = activeBridgePort
         if (destroyed || port == null) {
             onResult(null)
@@ -952,7 +952,7 @@ internal class GeckoSessionEngine(
         pendingRestoreId = null
     }
 
-    override fun cancelPageStateRestore() {
+    fun cancelPageStateRestore() {
         val id = pendingRestoreId ?: return
         clearPendingRestore()
         val port = activeBridgePort ?: return
@@ -987,7 +987,7 @@ internal class GeckoSessionEngine(
         host.onNetworkStateChanged(state, lanReachableOverVpn)
     }
 
-    override fun notifyStateChanged() {
+    fun notifyStateChanged() {
         val port = activeBridgePort ?: return
         mainHandler.post {
             if (!destroyed) pushBridgeState(port)
@@ -1018,14 +1018,14 @@ internal class GeckoSessionEngine(
         runCatching { port.postMessage(msg) }
     }
 
-    override fun onResume() {
+    fun onResume() {
         mainHandler.removeCallbacks(suspendSessionRunnable)
         if (destroyed) return
         session.setActive(true)
         popupSession?.setActive(true)
     }
 
-    override fun onPause() {
+    fun onPause() {
         if (destroyed) return
         clearPendingBack()
         // Short app switches keep the session live; only suspend after 3 minutes in background.
@@ -1033,7 +1033,7 @@ internal class GeckoSessionEngine(
         mainHandler.postDelayed(suspendSessionRunnable, SUSPEND_DELAY_MS)
     }
 
-    override fun destroy() {
+    fun destroy() {
         destroyed = true
         blobDownloads.close()
         filePromptGeneration++

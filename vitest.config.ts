@@ -8,7 +8,7 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   plugins: [{ ...inlineAssets, enforce: 'pre' }],
   test: {
-    include: ['tests/**/*.test.ts'],
+    include: ['tests/**/*.test.{ts,tsx}'],
     globalSetup: ['./tests/setup-boot.ts'],
     setupFiles: ['./tests/use-boot.ts'],
     testTimeout: 15000,

@@ -1,3 +1,4 @@
+import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { createRoutedFetch } from '../src/boot/direct-transport.js'
 import { mirror } from './fixtures/cookie-bridge.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
@@ -6,8 +7,6 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as httpRequest, type RequestListener } from 'node:http'
 import { Readable, pipeline } from 'node:stream'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { RTCPeerConnection } from 'werift'
 import { WebSocketServer } from 'ws'
@@ -24,8 +23,7 @@ afterEach(async () => {
 
 /** The phone end of the loop: the shipping boot client, over a real WebRTC channel. */
 async function scene(keepAliveMs?: number, fileHandler?: RequestListener, publicLatencyMs = 0) {
-  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-e2e-'))
-  cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+  const folder = tempDir('dsh-rc-e2e-')
   const seen: string[] = []
   const upstream = createServer((req, res) => {
     seen.push(req.url ?? '')
@@ -43,12 +41,8 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener, public
       client.on('message', (data, binary) => client.send(data, { binary }))
     })
   })
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  cleanup.push(async () => {
-    webSockets.close()
-    upstream.closeAllConnections()
-    await new Promise<void>((resolve) => upstream.close(() => resolve()))
-  })
+  const upstreamPort = await listenLoopback(upstream)
+  cleanup.push(() => webSockets.close())
   const pairing = new PairingService({ file: join(folder, 'devices.json') })
   const claim = pairing.request(pairing.issue().token, 'Pixel')
   pairing.approve(claim.id)
@@ -66,7 +60,7 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener, public
   let gateway: Gateway
   gateway = new Gateway({
     pairing,
-    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+    upstreamOrigin: loopbackOrigin(upstreamPort),
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () => '<!doctype html><title>Host</title>',

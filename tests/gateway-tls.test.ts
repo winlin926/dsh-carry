@@ -1,7 +1,7 @@
+import { tempDir, listenLoopback, availablePort } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer, request as httpRequest } from 'node:http'
@@ -23,17 +23,8 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
 
-async function availablePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as { port: number }).port
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  return port
-}
-
 async function tlsFixture() {
-  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-tls-'))
-  cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+  const folder = tempDir('dsh-rc-tls-')
   const upstream = createServer((req, res) => {
     if (req.url === '/plugins/events') {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -46,12 +37,10 @@ async function tlsFixture() {
   })
   const wss = new WebSocketServer({ server: upstream })
   wss.on('connection', (ws) => ws.on('message', (data, binary) => ws.send(data, { binary })))
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  cleanup.push(async () => {
+  const upstreamPort = await listenLoopback(upstream)
+  cleanup.push(() => {
     for (const ws of wss.clients) ws.terminate()
     wss.close()
-    upstream.closeAllConnections()
-    await new Promise<void>((resolve) => upstream.close(() => resolve()))
   })
   const port = await availablePort()
   const material = await readLanTls(
@@ -62,7 +51,7 @@ async function tlsFixture() {
   const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: (id) => gateway.revoke(id) })
   gateway = new Gateway({
     pairing,
-    upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+    upstreamOrigin: loopbackOrigin(upstreamPort),
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () =>

@@ -78,7 +78,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.tests.json && tsc -p tsconfig.worker.json",
-    "build": "node -e \"require('node:fs').rmSync('lib/types', { recursive: true, force: true })\" && tsc && tsdown --out-dir lib/.stage && node scripts/install-bundles.mjs",
+    "build": "node -e \"require('node:fs').rmSync('lib/types', { recursive: true, force: true })\" && tsc --emitDeclarationOnly && tsdown --out-dir lib/.stage && node scripts/install-bundles.mjs",
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "vitest run",

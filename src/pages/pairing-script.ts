@@ -1,4 +1,4 @@
-import client from '../../scripts/browser/pairing.ts?carry-inline'
+import client from '../browser/pairing.ts?carry-inline'
 const scriptValue = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c')
 
 export function pairingScript(

@@ -1,8 +1,8 @@
+import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { gunzipSync } from 'node:zlib'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { WebSocketServer, type WebSocket } from 'ws'
@@ -81,8 +81,7 @@ function channel() {
 }
 
 async function fixture(mark = 'mark-1', requestTimeoutMs?: number, bigBytes = 4 * 1024 * 1024) {
-  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-direct-'))
-  cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+  const folder = tempDir('dsh-rc-direct-')
   const seen: Array<{ path: string; cookie?: string; body: number }> = []
   const pairing = new PairingService({ file: join(folder, 'devices.json') })
   const claim = pairing.request(pairing.issue().token, 'Android')
@@ -130,12 +129,7 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number, bigBytes = 4 
       res.end(JSON.stringify({ path: req.url, cookie: req.headers.cookie ?? null, size }))
     })
   })
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  cleanup.push(async () => {
-    upstream.closeAllConnections()
-    await new Promise<void>((resolve) => upstream.close(() => resolve()))
-  })
-  const upstreamPort = (upstream.address() as { port: number }).port
+  const upstreamPort = await listenLoopback(upstream)
   let gateway: Gateway
   gateway = new Gateway({
     pairing,
@@ -375,12 +369,7 @@ describe('direct bridge', () => {
       res.setHeader('x-quote', '"'.repeat(req.url === '/big' ? 9_000 : 40_000))
       res.end('headers')
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanup.push(async () => {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    })
-    const port = (upstream.address() as { port: number }).port
+    const port = await listenLoopback(upstream)
     const bridge = new DirectBridge({ port: () => port, mark: () => 'mark-1' })
     const wire = channel()
     const session = bridge.attach(wire.transport)
@@ -414,14 +403,8 @@ describe('direct bridge', () => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(payload)
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanup.push(async () => {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    })
-    const upstreamPort = (upstream.address() as { port: number }).port
-    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-direct-gzip-'))
-    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const upstreamPort = await listenLoopback(upstream)
+    const folder = tempDir('dsh-rc-direct-gzip-')
     const pairing = new PairingService({ file: join(folder, 'devices.json') })
     const claim = pairing.request(pairing.issue().token, 'Android')
     pairing.approve(claim.id)

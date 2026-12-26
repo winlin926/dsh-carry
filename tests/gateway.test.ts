@@ -1,7 +1,7 @@
+import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { closeSync, ftruncateSync, mkdtempSync, mkdirSync, openSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { closeSync, ftruncateSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { createServer as createNetServer, type Socket } from 'node:net'
@@ -17,8 +17,7 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
 async function fixture(options: { publicDomain?: string } = {}) {
-  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gateway-'))
-  cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+  const folder = tempDir('dsh-rc-gateway-')
   let gateway: Gateway
   let calls = 0
   const reports: Array<{ report: Record<string, unknown>; device?: { id: string; name: string } }> = []
@@ -80,14 +79,11 @@ async function fixture(options: { publicDomain?: string } = {}) {
       ws.send(data, { binary })
     })
   })
-  await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-  cleanup.push(async () => {
+  const port = await listenLoopback(upstream)
+  cleanup.push(() => {
     for (const client of wss.clients) client.terminate()
     wss.close()
-    upstream.closeAllConnections()
-    await new Promise<void>((resolve) => upstream.close(() => resolve()))
   })
-  const port = (upstream.address() as { port: number }).port
   gateway = new Gateway({
     pairing,
     upstreamOrigin: loopbackOrigin(port),
@@ -643,8 +639,7 @@ describe('gateway admission and transport', () => {
     selected.close()
   })
   it('times out a stalled upstream WebSocket handshake and releases both sockets', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-handshake-'))
-    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const folder = tempDir('dsh-rc-gw-handshake-')
     const sockets = new Set<Socket>()
     const stalled = createNetServer((socket) => {
       sockets.add(socket)
@@ -980,8 +975,7 @@ it('rejects traversal and malformed paths', () => {
 
 describe('gateway latency measurement and route-switch cache clearing', () => {
   async function markedFixture() {
-    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-latency-'))
-    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const folder = tempDir('dsh-rc-gw-latency-')
     const upstream = createServer((req, res) => {
       if (req.url?.startsWith('/api/sse')) {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -995,12 +989,10 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     wss.on('connection', (ws) => {
       ws.on('message', (data, binary) => ws.send(data, { binary }))
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanup.push(async () => {
+    const upstreamPort = await listenLoopback(upstream)
+    cleanup.push(() => {
       for (const client of wss.clients) client.terminate()
       wss.close()
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
     })
     const pairing = new PairingService({ file: join(folder, 'devices.json') })
     const claim = pairing.request(pairing.issue().token, 'Phone')
@@ -1011,7 +1003,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     const relayMark = 'relay-mark-1'
     const gateway = new Gateway({
       pairing,
-      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
@@ -1152,22 +1144,17 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
   })
 
   it('isolates /rc/boot-report rate limit from pairing and passes callerDeviceId to manage', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-rate-'))
-    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const folder = tempDir('dsh-rc-gw-rate-')
     const upstream = createServer((_req, res) => {
       res.writeHead(200)
       res.end('ok')
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanup.push(async () => {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    })
+    const upstreamPort = await listenLoopback(upstream)
     const pairing = new PairingService({ file: join(folder, 'devices.json') })
     const seenCallers: Array<{ action: unknown; local: boolean; callerDeviceId?: string }> = []
     const gateway = new Gateway({
       pairing,
-      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host=1',
       manage: async (input, local, callerDeviceId) => {
         seenCallers.push({ action: input.action, local, callerDeviceId })
@@ -1243,8 +1230,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect((await report({}, f.cookie)).status).toBe(429)
   })
   it('caches immutable static assets in LRU memory with gzip/identity separation, 304, and abort safety', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-cache-'))
-    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const folder = tempDir('dsh-rc-gw-cache-')
     let upstreamCalls = 0
     let failInterrupted = true
     const upstream = createServer((req, res) => {
@@ -1283,18 +1269,14 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       res.writeHead(404)
       res.end()
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanup.push(async () => {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    })
+    const upstreamPort = await listenLoopback(upstream)
     const pairing = new PairingService({ file: join(folder, 'devices.json') })
     const claim = pairing.request(pairing.issue().token, 'Phone')
     pairing.approve(claim.id)
     const credential = pairing.claim(claim.id, claim.key).credential!
     const gateway = new Gateway({
       pairing,
-      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
@@ -1389,8 +1371,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
   })
 
   it('never emits Set-Cookie on public immutable static assets, privatizes public upstream Cache-Control when Set-Cookie is sent, and clears the cookie on unpairSelf', async () => {
-    const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-gw-b1-'))
-    cleanup.push(() => rmSync(folder, { recursive: true, force: true }))
+    const folder = tempDir('dsh-rc-gw-b1-')
     const upstream = createServer((req, res) => {
       if (req.url === '/assets/bundle-abc12345.js') {
         res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', etag: '"bundle-1"' })
@@ -1408,11 +1389,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end('{"ok":true}')
     })
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
-    cleanup.push(async () => {
-      upstream.closeAllConnections()
-      await new Promise<void>((resolve) => upstream.close(() => resolve()))
-    })
+    const upstreamPort = await listenLoopback(upstream)
     const pairing = new PairingService({ file: join(folder, 'devices.json') })
     const claim = pairing.request(pairing.issue().token, 'Phone')
     pairing.approve(claim.id)
@@ -1420,7 +1397,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     let unpairedId: string | undefined
     const gateway = new Gateway({
       pairing,
-      upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
+      upstreamOrigin: loopbackOrigin(upstreamPort),
       upstreamCookie: () => 'host=1',
       manage: async (input, _local, callerDeviceId) => {
         if (input.action === 'unpairSelf') {

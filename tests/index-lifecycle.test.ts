@@ -1,10 +1,7 @@
+import { tempDir, availablePort } from './fixtures/resources.js'
 import { Context } from '@deepseek-ai/cordis'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MANAGE_PATH } from '../src/gateway.js'
 import { HostController } from '../src/host/controller.js'
@@ -12,14 +9,6 @@ import * as Plugin from '../src/index.js'
 import { WebPushService } from '../src/push/index.js'
 
 const OWNER = { principal: { kind: 'owner' } } as Connection.PeerScope
-
-async function reserveFreePort(): Promise<number> {
-  const server = createServer()
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as { port: number }).port
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-  return port
-}
 
 describe('plugin lifecycle and webServer reload safety', () => {
   const cleanups: Array<() => Promise<unknown> | unknown> = []
@@ -30,13 +19,12 @@ describe('plugin lifecycle and webServer reload safety', () => {
   })
 
   function setupEnv() {
-    const home = mkdtempSync(join(tmpdir(), 'dsh-rc-index-'))
+    const home = tempDir('dsh-rc-index-')
     const previous = process.env.DSH_HOME
     process.env.DSH_HOME = home
     cleanups.push(() => {
       if (previous === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previous
-      rmSync(home, { recursive: true, force: true })
     })
 
     const ctx = new Context()
@@ -71,7 +59,7 @@ describe('plugin lifecycle and webServer reload safety', () => {
 
   it('stops and disposes the old controller on webServer reload so the same gatewayPort can rebind cleanly', async () => {
     const { ctx, callManage } = setupEnv()
-    const gatewayPort = await reserveFreePort()
+    const gatewayPort = await availablePort()
     const markDisposedSpy = vi.spyOn(HostController.prototype, 'markDisposed')
     const stopSpy = vi.spyOn(HostController.prototype, 'stop')
     const disposeResourcesSpy = vi.spyOn(HostController.prototype, 'disposeResources')

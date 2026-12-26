@@ -45,11 +45,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
-import com.winlin926.dshcarry.engine.BrowserEngineFactory
-import com.winlin926.dshcarry.engine.PreviewBrowserEngine
-import com.winlin926.dshcarry.engine.PreviewEngineHost
+import com.winlin926.dshcarry.engine.GeckoPreviewEngine
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.util.Locale
 
@@ -57,15 +54,15 @@ import java.util.Locale
  * Isolated preview activity. It never attaches a JS/WebExtension native bridge.
  * Top-level http/https links and third-party iframes may load here; file/content remain blocked.
  */
-class PreviewActivity : ComponentActivity(), PreviewEngineHost {
-    override var expectedOrigin: String = ""
+class PreviewActivity : ComponentActivity() {
+    internal var expectedOrigin: String = ""
         private set
     private var initialUrlValue: String? = null
-    override val initialUrl: String
+    internal val initialUrl: String
         get() = initialUrlValue.orEmpty()
 
     private var invalidLaunchMessage: String? = null
-    private var engine: PreviewBrowserEngine? = null
+    private var engine: GeckoPreviewEngine? = null
     private var currentUrl by mutableStateOf<String?>(null)
     private var previewError by mutableStateOf<String?>(null)
     private var previewTitle by mutableStateOf<String?>(null)
@@ -79,9 +76,6 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
         enableEdgeToEdge()
         syncSystemBarIcons()
         parseLaunchIntent(intent)
-        if (BuildConfig.DEBUG) {
-            BrowserEngineFactory.enableDebugInspection()
-        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val active = engine
@@ -189,8 +183,7 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
                 if (expectedOrigin.isNotEmpty() && initialUrlValue != null) {
                     AndroidView(
                         factory = {
-                            val created = BrowserEngineFactory.createPreviewEngine(
-                                activity = this@PreviewActivity,
+                            val created = GeckoPreviewEngine(
                                 host = this@PreviewActivity,
                                 backgroundColor = pageBackground.toArgb(),
                             )
@@ -230,11 +223,11 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
         }
     }
 
-    override fun onUrlChanged(url: String) {
+    internal fun onUrlChanged(url: String) {
         currentUrl = url
     }
 
-    override fun onLoadStarted() {
+    internal fun onLoadStarted() {
         mainHandler.post {
             progressGeneration++
             previewError = null
@@ -243,14 +236,14 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
         }
     }
 
-    override fun onProgressChanged(progress: Int) {
+    internal fun onProgressChanged(progress: Int) {
         mainHandler.post {
             if (!previewProgressVisible) return@post
             previewProgress = progress.coerceIn(0, 100)
         }
     }
 
-    override fun onLoadFinished(success: Boolean) {
+    internal fun onLoadFinished(success: Boolean) {
         mainHandler.post {
             if (!success) {
                 previewProgressVisible = false
@@ -264,26 +257,26 @@ class PreviewActivity : ComponentActivity(), PreviewEngineHost {
         }
     }
 
-    override fun onTitleChanged(title: String?) {
+    internal fun onTitleChanged(title: String?) {
         previewTitle = title
     }
 
     private var engineStopped = false
 
-    override fun onEngineStopped() {
+    internal fun onEngineStopped() {
         engineStopped = true
         previewProgressVisible = false
         previewError = getString(R.string.session_engine_error)
     }
 
-    override fun onSslError() {
+    internal fun onSslError() {
         mainHandler.post {
             previewProgressVisible = false
             previewError = getString(R.string.preview_error_ssl)
         }
     }
 
-    override fun onLoadError(errorCode: Int) {
+    internal fun onLoadError(errorCode: Int) {
         mainHandler.post {
             previewProgressVisible = false
             previewError = getString(R.string.preview_error_load_failed, errorCode)

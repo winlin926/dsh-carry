@@ -1,4 +1,4 @@
-import worker from '../scripts/browser/worker.ts?carry-inline'
+import worker from './browser/worker.ts?carry-inline'
 import {
   ASSET_REV,
   BOOT_VERSION_PATTERN,

@@ -1,7 +1,8 @@
+import { listenLoopback } from './fixtures/resources.js'
 import { generateKeyPairSync, verify as verifySignature } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer, request as httpRequest, type Server } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,15 +24,6 @@ const cleanups: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn()
 })
-
-async function listen(server: Server): Promise<number> {
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  cleanups.push(async () => {
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-  })
-  return (server.address() as { port: number }).port
-}
 
 function hostIdentity() {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519')
@@ -89,7 +81,7 @@ async function startProxy(): Promise<string> {
     upstream.on('error', destroy)
     clientSocket.on('error', destroy)
   })
-  const port = await listen(server)
+  const port = await listenLoopback(server)
   return `http://127.0.0.1:${port}`
 }
 
@@ -110,7 +102,7 @@ async function startTarget() {
     res.writeHead(404)
     res.end()
   })
-  const port = await listen(server)
+  const port = await listenLoopback(server)
   return { origin: `http://127.0.0.1:${port}`, registrations }
 }
 
@@ -232,7 +224,7 @@ describe('service-node credentials', () => {
       res.writeHead(404)
       res.end()
     })
-    const port = await listen(server)
+    const port = await listenLoopback(server)
     const node = new ServiceNode({
       origin: `http://127.0.0.1:${port}`,
       storage,
@@ -265,7 +257,7 @@ describe('service-node credentials', () => {
         res.writeHead(409, { 'content-type': 'application/json' })
         res.end(JSON.stringify({ error: { code, message: 'conflict' } }))
       })
-      const port = await listen(server)
+      const port = await listenLoopback(server)
       await expect(
         registerHostOnNode({
           origin: `http://127.0.0.1:${port}`,
@@ -290,7 +282,7 @@ describe('service-node credentials', () => {
         }),
       )
     })
-    const oldRelayPort = await listen(oldRelay)
+    const oldRelayPort = await listenLoopback(oldRelay)
     await expect(
       registerHostOnNode({
         origin: `http://127.0.0.1:${oldRelayPort}`,
@@ -310,7 +302,7 @@ describe('service-node credentials', () => {
         }),
       )
     })
-    const newRelayPort = await listen(newRelay)
+    const newRelayPort = await listenLoopback(newRelay)
     await expect(
       registerHostOnNode({
         origin: `http://127.0.0.1:${newRelayPort}`,
@@ -330,7 +322,7 @@ describe('service-node credentials', () => {
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(body)
       })
-      const port = await listen(server)
+      const port = await listenLoopback(server)
       await expect(
         registerHostOnNode({
           origin: `http://127.0.0.1:${port}`,
@@ -357,7 +349,7 @@ describe('service-node credentials', () => {
         res.writeHead(status, { 'content-type': 'application/json' })
         res.end(body)
       })
-      const port = await listen(server)
+      const port = await listenLoopback(server)
       await expect(
         issueNodePairingTicket({
           origin: `http://127.0.0.1:${port}`,

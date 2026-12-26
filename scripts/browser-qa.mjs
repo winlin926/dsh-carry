@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright'
+import { chromiumArgs, readConnection, waitForPairingQr } from './qa-panel.mjs'
 
 const { values } = parseArgs({
   options: { 'run-directory': { type: 'string' }, 'tls-cert': { type: 'string' } },
@@ -18,9 +19,7 @@ if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(runDirectory))
   throw new Error('Run directory must be a simple name within .qa')
 
 const run = join(dirname(fileURLToPath(import.meta.url)), '..', '.qa', runDirectory)
-const connection = JSON.parse(readFileSync(join(run, 'connection.json'), 'utf8'))
-if (!connection.artifact?.entries || !connection.hostVersion)
-  throw new Error('QA connection is missing its artifact or Host manifest')
+const connection = readConnection(run)
 
 /** Locate the certificate launch-qa passed to the isolated Host, for pinning only this QA endpoint. */
 function qaCertificateFile(tls) {
@@ -351,14 +350,11 @@ const layout = async (page, name, width = 1280) => {
   console.log('PASS', name)
 }
 try {
-  // QA targets the local Host; never route LAN hostnames through the developer machine's HTTP_PROXY.
-  const launchArgs = ['--proxy-server=direct://', '--proxy-bypass-list=*']
-  if (tlsPin) launchArgs.push(`--ignore-certificate-errors-spki-list=${tlsPin}`)
   context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
     locale: 'zh-CN',
     viewport: { width: 1280, height: 900 },
-    args: launchArgs,
+    args: chromiumArgs(tlsPin),
   })
   context.setDefaultTimeout(15_000)
   context.setDefaultNavigationTimeout(30_000)
@@ -385,7 +381,7 @@ try {
     state: 'visible',
     timeout: 20_000,
   })
-  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-qr-code img', { state: 'visible', timeout: 10_000 })
+  await waitForPairingQr(desktop)
   const started = await waitStatus((status) => status.enabled && status.links?.length && status.gatewayPort, 'enabled')
   const gatewayOrigin = new URL(started.links[0].url).origin
   const link = started.links[0].url
@@ -512,6 +508,10 @@ try {
   await renameButton.click()
   const renameInput = desktop.locator('.dsrc-rename')
   await renameInput.waitFor({ state: 'visible' })
+  assert.ok(
+    await pairedDevice.locator('.dsrc-device-right[hidden]').evaluate((el) => getComputedStyle(el).display === 'none'),
+    'device actions visible while renaming',
+  )
   await renameInput.fill('中文测试设备')
   await renameInput.evaluate((input) => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))
@@ -635,6 +635,10 @@ try {
     for (const theme of ['light', 'dark']) {
       await phone.emulateMedia({ colorScheme: theme })
       await layout(phone, `phone-${width}-${theme}`, width)
+      const targets = await phone
+        .locator('.dsrc-mobile-center [data-line]')
+        .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height))
+      assert.ok(targets.length === 2 && targets.every((height) => height >= 44), 'route preference touch targets')
     }
   }
   const mobile = await phone.evaluate(() => {
@@ -704,7 +708,7 @@ try {
     state: 'visible',
     timeout: 20_000,
   })
-  await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-qr-code img', { state: 'visible', timeout: 10_000 })
+  await waitForPairingQr(desktop)
   const reopened = await waitStatus((status) => status.enabled && status.devices.length === 1, 're-enabled')
   assert.equal(reopened.devices[0].online !== undefined, true)
   await phone.waitForFunction(

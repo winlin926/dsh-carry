@@ -30,3 +30,46 @@ export function panelStatus(now = Date.now()): Status {
     lanHint: '',
   }
 }
+
+export function makeMobileStatus(overrides: Partial<Status> = {}): Status {
+  return {
+    ...panelStatus(),
+    expiresAt: undefined,
+    mode: 'public',
+    activeMode: 'public',
+    line: 'lan',
+    entry: 'public',
+    local: false,
+    currentDeviceId: 'dev-self',
+    links: [],
+    requests: [],
+    devices: [
+      {
+        id: 'dev-self',
+        name: 'iPhone · Safari',
+        createdAt: 1_700_000_000_000,
+        lastSeenAt: 1_700_000_500_000,
+        online: true,
+        route: 'direct',
+        latencyMs: 9,
+      },
+      {
+        id: 'dev-other',
+        name: 'iPad · Other User',
+        createdAt: 1_700_000_100_000,
+        lastSeenAt: 1_700_000_200_000,
+        online: true,
+        route: 'public',
+        latencyMs: 45,
+      },
+    ],
+    lanHint: '',
+    push: {
+      supported: true,
+      secureContextRequired: true,
+      vapidPublicKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+      subscription: { enabled: false, approvals: true, taskComplete: true },
+    },
+    ...overrides,
+  }
+}
