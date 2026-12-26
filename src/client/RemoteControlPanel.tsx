@@ -198,7 +198,9 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
         ? { cls: '', text: text('连接已关闭', 'Connection off') }
         : onlineCount > 0
           ? { cls: 'is-live', text: text(`${onlineCount} 台设备在线`, `${onlineCount} online`) }
-          : { cls: 'is-live', text: text('等待手机扫码', 'Ready to scan') }
+          : state.qr
+            ? { cls: 'is-live', text: text('等待手机扫码', 'Ready to scan') }
+            : null
     : null
 
   const messages = (
@@ -219,7 +221,8 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
           {statusError}
         </InlineNotice>
       ) : null}
-      {shouldShowTopError(error, state, activeTab, !!currentNode?.identityChange) ? (
+      {(!state?.local || activeTab !== 'public') &&
+      shouldShowTopError(error, state, activeTab, !!currentNode?.identityChange) ? (
         <InlineNotice tone="danger">{error}</InlineNotice>
       ) : null}
       {copyFallback !== null ? (
@@ -400,6 +403,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
               currentNode={currentNode}
               domainInput={domainInput}
               initialMethod={publicMethod}
+              actionError={error}
               disabled={disabled}
               workingAction={workingAction}
               workingNode={workingNode}

@@ -687,6 +687,14 @@ export function openRemoteDirectoryPicker(
       }
     }
 
+    const viewport = window.visualViewport
+    const fitViewport = () => {
+      const height = viewport?.height ?? window.innerHeight
+      const bottom = Math.max(0, window.innerHeight - height - (viewport?.offsetTop ?? 0))
+      dialog.style.setProperty('--dp-visible', height + 'px')
+      dialog.style.setProperty('--dp-bottom', bottom + 'px')
+      dialog.toggleAttribute('data-compact', height < 480)
+    }
     const finish = (value: string | null) => {
       if (settled) return
       settled = true
@@ -694,6 +702,9 @@ export function openRemoteDirectoryPicker(
       clearTimeout(slowTimer)
       clearTimeout(toastTimer)
       document.removeEventListener('keydown', onFallbackEscape, true)
+      viewport?.removeEventListener('resize', fitViewport)
+      viewport?.removeEventListener('scroll', fitViewport)
+      window.removeEventListener('resize', fitViewport)
       try {
         if (canUseModalDialog && dialog.open) dialog.close()
       } catch {
@@ -840,6 +851,10 @@ export function openRemoteDirectoryPicker(
       document.addEventListener('keydown', onFallbackEscape, true)
     }
 
+    fitViewport()
+    viewport?.addEventListener('resize', fitViewport)
+    viewport?.addEventListener('scroll', fitViewport)
+    window.addEventListener('resize', fitViewport)
     void loadDirectory(undefined)
   })
 }

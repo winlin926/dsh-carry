@@ -98,6 +98,7 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
       setBackgroundNotify((previous) => ({
         supported: true,
         enabled: refreshed ? refreshed.enabled : nextEnabled,
+        targetName: refreshed?.targetName ?? previous.targetName,
         permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
         error: refreshed ? '' : backgroundNotifyReadError,
       }))
@@ -105,6 +106,7 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
       setBackgroundNotify((previous) => ({
         supported: true,
         enabled: nextEnabled ? false : previous.enabled,
+        targetName: refreshed?.targetName ?? previous.targetName,
         permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
         error: nextEnabled
           ? text(

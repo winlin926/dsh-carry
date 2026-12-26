@@ -38,6 +38,7 @@ export interface RemoteDirectOptions {
   baseUrl: () => string
   visible?: () => boolean
   preference: () => RoutePreference
+  localPreference?: () => RoutePreference | undefined
   network?: () => NetworkHint
   routeMemory?: RouteMemoryAccess
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -72,7 +73,7 @@ const URGENT_PING_TIMEOUT_MS = 800
 export function remoteDirect(options: RemoteDirectOptions) {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
-  const selector = new LineSelector(options.preference())
+  const selector = new LineSelector(options.localPreference?.() ?? options.preference())
 
   let peer: RTCPeerConnection | undefined
   let channel: RTCDataChannel | undefined
@@ -272,7 +273,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
         }
         if (generation !== probeGeneration) return
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
-        const preferred = response.headers.get('x-dsh-line-preference')
+        const preferred = options.localPreference?.() ?? response.headers.get('x-dsh-line-preference')
         const { preferenceChanged } = selector.recordUpstreamSuccess(started, Date.now(), preferred)
         // Do not poison or refresh Wi-Fi/VPN route memory on every probe while `icePaused` or `public`.
         // Record `upstream` only when preference explicitly switches to `public` or on an initial plain-cellular probe.

@@ -1,6 +1,7 @@
 import type * as React from 'react'
 import {
   localizedMessage,
+  publicDomainHealth,
   resolveActivePublicChannel,
   type ClientLocale,
   type PublicNode,
@@ -47,6 +48,8 @@ export function HostControls({
   const awakeTone = keepAwake && enabled ? 'is-active' : keepAwake && !enabled ? 'is-armed' : ''
 
   const channel = resolveActivePublicChannel(state, currentNode, locale)
+  const domain = channel?.id === 'domain' ? publicDomainHealth(state.publicUrlCheck) : 'ok'
+  const relayPending = channel?.id === 'relay' && !state.serviceNode?.connected
   const lanBase = state.links?.[0]?.base
   let lanEndpoint = ''
   if (lanBase) {
@@ -64,15 +67,23 @@ export function HostControls({
         ? text('仅使用局域网', 'Use LAN only')
         : connectionState === 'error'
           ? text('连接异常', 'Connection error')
-          : enabled
-            ? channel
-              ? channel.ms !== undefined
-                ? `${channel.short} · ${channel.ms} ms`
-                : channel.short
-              : lanEndpoint
-                ? text(`局域网已就绪 · ${lanEndpoint}`, `LAN ready · ${lanEndpoint}`)
-                : text('局域网已就绪', 'LAN ready')
-            : text('连接已关闭', 'Connection off')
+          : relayPending
+            ? state.serviceNode?.lastError
+              ? text('自建服务器已断开', 'Relay disconnected')
+              : text('连接中…', 'Connecting…')
+            : domain !== 'ok'
+              ? domain === 'unverified'
+                ? text('外网暂未验证', 'Public address unverified')
+                : text('外网入口异常', 'Public access unavailable')
+              : enabled
+                ? channel
+                  ? channel.ms !== undefined
+                    ? `${channel.short} · ${channel.ms} ms`
+                    : channel.short
+                  : lanEndpoint
+                    ? text(`局域网已就绪 · ${lanEndpoint}`, `LAN ready · ${lanEndpoint}`)
+                    : text('局域网已就绪', 'LAN ready')
+                : text('连接已关闭', 'Connection off')
 
   const awakeTip = text(
     '默认关闭。开启后在连接运行期间防止电脑自动休眠断连，仍可正常熄屏与锁屏；合盖或关闭连接后自动恢复系统默认休眠策略。',

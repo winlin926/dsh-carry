@@ -10,7 +10,7 @@ import {
   type Status,
 } from '../model.js'
 import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
-import { getNativeBridge } from '../../shared/native-bridge.js'
+import { getNativeBridge, getNativeRoutePreference } from '../../shared/native-bridge.js'
 import { DSH_CARRY_LOGO_DATA_URL } from './dsh-carry-logo.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
 import {
@@ -118,6 +118,17 @@ export function MobileControlCenter({
   const secureContext = typeof globalThis.window === 'undefined' ? true : globalThis.window.isSecureContext !== false
   const standalone = isStandalonePwa()
   const iosRegularTab = isIosBrowser() && !standalone
+  const [, setBridgeRevision] = React.useState(0)
+  React.useEffect(() => {
+    const onReady = () => setBridgeRevision((previous) => previous + 1)
+    globalThis.window?.addEventListener?.('dsh-rc-native-ready', onReady)
+    globalThis.window?.addEventListener?.('dsh-rc-route-preference', onReady)
+    if (getNativeBridge()) onReady()
+    return () => {
+      globalThis.window?.removeEventListener?.('dsh-rc-native-ready', onReady)
+      globalThis.window?.removeEventListener?.('dsh-rc-route-preference', onReady)
+    }
+  }, [])
   const nativeBridge = getNativeBridge()
 
   const {
@@ -163,6 +174,7 @@ export function MobileControlCenter({
 
   const hostsAvailable = canOpenHostsPage(state)
   const nativeOpenAppSettings = nativeBridge?.openAppSettings
+  const nativePreference = getNativeRoutePreference()
   const canOpenAppSettings = typeof nativeOpenAppSettings === 'function'
   const nativeOpenHostList = nativeBridge?.openHostList
   const canOpenHostList = typeof nativeOpenHostList === 'function'
@@ -447,27 +459,49 @@ export function MobileControlCenter({
                 </span>
               </button>
             </div>
-            <fieldset className="dsrc-m-seg" aria-label={text('线路偏好选择', 'Route preference')}>
+            {nativePreference && canOpenAppSettings ? (
               <button
                 type="button"
-                data-line="lan"
-                aria-pressed={currentLine === 'lan'}
-                disabled={disabled}
-                onClick={() => void handleSelectLine('lan')}
+                className="dsrc-m-row dsrc-m-row-clickable"
+                data-action="choose-native-route"
+                onClick={() => nativeBridge?.openAppSettings?.('routes')}
               >
-                {text('局域网优先', 'Prefer LAN')}
+                <span>
+                  {nativePreference === 'auto'
+                    ? text('自动选路', 'Automatic')
+                    : nativePreference === 'lan'
+                      ? text('局域网优先', 'Prefer LAN')
+                      : text('公网优先', 'Prefer public')}
+                </span>
+                <span>{text('更改', 'Change')} ›</span>
               </button>
-              <button
-                type="button"
-                data-line="public"
-                aria-pressed={currentLine === 'public'}
-                disabled={disabled}
-                onClick={() => void handleSelectLine('public')}
-              >
-                {text('公网优先', 'Prefer Public')}
-              </button>
-            </fieldset>
-            {nativeBridge && canOpenAppSettings && activeRoute === 'public' && currentLine === 'lan' ? (
+            ) : (
+              <fieldset className="dsrc-m-seg" aria-label={text('线路偏好选择', 'Route preference')}>
+                <button
+                  type="button"
+                  data-line="lan"
+                  aria-pressed={currentLine === 'lan'}
+                  disabled={disabled}
+                  onClick={() => void handleSelectLine('lan')}
+                >
+                  {text('局域网优先', 'Prefer LAN')}
+                </button>
+                <button
+                  type="button"
+                  data-line="public"
+                  aria-pressed={currentLine === 'public'}
+                  disabled={disabled}
+                  onClick={() => void handleSelectLine('public')}
+                >
+                  {text('公网优先', 'Prefer Public')}
+                </button>
+              </fieldset>
+            )}
+            {!nativePreference &&
+            nativeBridge &&
+            canOpenAppSettings &&
+            activeRoute === 'public' &&
+            currentLine === 'lan' ? (
               <div className="dsrc-m-note-row" data-banner="native-route-settings-hint">
                 {text(
                   '同 Wi-Fi 下仍走公网？可在右上角「App 设置 → 连接线路」中切换为自动或局域网。',
@@ -498,7 +532,14 @@ export function MobileControlCenter({
                 <label className={backgroundNotifyBusy ? 'dsrc-m-row is-disabled' : 'dsrc-m-row'}>
                   <div className="dsrc-m-copy">
                     <strong>{text('后台消息通知', 'Background alerts')}</strong>
-                    <span>{text('锁屏也能收审批与任务提醒', 'Approval & task alerts while locked')}</span>
+                    <span>
+                      {backgroundNotify.enabled && backgroundNotify.targetName
+                        ? text(
+                            `正在接收 ${backgroundNotify.targetName} 的提醒`,
+                            `Receiving alerts from ${backgroundNotify.targetName}`,
+                          )
+                        : text('锁屏也能收审批与任务提醒', 'Approval & task alerts while locked')}
+                    </span>
                   </div>
                   <span className="dsrc-m-switch">
                     <input
@@ -689,12 +730,14 @@ export function MobileControlCenter({
                     : text('获取 App', 'Get the App')}
                 </strong>
                 <span>
-                  {androidAppUpdateAvailable
-                    ? text(
-                        `当前 v${installedAppVersion}，建议更新以适配新功能`,
-                        `Current v${installedAppVersion}. Update for the latest features.`,
-                      )
-                    : text('锁屏也能收审批提醒', 'Get approval alerts while locked')}
+                  {androidAppBusy
+                    ? text('电脑正在准备安装包…', 'Preparing the APK on your computer…')
+                    : androidAppUpdateAvailable
+                      ? text(
+                          `当前 v${installedAppVersion}，建议更新以适配新功能`,
+                          `Current v${installedAppVersion}. Update for the latest features.`,
+                        )
+                      : text('锁屏也能收审批提醒', 'Get approval alerts while locked')}
                 </span>
               </div>
               <button

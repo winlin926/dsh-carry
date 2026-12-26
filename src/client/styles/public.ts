@@ -5,7 +5,7 @@ export const publicToolbar = `
   border-radius: 16px;
   background: var(--rc-paper);
   box-shadow: var(--rc-sheet-shadow);
-  overflow: hidden;
+  overflow: visible;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -19,7 +19,7 @@ export const publicToolbar = `
   flex-wrap: wrap;
   min-height: 72px;
   padding: 15px 20px;
-  border-radius: 0;
+  border-radius: 15px 15px 0 0;
   border-bottom: 1px solid var(--rc-hairline);
   background: color-mix(in srgb,var(--rc-ink) 1.6%,var(--rc-paper));
 }
@@ -118,9 +118,7 @@ export const publicToolbar = `
 
 .dsrc-net-head-sub > span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .dsrc-inline-url-btn {
@@ -186,8 +184,7 @@ export const publicSettings = `
 .pub-list-body {
   display: flex;
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
 }
 
 .pub-row-wrap + .pub-row-wrap {
@@ -261,9 +258,7 @@ export const publicSettings = `
   font-weight: 420;
   color: var(--rc-muted);
   line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   max-width: 100%;
 }
 
@@ -692,43 +687,17 @@ export const publicSettings = `
 
 /* Primary confirmation buttons inside route drawers use a restrained ink fill. */
 .dsrc-net-drawer .dsrc-ink-btn {
-  background: #18181b;
-  border: 1px solid #18181b;
-  color: #ffffff !important;
+  background: var(--rc-ink);
+  border: 1px solid var(--rc-ink);
+  color: var(--rc-paper) !important;
   font-weight: 580;
 }
 
 .dsrc-net-drawer .dsrc-ink-btn:hover:not(:disabled) {
-  background: #27272a;
-  border-color: #27272a;
-  color: #ffffff !important;
+  background: color-mix(in srgb,var(--rc-ink) 90%,var(--rc-paper));
+  border-color: var(--rc-ink);
+  color: var(--rc-paper) !important;
   filter: none;
-}
-
-@media (prefers-color-scheme: dark) {
-  .dsrc-net-drawer .dsrc-ink-btn {
-    background: #f4f4f5;
-    border: 1px solid #f4f4f5;
-    color: #18181b !important;
-  }
-
-  .dsrc-net-drawer .dsrc-ink-btn:hover:not(:disabled) {
-    background: #e4e4e7;
-    border-color: #e4e4e7;
-    color: #18181b !important;
-  }
-}
-
- :is([data-theme="dark"],.dark,[data-ds-dark-theme]) .dsrc-net-drawer .dsrc-ink-btn {
-  background: #f4f4f5;
-  border: 1px solid #f4f4f5;
-  color: #18181b !important;
-}
-
- :is([data-theme="dark"],.dark,[data-ds-dark-theme]) .dsrc-net-drawer .dsrc-ink-btn:hover:not(:disabled) {
-  background: #e4e4e7;
-  border-color: #e4e4e7;
-  color: #18181b !important;
 }
 
 .dsrc-mode-switch {

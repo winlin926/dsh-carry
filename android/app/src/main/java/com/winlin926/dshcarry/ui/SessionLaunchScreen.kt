@@ -17,6 +17,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -112,7 +115,7 @@ internal object SessionLaunchPolicy {
     fun caption(state: SessionBootState?, chinese: Boolean, stalled: Boolean): String {
         if (stalled || state?.stage == BootStage.FAILED) {
             if (state?.stage == BootStage.FAILED) {
-                return if (chinese) "启动失败，请重试" else "Startup failed. Try again."
+                return state.label?.takeIf { it.isNotBlank() } ?: if (chinese) "启动失败，请重试" else "Startup failed. Try again."
             }
             if (state?.stage == BootStage.UPDATING) {
                 return if (chinese) "初始化耗时较长" else "Initialization is taking longer"
@@ -234,6 +237,7 @@ internal fun SessionLaunchExperience(
     var targetProgress by remember { mutableFloatStateOf(0f) }
     var flying by remember { mutableStateOf(false) }
     var showHostSheet by remember { mutableStateOf(false) }
+    BackHandler(enabled = showHostSheet) { showHostSheet = false }
 
     val wake = remember { Animatable(if (firstRun) 1f else 0f) }
     val spin = remember { Animatable(0f) }
@@ -547,6 +551,8 @@ internal fun SessionLaunchExperience(
                         ) {
                             Text(
                                 caption,
+                                maxLines = 3,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).alignByBaseline(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
@@ -591,10 +597,10 @@ internal fun SessionLaunchExperience(
                                     onClick = onRetry,
                                 )
                                 LaunchPillButton(
-                                    label = if (chinese) "切换主机" else "Switch host",
+                                    label = if (chinese) "切换电脑" else "Switch computer",
                                     primary = false,
                                     palette = palette,
-                                    onClick = { showHostSheet = true },
+                                    onClick = { if (hosts.size > 1) showHostSheet = true else onOpenHostList() },
                                 )
                             }
                         }
@@ -635,6 +641,7 @@ internal fun SessionLaunchExperience(
                                 indication = null,
                                 onClick = {},
                             )
+                            .verticalScroll(rememberScrollState())
                             .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

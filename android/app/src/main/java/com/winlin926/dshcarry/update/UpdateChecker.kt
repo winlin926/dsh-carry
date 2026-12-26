@@ -22,6 +22,9 @@ enum class UpdateCheckError {
     TOO_MANY_REDIRECTS,
     RESPONSE_TOO_LARGE,
     INVALID_MANIFEST,
+    INVALID_MIN_SDK,
+    INVALID_VERSION,
+    INVALID_NOTES,
 }
 
 sealed interface UpdateCheckResult {
@@ -166,6 +169,13 @@ class UpdateChecker(
 
     private fun performCheck(hostFallback: (() -> UpdateManifest?)?): UpdateCheckResult {
         var lastFailure: UpdateCheckResult.Error? = null
+        var manifestFailure: UpdateCheckResult.Error? = null
+        fun recordFailure(outcome: FetchOutcome.Failed) {
+            lastFailure = UpdateCheckResult.Error(outcome.error, outcome.detail)
+            if (outcome.error in setOf(UpdateCheckError.INVALID_MIN_SDK, UpdateCheckError.INVALID_VERSION, UpdateCheckError.INVALID_NOTES)) {
+                manifestFailure = lastFailure
+            }
+        }
         var anyNoRelease = false
         var apiNoRelease = false
 
@@ -173,7 +183,7 @@ class UpdateChecker(
             when (val outcome = fetchManifest(url)) {
                 is FetchOutcome.Ok -> return toResult(outcome.manifest)
                 is FetchOutcome.NotFound -> anyNoRelease = true
-                is FetchOutcome.Failed -> lastFailure = UpdateCheckResult.Error(outcome.error, outcome.detail)
+                is FetchOutcome.Failed -> recordFailure(outcome)
             }
         }
 
@@ -197,7 +207,7 @@ class UpdateChecker(
                                 when (val outcome = fetchManifest(lookup.url)) {
                                     is FetchOutcome.Ok -> return toResult(outcome.manifest)
                                     is FetchOutcome.NotFound -> anyNoRelease = true
-                                    is FetchOutcome.Failed -> lastFailure = UpdateCheckResult.Error(outcome.error, outcome.detail)
+                                    is FetchOutcome.Failed -> recordFailure(outcome)
                                 }
                             }
                         }
@@ -216,6 +226,7 @@ class UpdateChecker(
             if (fallbackManifest != null) return toResult(fallbackManifest)
         }
 
+        manifestFailure?.let { return it }
         if (apiNoRelease || (lastFailure == null && anyNoRelease)) return UpdateCheckResult.NoPublishedRelease
         return lastFailure ?: UpdateCheckResult.Error(UpdateCheckError.NETWORK, "No update source returned a manifest")
     }
@@ -236,7 +247,13 @@ class UpdateChecker(
                     try {
                         FetchOutcome.Ok(UpdateManifest.parse(text))
                     } catch (e: UpdateManifestException) {
-                        FetchOutcome.Failed(UpdateCheckError.INVALID_MANIFEST, "${e.code.name}: ${e.message}")
+                        val code = when (e.code) {
+                            UpdateManifestError.INVALID_MIN_SDK -> UpdateCheckError.INVALID_MIN_SDK
+                            UpdateManifestError.INVALID_VERSION_NAME, UpdateManifestError.INVALID_VERSION_CODE -> UpdateCheckError.INVALID_VERSION
+                            UpdateManifestError.INVALID_NOTES -> UpdateCheckError.INVALID_NOTES
+                            else -> UpdateCheckError.INVALID_MANIFEST
+                        }
+                        FetchOutcome.Failed(code, e.code.name)
                     }
                 }
                 else -> FetchOutcome.Failed(UpdateCheckError.HTTP, "HTTP $status")
@@ -342,7 +359,7 @@ class UpdateChecker(
             "https://cdn.jsdelivr.net/gh/winlin926/dsh-carry@main/android/update-latest.json"
         const val RELEASES_API_URL = "https://api.github.com/repos/winlin926/dsh-carry/releases/latest"
         const val MANIFEST_ASSET_NAME = "android-update.json"
-        const val MAX_MANIFEST_BYTES = 64 * 1024
+        const val MAX_MANIFEST_BYTES = 256 * 1024
         const val MAX_RELEASE_API_BYTES = 256 * 1024
         private const val USER_AGENT = "dsh-carry-android"
 

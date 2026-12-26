@@ -8,8 +8,15 @@ export const connect = `
   gap: 0;
   width: 100%;
   min-width: 0;
-  flex: 1;
+  flex: 1 0 auto;
 }
+
+.dsrc-pairing .dsrc-inline-notice {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dsrc-pairing .dsrc-notice-copy { flex: 1 0 100%; }
+.dsrc-pairing .dsrc-notice-action { max-width:100%; white-space:normal; }
 
 .dsrc-qr-topbar {
   width: 100%;
@@ -18,8 +25,9 @@ export const connect = `
   justify-content: space-between;
   gap: 8px;
   position: relative;
+  flex-wrap: wrap;
   min-height: 24px;
-  margin-bottom: 0;
+  margin-bottom: 8px;
 }
 
 .dsrc-qr-topbar h3 {
@@ -268,10 +276,10 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 .dsrc-nic-popover {
   position: absolute;
   top: calc(100% + 8px);
-  right: 0;
-  left: auto;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 40;
-  width: min(254px,100cqi);
+  width: min(248px,calc(100cqi - 16px));
   max-height: min(240px,55dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -478,9 +486,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 .dsrc-right-public-sub {
   font-size: 12px;
   color: var(--rc-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .dsrc-summary-cta {
@@ -523,19 +529,15 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   flex-direction: column;
   gap: 9px;
   padding: 15px 18px 16px;
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
 }
 
 .dsrc-device-card {
   display: flex;
   flex-direction: column;
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
 }
 
 .dsrc-fp-inline {
@@ -617,6 +619,7 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-device-row {
+  flex: none;
   position: relative;
   display: flex;
   align-items: center;

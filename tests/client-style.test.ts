@@ -39,8 +39,11 @@ describe('client base styles', () => {
     expect(CSS).toContain('--rc-paper: var(--dsw-alias-bg-layer-2,#ffffff);')
     expect(CSS).toContain('--rc-frame-bg: var(--dsw-alias-bg-base,#ffffff);')
     expect(CSS).not.toContain('--rc-frame-bg: #f4f3ee;')
+    expect(CSS).not.toMatch(/(?:^|\s)(?:max-)?height: 416px;/)
+    expect(CSS).toMatch(/\.dsrc-unified-home \{[^}]*overflow: visible;/)
+    expect(CSS).toMatch(/\.dsrc-device-list \{[^}]*overflow-y: auto;/)
     expect(CSS).toMatch(
-      /@container \(min-width:611px\) \{[\s\S]*?\.dsrc-desktop \.dsrc-unified-home \{[\s\S]*?height: 416px;[\s\S]*?\.dsrc-desktop \.dsrc-net-panel \{[\s\S]*?min-height: 416px;/,
+      /@container \(min-width:611px\) \{[\s\S]*?\.dsrc-desktop \.dsrc-unified-home \{[^}]*min-height: 416px;[\s\S]*?\.dsrc-desktop \.dsrc-net-panel \{[\s\S]*?min-height: 416px;/,
     )
   })
 

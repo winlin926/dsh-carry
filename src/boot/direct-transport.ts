@@ -3,7 +3,7 @@ import { installRouteProbe } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
-import { getNativeNetworkState } from '../shared/native-bridge.js'
+import { getNativeNetworkState, getNativeRoutePreference } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
@@ -60,6 +60,10 @@ export function createDirectControl(options: {
 
   const directOverride = globals.__DSH_TEST_DIRECT__ as ReturnType<typeof remoteDirect> | undefined
   const routeMemory = createLocalRouteMemory()
+  const localPreference = () => {
+    const pref = getNativeRoutePreference()
+    return pref === 'auto' ? 'lan' : pref
+  }
   const link = direct
     ? (directOverride ??
       remoteDirect({
@@ -73,6 +77,7 @@ export function createDirectControl(options: {
         baseUrl: () => location.href,
         visible: () => !document.hidden,
         preference: () => direct.preference,
+        localPreference,
         network: networkHint,
         routeMemory,
         onState: (state) => {
@@ -179,8 +184,6 @@ export function createDirectControl(options: {
   }
 
   const { reprobe, unavailable } = installRouteProbe(context?.entry, link, networkHint, routedFetch, runtime, timing)
-  // Keep DSH's worker and incremental XHR progress on LAN. Only route-switching pages need a hook.
-  if (link || typeof window.Worker !== 'function') globals.__DSH_FILE_UPLOAD__ = { fetch: routedFetch }
   // Read-only diagnostics: a phone that cannot reach its own line is otherwise undebuggable.
   if (link) {
     globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
@@ -195,6 +198,15 @@ export function createDirectControl(options: {
         /* start() reports its own failures */
       }
     }
+    let previous = localPreference() ?? direct?.preference
+    const syncPreference = () => {
+      const next = localPreference() ?? direct?.preference
+      if (next === previous) return
+      previous = next
+      link.reprobe?.(next)
+    }
+    window.addEventListener('dsh-rc-route-preference', syncPreference)
+    window.addEventListener('dsh-rc-native-ready', syncPreference, { once: true })
     const nativeShell = typeof navigator !== 'undefined' && /\bDshCarry\//.test(navigator.userAgent ?? '')
     const nativeNetworkReady = getNativeNetworkState() !== null
     if (!nativeShell || nativeNetworkReady) {

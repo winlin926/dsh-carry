@@ -13,7 +13,7 @@ export const DEFAULT_NOTES_PATH = 'docs/release-notes.md'
 export const DEFAULT_OUTPUT_PATH = 'android-update.json'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const VERSION_NAME_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/
+const VERSION_NAME_PATTERN = /^[0-9][0-9A-Za-z.+-]{0,63}$/
 const TAG_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$/
 const SHA256_PATTERN = /^[0-9a-f]{64}$/
 
@@ -123,7 +123,7 @@ function normalizeNotes(notes) {
   const en = typeof notes.en === 'string' ? notes.en.trim() : ''
   if (!zh) fail('Release notes are missing a non-empty zh summary')
   if (!en) fail('Release notes are missing a non-empty en summary')
-  if (zh.length > 20000 || en.length > 20000) fail('Release notes summary is too long')
+  if (notes.zh.length > 20_000 || notes.en.length > 20_000) fail('Release notes summary is too long')
   return { zh, en }
 }
 
@@ -256,6 +256,7 @@ export function assembleUpdateManifest(input) {
   if (!input || typeof input !== 'object') fail('Manifest input is required')
   const { versionName, versionCode, tag, size, sha256, publishedAt } = input
   validateVersion(versionName, versionCode)
+  if ('minSdk' in input && input.minSdk !== MIN_SDK) fail(`minSdk must match the Android build (${MIN_SDK})`)
   const releaseTag = normalizeTag(tag ?? `v${versionName}`)
   if (!Number.isInteger(size) || size < 1 || size > APK_MAX_BYTES) {
     fail(`APK size must be an integer in 1..${APK_MAX_BYTES}, got ${String(size)}`)
@@ -282,6 +283,10 @@ export function assembleUpdateManifest(input) {
 }
 
 export function serializeUpdateManifest(manifest) {
+  if (!Number.isInteger(manifest.minSdk) || manifest.minSdk < 26 || manifest.minSdk > 100)
+    fail('minSdk must be an integer from 26 to 100')
+  if (!VERSION_NAME_PATTERN.test(manifest.versionName)) fail('Invalid versionName')
+  normalizeNotes(manifest.notes)
   const ordered = {
     schemaVersion: manifest.schemaVersion,
     packageId: manifest.packageId,
@@ -302,6 +307,7 @@ export function buildUpdateManifest(input) {
   if (!input || typeof input !== 'object') fail('Manifest input is required')
   const apk = inspectApk(input.apkPath)
   return assembleUpdateManifest({
+    ...('minSdk' in input ? { minSdk: input.minSdk } : {}),
     versionName: input.versionName,
     versionCode: input.versionCode,
     tag: input.tag,

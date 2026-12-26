@@ -62,7 +62,7 @@ Open the authenticated `dsh web` URL from Step 1 in your **local browser**:
 
 ## Step 3: Enable Remote Access and Pair Your Phone
 
-Because a remote server is rarely on the same Wi-Fi as your phone, skip the **Same Wi-Fi** QR code and configure a public entry right away:
+Because a remote server is rarely on the same Wi-Fi as your phone, skip the **Same Wi-Fi only** QR code and configure a public entry right away:
 
 1. In your local browser, open **Remote Control → Connection & Devices** and click **Enable**.
 2. Switch to **Remote Access** and pick the tunnel that fits your server:

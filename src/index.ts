@@ -47,7 +47,10 @@ export const Config = z.object({
     .natural()
     .max(65535)
     .default(0)
-    .i18n({ 'zh-CN': { $description: '局域网网关端口；0 表示自动选择空闲端口。' } }),
+    .i18n({
+      'zh-CN': { $description: '局域网网关端口；0 表示自动选择空闲端口。' },
+      'en-US': { $description: 'LAN gateway port. Use 0 to choose an available port automatically.' },
+    }),
   lanTls: z
     .object({
       hostname: z.string().required(),
@@ -60,17 +63,28 @@ export const Config = z.object({
         $description:
           '局域网 HTTPS：可信域名、PEM 证书及私钥文件路径；需固定网关端口并配置局域网 DNS。证书由外部签发和续期。',
       },
+      'en-US': {
+        $description:
+          'LAN HTTPS requires a trusted domain, local DNS, a fixed gateway port and paths to an externally managed PEM certificate and private key.',
+      },
     }),
   certificateDir: z
     .string()
     .default('')
-    .i18n({ 'zh-CN': { $description: '证书部署目录；留空使用 SakuraFrp 的 FrpcWorkingDirectory。' } }),
+    .i18n({
+      'zh-CN': { $description: '证书部署目录；留空使用 SakuraFrp 的 FrpcWorkingDirectory。' },
+      'en-US': { $description: 'Certificate directory. Leave empty to use SakuraFrp’s FrpcWorkingDirectory.' },
+    }),
   websocketCompression: z
     .boolean()
     .default(true)
     .i18n({
       'zh-CN': {
         $description: '压缩远程连接的 WebSocket 消息，减少长会话历史的传输量；连接两端不再压缩时更省电但更费流量。',
+      },
+      'en-US': {
+        $description:
+          'Compress WebSocket messages to reduce traffic for long conversations. Turning this off can save power.',
       },
     }),
 })
@@ -241,7 +255,16 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           !isLoopback(req.socket.remoteAddress) ||
           !sameOrigin(req)
         ) {
-          json(res, rejection ?? 403, { error: '本机面板需要宿主认证和本机连接。' })
+          json(
+            res,
+            rejection ?? 403,
+            new LocalizedManageError(
+              'LOCAL_ONLY',
+              '本机面板需要宿主认证和本机连接。',
+              'Open the panel in a signed-in local DSH session.',
+              403,
+            ).toPayload(),
+          )
           return
         }
         if (req.method !== 'POST') {
@@ -286,7 +309,15 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
             requestBody: 'buffered',
             fetch: async (request) => {
               if (request.headers.has(REMOTE_MARK))
-                return Response.json({ error: '本机面板需要宿主认证和本机连接。' }, { status: 403 })
+                return Response.json(
+                  new LocalizedManageError(
+                    'LOCAL_ONLY',
+                    '本机面板需要宿主认证和本机连接。',
+                    'Open the panel in a signed-in local DSH session.',
+                    403,
+                  ).toPayload(),
+                  { status: 403 },
+                )
               try {
                 const input = await request.json()
                 return Response.json(await manage(input as Record<string, unknown>, true), {

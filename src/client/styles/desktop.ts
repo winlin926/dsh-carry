@@ -26,6 +26,7 @@ export const desktop = `
 
 .dsrc-title-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -77,6 +78,15 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   border-color: var(--rc-cta-hover-border);
   background: var(--rc-cta-hover-bg);
   color: var(--rc-cta-hover-ink);
+}
+
+.dsrc-ver-pill[data-phase="installed-restart"] {
+  height: auto;
+  min-height: 22px;
+  white-space: normal;
+  color: var(--rc-accent-text);
+  border-color: var(--rc-cta-border);
+  background: var(--rc-cta-bg);
 }
 
 .dsrc-ver-pill.is-error {
@@ -294,7 +304,7 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   border: 1px solid var(--rc-hairline);
   border-radius: 16px;
   box-shadow: var(--rc-sheet-shadow);
-  overflow: hidden;
+  overflow: visible;
 }
 
 .dsrc-host {
@@ -305,12 +315,12 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   justify-content: space-between;
   gap: 14px;
   min-width: 0;
-  min-height: 0;
   min-height: 72px;
   padding: 15px 20px;
   border: 0;
   border-bottom: 1px solid var(--rc-hairline);
-  border-radius: 0;
+  border-radius: 15px 15px 0 0;
+  flex-wrap: wrap;
   background: color-mix(in srgb,var(--rc-ink) 1.6%,var(--rc-paper));
   box-shadow: none;
 }
@@ -325,7 +335,8 @@ button.dsrc-ver-pill:hover:not(:disabled) {
 
 .dsrc-host-actions {
   gap: 10px;
-  flex: none;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
 }
 
 .dsrc-host-divider {
@@ -551,9 +562,7 @@ button.dsrc-ver-pill:hover:not(:disabled) {
 
 .dsrc-unified-left {
   min-width: 0;
-  min-height: 0;
-  height: 304px;
-  max-height: 304px;
+  min-height: auto;
   padding: 0;
   border: 0;
   border-right: 1px solid var(--rc-hairline);
@@ -562,38 +571,33 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   flex-direction: column;
   background: transparent;
   box-shadow: none;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .dsrc-unified-right {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 0;
-  height: 304px;
-  max-height: 304px;
+  min-height: auto;
   padding: 0;
   gap: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-  overflow: hidden;
+  overflow: visible;
 }
 
-/* Both desktop tabs share the same sheet height so switching tabs never resizes the dialog. */
+/* Keep the common baseline and let warnings and large text expand either tab. */
 @container (min-width:611px) {
   .dsrc-desktop .dsrc-unified-home {
-    height: 416px;
     min-height: 416px;
-    max-height: 416px;
-    grid-template-rows: auto minmax(0,1fr);
+    grid-template-rows: auto minmax(min-content,1fr);
   }
 
-  .dsrc-desktop .dsrc-unified-home .dsrc-unified-left,
-  .dsrc-desktop .dsrc-unified-home .dsrc-unified-right {
-    height: auto;
-    max-height: none;
+  .dsrc-desktop .dsrc-device-list {
+    contain: size;
+    min-height: 92px;
   }
 
   .dsrc-desktop .dsrc-net-panel {
@@ -611,14 +615,8 @@ button.dsrc-ver-pill:hover:not(:disabled) {
   }
 
   .dsrc-desktop .dsrc-net-panel .dsrc-net-row {
-    height: 100%;
+    align-self: stretch;
   }
-}
-
-@container (max-width:610px) {
-  .dsrc-unified-home { min-height: 0; }
-  .dsrc-unified-home .dsrc-unified-left { height: auto; max-height: none; min-height: 0; overflow: visible; }
-  .dsrc-unified-home .dsrc-unified-right { min-height: 0; max-height: none; height: auto; }
 }
 
 /* Android App download button and dialog */

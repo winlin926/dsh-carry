@@ -25,6 +25,8 @@ class FakeElement {
   textContent = ''
   type = ''
   hidden = false
+  clientWidth = 40
+  scrollWidth = 40
   disabled = false
   accept = ''
   multiple = false
@@ -345,7 +347,10 @@ function makeRow(doc: FakeDocument, clock: 'start' | 'end' = 'end') {
   copy.setAttribute('aria-label', '复制')
   const speak = doc.createElement('button')
   speak.setAttribute('aria-label', '朗读')
-  row.append(copy, speak)
+  const branch = doc.createElement('button')
+  branch.setAttribute('aria-label', 'Branch')
+  row.clientWidth = 104
+  row.append(copy, speak, branch)
   return row
 }
 
@@ -468,7 +473,25 @@ describe('mobile-composer performance & attribute sync', () => {
     expect(rowC.hasAttribute('data-carry-collapsed')).toBe(true)
   })
 
-  it('syncs data-carry-collapsed with aria-expanded on .carry-more click and contextmenu', async () => {
+  it('leaves browser controls visible when they fit and skips unrecognized rows', () => {
+    const env = setupEnvironment()
+    cleanups.push(env.restore)
+    vi.stubGlobal('navigator', { userAgent: 'Mobile Safari' })
+    const flow = env.doc.createElement('div')
+    flow.setAttribute('data-chat-flow', '')
+    env.doc.body.append(flow)
+    const row = makeRow(env.doc)
+    row.clientWidth = 350
+    const other = makeRow(env.doc)
+    other.children[0]!.removeAttribute('aria-label')
+    flow.append(row, other)
+    installMobileComposer((zh) => zh)
+    expect(row.hasAttribute('data-carry-collapsed')).toBe(false)
+    expect(row.querySelector('.carry-more')?.hidden).toBe(true)
+    expect(other.querySelector('.carry-more')).toBeNull()
+  })
+
+  it('syncs data-carry-collapsed on tap and keeps native long press selection', async () => {
     const env = setupEnvironment()
     cleanups.push(env.restore)
     const flow = env.doc.createElement('div')
@@ -497,12 +520,12 @@ describe('mobile-composer performance & attribute sync', () => {
     expect(more.getAttribute('aria-expanded')).toBe('false')
     expect(row.hasAttribute('data-carry-collapsed')).toBe(true)
 
-    // Contextmenu on message body expands -> removes data-carry-collapsed.
+    // Long press must not intercept browser text selection.
     const preventDefault = vi.fn()
     env.doc.dispatchEvent('contextmenu', { target: textBody, preventDefault })
-    expect(preventDefault).toHaveBeenCalledOnce()
-    expect(more.getAttribute('aria-expanded')).toBe('true')
-    expect(row.hasAttribute('data-carry-collapsed')).toBe(false)
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(row.hasAttribute('data-carry-collapsed')).toBe(true)
   })
 
   it('skips mutations outside [data-chat-flow] without calling querySelectorAll', async () => {

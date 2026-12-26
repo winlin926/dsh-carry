@@ -122,14 +122,7 @@ class QrScanActivity : ComponentActivity() {
                             null -> Unit
                         }
                     },
-                    onDismiss = {
-                        if (modalKind == QrModalKind.INVALID) {
-                            modalKind = null
-                            ensureCameraAndScan()
-                        } else {
-                            finish()
-                        }
-                    },
+                    onDismiss = { finish() },
                 )
             }
         }

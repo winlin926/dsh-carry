@@ -65,7 +65,7 @@ Once confirmed, read and follow the exact guide for the chosen path rather than 
 
 **Key constraints (must follow):**
 - Install command: `dsh plugin --profile <profile> add @winlin926/dsh-carry@latest` (`<profile>` is usually `default` or `web`).
-- **Restart or reload DSH** after installing or updating the plugin.
+- Reload DSH if the panel is missing after installation. After a panel update, restart only when prompted.
 - Keep the public gateway fixed port at **`43128`**—do not change it arbitrarily, as one-click tunnels and guide commands assume `43128`.
 
 ## Step 4: Safety guardrails (mandatory)

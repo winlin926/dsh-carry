@@ -207,7 +207,11 @@ export class HostController {
       beforeIssue: async () => {
         const plan = this.activePlan
         if (plan?.kind !== 'gateway' || plan.port !== this.publicPort || plan.origin !== this.access.savedDomain) {
-          throw new Error('请先开启固定外网连接，再申请证书。')
+          throw new LocalizedManageError(
+            'INVALID_INPUT',
+            '请先开启固定外网连接，再申请证书。',
+            'Enable the fixed public address before requesting a certificate.',
+          )
         }
       },
       log: options.logWarn,
@@ -410,7 +414,12 @@ export class HostController {
   }
 
   private async withControlLock<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.transitioning || this.mutating) throw new Error('请等待当前连接操作完成。')
+    if (this.transitioning || this.mutating)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请等待当前连接操作完成。',
+        'Wait for the current connection change to finish.',
+      )
     this.mutating = true
     try {
       return await fn()
@@ -433,7 +442,12 @@ export class HostController {
   }
 
   private nodeStore(): PublicNodeConfig {
-    if (!this.publicNodes) throw new Error(this.publicNodesError ?? '自建服务器配置不可用。')
+    if (!this.publicNodes)
+      throw new LocalizedManageError(
+        'INTERNAL_ERROR',
+        this.publicNodesError ?? '自建服务器配置不可用。',
+        'Could not read the server configuration. Check the settings file.',
+      )
     return this.publicNodes
   }
 
@@ -509,14 +523,23 @@ export class HostController {
     }
     const urls = this.lanURLs()
     if (base === undefined) {
-      if (!urls.length) throw new Error('当前没有可用的局域网地址。')
+      if (!urls.length)
+        throw new LocalizedManageError(
+          'INVALID_INPUT',
+          '当前没有可用的局域网地址。',
+          'No LAN address is available. Check your network connection.',
+        )
       if (!this.preferredLanBase || !urls.includes(this.preferredLanBase)) this.preferredLanBase = urls[0]
       if (this.activePlan && this.activePlan.kind !== 'lan') this.manualLanQr = true
       if (this.enabled && !this.qr && !this.pairing.outstanding()) this.qr = this.pairing.issue()
       return
     }
     if (typeof base !== 'string' || !urls.includes(base))
-      throw new Error('该局域网地址已不可用，请选择当前可用的地址。')
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '该局域网地址已不可用，请选择当前可用的地址。',
+        'This LAN address is no longer available. Select another address.',
+      )
     this.preferredLanBase = base
     if (this.activePlan && this.activePlan.kind !== 'lan') this.manualLanQr = true
     if (this.enabled && !this.qr && !this.pairing.outstanding()) this.qr = this.pairing.issue()
@@ -688,7 +711,12 @@ export class HostController {
   }
 
   async start(): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '一键开启外网正在进行，请稍候。',
+        'Remote access is starting. Wait or cancel setup.',
+      )
     await this.launch(this.savedLaunchPlan(this.preferences.mode), { replaceQuick: true })
   }
 
@@ -696,10 +724,20 @@ export class HostController {
     const port = this.options.config.gatewayPort || this.preferences.port || 0
     if (mode === 'lan') return { kind: 'lan', port }
     const node = this.currentNode()
-    if (node?.identityChange) throw new Error(IDENTITY_CHANGE_ERROR)
+    if (node?.identityChange)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        IDENTITY_CHANGE_ERROR,
+        'The server identity changed. Check its fingerprint before continuing.',
+      )
     if (node?.kind === 'service') return { kind: 'service', origin: node.url, nodeId: node.id, port }
     const origin = this.access.savedDomain
-    if (!origin) throw new Error('请先添加自建服务器并设为当前，或配置自定义域名后再开启外网访问。')
+    if (!origin)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请先添加自建服务器并设为当前，或配置自定义域名后再开启外网访问。',
+        'Select a self-hosted server or set up a custom domain first.',
+      )
     return { kind: 'gateway', origin, nodeId: node?.url === origin ? node.id : undefined, port: this.publicPort }
   }
 
@@ -708,7 +746,11 @@ export class HostController {
     { signal, replaceQuick }: { signal?: AbortSignal; replaceQuick?: boolean } = {},
   ): Promise<void> {
     if ((plan.kind === 'service' || (plan.kind === 'gateway' && plan.nodeId)) && !this.planNode(plan))
-      throw new Error('当前自建服务器已不可用。')
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '当前自建服务器已不可用。',
+        'The selected server is unavailable. Choose another server.',
+      )
     const publicGateway = plan.kind === 'gateway' || plan.kind === 'quick'
 
     await this.runTransition(async () => {
@@ -778,8 +820,10 @@ export class HostController {
         } catch (failure) {
           const code = (failure as NodeJS.ErrnoException).code ?? ''
           if (publicGateway && code === 'EADDRINUSE') {
-            throw new Error(
+            throw new LocalizedManageError(
+              'INVALID_INPUT',
               `外网端口 ${plan.port} 已被占用：可能另一个 DSH 实例正在使用此端口，请先关闭它，或在「自定义域名」中修改转发端口。`,
+              `Port ${plan.port} is in use. Close the other DSH instance or change the forwarding port under Custom domain.`,
             )
           }
           if (
@@ -871,7 +915,12 @@ export class HostController {
 
   /** Save a custom HTTPS domain to the list without disrupting the current connection. */
   async addCustomDomain(rawUrl: string): Promise<string> {
-    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    if (this.transitioning)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请等待当前连接操作完成。',
+        'Wait for the current connection change to finish.',
+      )
     return this.access.addDomain(rawUrl)
   }
 
@@ -884,10 +933,25 @@ export class HostController {
 
   /** Remove a saved custom domain; falls back to LAN if it was the active public gateway. */
   async removeCustomDomain(rawUrl: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
-    if (this.transitioning) throw new Error('请等待当前连接操作完成。')
+    if (this.quickCoordinator.isInProgress())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '一键开启外网正在进行，请稍候。',
+        'Remote access is starting. Wait or cancel setup.',
+      )
+    if (this.transitioning)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请等待当前连接操作完成。',
+        'Wait for the current connection change to finish.',
+      )
     const origin = normalizePublicUrl(rawUrl)
-    if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
+    if (!origin)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请输入不带路径的 https:// 域名。',
+        'Enter an https:// domain without a path.',
+      )
     const wasActive = this.activePlan?.kind === 'gateway' && this.activePlan.origin === origin
     const selected = this.access.savedDomain === origin && this.currentNode()?.kind !== 'service'
     if (await this.access.removeDomain(origin)) await this.afterPublicRemoval(wasActive, selected)
@@ -906,9 +970,19 @@ export class HostController {
 
   /** Switch seamlessly to a fixed custom HTTPS domain, stopping any active quick tunnel or relay selection. */
   async activatePublicDomain(rawUrl: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '一键开启外网正在进行，请稍候。',
+        'Remote access is starting. Wait or cancel setup.',
+      )
     const origin = normalizePublicUrl(rawUrl)
-    if (!origin) throw new Error('请输入不带路径的 https:// 域名。')
+    if (!origin)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请输入不带路径的 https:// 域名。',
+        'Enter an https:// domain without a path.',
+      )
     await this.withControlLock(async () => {
       await this.quickCoordinator.closeTunnel()
       if (this.currentNode()?.kind === 'service') {
@@ -934,7 +1008,12 @@ export class HostController {
 
   /** Select a public node and activate public mode immediately (closing any active quick tunnel). */
   async activatePublicNode(id: string): Promise<void> {
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '一键开启外网正在进行，请稍候。',
+        'Remote access is starting. Wait or cancel setup.',
+      )
     await this.withControlLock(async () => {
       const wasPublicNonQuick = this.activePlan?.kind === 'gateway' || this.activePlan?.kind === 'service'
       await this.quickCoordinator.closeTunnel()
@@ -969,15 +1048,20 @@ export class HostController {
 
   async reloadLanCertificate(): Promise<void> {
     if (!this.options.config.lanTls || !this.enabled || this.activeMode !== 'lan' || !this.gateway)
-      throw new Error('请先开启局域网 HTTPS。')
+      throw new LocalizedManageError('INVALID_INPUT', '请先开启局域网 HTTPS。', 'Enable LAN HTTPS first.')
     await this.runTransition(async () => {
       const current = this.gateway
       const ticket = this.generation
-      if (!this.options.config.lanTls || !current) throw new Error('请先开启局域网 HTTPS。')
+      if (!this.options.config.lanTls || !current)
+        throw new LocalizedManageError('INVALID_INPUT', '请先开启局域网 HTTPS。', 'Enable LAN HTTPS first.')
       try {
         const next = await readLanTls(this.options.config.lanTls, this.options.config.gatewayPort ?? 0)
         if (this.disposed || ticket !== this.generation || this.gateway !== current)
-          throw new Error('连接状态已变化，请重新开启后再重载证书。')
+          throw new LocalizedManageError(
+            'INVALID_INPUT',
+            '连接状态已变化，请重新开启后再重载证书。',
+            'The connection changed. Reconnect before reloading the certificate.',
+          )
         current.reloadLanCertificate(next)
         this.lanTls = next
         this.lanTlsError = undefined
@@ -989,37 +1073,64 @@ export class HostController {
   }
 
   async switchMode(local: boolean): Promise<Status> {
-    if (this.busy) throw new Error('连接操作正在进行，请稍后再试。')
+    if (this.busy)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '连接操作正在进行，请稍后再试。',
+        'The connection is changing. Try again shortly.',
+      )
     if (this.preferences.mode === this.activeMode && this.activePlan?.kind !== 'quick') return this.status(local)
     await this.start()
     return this.status(local)
   }
 
   async refresh(): Promise<void> {
-    if (this.currentNode()?.identityChange && !this.enabled) throw new Error(IDENTITY_CHANGE_ERROR)
-    if (!this.enabled) throw new Error('请先开启远程连接。')
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
+    if (this.currentNode()?.identityChange && !this.enabled)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        IDENTITY_CHANGE_ERROR,
+        'The server identity changed. Check its fingerprint before continuing.',
+      )
+    if (!this.enabled)
+      throw new LocalizedManageError('INVALID_INPUT', '请先开启远程连接。', 'Turn on Remote Control first.')
+    if (this.quickCoordinator.isInProgress())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '一键开启外网正在进行，请稍候。',
+        'Remote access is starting. Wait or cancel setup.',
+      )
     if (!this.manualLanQr && this.serviceCoordinator.isConnected) {
       await this.serviceCoordinator.issueServiceQr()
       const ticket = this.serviceCoordinator.ticket
       if (ticket && ticket.expiresAt > Date.now()) return
     }
-    if (this.pairing.outstanding()) throw new Error('还有配对请求在等待确认，请先处理后再刷新二维码。')
+    if (this.pairing.outstanding())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '还有配对请求在等待确认，请先处理后再刷新二维码。',
+        'Review pending requests before refreshing the QR code.',
+      )
     this.qr = this.pairing.issue()
   }
 
   approvePairing(input: Record<string, unknown>): void {
     const id = String(input.id)
     const pending = this.pairing.requests().find((request) => request.id === id)
-    if (!pending) throw new Error('配对请求已失效，请重新扫码。')
-    const reject = (reason: string): never => {
+    if (!pending)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '配对请求已失效，请重新扫码。',
+        'The pairing request expired. Scan again.',
+      )
+    const reject = (reason: string, en: string): never => {
       this.pairing.reject(id)
       this.pairing.reportFailure(pending.name, reason)
-      throw new Error(reason)
+      throw new LocalizedManageError('INVALID_INPUT', reason, en)
     }
-    if (String(input.name ?? '') !== pending.name) reject('设备名与配对页不一致，本次配对已拒绝。')
+    if (String(input.name ?? '') !== pending.name)
+      reject('设备名与配对页不一致，本次配对已拒绝。', 'Pairing declined because the device name did not match.')
     if (String(input.fingerprint ?? '') !== this.options.hostIdentity.fingerprint)
-      reject('主机指纹与配对页不一致，本次配对已拒绝。')
+      reject('主机指纹与配对页不一致，本次配对已拒绝。', 'Pairing declined because the host fingerprint did not match.')
     this.pairing.approve(id)
   }
 
@@ -1115,39 +1226,61 @@ export class HostController {
     const previous = this.preferences
     const previousDomain = this.access.savedDomain
     const previousDomains = this.access.savedDomains
-    if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
+    if (this.quickCoordinator.isInProgress())
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '一键开启外网正在进行，请稍候。',
+        'Remote access is starting. Wait or cancel setup.',
+      )
     if (this.transitioning && Object.keys(input).some((key) => key !== 'action'))
-      throw new Error('请等待当前连接操作完成。')
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请等待当前连接操作完成。',
+        'Wait for the current connection change to finish.',
+      )
 
     const next: Preferences = { ...this.preferences }
     if (input.line !== undefined) {
-      if (input.line !== 'public' && input.line !== 'lan') throw new Error('线路偏好不正确。')
+      if (input.line !== 'public' && input.line !== 'lan')
+        throw new LocalizedManageError('INVALID_INPUT', '线路偏好不正确。', 'Select a valid route preference.')
       next.line = input.line
     }
     let rawDomain: string | undefined
     if (local) {
       if (input.mode !== undefined) {
-        if (input.mode !== 'public' && input.mode !== 'lan') throw new Error('连接模式不正确。')
+        if (input.mode !== 'public' && input.mode !== 'lan')
+          throw new LocalizedManageError('INVALID_INPUT', '连接模式不正确。', 'Select a valid connection mode.')
         if (input.mode !== next.mode) delete next.quickProvider
         next.mode = input.mode
       }
       if (input.proxyMode !== undefined) {
-        if (!isProxyMode(input.proxyMode)) throw new Error('代理方式不正确。')
+        if (!isProxyMode(input.proxyMode))
+          throw new LocalizedManageError('INVALID_INPUT', '代理方式不正确。', 'Select a valid proxy mode.')
         next.proxyMode = input.proxyMode
       }
       if (input.hostAlias !== undefined) {
-        if (typeof input.hostAlias !== 'string') throw new Error('电脑名称格式不正确。')
+        if (typeof input.hostAlias !== 'string')
+          throw new LocalizedManageError('INVALID_INPUT', '电脑名称格式不正确。', 'Enter a valid computer name.')
         next.hostAlias = sanitizeHostAlias(input.hostAlias)
       }
       if (input.publicPort !== undefined) {
-        if (this.quickCoordinator.isReady()) throw new Error('请先关闭当前一键外网通道，再修改转发端口。')
+        if (this.quickCoordinator.isReady())
+          throw new LocalizedManageError(
+            'INVALID_INPUT',
+            '请先关闭当前一键外网通道，再修改转发端口。',
+            'Close the public tunnel before changing the forwarding port.',
+          )
         next.publicPort = parseCustomPublicPort(input.publicPort)
       }
       if (input.publicUrl !== undefined) {
         rawDomain = String(input.publicUrl)
         const nextDomain = normalizePublicUrl(rawDomain)
         if (this.enabled && this.activeMode === 'public' && nextDomain !== this.access.domain)
-          throw new Error('请先关闭远程连接，再修改自定义域名。')
+          throw new LocalizedManageError(
+            'INVALID_INPUT',
+            '请先关闭远程连接，再修改自定义域名。',
+            'Turn off Remote Control before changing the domain.',
+          )
         if (input.enablePublic === true) {
           const targetMode = nextDomain ? 'public' : 'lan'
           if (targetMode !== next.mode) delete next.quickProvider
@@ -1164,10 +1297,18 @@ export class HostController {
           try {
             url = new URL(value)
           } catch {
-            throw new Error('代理需为不带用户名和密码的 HTTP(S) 地址。')
+            throw new LocalizedManageError(
+              'INVALID_INPUT',
+              '代理需为不带用户名和密码的 HTTP(S) 地址。',
+              'Use an HTTP or HTTPS proxy address without a username or password.',
+            )
           }
           if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
-            throw new Error('代理需为不带用户名和密码的 HTTP(S) 地址。')
+            throw new LocalizedManageError(
+              'INVALID_INPUT',
+              '代理需为不带用户名和密码的 HTTP(S) 地址。',
+              'Use an HTTP or HTTPS proxy address without a username or password.',
+            )
         }
         next.proxy = value || undefined
       }
@@ -1185,7 +1326,11 @@ export class HostController {
           if (added && !previousDomains.includes(added)) await this.access.removeDomain(added)
           await this.access.saveDomain(previousDomain ?? '')
         } catch {
-          throw new Error('偏好设置保存失败，且自定义域名回滚失败，请检查配置文件。')
+          throw new LocalizedManageError(
+            'INVALID_INPUT',
+            '偏好设置保存失败，且自定义域名回滚失败，请检查配置文件。',
+            'Could not save settings or restore the previous domain. Check the configuration file.',
+          )
         }
       }
       throw failure
@@ -1218,18 +1363,38 @@ export class HostController {
   async checkPublicUrl(rawUrl?: string) {
     const target =
       rawUrl !== undefined ? normalizePublicUrl(rawUrl) : (this.publicGatewayPlan?.origin ?? this.access.savedDomain)
-    if (rawUrl !== undefined && !target) throw new Error('请输入不带路径的 https:// 域名。')
-    if (!target) throw new Error('尚未配置自定义域名。')
+    if (rawUrl !== undefined && !target)
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请输入不带路径的 https:// 域名。',
+        'Enter an https:// domain without a path.',
+      )
+    if (!target)
+      throw new LocalizedManageError('INVALID_INPUT', '尚未配置自定义域名。', 'Set up a custom domain first.')
     return this.routeProbes.check(target, () => this.access.checkDomain(undefined, target))
   }
 
   requestCertificate(): void {
-    if (this.activePlan?.kind === 'quick') throw new Error('当前外网入口由隧道托管 HTTPS，无需申请证书。')
-    if (!this.access.savedDomain) throw new Error('请先保存自定义域名。')
+    if (this.activePlan?.kind === 'quick')
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '当前外网入口由隧道托管 HTTPS，无需申请证书。',
+        'This tunnel already provides HTTPS. No certificate request is needed.',
+      )
+    if (!this.access.savedDomain)
+      throw new LocalizedManageError('INVALID_INPUT', '请先保存自定义域名。', 'Save the custom domain first.')
     if (this.activePlan?.kind !== 'gateway' || this.activePlan.origin !== this.access.savedDomain)
-      throw new Error('请先开启外网连接，再申请证书。')
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '请先开启外网连接，再申请证书。',
+        'Enable remote access before requesting a certificate.',
+      )
     if (this.activePlan.port !== this.publicPort)
-      throw new Error('外网监听端口与自定义域名转发目标不一致，请先修复端口配置。')
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '外网监听端口与自定义域名转发目标不一致，请先修复端口配置。',
+        'Set the forwarding target to the port shown under Custom domain.',
+      )
     void this.access.certificates.ensure(true).catch((failure: unknown) => {
       this.error = failure instanceof Error && failure.message ? failure.message : '证书申请失败，请稍后重试。'
     })

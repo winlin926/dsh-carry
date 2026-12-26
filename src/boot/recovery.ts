@@ -12,7 +12,7 @@ const DISCONNECTED_STYLE = `
   padding: 22px 20px 20px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.08));
   border-radius: 16px;
-  background: var(--dsw-alias-background-primary, #ffffff);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
   color: var(--dsw-alias-label-primary, #1d1d1f);
   font: inherit;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.24);
@@ -50,14 +50,14 @@ const DISCONNECTED_STYLE = `
   cursor: pointer;
 }
 #dsh-rc-disconnected button.dsh-rc-primary {
-  border-color: #D97757;
-  background: #D97757;
+  border-color: #ad4528;
+  background: #ad4528;
   color: #ffffff;
   font-weight: 600;
 }
 @media (prefers-color-scheme: dark) {
   #dsh-rc-disconnected {
-    background: var(--dsw-alias-background-primary, #1c1c1e);
+    background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
     color: var(--dsw-alias-label-primary, #f5f5f7);
     border-color: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.14));
   }
@@ -83,7 +83,7 @@ const STATUS_STYLE = `
   flex: none;
   margin: 0;
   padding: 4px 8px;
-  background: var(--dsw-alias-background-primary, Canvas);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
   color: var(--dsw-alias-label-primary, CanvasText);
 }
 [data-composer-seat] > #dsh-rc-connection-status .connection-line {
@@ -118,7 +118,7 @@ const STATUS_STYLE = `
   padding: 0 14px;
   border: 1px solid rgba(0, 0, 0, 0.08);
   border-radius: 22px;
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
   color: var(--dsw-alias-label-primary, #1d1d1f);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.06);
   text-wrap: balance;
@@ -131,7 +131,7 @@ const STATUS_STYLE = `
 }
 @media (prefers-color-scheme: dark) {
   #dsh-rc-connection-status .connection-line {
-    background: rgba(28, 28, 30, 0.97);
+    background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
     color: var(--dsw-alias-label-primary, #f5f5f7);
     border-color: rgba(255, 255, 255, 0.14);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -140,7 +140,7 @@ const STATUS_STYLE = `
 :root[data-theme="dark"] #dsh-rc-connection-status .connection-line,
 :root.dark #dsh-rc-connection-status .connection-line,
 [data-theme="dark"] #dsh-rc-connection-status .connection-line {
-  background: rgba(28, 28, 30, 0.97);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base, Canvas));
   color: var(--dsw-alias-label-primary, #f5f5f7);
   border-color: rgba(255, 255, 255, 0.14);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
@@ -154,7 +154,7 @@ const STATUS_STYLE = `
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.2' stroke-linecap='round'%3E%3Cpath d='M1.3 5.3a11 11 0 0 1 13.4 0M3.6 7.8a7.2 7.2 0 0 1 8.8 0M5.8 10.2a3.6 3.6 0 0 1 4.4 0M8 12.7h.01'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-#dsh-rc-connection-status button:focus-visible { outline: 2px solid #D97757; outline-offset: 2px; border-radius: 999px; }`
+#dsh-rc-connection-status button:focus-visible { outline: 2px solid #ad4528; outline-offset: 2px; border-radius: 999px; }`
 
 export async function isUnpairedResponse(response: Response, fromManagement = false): Promise<boolean> {
   const relayRefusal = fromManagement && response.status === 401
@@ -226,8 +226,10 @@ export function installRecovery(options: {
     dialog.setAttribute('aria-labelledby', 'dsh-rc-disconnected-title')
     dialog.setAttribute('aria-describedby', 'dsh-rc-disconnected-text')
     dialog.addEventListener('cancel', (event) => {
+      const bridge = getNativeBridge()
+      if (!bridge?.openHostList) return
       event.preventDefault()
-      getNativeBridge()?.openHostList?.()
+      bridge.openHostList()
     })
     const style = document.createElement('style')
     style.textContent = DISCONNECTED_STYLE
@@ -269,7 +271,7 @@ export function installRecovery(options: {
       const reload = document.createElement('button')
       reload.type = 'button'
       reload.className = 'dsh-rc-primary'
-      reload.textContent = say('重新扫码或刷新', 'Reload / Rescan')
+      reload.textContent = say('重新加载', 'Reload')
       reload.onclick = () => location.reload()
       actions.append(reload)
       dialog.append(actions)
@@ -322,11 +324,11 @@ export function installRecovery(options: {
       button.onclick = () => retryConnection(status, button)
       bar.append(button)
       const bridge = getNativeBridge()
-      if (bridge?.requestPublicEntry) {
+      if (bridge?.requestPublicEntry && runtime.api.getSnapshot().entry === 'lan') {
         const alternate = document.createElement('button')
         alternate.type = 'button'
         alternate.className = 'connection-line'
-        alternate.textContent = say('切换公网', 'Use public')
+        alternate.textContent = say('改用公网', 'Switch to public')
         alternate.onclick = () => bridge.requestPublicEntry?.()
         bar.append(alternate)
       }
@@ -336,7 +338,10 @@ export function installRecovery(options: {
     bar.append(status)
     // DSH measures its composer seat. Reserve space there instead of covering chat tabs.
     const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
-    const seat = native ? document.querySelector<HTMLElement>('[data-composer-seat]') : null
+    const seat =
+      native || window.matchMedia?.('(pointer:coarse)').matches
+        ? document.querySelector<HTMLElement>('[data-composer-seat]')
+        : null
     if (seat?.getClientRects().length) {
       seat.prepend(bar)
       if (retry) {
@@ -382,36 +387,20 @@ export function installRecovery(options: {
     if (lastMessage && runtime.api.getSnapshot().phase === 'reconnecting') connectionStatus(lastMessage, true)
   })
 
-  let lastRoute: 'lan' | 'public' | 'direct' | undefined
   let lastMessage = ''
-  let hasConnected = false
+  let uncertainWrite = false
+  let reminderUntil = 0
   runtime.api.subscribe(() => {
-    const { phase, route, reason } = runtime.api.getSnapshot()
+    const { phase, reason } = runtime.api.getSnapshot()
     if (phase === 'connected' || phase === 'blocked') {
       reachable = false
       clearReconnectTimer()
       if (phase === 'connected') {
         document.getElementById('dsh-rc-disconnected')?.remove()
-        const changed = route && lastRoute && route !== lastRoute ? route : undefined
-        let message = ''
-        if (announceLan || changed === 'lan') message = say('已切换到局域网', 'Switched to the local network')
-        else if (changed === 'direct') message = say('已切换到局域网直连', 'Switched to a direct LAN connection')
-        else if (changed === 'public') message = say('已切换到公网', 'Switched to the public entry')
-        if (announceLan || (hasConnected && lastMessage)) {
-          message ||= say('连接已恢复', 'Connection restored')
-          connectionStatus(
-            message +
-              say(
-                '。请核对刚发出的消息或工具审批结果。',
-                '. Check whether your last message or tool approval went through.',
-              ),
-            false,
-            6000,
-          )
-        } else if (message || lastMessage) connectionStatus(message)
+        if (uncertainWrite) showWriteReminder()
+        else if (announceLan) connectionStatus(say('已切换到局域网', 'Switched to the local network'))
+        else if (lastMessage) connectionStatus('')
         announceLan = false
-        hasConnected = true
-        lastRoute = route
       }
       lastMessage = ''
       return
@@ -457,16 +446,48 @@ export function installRecovery(options: {
     }
   })
 
+  function showWriteReminder() {
+    uncertainWrite = false
+    if (!lastMessage && Date.now() < reminderUntil) return
+    reminderUntil = Date.now() + 6000
+    connectionStatus(
+      say('提交结果未知，请先核对再重试。', 'Submission status unknown. Check the result before retrying.'),
+      false,
+      6000,
+    )
+  }
+
   window.fetch = async (...args) => {
-    const response = await routedFetch(args[0], args[1])
-    let sameOriginUrl = false
+    const request = args[0] instanceof Request ? args[0] : undefined
+    let url: URL | undefined
     try {
-      sameOriginUrl =
-        new URL(String(args[0] instanceof Request ? args[0].url : args[0]), location.href).origin === location.origin
+      url = new URL(String(request?.url ?? args[0]), location.href)
     } catch {
-      sameOriginUrl = false
+      /* Preserve fetch's own error for malformed URLs. */
     }
-    if (sameOriginUrl && (await isUnpairedResponse(response))) revoke(response)
+    const local = url?.origin === location.origin
+    const method = (args[1]?.method ?? request?.method ?? 'GET').toUpperCase()
+    const uncertain = () => {
+      if (
+        !local ||
+        !url?.pathname.startsWith('/api/') ||
+        url.pathname === '/api/dsh-remote-connect/manage' ||
+        !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
+        (args[1]?.signal ?? request?.signal)?.aborted
+      )
+        return
+      if (runtime.api.getSnapshot().phase === 'connected') showWriteReminder()
+      else uncertainWrite = true
+    }
+    let response: Response
+    try {
+      response = await routedFetch(args[0], args[1])
+    } catch (error) {
+      if (!(error as { directUnsent?: boolean } | null)?.directUnsent) uncertain()
+      throw error
+    }
+    if ([502, 503, 504].includes(response.status)) uncertain()
+    if (local && (await isUnpairedResponse(response))) revoke(response)
     return response
   }
 

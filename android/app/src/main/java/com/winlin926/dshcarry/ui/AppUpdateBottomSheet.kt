@@ -85,7 +85,7 @@ internal fun AppUpdateBottomSheet(
 
     val sheetTitle = when (phase) {
         is AppUpdatePhase.Available -> stringResource(R.string.update_available_title)
-        is AppUpdatePhase.Downloading -> stringResource(R.string.update_install_progress_title)
+        is AppUpdatePhase.Downloading -> stringResource(if (phase.waitingLabel != null) R.string.update_available_title else R.string.update_install_progress_title)
         is AppUpdatePhase.Verifying -> stringResource(R.string.update_install_verifying_title)
         is AppUpdatePhase.ReadyToInstall -> stringResource(R.string.update_ready_title)
         is AppUpdatePhase.InstallFailed -> stringResource(R.string.update_failed_title)
@@ -274,7 +274,7 @@ internal fun AppUpdateBottomSheet(
                 // Download / verifying progress block
                 if (phase is AppUpdatePhase.Downloading || phase is AppUpdatePhase.Verifying) {
                     Spacer(Modifier.height(16.dp))
-                    if (phase is AppUpdatePhase.Downloading) {
+                    if (phase is AppUpdatePhase.Downloading && phase.waitingLabel == null) {
                         val fraction = (phase.percent.coerceIn(0, 100) / 100f)
                         LinearProgressIndicator(
                             progress = { fraction },
@@ -318,7 +318,7 @@ internal fun AppUpdateBottomSheet(
                         )
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = stringResource(R.string.update_install_verifying_text),
+                            text = stringResource((phase as? AppUpdatePhase.Downloading)?.waitingLabel ?: R.string.update_install_verifying_text),
                             fontSize = 12.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -518,7 +518,9 @@ internal fun UpdateStatusBanner(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    CircularProgressIndicator(
+                    val waiting = phase.waitingLabel
+                    if (waiting != null) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.2.dp)
+                    else CircularProgressIndicator(
                         progress = { phase.percent.coerceIn(0, 100) / 100f },
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.2.dp,
@@ -526,7 +528,7 @@ internal fun UpdateStatusBanner(
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                     )
                     Text(
-                        text = stringResource(
+                        text = if (waiting != null) stringResource(waiting) else stringResource(
                             R.string.update_banner_downloading,
                             phase.manifest.versionName,
                             phase.percent,

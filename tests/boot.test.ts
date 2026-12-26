@@ -1150,7 +1150,7 @@ it('keeps the current page and the reconnect indicator until the Host handshake 
   expect(host.runtime.getSnapshot().route).toBeUndefined()
   expect(connectionStatus(f)).toBe(banner)
   host.setGeneration({})
-  expect(announcement(f)).toBe('连接已恢复。请核对刚发出的消息或工具审批结果。')
+  expect(connectionStatus(f)).toBeUndefined()
   expect(host.runtime.getSnapshot()).toMatchObject({ phase: 'connected', route: 'public' })
 })
 
@@ -1202,7 +1202,7 @@ it('suppresses reconnect and restored banners when the session recovers silently
   expect(connectionStatus(f)).toBeUndefined()
 })
 
-it('shows the reconnect banner after 1800ms and announces restoration once reconnected', () => {
+it('shows the reconnect banner after 1800ms and quietly clears it on recovery', () => {
   const f = bootPage(undefined, {}, { context: { entry: 'public', version: '0.7.1' } })
   const host = connectionFor(f)
   const first = host.openMux()
@@ -1215,7 +1215,7 @@ it('shows the reconnect banner after 1800ms and announces restoration once recon
   expect(announcement(f)).toBe('正在重新连接电脑…')
   host.openMux()
   host.ready()
-  expect(announcement(f)).toBe('连接已恢复。请核对刚发出的消息或工具审批结果。')
+  expect(connectionStatus(f)).toBeUndefined()
   f.advance(6000)
   expect(connectionStatus(f)).toBeUndefined()
 })
@@ -1464,7 +1464,7 @@ it('asks a revoked device to pair again in a modal with a clear reload/rescan ac
   expect(modal.children.find((child) => child.tagName === 'P')?.textContent).toContain('扫描新的二维码')
   const actions = modal.children.find((child) => child.className === 'dsh-rc-disconnected-actions')!
   const reload = actions.children.find((child) => child.tagName === 'BUTTON')!
-  expect(reload.textContent).toBe('重新扫码或刷新')
+  expect(reload.textContent).toBe('重新加载')
   reload.onclick!()
   expect(f.reloads()).toBe(1)
   f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
@@ -1489,7 +1489,7 @@ it('detects an expired relay session after the network returns and offers a /hos
   const hostsLink = actions.children.find((child) => child.tagName === 'A')!
   expect(hostsLink.href).toBe('/hosts')
   expect(hostsLink.textContent).toContain('/hosts')
-  expect(actions.children.find((child) => child.tagName === 'BUTTON')?.textContent).toBe('重新扫码或刷新')
+  expect(actions.children.find((child) => child.tagName === 'BUTTON')?.textContent).toBe('重新加载')
 })
 
 const settle = async () => {
@@ -1513,7 +1513,7 @@ it('announces the LAN route only after the landing page establishes its Host ses
   host.openMux()
   expect(announcement(f)).toBeUndefined()
   host.ready()
-  expect(announcement(f)).toBe('已切换到局域网。请核对刚发出的消息或工具审批结果。')
+  expect(announcement(f)).toBe('已切换到局域网')
   f.advance(6000)
   expect(connectionStatus(f)).toBeUndefined()
 })
@@ -1838,11 +1838,22 @@ it('reports plugin initialization for a cached revisit and localized failed stat
   expect(failed.at(-1)).toEqual({ stage: 'downloading', progress: null, label: 'Downloading interface…' })
   const { spinner, card } = f.mountBoot()
   spinner.remove()
-  card.textContent = 'Failed to load plugins'
+  card.textContent = 'Failed to load plugins: missing module'
   f.mutate()
-  expect(failed.at(-1)).toEqual({ stage: 'failed', progress: null, label: 'Startup failed' })
+  expect(failed.at(-1)).toEqual({ stage: 'failed', progress: null, label: 'Plugin load failed · missing module' })
   expect(screenOf(f)).toBeUndefined()
   expect(f.root.querySelector('[data-dsh-rc-boot-status]')).toBeNull()
+})
+
+it('preserves the HTTP wake preference until a late Android bridge arrives', () => {
+  const flags = new Map([['dsh-rc-wakelock', '1']])
+  const f = bootPage(undefined, {}, { store: storage(flags), navigator: { userAgent: 'Android DshCarry/1.3' } })
+  expect(flags.get('dsh-rc-wakelock')).toBe('1')
+  const setKeepScreenOn = vi.fn(() => true)
+  f.window.dshCarryNative = nativeBridge({ setKeepScreenOn })
+  f.fire('dsh-rc-native-ready', new Event('dsh-rc-native-ready'))
+  expect(setKeepScreenOn).toHaveBeenCalledWith(true)
+  expect(f.window.__DSH_RC_WAKELOCK_STATE__).toEqual({ active: true })
 })
 
 it('delegates keep-screen-on to the native bridge and skips browser wake lock', () => {

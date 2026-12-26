@@ -63,7 +63,7 @@ async function checkComposer(browser) {
     await page.evaluate(() => {
       window.__dshBootBundle.runRemoteBoot({ entry: 'lan' })
       document.querySelector('[data-chat-flow]').innerHTML =
-        '<div data-clock="end"><button aria-label="复制"></button><button aria-label="朗读"></button></div>'
+        '<div data-clock="end"><button aria-label="复制"></button><button aria-label="朗读"></button><button aria-label="新分支"></button></div>'
     })
     const plus = page.getByText('+', { exact: true })
     for (const action of ['相册', '拍照', '文件', '指令']) {
@@ -87,11 +87,17 @@ async function checkComposer(browser) {
     const speak = page.locator('[aria-label="朗读"]')
     const more = page.getByRole('button', { name: '更多操作' })
     assert.ok(await page.getByRole('button', { name: '复制' }).isVisible())
+    assert.ok(await speak.isVisible())
+    assert.ok(await more.isHidden())
+    await page.locator('[data-clock]').evaluate((e) => {
+      e.style.width = '90px'
+    })
+    await more.waitFor({ state: 'visible' })
     assert.ok(await speak.isHidden())
     await more.tap()
     assert.ok(await speak.isVisible())
     await speak.evaluate((e) => e.setAttribute('data-action-ongoing', ''))
-    await more.tap()
+    assert.ok(await more.isHidden())
     assert.ok(await speak.isVisible())
   } finally {
     await page.close()

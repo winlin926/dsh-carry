@@ -20,7 +20,6 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Pure HTTP Range resume validation helper for JVM tests and resumable APK downloads. */
 object HttpRangePolicy {
@@ -197,14 +196,14 @@ class ApkUpdateInstaller(context: Context) {
      * so the next attempt can resume without wasting bandwidth.
      */
     @Synchronized
-    fun prepareAndVerifyApk(
+    internal fun prepareAndVerifyApk(
         manifest: UpdateManifest,
         lanDownloadProvider: (() -> Pair<String, String>?)? = null,
-        cancelSignal: AtomicBoolean = AtomicBoolean(false),
+        transfer: UpdateTransfer = UpdateTransfer(),
         onProgressBytes: ((downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit)? = null,
         onVerifying: (() -> Unit)? = null,
     ): PreparedApkResult {
-        if (cancelSignal.get()) return PreparedApkResult.Cancelled
+        if (transfer.cancelled) return PreparedApkResult.Cancelled
         val installedCode = runCatching { UpdateChecker.installedVersionCode(appContext) }.getOrNull()
         if (installedCode != null && manifest.versionCode <= installedCode) {
             return PreparedApkResult.Failed(InstallError.SIGNER_MISMATCH, "Refusing downgrade or identical versionCode")
@@ -217,21 +216,24 @@ class ApkUpdateInstaller(context: Context) {
         }
         val finalFile = finalApkFileFor(manifest)
         val partFile = partApkFileFor(manifest)
-        // Keep current version's final APK or resumable .part file; clean older versions and legacy cache.
-        ApkInstallPolicy.cleanupStaleApks(
-            directories = listOf(legacyCacheDir),
-        )
-        updatesDir.listFiles()?.forEach { candidate ->
-            if (!candidate.isFile) return@forEach
-            val name = candidate.name
-            val isUpdateArtifact = name.startsWith("dsh-carry-v") &&
-                (name.endsWith(".apk") || name.endsWith(".apk.part"))
-            if (isUpdateArtifact && name != finalFile.name && name != partFile.name) {
-                runCatching { candidate.delete() }
+        synchronized(transfer) {
+            if (transfer.cancelled) return PreparedApkResult.Cancelled
+            // Keep current version's final APK or resumable .part file; clean older versions and legacy cache.
+            ApkInstallPolicy.cleanupStaleApks(
+                directories = listOf(legacyCacheDir),
+            )
+            updatesDir.listFiles()?.forEach { candidate ->
+                if (!candidate.isFile) return@forEach
+                val name = candidate.name
+                val isUpdateArtifact = name.startsWith("dsh-carry-v") &&
+                    (name.endsWith(".apk") || name.endsWith(".apk.part"))
+                if (isUpdateArtifact && name != finalFile.name && name != partFile.name) {
+                    runCatching { candidate.delete() }
+                }
             }
-        }
-        if (partFile.isFile && (partFile.length() <= 0L || partFile.length() > manifest.size)) {
-            partFile.delete()
+            if (partFile.isFile && (partFile.length() <= 0L || partFile.length() > manifest.size)) {
+                partFile.delete()
+            }
         }
 
         var lastPercent = -1
@@ -248,15 +250,15 @@ class ApkUpdateInstaller(context: Context) {
         }
 
         val cachedVerified = findVerifiedReadyApk(manifest) != null
+        synchronized(transfer) {
+            if (transfer.cancelled) return PreparedApkResult.Cancelled
+            if (cachedVerified) partFile.delete() else finalFile.delete()
+        }
         if (cachedVerified) {
-            partFile.delete()
             reportBytes(manifest.size, manifest.size)
         } else {
-            finalFile.delete()
-            val initialBytes = partialDownloadBytes(manifest)
-            reportBytes(initialBytes, manifest.size)
             var download: DownloadOutcome? = null
-            if (lanDownloadProvider != null && !cancelSignal.get()) {
+            if (lanDownloadProvider != null && !transfer.cancelled) {
                 val lanTarget = try {
                     lanDownloadProvider()
                 } catch (_: Throwable) {
@@ -267,13 +269,13 @@ class ApkUpdateInstaller(context: Context) {
                 }
                 if (validatedLanUrl != null) {
                     val lanOutcome = try {
-                        downloadLanToPart(validatedLanUrl, manifest, partFile, cancelSignal, reportBytes)
+                        downloadLanToPart(validatedLanUrl, manifest, partFile, transfer, reportBytes)
                     } catch (_: Throwable) {
                         DownloadOutcome.Failed(InstallError.NETWORK, "LAN download failed")
                     }
                     if (lanOutcome is DownloadOutcome.Done || lanOutcome is DownloadOutcome.Cancelled) {
                         download = lanOutcome
-                    } else if (!cancelSignal.get()) {
+                    } else if (!transfer.cancelled) {
                         // LAN relay is best-effort acceleration; keep valid partial bytes and fall back to GitHub HTTPS.
                         lastPercent = -1
                         lastReportedBytes = -1L
@@ -281,13 +283,10 @@ class ApkUpdateInstaller(context: Context) {
                     }
                 }
             }
-            if (cancelSignal.get()) {
-                partFile.delete()
-                return PreparedApkResult.Cancelled
-            }
+            if (transfer.cancelled) return PreparedApkResult.Cancelled
             if (download == null) {
                 download = try {
-                    downloadToPart(manifest, partFile, cancelSignal, reportBytes)
+                    downloadToPart(manifest, partFile, transfer, reportBytes)
                 } catch (e: IOException) {
                     return PreparedApkResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
                 } catch (e: SecurityException) {
@@ -296,29 +295,29 @@ class ApkUpdateInstaller(context: Context) {
                     return PreparedApkResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
                 }
             }
-            when (download) {
-                is DownloadOutcome.Cancelled -> {
-                    partFile.delete()
-                    return PreparedApkResult.Cancelled
-                }
-                is DownloadOutcome.Failed -> {
-                    if (download.code == InstallError.SIZE_MISMATCH || download.code == InstallError.TOO_LARGE) {
-                        partFile.delete()
+            synchronized(transfer) {
+                if (transfer.cancelled) return PreparedApkResult.Cancelled
+                when (download) {
+                    is DownloadOutcome.Cancelled -> return PreparedApkResult.Cancelled
+                    is DownloadOutcome.Failed -> {
+                        if (download.code == InstallError.SIZE_MISMATCH || download.code == InstallError.TOO_LARGE) {
+                            partFile.delete()
+                        }
+                        return PreparedApkResult.Failed(download.code, download.detail)
                     }
-                    return PreparedApkResult.Failed(download.code, download.detail)
-                }
-                DownloadOutcome.Done -> {
-                    if (!partFile.renameTo(finalFile)) {
-                        partFile.delete()
-                        finalFile.delete()
-                        return PreparedApkResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
+                    DownloadOutcome.Done -> {
+                        if (!partFile.renameTo(finalFile)) {
+                            partFile.delete()
+                            finalFile.delete()
+                            return PreparedApkResult.Failed(InstallError.STORAGE, "Cannot finalize downloaded APK")
+                        }
                     }
-                    reportBytes(manifest.size, manifest.size)
                 }
             }
+            reportBytes(manifest.size, manifest.size)
         }
 
-        if (cancelSignal.get()) return PreparedApkResult.Cancelled
+        if (transfer.cancelled) return PreparedApkResult.Cancelled
         onVerifying?.invoke()
 
         val fileSha = try {
@@ -552,12 +551,12 @@ class ApkUpdateInstaller(context: Context) {
         lanUrl: String,
         manifest: UpdateManifest,
         partFile: File,
-        cancelSignal: AtomicBoolean,
+        transfer: UpdateTransfer,
         reportBytes: (Long, Long) -> Unit,
     ): DownloadOutcome {
         var retriedAfterRangeReset = false
         while (true) {
-            if (cancelSignal.get()) return DownloadOutcome.Cancelled
+            if (transfer.cancelled) return DownloadOutcome.Cancelled
             val existingOffset = if (partFile.isFile && partFile.length() in 1L until manifest.size) partFile.length() else 0L
             val connection = try {
                 URL(lanUrl).openConnection() as? HttpURLConnection
@@ -567,6 +566,7 @@ class ApkUpdateInstaller(context: Context) {
                 return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
             } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
             try {
+                if (!transfer.attach(connection)) return DownloadOutcome.Cancelled
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = UpdateChecker.TIMEOUT_MS
                 connection.readTimeout = 30_000
@@ -583,10 +583,13 @@ class ApkUpdateInstaller(context: Context) {
                 } catch (e: SocketTimeoutException) {
                     return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
                 } catch (e: IOException) {
-                    return if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                    return if (transfer.cancelled) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
                 }
                 if (status == 416 && existingOffset > 0L && !retriedAfterRangeReset) {
-                    partFile.delete()
+                    synchronized(transfer) {
+                        if (transfer.cancelled) return DownloadOutcome.Cancelled
+                        partFile.delete()
+                    }
                     retriedAfterRangeReset = true
                     continue
                 }
@@ -596,10 +599,11 @@ class ApkUpdateInstaller(context: Context) {
                     requestedOffset = existingOffset,
                     manifest = manifest,
                     partFile = partFile,
-                    cancelSignal = cancelSignal,
+                    transfer = transfer,
                     reportBytes = reportBytes,
                 )
             } finally {
+                transfer.detach(connection)
                 connection.disconnect()
             }
         }
@@ -608,14 +612,14 @@ class ApkUpdateInstaller(context: Context) {
     private fun downloadToPart(
         manifest: UpdateManifest,
         partFile: File,
-        cancelSignal: AtomicBoolean,
+        transfer: UpdateTransfer,
         reportBytes: (Long, Long) -> Unit,
     ): DownloadOutcome {
         var current = manifest.apkUrl
         var redirects = 0
         var retriedAfterRangeReset = false
         while (true) {
-            if (cancelSignal.get()) return DownloadOutcome.Cancelled
+            if (transfer.cancelled) return DownloadOutcome.Cancelled
             if (!UpdateUrlPolicy.isAllowedHttpsUrl(current)) {
                 return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "APK URL is not an allowlisted HTTPS URL")
             }
@@ -628,6 +632,7 @@ class ApkUpdateInstaller(context: Context) {
                 return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
             } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
             try {
+                if (!transfer.attach(connection)) return DownloadOutcome.Cancelled
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = UpdateChecker.TIMEOUT_MS
                 connection.readTimeout = 20_000
@@ -644,7 +649,7 @@ class ApkUpdateInstaller(context: Context) {
                 } catch (e: SocketTimeoutException) {
                     return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
                 } catch (e: IOException) {
-                    return if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+                    return if (transfer.cancelled) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
                 }
                 if (status in 300..399) {
                     val location = connection.getHeaderField("Location")
@@ -664,7 +669,10 @@ class ApkUpdateInstaller(context: Context) {
                     continue
                 }
                 if (status == 416 && existingOffset > 0L && !retriedAfterRangeReset) {
-                    partFile.delete()
+                    synchronized(transfer) {
+                        if (transfer.cancelled) return DownloadOutcome.Cancelled
+                        partFile.delete()
+                    }
                     retriedAfterRangeReset = true
                     continue
                 }
@@ -674,10 +682,11 @@ class ApkUpdateInstaller(context: Context) {
                     requestedOffset = existingOffset,
                     manifest = manifest,
                     partFile = partFile,
-                    cancelSignal = cancelSignal,
+                    transfer = transfer,
                     reportBytes = reportBytes,
                 )
             } finally {
+                transfer.detach(connection)
                 connection.disconnect()
             }
         }
@@ -689,7 +698,7 @@ class ApkUpdateInstaller(context: Context) {
         requestedOffset: Long,
         manifest: UpdateManifest,
         partFile: File,
-        cancelSignal: AtomicBoolean,
+        transfer: UpdateTransfer,
         reportBytes: (Long, Long) -> Unit,
     ): DownloadOutcome {
         if (status != 200 && status != 206) {
@@ -709,20 +718,23 @@ class ApkUpdateInstaller(context: Context) {
             InstallError.SIZE_MISMATCH,
             "Unexpected HTTP $status range/length for expected size ${manifest.size}",
         )
-        if (!decision.append && requestedOffset > 0L) {
-            partFile.delete()
-        }
         return try {
             connection.inputStream.use { input ->
-                FileOutputStream(partFile, decision.append).use { output ->
+                // A canceled connection may still return a response after retry has opened its file.
+                val stream = synchronized(transfer) {
+                    if (transfer.cancelled) return DownloadOutcome.Cancelled
+                    FileOutputStream(partFile, decision.append)
+                }
+                stream.use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var total = decision.startOffset
                     reportBytes(total, manifest.size)
                     while (true) {
-                        if (cancelSignal.get()) {
+                        if (transfer.cancelled) {
                             return DownloadOutcome.Cancelled
                         }
                         val count = input.read(buffer)
+                        if (transfer.cancelled) return DownloadOutcome.Cancelled
                         if (count < 0) break
                         total += count.toLong()
                         if (total > UpdateManifest.MAX_APK_BYTES) {
@@ -748,9 +760,9 @@ class ApkUpdateInstaller(context: Context) {
             reportBytes(manifest.size, manifest.size)
             DownloadOutcome.Done
         } catch (e: SocketTimeoutException) {
-            if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
+            if (transfer.cancelled) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
         } catch (e: IOException) {
-            if (cancelSignal.get()) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
+            if (transfer.cancelled) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
         }
     }
 

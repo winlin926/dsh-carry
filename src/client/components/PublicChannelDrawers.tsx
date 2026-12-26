@@ -2,6 +2,7 @@ import * as React from 'react'
 import { isValidCustomPublicPort, MIN_PUBLIC_PORT, MAX_PUBLIC_PORT } from '../../shared/manage-contract.js'
 import {
   checkedAtLabel,
+  hostMessage,
   nodeCheckStatus,
   nodeFingerprintGroups,
   nodeHost,
@@ -407,7 +408,7 @@ export function CustomDomainDrawer({
 
       {isActive && activeDomainHealth === 'confirmed-failure' && state.publicUrlCheck?.error ? (
         <p role="alert" className="dsrc-error dsrc-drawer-error">
-          {state.publicUrlCheck.error}
+          {hostMessage(state.publicUrlCheck.error, locale, 'Check the domain and its forwarding target.')}
         </p>
       ) : isActive && activeDomainHealth === 'unverified' ? (
         <p role="status" className="dsrc-note dsrc-drawer-error">
@@ -538,7 +539,7 @@ export function CustomDomainDrawer({
       </div>
       {cert?.error ? (
         <p role="alert" className="dsrc-error dsrc-drawer-error">
-          {cert.error}
+          {hostMessage(cert.error, locale, 'Check the certificate and domain configuration.')}
         </p>
       ) : null}
       {cert?.restartRequired ? (
@@ -626,7 +627,11 @@ export function RelayNodesDrawer({
     <>
       {unregisterNotice ? (
         <p role="alert" className="dsrc-error dsrc-drawer-error" data-unregister-notice={unregisterNotice.origin}>
-          {unregisterNotice.message}
+          {hostMessage(
+            unregisterNotice.message,
+            locale,
+            'Removed locally. Verify that the relay also removed this computer.',
+          )}
         </p>
       ) : null}
       {nodes.length ? (
@@ -735,7 +740,11 @@ export function RelayNodesDrawer({
                     {node.lastCheckAt ? (
                       <span>{`${text('上次检测', 'Checked')} ${checkedAtLabel(node.lastCheckAt, Date.now(), locale)}`}</span>
                     ) : null}
-                    {node.lastCheckError ? <span className="dsrc-node-error-inline">{node.lastCheckError}</span> : null}
+                    {node.lastCheckError ? (
+                      <span className="dsrc-node-error-inline">
+                        {hostMessage(node.lastCheckError, locale, 'Check the server address and connection.')}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -914,7 +923,9 @@ export function ProxyDrawer({
             {lanTls.expiresAt ? (
               <code>{when(lanTls.expiresAt, locale)}</code>
             ) : lanTls.error ? (
-              <span className="dsrc-node-error-inline">{lanTls.error}</span>
+              <span className="dsrc-node-error-inline">
+                {hostMessage(lanTls.error, locale, 'Check the LAN certificate and key paths.')}
+              </span>
             ) : null}
           </span>
           <button

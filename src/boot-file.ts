@@ -43,6 +43,7 @@ export async function openRemoteFile(
   }
 
   const en = language === 'en'
+  const nativeAndroid = typeof navigator !== 'undefined' && /\bDshCarry\//.test(navigator.userAgent ?? '')
   const loading = en ? 'Downloading file…' : '正在下载文件…'
   const tooLarge = en ? 'This file exceeds 48 MiB. Open it on the computer.' : '文件超过 48 MiB，请在电脑上打开。'
   const missing = en
@@ -57,13 +58,13 @@ export async function openRemoteFile(
   const panel = view.createElement('section')
   panel.setAttribute('aria-label', en ? 'File preview' : '文件预览')
   panel.style.cssText =
-    'display:grid;gap:10px;padding:16px 18px;background:var(--dsw-alias-background-primary,rgba(255,255,255,0.92));color:var(--dsw-alias-label-primary,#1d1d1f);border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,0.09));border-radius:16px;font:14px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;overflow-wrap:anywhere'
+    'display:grid;gap:10px;padding:16px 18px;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,Canvas));color:var(--dsw-alias-label-primary,CanvasText);border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,0.09));border-radius:16px;font:14px/1.5 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;overflow-wrap:anywhere'
   const title = view.createElement('strong')
   title.style.cssText = 'font-size:15px;font-weight:650;letter-spacing:-0.01em'
   title.textContent = name
   const status = view.createElement('div')
   status.setAttribute('role', 'status')
-  status.style.cssText = 'font-size:13px;color:var(--dsw-alias-label-secondary,#6c7080)'
+  status.style.cssText = 'font-size:13px;color:var(--dsw-alias-label-secondary,inherit)'
   status.textContent = loading
   const progress = view.createElement('progress')
   progress.setAttribute('aria-label', loading)
@@ -83,6 +84,19 @@ export async function openRemoteFile(
     view.title = name
     view.documentElement.lang = en ? 'en' : 'zh-CN'
     view.documentElement.style.colorScheme = 'light dark'
+    if (typeof getComputedStyle === 'function') {
+      const theme = getComputedStyle(document.documentElement)
+      for (const token of [
+        '--dsw-alias-bg-base',
+        '--dsw-alias-bg-layer-2',
+        '--dsw-alias-label-primary',
+        '--dsw-alias-label-secondary',
+      ]) {
+        const value = theme.getPropertyValue(token)
+        if (value) view.documentElement.style.setProperty(token, value)
+      }
+      view.documentElement.style.background = 'var(--dsw-alias-bg-base, Canvas)'
+    }
     const viewport = view.createElement('meta')
     viewport.name = 'viewport'
     viewport.content = 'width=device-width, initial-scale=1'
@@ -188,25 +202,35 @@ export async function openRemoteFile(
     progress.remove()
     dismiss.textContent = close
     status.textContent = en ? 'File ready.' : '文件已就绪。'
-    if (inline) {
+    if (inline && popup && nativeAndroid) {
+      // Keep Save reachable next to the preview in the bridge-free Gecko popup.
+      const preview = view.createElement('iframe')
+      preview.title = name
+      preview.src = objectUrl
+      preview.style.cssText =
+        'width:100%;height:calc(100dvh - 148px);min-height:160px;border:0;background:Canvas;color-scheme:inherit'
+      panel.style.cssText += ';margin:0 auto;max-width:none;padding:8px;box-shadow:none;border:0'
+      status.remove()
+      panel.append(preview)
+    } else if (inline) {
       const open = view.createElement('a')
       open.href = objectUrl
       open.target = '_blank'
       open.rel = 'noopener noreferrer'
       open.textContent = en ? 'Open file' : '打开文件'
       open.style.cssText =
-        'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border-radius:10px;background:#D97757;color:#fff;font-size:14px;font-weight:600;text-decoration:none'
+        'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border-radius:10px;background:#ad4528;color:#fff;font-size:14px;font-weight:600;text-decoration:none'
       actions.prepend(open)
     }
     const download = view.createElement('a')
-    download.href = objectUrl
+    download.href = nativeAndroid ? objectUrl + '#filename=' + encodeURIComponent(name) : objectUrl
     download.download = name
     download.textContent = en ? 'Download' : '下载'
     download.style.cssText = inline
       ? 'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,0.14));border-radius:10px;color:inherit;font-size:14px;font-weight:550;text-decoration:none'
-      : 'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border-radius:10px;background:#D97757;color:#fff;font-size:14px;font-weight:600;text-decoration:none'
+      : 'display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 14px;border-radius:10px;background:#ad4528;color:#fff;font-size:14px;font-weight:600;text-decoration:none'
     actions.insertBefore(download, dismiss)
-    if (inline && popup) {
+    if (inline && popup && !nativeAndroid) {
       popup.removeEventListener('pagehide', dispose)
       try {
         popup.location.replace(objectUrl)

@@ -1,7 +1,6 @@
 package com.winlin926.dshcarry.engine
 
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -48,6 +47,8 @@ internal class GeckoSessionEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val runtime = BrowserEngineFactory.runtime(activity)
     private val geckoView = BrowserEngineFactory.createSessionView(activity)
+    private val blobDownloads = BlobDownloads(activity)
+    private var pageColor = backgroundColor
     private val session: GeckoSession
     private var canNavigateBack = false
     private var currentUrl: String? = null
@@ -142,7 +143,7 @@ internal class GeckoSessionEngine(
                     host.returnToHostList(clearTask = true)
                 }
                 "openAppSettings" -> {
-                    host.openAppSettings()
+                    host.openAppSettings(routes = payload.optBoolean("routes", false))
                 }
                 "openAppUpdate" -> {
                     host.openAppUpdate()
@@ -225,6 +226,7 @@ internal class GeckoSessionEngine(
                 .put("appVersion", host.appVersion)
                 .put("deviceName", deviceName)
                 .put("bgNotifyState", host.getBackgroundNotifyStateJson())
+                .put("routePreference", host.routePreference)
                 .put("networkType", currentState.legacyType())
                 .put("networkState", currentState.toJson())
             runCatching { port.postMessage(initMsg) }
@@ -364,21 +366,7 @@ internal class GeckoSessionEngine(
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                val contentDisposition = response.headers.entries
-                    .firstOrNull { it.key.equals("content-disposition", ignoreCase = true) }
-                    ?.value
-                val contentType = response.headers.entries
-                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
-                    ?.value
-                    ?.substringBefore(';')
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                host.handleDownload(
-                    url = response.uri,
-                    userAgent = null,
-                    contentDisposition = contentDisposition,
-                    mimetype = contentType,
-                )
+                handleExternalResponse(response)
             }
         }
 
@@ -403,7 +391,10 @@ internal class GeckoSessionEngine(
                 val clearEpoch = pendingNavCacheClearEpoch
                 val clearOrigin = pendingNavCacheClearOrigin
                 if (clearEpoch > 0L && clearOrigin != null && HostUrlPolicy.sameOrigin(url, clearOrigin)) {
-                    AppCacheState.markSwCacheCleared(activity, clearOrigin, clearEpoch)
+                    // Reaching a page (including a proxy error) does not prove that CacheStorage was cleared.
+                    clearAssetCaches { cleared ->
+                        if (cleared) AppCacheState.markSwCacheCleared(activity, clearOrigin, clearEpoch)
+                    }
                     pendingNavCacheClearEpoch = 0L
                     pendingNavCacheClearOrigin = null
                 }
@@ -479,6 +470,19 @@ internal class GeckoSessionEngine(
         }
     }
 
+    private fun handleExternalResponse(response: WebResponse) {
+        fun header(name: String) = response.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+        val type = header("content-type")?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() }
+        val disposition = header("content-disposition")
+        if (isAllowedBlob(response.uri)) {
+            val name = Uri.parse(response.uri).fragment?.takeIf { it.startsWith("filename=") }?.removePrefix("filename=")
+            blobDownloads.accept(response.body, disposition, type, name)
+            return
+        }
+        runCatching { response.body?.close() }
+        host.handleDownload(response.uri, null, disposition, type)
+    }
+
     private fun createPopupSession(): GeckoSession {
         dismissPopup()
         val parent = geckoView.parent as ViewGroup
@@ -520,13 +524,19 @@ internal class GeckoSessionEngine(
             }
         }
         popup.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                if (session === popupSession && isAllowedBlob(response.uri)) handleExternalResponse(response)
+                else runCatching { response.body?.close() }
+            }
+
             override fun onCloseRequest(session: GeckoSession) {
                 mainHandler.post { if (popupSession === popup) dismissPopup() }
             }
         }
         // onNewSession requires an unopened session. Gecko opens it with the parent's runtime.
         val pv = BrowserEngineFactory.createSessionView(activity).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(pageColor)
+            coverUntilFirstPaint(pageColor)
             setSession(popup)
         }
         popupSession = popup
@@ -540,7 +550,9 @@ internal class GeckoSessionEngine(
     }
 
     override fun setBackgroundColor(color: Int) {
+        pageColor = color
         geckoView.setBackgroundColor(color)
+        popupView?.setBackgroundColor(color)
     }
 
     override fun loadInitial() {
@@ -927,6 +939,7 @@ internal class GeckoSessionEngine(
         val msg = JSONObject()
             .put("type", "state")
             .put("bgNotifyState", host.getBackgroundNotifyStateJson())
+            .put("routePreference", host.routePreference)
             .put("canReturnToPublic", host.canReturnToPublic)
         runCatching { port.postMessage(msg) }
     }
@@ -963,6 +976,7 @@ internal class GeckoSessionEngine(
 
     override fun destroy() {
         destroyed = true
+        blobDownloads.close()
         filePromptGeneration++
         fileStagingExecutor.shutdownNow()
         mainHandler.removeCallbacks(suspendSessionRunnable)

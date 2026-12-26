@@ -60,7 +60,51 @@ export function localizedMessage(
   locale?: Pick<ClientLocale, 'resolveText'>,
 ): string | undefined {
   if (value) return clientText(locale, value.zh, value.en)
-  return fallback
+  return fallback && hostMessage(fallback, locale)
+}
+
+/** Older hosts and tunnel providers return plain strings. Translate diagnostics only, never device names or URLs. */
+export function hostMessage(
+  message: string,
+  locale?: Pick<ClientLocale, 'resolveText'>,
+  fallback = 'Could not complete the action. Check the connection and try again.',
+): string {
+  if (!/\p{Script=Han}/u.test(message) || clientText(locale, 'zh', 'en') === 'zh') return message
+  if (/自建服务器已存在/.test(message)) return 'This server has already been added.'
+  if (/自建服务器不存在/.test(message)) return 'This server was removed. Select another server.'
+  if (/身份无效|身份信息不完整/.test(message))
+    return 'The server did not provide a valid identity. Check its address and version.'
+  if (/协议降级|协议版本降低/.test(message))
+    return 'The server protocol changed. Verify the server identity before reconnecting.'
+  if (/等待当前连接操作/.test(message)) return 'Wait for the current connection change to finish.'
+  if (/更新电脑端插件/.test(message)) return 'Update the desktop plugin to register this computer.'
+  if (/更新自建中继/.test(message)) return 'Update your self-hosted relay to register this computer.'
+  if (/主机注册可能仍在/.test(message))
+    return 'Removed locally. Check for a remaining registration on the server before adding it again.'
+  if (/没有保存凭据/.test(message))
+    return 'Restore the credentials file or reset the existing computer registration on the server.'
+  if (/签名校验/.test(message)) return 'Registration failed. Check the computer identity file.'
+  if (/身份已变化|指纹/.test(message))
+    return 'The host identity does not match. Check the fingerprint on your computer.'
+  if (/设备名/.test(message)) return 'Check that the device names match and scan again.'
+  if (/端口.*占用/.test(message))
+    return 'Port ' + (message.match(/\d+/)?.[0] ?? '') + ' is in use. Choose a different port.'
+  if (/端口/.test(message)) return 'Check the forwarding port under Custom domain.'
+  if (/证书|TLS/.test(message)) return 'Check the HTTPS certificate, domain and expiration date.'
+  if (/偏好设置文件已损坏/.test(message))
+    return 'Settings were reset because the file was damaged. Your paired devices are unchanged.'
+  if (/配置文件/.test(message)) return 'Could not read or save the configuration file. Check file permissions.'
+  if (/代理/.test(message)) return 'Check the proxy address and try again.'
+  const status = message.match(/HTTP \d{3}/i)?.[0]
+  return status ? fallback + ' (' + status + ')' : fallback
+}
+
+export function quickPublicFallback(state: QuickPublicState | undefined, locale?: ClientLocale): string {
+  if (state?.phase !== 'ready' || state.provider !== 'cloudflared' || !state.reason) return ''
+  const reason = state.reasonLocalized
+    ? clientText(locale, state.reasonLocalized.zh, state.reasonLocalized.en)
+    : clientText(locale, 'Tailscale 不可用。', 'Tailscale is unavailable.')
+  return reason + clientText(locale, '已改用 Cloudflare 临时地址。', ' Using a temporary Cloudflare address.')
 }
 
 export interface ClientContext {
@@ -275,7 +319,7 @@ export async function requestManage<T>(
     if (!response.ok)
       throw new Error(
         localizedMessage ??
-          (typeof data.error === 'string' && data.error ? data.error : undefined) ??
+          (typeof data.error === 'string' && data.error ? hostMessage(data.error, locale) : undefined) ??
           clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
       )
     if (parsed === undefined)
@@ -289,7 +333,7 @@ export async function requestManage<T>(
     // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
     // panel, so act() shows the same localized reason a thrown manage action would.
     if (!options.allowOkFalse && data.ok === false && (localizedMessage || typeof data.message === 'string'))
-      throw new Error(localizedMessage ?? data.message)
+      throw new Error(localizedMessage ?? hostMessage(data.message, locale, 'Check the server address and connection.'))
     return data as T
   })()
   try {
@@ -474,7 +518,11 @@ export function serviceStateLabel(
 } {
   if (service.connected) return { label: clientText(locale, '已连接', 'Connected'), tone: 'ok', reason: '' }
   if (service.lastError)
-    return { label: clientText(locale, '未连接', 'Disconnected'), tone: 'danger', reason: service.lastError }
+    return {
+      label: clientText(locale, '未连接', 'Disconnected'),
+      tone: 'danger',
+      reason: hostMessage(service.lastError, locale, 'Cannot reach the relay. Check its address and network.'),
+    }
   return { label: clientText(locale, '正在连接…', 'Connecting…'), tone: 'warn', reason: '' }
 }
 

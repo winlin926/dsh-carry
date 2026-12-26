@@ -10,7 +10,7 @@ export interface DshCarryNativeBridge {
   openHostList?(): void
   reportAccessRevoked?(): boolean
   requestPublicEntry?(): boolean
-  /** Optional v1 extension: JSON `{"enabled":boolean,"permissionGranted":boolean}` for background alerts. */
+  /** Optional v1 extension: Optional targetName identifies the monitored computer on multi-host phones. */
   getBackgroundNotifyState?(): string
   /** Optional v1 extension: enable/disable the lightweight background alert service. */
   setBackgroundNotifyEnabled?(enabled: boolean): boolean
@@ -25,11 +25,22 @@ export interface DshCarryNativeBridge {
   /** Optional v1 extension: JSON `{"physical":"wifi"|"ethernet"|"cellular"|"none"|"unknown","vpn":boolean}` for transport + VPN detection. */
   getNetworkState?(): string
   /** Optional v1 extension: opens the native full-screen App Settings page without closing the current session. */
-  openAppSettings?(): boolean
+  openAppSettings?(section?: 'routes'): boolean
+  /** Present when the native shell manages routes for this computer. No origin is exposed. */
+  getRoutePreference?(): string
   /** Optional v1 extension: opens the native in-app update dialog (using the connected host for LAN acceleration). */
   openAppUpdate?(): boolean
   /** Optional v1 extension: replies to a native back-press query from the Android shell. */
   replyBack?(requestId: string, consumed: boolean): void
+}
+
+export function getNativeRoutePreference(): 'auto' | 'lan' | 'public' | undefined {
+  try {
+    const pref = getNativeBridge()?.getRoutePreference?.()
+    if (pref === 'auto' || pref === 'lan' || pref === 'public') return pref
+  } catch {
+    /* Older bridges use the web controls. */
+  }
 }
 
 export type PhysicalNetworkType = 'wifi' | 'ethernet' | 'cellular' | 'none' | 'unknown'

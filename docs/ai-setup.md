@@ -65,7 +65,7 @@ cloudflared --version 2>/dev/null; caddy version 2>/dev/null; docker --version 2
 
 **关键约束（务必遵守）：**
 - 插件安装命令：`dsh plugin --profile <profile> add @winlin926/dsh-carry@latest`（`<profile>` 常见为 `default` 或 `web`）。
-- 安装或升级插件后，**必须重启或重载 DSH** 才会加载面板。
+- 首次安装后如未出现面板，请重载 DSH。通过面板更新插件后，仅在提示「重启 DSH 后生效」时重启。
 - 公网网关默认固定端口为 **`43128`**，不要随意修改，否则隧道命令、一键开启外网与文档默认配置会不匹配。
 
 ## 第四步：安全护栏（必须遵守）

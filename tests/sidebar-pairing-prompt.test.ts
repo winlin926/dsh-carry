@@ -153,6 +153,12 @@ function render(waiting: Waiting, locale: ClientLocale, dom: Dom) {
 }
 
 describe('PairingPrompt focus and temporary dismissal', () => {
+  it('shows the host fingerprint for a self-hosted request before approval', () => {
+    const waiting = makeWaiting([], [{ requestId: 'service-1', deviceName: 'Phone', expiresAt: Date.now() + 30000 }])
+    const view = render(waiting, enLocale, makeDom())
+    expect(textOf(view.tree)).toContain(waiting.node.fingerprintGroups)
+  })
+
   it('focuses the title instead of Allow, then lets Escape dismiss the same request without reopening', () => {
     const dom = makeDom()
     const waiting = makeWaiting([request('req-1', 'Phone 1')])

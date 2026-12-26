@@ -88,7 +88,7 @@ export interface AndroidReleaseManifest {
   packageId: typeof ANDROID_APP_PACKAGE_ID
   versionCode: number
   versionName: string
-  minSdk?: number
+  minSdk: number
   apkUrl: string
   size: number
   sha256: string

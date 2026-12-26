@@ -799,18 +799,22 @@ export const DIRECTORY_PICKER_CSS = `
     width: 100vw;
     max-width: 100vw;
     height: min(78dvh, 680px);
-    max-height: calc(100dvh - 24px);
+    max-height: calc(var(--dp-visible, 100dvh) - 8px);
+    bottom: var(--dp-bottom, 0px);
     margin: auto auto 0;
   }
 
   #dsh-rc-dir-picker[data-fallback="true"] {
     align-items: flex-end;
+    top: auto;
+    bottom: var(--dp-bottom, 0px);
+    height: var(--dp-visible, 100dvh);
     padding: 0;
   }
 
   #dsh-rc-dir-picker[data-fallback="true"] > .dsh-rc-dp-card {
     width: 100%;
-    height: min(78dvh, 680px);
+    height: min(78dvh, 680px, 100%);
   }
 
   .dsh-rc-dp-card {
@@ -849,6 +853,17 @@ export const DIRECTORY_PICKER_CSS = `
   .dsh-rc-dp-path-input,
   .dsh-rc-dp-create-input {
     font-size: 16px;
+  }
+
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-card { overflow-y:auto; overscroll-behavior:contain; scroll-padding-bottom:64px }
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-grabber,
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-target { display:none }
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-head,
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-nav,
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-create-wrap { padding:4px 12px }
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-body { min-height:56px }
+  #dsh-rc-dir-picker[data-compact] .dsh-rc-dp-footer {
+    position:sticky; bottom:0; z-index:3; padding:6px 12px max(6px,env(safe-area-inset-bottom));
   }
 }
 

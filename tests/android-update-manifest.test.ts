@@ -154,6 +154,16 @@ describe('version and tag validation', () => {
 })
 
 describe('buildUpdateManifest and serialization', () => {
+  it('keeps Android manifest limits when serializing a release', () => {
+    const manifest = buildUpdateManifest(baseInput(tempFile('client.apk', 'abc')))
+    expect(() => serializeUpdateManifest({ ...manifest, minSdk: undefined })).toThrow(/minSdk/)
+    expect(() => serializeUpdateManifest({ ...manifest, versionName: 'v1.2.3' })).toThrow(/versionName/)
+    expect(() => serializeUpdateManifest({ ...manifest, notes: { zh: '测'.repeat(20_001), en: 'OK' } })).toThrow(
+      /too long/,
+    )
+    expect(() => serializeUpdateManifest({ ...manifest, notes: { zh: '测'.repeat(20_000), en: 'OK' } })).not.toThrow()
+  })
+
   it('produces the standard schema, URL and stable JSON', () => {
     const apk = tempFile('app-release.apk', 'abc')
     const manifest = buildUpdateManifest(

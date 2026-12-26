@@ -90,6 +90,7 @@ export async function cleanupLocalPushSubscription(): Promise<void> {
 }
 
 export interface NativeBackgroundNotifyState {
+  targetName?: string
   enabled: boolean
   permissionGranted: boolean
 }
@@ -107,7 +108,8 @@ export function parseNativeBackgroundNotifyState(raw: unknown): NativeBackground
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     const row = parsed as Record<string, unknown>
     if (typeof row.enabled !== 'boolean' || typeof row.permissionGranted !== 'boolean') return null
-    return { enabled: row.enabled, permissionGranted: row.permissionGranted }
+    const targetName = typeof row.targetName === 'string' ? row.targetName.trim().slice(0, 100) : ''
+    return { enabled: row.enabled, permissionGranted: row.permissionGranted, ...(targetName ? { targetName } : {}) }
   } catch {
     return null
   }

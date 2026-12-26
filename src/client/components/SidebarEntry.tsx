@@ -190,6 +190,12 @@ export function PairingPrompt({
                 : text('局域网配对请求', 'Local network pairing request')
               : `${text('自建服务器', 'Self-hosted server')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0, locale)}`}
           </p>
+          {servicePairing && waiting.node.fingerprintGroups ? (
+            <div className="dsrc-fp-inline">
+              <span>{text('主机指纹', 'Host fingerprint')}</span>
+              <code dir="ltr">{waiting.node.fingerprintGroups}</code>
+            </div>
+          ) : null}
           <p className="dsrc-note">
             {text(
               '请核对设备名。外网配对还要核对主机指纹。允许后，这台设备拥有与本机相同的权限，可以管理设置、凭据和插件。不是你发起的请求请拒绝。',

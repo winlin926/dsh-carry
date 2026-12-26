@@ -26,4 +26,4 @@
 | boot 脚本 | `/rc/boot.js`（同源，非内联） | 本机文件链接、断线 / 撤销遮罩、boot 报告、拒绝浏览器翻译提示 |
 | 自有页面 | `pages.ts` | 配对页、拒绝页沿用宿主 0.2.2 的设计 token（#FFFFFF / #0F1115 / 12px 圆角等），只让主操作使用固定的陶土橙 `#D97757` |
 
-宿主提供聊天页面与主题。Carry 的 `mobile-gestures.ts` 处理侧栏滑动、文本选择和 Android 返回操作，`mobile-composer.ts` 在支持的 App 环境中增强输入框、附件选择与消息操作。修改相关逻辑时，请分别验证手机浏览器与 Android 客户端。
+宿主提供聊天页面与主题。Carry 的 `mobile-gestures.ts` 处理侧栏滑动、文本选择和 Android 返回操作，`mobile-composer.ts` 为触控浏览器、PWA 和 Android 优化输入字号和点击区域，宽度不足时折叠次要操作。仅 App 使用附件面板，浏览器和 PWA 保留原生文件选择。修改相关逻辑时，请分别验证手机浏览器与 Android 客户端。

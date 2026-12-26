@@ -82,6 +82,7 @@ private enum class ActiveSettingsSheet { NONE, ROUTES, APPEARANCE, ABOUT }
 @Composable
 internal fun SettingsScreen(
     fromSession: Boolean,
+    openRoutes: Boolean,
     hosts: List<HostRecord>,
     currentHost: HostRecord?,
     activeOrigin: String?,
@@ -89,6 +90,7 @@ internal fun SettingsScreen(
     probingRoutes: Boolean,
     autoConnectLastHost: Boolean,
     backgroundKeepAlive: Boolean,
+    notificationTarget: String?,
     batteryOptimizationIgnored: Boolean,
     themeMode: AppThemeMode,
     cacheBytes: Long?,
@@ -113,10 +115,9 @@ internal fun SettingsScreen(
     onOpenReleases: () -> Unit,
     onOpenGithub: () -> Unit,
 ) {
-    var activeSheet by rememberSaveable { mutableStateOf(ActiveSettingsSheet.NONE) }
+    var activeSheet by rememberSaveable { mutableStateOf(if (openRoutes) ActiveSettingsSheet.ROUTES else ActiveSettingsSheet.NONE) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
     var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
-    var pendingRouteSwitch by remember { mutableStateOf<Pair<String?, String>?>(null) }
 
     val isDark = rememberAppDarkTheme()
     val scrim = if (isDark) Color(0x99000000) else Color(0x5C0F1115)
@@ -188,6 +189,7 @@ internal fun SettingsScreen(
                     SettingsSwitchRow(
                         iconRes = R.drawable.ic_bell,
                         title = stringResource(R.string.settings_background_alerts),
+                        subtitle = notificationTarget?.let { stringResource(if (backgroundKeepAlive) R.string.notify_listening_to else R.string.notify_enable_for, it) },
                         checked = backgroundKeepAlive,
                         onCheckedChange = onBackgroundKeepAliveChange,
                     )
@@ -258,7 +260,8 @@ internal fun SettingsScreen(
                     val rowLoading = updateSnapshot.checking || phase is AppUpdatePhase.Verifying
                     val (badgeText, badgeContainer, badgeContent) = when (phase) {
                         is AppUpdatePhase.Downloading -> Triple(
-                            stringResource(R.string.update_settings_downloading_badge, phase.percent),
+                            if (phase.waitingLabel != null) stringResource(R.string.update_preparing_badge)
+                            else stringResource(R.string.update_settings_downloading_badge, phase.percent),
                             MaterialTheme.colorScheme.primaryContainer,
                             MaterialTheme.colorScheme.onPrimaryContainer,
                         )
@@ -319,18 +322,9 @@ internal fun SettingsScreen(
                         routes = currentRoutes,
                         probing = probingRoutes,
                         onReprobe = onReprobeRoutes,
-                        onPick = { chosenOrigin, displayName ->
+                        onPick = { chosenOrigin ->
                             activeSheet = ActiveSettingsSheet.NONE
-                            val resolvedTarget = if (chosenOrigin == null) {
-                                currentHost?.copy(preferredRouteOrigin = null)?.routeView(probeStates)?.activeOrigin
-                            } else {
-                                chosenOrigin
-                            }
-                            if (fromSession && resolvedTarget != null && activeOrigin != null && resolvedTarget != activeOrigin) {
-                                pendingRouteSwitch = chosenOrigin to displayName
-                            } else {
-                                onSelectRoute(chosenOrigin)
-                            }
+                            onSelectRoute(chosenOrigin)
                         },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -395,42 +389,6 @@ internal fun SettingsScreen(
             dismissButton = {
                 TextButton(
                     onClick = { showClearCacheConfirm = false },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) { Text(stringResource(R.string.action_cancel)) }
-            },
-        )
-    }
-
-    pendingRouteSwitch?.let { (chosenOrigin, label) ->
-        AlertDialog(
-            onDismissRequest = { pendingRouteSwitch = null },
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            title = {
-                Text(
-                    stringResource(R.string.settings_switch_route_title, label),
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Text(
-                    stringResource(R.string.settings_switch_route_message),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 20.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRouteSwitch = null
-                        onSelectRoute(chosenOrigin)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
-                ) { Text(stringResource(R.string.public_entry_action), fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { pendingRouteSwitch = null },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
                 ) { Text(stringResource(R.string.action_cancel)) }
             },
@@ -745,6 +703,7 @@ private fun SettingsSwitchRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    subtitle: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -756,15 +715,10 @@ private fun SettingsSwitchRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SettingsRowIcon(iconRes)
-        Text(
-            title,
-            modifier = Modifier.weight(1f),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         Switch(checked = checked, onCheckedChange = null, colors = dshSwitchColors())
     }
 }
@@ -881,7 +835,7 @@ private fun RoutePickerSheet(
     routes: List<HostRouteState>,
     probing: Boolean,
     onReprobe: () -> Unit,
-    onPick: (String?, String) -> Unit,
+    onPick: (String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SettingsSheetContainer(modifier = modifier) {
@@ -927,7 +881,7 @@ private fun RoutePickerSheet(
                     badgeText = stringResource(R.string.settings_route_recommended),
                     rightText = null,
                     selected = preferredOrigin == null,
-                    onClick = { onPick(null, autoName) },
+                    onClick = { onPick(null) },
                 )
                 routes.forEach { state ->
                     HorizontalDivider(
@@ -949,7 +903,7 @@ private fun RoutePickerSheet(
                         rightText = latency,
                         rightPositive = state.health == RouteHealth.ONLINE,
                         selected = preferredOrigin == state.route.origin,
-                        onClick = { onPick(state.route.origin, label) },
+                        onClick = { onPick(state.route.origin) },
                     )
                 }
             }

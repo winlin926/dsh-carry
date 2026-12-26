@@ -107,10 +107,7 @@ const MANUAL_TEXT = t('请通过 DSH 插件管理器手动更新', 'Update manua
 const FALLBACK_MANUAL_TEXT = t('请通过 DSH 插件管理器手动更新。', 'Update manually through DSH Plugin Manager.')
 const RPC_TIMEOUT_TEXT = t('插件管理器响应超时，请稍后重试。', 'Plugin Manager timed out. Please try again.')
 export const UPDATE_RPC_TIMEOUT_MS = 20_000
-const AVAILABLE_DETAIL_TEXT = t(
-  '更新由 DSH 插件管理器安装；完成后可能需要手动重启 DSH。',
-  'Installed by DSH Plugin Manager; you may need to restart DSH afterward.',
-)
+const AVAILABLE_DETAIL_TEXT = t('更新由 DSH 插件管理器安装。', 'DSH Plugin Manager will install this update.')
 
 class UpdateTimeoutError extends Error {}
 
@@ -371,7 +368,12 @@ export class PluginUpdate {
           busy: false,
           messageText: MANUAL_TEXT,
           detailText: list.reason
-            ? t(list.reason, list.reason)
+            ? t(
+                list.reason,
+                /\p{Script=Han}/u.test(list.reason)
+                  ? 'Use DSH Plugin Manager to update this installation.'
+                  : list.reason,
+              )
             : t('当前安装方式不提供自动更新。', 'Automatic updates are not available for this installation method.'),
           checkedAt: this.now(),
         })
@@ -380,7 +382,7 @@ export class PluginUpdate {
         this.fail(
           t(
             `读取版本列表时网络出错。${suffix}`.trim(),
-            `Network error while fetching available versions.${suffix}`.trim(),
+            `Network error while fetching available versions.${/\p{Script=Han}/u.test(suffix) ? '' : suffix}`.trim(),
           ),
         )
       } else {
@@ -427,10 +429,7 @@ export class PluginUpdate {
       confirm: true,
       statusCode: 'confirm',
       messageText: t(`确认更新到 ${this.state.latest}？`, `Update to ${this.state.latest}?`),
-      detailText: t(
-        '更新完成后可能需要手动重启 DSH，远程连接会在重启期间暂时断开。',
-        'You may need to restart DSH after updating; remote connections will briefly disconnect during restart.',
-      ),
+      detailText: t('安装期间请保持 DSH 打开。', 'Keep DSH open during installation.'),
     })
   }
   cancel(): void {
@@ -465,7 +464,7 @@ export class PluginUpdate {
       statusCode: 'updating',
       busy: true,
       confirm: false,
-      progress: 'checking',
+      progress: 'installing',
       messageText: t(`正在更新到 ${target}…`, `Updating to ${target}…`),
       detailText: t('插件管理器正在安装；请不要关闭 DSH。', 'Plugin Manager is installing the update; keep DSH open.'),
     })
@@ -554,13 +553,13 @@ export class PluginUpdate {
           if (answer.value?.version === target) {
             this.patch({
               phase: 'installed',
-              statusCode: 'installed-restart',
+              statusCode: 'installed',
               busy: false,
               progress: null,
               installed: target,
               latest: target,
               checkedAt: this.now(),
-              messageText: t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`),
+              messageText: t(`已安装 ${target}`, `Installed ${target}`),
               detailText: t(
                 '上一次更新已经完成，不需要重复安装。',
                 'The previous update already finished; no need to install again.',
@@ -575,7 +574,7 @@ export class PluginUpdate {
     }
     if (ticket === this.generation) {
       const prefixZh = typeof reason === 'string' ? reason : (reason?.zh ?? '')
-      const prefixEn = typeof reason === 'string' ? reason : (reason?.en ?? '')
+      const prefixEn = typeof reason === 'string' ? (/\p{Script=Han}/u.test(reason) ? '' : reason) : (reason?.en ?? '')
       this.patch({
         phase: 'error',
         statusCode: 'uncertain',
@@ -652,7 +651,10 @@ export function explainFailureText(detail: string): LocalizedText {
     .map((line) => line.trim())
     .filter(Boolean)
   const readable = lines.find((line) => /error|错误|失败|超时|timeout/i.test(line)) ?? lines[0] ?? text
-  return t(readable, readable)
+  return t(
+    readable,
+    /\p{Script=Han}/u.test(readable) ? 'Check the error in DSH Plugin Manager and try again.' : readable,
+  )
 }
 
 /** Everything the card renders, derived from the snapshot so the component stays dumb and bilingual. */

@@ -37,7 +37,7 @@ const RELEASES_API_MAX_BYTES = 1024 * 1024
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
-const VERSION_NAME_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/
+const VERSION_NAME_PATTERN = /^[0-9][0-9A-Za-z.+-]{0,63}$/
 const HEX64_PATTERN = /^[0-9a-fA-F]{64}$/
 const PUBLISHED_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
 
@@ -50,6 +50,12 @@ export class AndroidApkError extends Error {
     this.name = 'AndroidApkError'
     this.code = code
     this.localized = { zh, en }
+  }
+}
+
+class ManifestFieldError extends AndroidApkError {
+  constructor(zh: string, en: string) {
+    super('INVALID_MANIFEST', zh, en)
   }
 }
 
@@ -296,11 +302,14 @@ export function validateAndroidUpdateUrl(rawUrl: string, base?: string): URL {
   return url
 }
 
-function requireNonEmptyString(value: unknown, maxLength = 4000): string {
-  if (typeof value !== 'string') throw invalidManifestError()
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > maxLength) throw invalidManifestError()
-  return trimmed
+function requireReleaseNote(value: unknown, field: 'zh' | 'en'): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > 20_000) {
+    throw new ManifestFieldError(
+      `更新清单的 notes.${field} 不能为空或超过 20000 个字符。`,
+      `The manifest requires 1–20,000 characters in notes.${field}.`,
+    )
+  }
+  return value.trim()
 }
 
 /** Strictly validate an `android-update.json` document before trusting any field. */
@@ -309,13 +318,28 @@ export function parseAndroidReleaseManifest(value: unknown): AndroidReleaseManif
   if (value.schemaVersion !== 1) throw invalidManifestError()
   if (value.packageId !== ANDROID_APP_PACKAGE_ID) throw invalidManifestError()
   const versionCode = value.versionCode
-  if (typeof versionCode !== 'number' || !Number.isSafeInteger(versionCode) || versionCode <= 0)
-    throw invalidManifestError()
+  if (
+    typeof versionCode !== 'number' ||
+    !Number.isSafeInteger(versionCode) ||
+    versionCode <= 0 ||
+    versionCode > 2_147_483_647
+  )
+    throw new ManifestFieldError(
+      '更新清单的 versionCode 必须是正的 32 位整数。',
+      'The manifest requires a positive 32-bit versionCode.',
+    )
   const versionName = value.versionName
-  if (typeof versionName !== 'string' || !VERSION_NAME_PATTERN.test(versionName)) throw invalidManifestError()
+  if (typeof versionName !== 'string' || !VERSION_NAME_PATTERN.test(versionName))
+    throw new ManifestFieldError(
+      '更新清单的版本名应以数字开头，最长 64 个字符，只能包含字母、数字和 . + -。',
+      'The manifest versionName must start with a digit and contain up to 64 letters, digits or . + - characters.',
+    )
   const minSdk = value.minSdk
-  if (minSdk !== undefined && (typeof minSdk !== 'number' || !Number.isSafeInteger(minSdk) || minSdk <= 0))
-    throw invalidManifestError()
+  if (typeof minSdk !== 'number' || !Number.isSafeInteger(minSdk) || minSdk < 26 || minSdk > 100)
+    throw new ManifestFieldError(
+      '更新清单缺少 minSdk 或超出范围（26–100），请等待新版。',
+      'The update manifest requires minSdk between 26 and 100. Wait for a corrected release.',
+    )
   if (typeof value.apkUrl !== 'string') throw invalidManifestError()
   const apkUrl = validateAndroidUpdateUrl(value.apkUrl).href
   const size = value.size
@@ -330,17 +354,21 @@ export function parseAndroidReleaseManifest(value: unknown): AndroidReleaseManif
     !Number.isFinite(Date.parse(publishedAt))
   )
     throw invalidManifestError()
-  if (!isRecord(value.notes)) throw invalidManifestError()
+  if (!isRecord(value.notes))
+    throw new ManifestFieldError(
+      '更新清单缺少中英文说明。',
+      'The manifest requires both Chinese and English release notes.',
+    )
   const notes = {
-    zh: requireNonEmptyString(value.notes.zh),
-    en: requireNonEmptyString(value.notes.en),
+    zh: requireReleaseNote(value.notes.zh, 'zh'),
+    en: requireReleaseNote(value.notes.en, 'en'),
   }
   return {
     schemaVersion: 1,
     packageId: ANDROID_APP_PACKAGE_ID,
     versionCode,
     versionName,
-    ...(minSdk !== undefined ? { minSdk } : {}),
+    minSdk,
     apkUrl,
     size,
     sha256: value.sha256.toLowerCase(),
@@ -597,6 +625,10 @@ async function lookupAndroidRelease(
   const api = await fetchViaReleasesApi(fetchImpl, signal)
   outcomes.push(api)
   if (api.kind === 'manifest') return { status: 'available', manifest: api.manifest, source: api.source }
+  // Keep the specific validation failure if another mirror only returns 404 or times out.
+  for (const source of [primary, mirror, api]) {
+    if (source.kind === 'error' && source.error instanceof ManifestFieldError) throw source.error
+  }
   // GitHub's own 404s are authoritative: no signed Android release has been published yet.
   if (primary.kind === 'not-found' || api.kind === 'not-found') return { status: 'not-published' }
   const errors = outcomes.flatMap((outcome) => (outcome?.kind === 'error' ? [outcome.error] : []))

@@ -230,6 +230,11 @@ class UpdateManifestTest {
 
     @Test
     fun rejectsMissingOrInvalidNotes() {
+        val limit = "测".repeat(20_000)
+        val valid = """{"zh":"$limit","en":"OK"}"""
+        assertEquals(limit, UpdateManifest.parse(manifestJson(mapOf("notes" to valid))).notes.zh)
+        val tooLong = """{"zh":"${limit}测","en":"OK"}"""
+        assertError(UpdateManifestError.INVALID_NOTES, manifestJson(mapOf("notes" to tooLong)))
         val badNotes = listOf(
             "null",
             "\"text\"",

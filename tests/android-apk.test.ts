@@ -149,6 +149,13 @@ function manifestFromApi(assetUrl?: string) {
 }
 
 describe('Android update manifest validation and HTTPS allowlist', () => {
+  it('accepts the Android notes limit and explains a missing minSdk', () => {
+    expect(
+      parseAndroidReleaseManifest(makeManifest({ notes: { zh: '测'.repeat(20_000), en: 'ok' } })).notes.zh,
+    ).toHaveLength(20_000)
+    expect(() => parseAndroidReleaseManifest(makeManifest({ minSdk: undefined }))).toThrow(/minSdk/)
+  })
+
   it('accepts a valid manifest and normalizes uppercase hex digests', () => {
     const raw = makeManifest({ sha256: sha256(APK_BYTES).toUpperCase(), signerSha256: 'A'.repeat(64) })
     const parsed = parseAndroidReleaseManifest(raw)
@@ -190,6 +197,13 @@ describe('Android update manifest validation and HTTPS allowlist', () => {
     ['publishedAt invalid', { publishedAt: 'yesterday' }],
     ['publishedAt not UTC ISO', { publishedAt: '2026-12-19 06:00:00' }],
     ['minSdk invalid', { minSdk: 0 }],
+    ['minSdk missing', { minSdk: undefined }],
+    ['minSdk too high', { minSdk: 101 }],
+    ['minSdk too low', { minSdk: 25 }],
+    ['versionCode too large', { versionCode: 2147483648 }],
+    ['versionName starts with a letter', { versionName: 'v1.2.3' }],
+    ['versionName underscore', { versionName: '1.2_beta' }],
+    ['notes too long', { notes: { zh: '说明', en: 'n'.repeat(20_001) } }],
   ])('rejects %s', (_label, overrides) => {
     const code = errorCode(() => parseAndroidReleaseManifest(makeManifest(overrides)))
     expect(['INVALID_MANIFEST', 'URL_NOT_ALLOWED']).toContain(code)

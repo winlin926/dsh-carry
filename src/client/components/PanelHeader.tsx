@@ -50,19 +50,23 @@ export function PanelHeader({
         : text('更新检查失败', 'Update check failed')
   const current = snapshot?.installed || version
   const latest = snapshot?.latest
-  const pillLabel = available
-    ? latest
-      ? text(`更新 v${latest}`, `Update v${latest}`)
-      : text('发现更新', 'Update')
-    : failed
-      ? current
-        ? text(`${failedLabel}（v${current}）`, `${failedLabel} (v${current})`)
-        : failedLabel
-      : restart
-        ? text('需重启', 'Restart')
-        : current
-          ? `v${current}`
-          : ''
+  const pillLabel = snapshot?.busy
+    ? snapshot.phase === 'updating'
+      ? text('正在安装…', 'Installing…')
+      : text('正在检查…', 'Checking…')
+    : available
+      ? latest
+        ? text(`更新 v${latest}`, `Update v${latest}`)
+        : text('发现更新', 'Update')
+      : failed
+        ? current
+          ? text(`${failedLabel}（v${current}）`, `${failedLabel} (v${current})`)
+          : failedLabel
+        : restart
+          ? text('重启 DSH 后生效', 'Restart DSH to apply')
+          : current
+            ? `v${current}`
+            : ''
   const pillTitle = available
     ? current
       ? text(`发现新版本 v${latest ?? ''}（当前 v${current}）`, `Update available (installed v${current})`)
@@ -103,11 +107,12 @@ export function PanelHeader({
               aria-label={
                 failed
                   ? `${pillLabel} · ${text('点击重试', 'Click to retry')}`
-                  : available
+                  : available || restart || snapshot.busy
                     ? pillLabel
                     : `${pillLabel} · ${text('检查更新', 'Check for updates')}`
               }
               aria-haspopup={available ? 'dialog' : undefined}
+              aria-live="polite"
               aria-busy={snapshot.busy}
               onClick={onVersionClick}
             >

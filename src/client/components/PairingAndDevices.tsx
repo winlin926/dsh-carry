@@ -1,6 +1,8 @@
 import * as React from 'react'
 import {
   activeAtLabel,
+  publicDomainHealth,
+  quickPublicFallback,
   quickPublicFailure,
   resolveActivePublicChannel,
   shortRouteName,
@@ -54,6 +56,17 @@ export function QuickPublicBar({
   const qpPhase = state.quickPublic?.phase
   const busy = qpPhase === 'probing' || qpPhase === 'starting' || qpPhase === 'verifying'
   const canceling = workingAction === 'quickPublicStop'
+  const disconnected = chosen?.id === 'relay' && !state.serviceNode?.connected
+  const domain = chosen?.id === 'domain' ? publicDomainHealth(state.publicUrlCheck) : 'ok'
+  const notice = disconnected
+    ? state.serviceNode?.lastError
+      ? text('自建服务器已断开', 'Relay disconnected')
+      : text('正在连接自建服务器…', 'Connecting to relay…')
+    : domain === 'confirmed-failure'
+      ? text('外网入口异常', 'Public access unavailable')
+      : domain === 'unverified'
+        ? text('外网暂未验证', 'Public address unverified')
+        : quickPublicFallback(state.quickPublic, locale)
 
   const sub = busy
     ? text('正在建立加密通道…', 'Opening tunnel…')
@@ -81,12 +94,15 @@ export function QuickPublicBar({
   return (
     <div className="dsrc-right-public-bar dsrc-quick-bar" data-section="summary">
       <div className="dsrc-public-lead dsrc-quick-lead">
-        <span className={chosen ? 'dsrc-sf-badge is-live' : 'dsrc-sf-badge'} aria-hidden="true">
+        <span
+          className={chosen && !busy && !disconnected && domain === 'ok' ? 'dsrc-sf-badge is-live' : 'dsrc-sf-badge'}
+          aria-hidden="true"
+        >
           <GlobeIcon />
         </span>
         <div className="dsrc-right-public-info">
           <span className="dsrc-right-public-title dsrc-quick-title">{text('外网访问', 'Remote access')}</span>
-          <span className="dsrc-right-public-sub dsrc-quick-sub">{sub}</span>
+          <span className="dsrc-right-public-sub dsrc-quick-sub">{busy ? sub : notice || sub}</span>
         </div>
       </div>
       {busy ? (

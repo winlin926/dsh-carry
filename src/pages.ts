@@ -54,6 +54,7 @@ const zh = {
   rejected: '电脑已拒绝本次配对。如需继续，请与电脑上的操作者确认后重新扫码。',
   unknown: '未收到配对结果。请在电脑上检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。',
   mismatch: '二维码中的主机指纹与这台电脑不一致，请重新扫码。',
+  verifyHttps: '校验主机指纹需要 HTTPS。请在电脑上配置 HTTPS 后重新扫码。',
   verifyUnavailable: '当前浏览器无法校验主机指纹，请使用最新版浏览器重新扫码。',
 }
 const pairingCopy: Record<PageLanguage, typeof zh> = {
@@ -87,6 +88,7 @@ const pairingCopy: Record<PageLanguage, typeof zh> = {
     unknown:
       'No pairing result arrived. On your computer, decline this pending request if it appears, then refresh and scan the QR code.',
     mismatch: 'The QR code fingerprint does not match this computer. Scan a new QR code.',
+    verifyHttps: 'Fingerprint verification requires HTTPS. Set up HTTPS on your computer and scan again.',
     verifyUnavailable:
       'This browser could not verify the host fingerprint. Update your browser and scan the QR code again.',
   },

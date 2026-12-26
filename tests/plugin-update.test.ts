@@ -323,7 +323,7 @@ describe('update', () => {
     expect(snapshot).toMatchObject({
       phase: 'installed',
       installed: '0.7.0',
-      message: '已更新到 0.7.0，重启 DSH 后生效',
+      message: '已安装 0.7.0',
     })
     expect(snapshot.detail).toContain('不需要重复安装')
   })

@@ -1490,6 +1490,25 @@ describe('Native background alerts bridge extension', () => {
     ...overrides,
   })
 
+  it('opens the native route picker for a multi-route host and names the monitored computer', () => {
+    const openAppSettings = vi.fn(() => true)
+    stubBrowserEnv({
+      native: nativeWith({
+        openAppSettings,
+        getRoutePreference: () => 'public',
+        getBackgroundNotifyState: () => JSON.stringify({ enabled: true, permissionGranted: true, targetName: 'Study' }),
+        setBackgroundNotifyEnabled: () => true,
+      }),
+    })
+    reactHookState.beginRender()
+    const panel = MobileControlCenter(baseProps)
+    const controls = walk(panel)
+    expect(textOf(panel)).toContain('Study')
+    expect(controls.some((item) => item.props['data-line'])).toBe(false)
+    controls.find((item) => item.props['data-action'] === 'choose-native-route')!.props.onClick?.()
+    expect(openAppSettings).toHaveBeenCalledWith('routes')
+  })
+
   it('parses the native JSON defensively', () => {
     expect(parseNativeBackgroundNotifyState('{"enabled":true,"permissionGranted":false}')).toEqual({
       enabled: true,
@@ -1762,7 +1781,7 @@ describe('Android App desktop dialog', () => {
     let tree = AndroidAppDialog({ locale: zhLocale })
     nodes = walk(tree)
     let output = textOf(tree)
-    expect(output).toContain('正在准备局域网通道…')
+    expect(output).toContain('电脑正在下载并校验安装包…')
     const loadingStage = nodes.find((el) => String(el.props.className ?? '').startsWith('dsrc-android-qr-stage'))!
     expect(loadingStage.props.className).toContain('is-dimmed')
 
@@ -1998,7 +2017,7 @@ describe('Android App desktop dialog', () => {
     expect(walk(AndroidAppDialog({ locale: zhLocale })).some((el) => el.type === 'dialog')).toBe(false)
   })
 
-  it('shows the generic error state with retry and releases link', async () => {
+  it('shows the localized update error with retry and releases link', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse(
         {
@@ -2021,10 +2040,9 @@ describe('Android App desktop dialog', () => {
     const nodes = walk(tree)
     const output = textOf(tree)
     expect(output).toContain('暂时无法获取下载信息')
-    expect(output).toContain('请检查网络连接后重试。')
+    expect(output).toContain('无法连接更新服务器。')
     expect(output).toContain('重试')
     expect(output).toContain('前往 GitHub Releases')
-    expect(output).not.toContain('无法连接更新服务器。')
     expect(output).not.toContain('SHA-256')
     const retry = nodes.find((el) => el.props['data-action'] === 'retry-info')!
     expect(retry).toBeDefined()

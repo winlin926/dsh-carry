@@ -57,6 +57,7 @@ class SettingsActivity : ComponentActivity() {
     private var probingRoutes by mutableStateOf(false)
     private var autoConnectLastHost by mutableStateOf(false)
     private var backgroundKeepAlive by mutableStateOf(false)
+    private var notificationTarget by mutableStateOf<String?>(null)
     private var batteryOptimizationIgnored by mutableStateOf(false)
     private var cacheBytes by mutableStateOf<Long?>(null)
     private var hasSwCaches by mutableStateOf(false)
@@ -104,7 +105,9 @@ class SettingsActivity : ComponentActivity() {
         reloadState()
         refreshCacheSize()
         startRouteProbes()
-        if (!BuildConfig.DEBUG) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true) {
+            handleCheckUpdatesTap()
+        } else if (!BuildConfig.DEBUG) {
             AppUpdateManager.checkForUpdates(
                 context = this,
                 manual = false,
@@ -117,6 +120,7 @@ class SettingsActivity : ComponentActivity() {
                 val currentHost = resolveCurrentHost()
                 SettingsScreen(
                     fromSession = fromSession,
+                    openRoutes = intent.getBooleanExtra(EXTRA_OPEN_ROUTES, false) && currentHost != null,
                     hosts = hosts,
                     currentHost = currentHost,
                     activeOrigin = activeOrigin,
@@ -124,6 +128,9 @@ class SettingsActivity : ComponentActivity() {
                     probingRoutes = probingRoutes,
                     autoConnectLastHost = autoConnectLastHost,
                     backgroundKeepAlive = backgroundKeepAlive,
+                    notificationTarget = if (hosts.size > 1) {
+                        if (backgroundKeepAlive) notificationTarget else currentHost?.name
+                    } else null,
                     batteryOptimizationIgnored = batteryOptimizationIgnored,
                     themeMode = AppThemeState.mode,
                     cacheBytes = cacheBytes,
@@ -207,6 +214,7 @@ class SettingsActivity : ComponentActivity() {
         hosts = store.getAll()
         autoConnectLastHost = store.isAutoConnectLastHost()
         val prefs = NotificationPrefs(applicationContext)
+        notificationTarget = hosts.firstOrNull { it.origin == prefs.getHostOrigin() }?.name ?: prefs.getHostName()
         backgroundKeepAlive = prefs.getEnabled() && NotificationMonitorService.hasNotificationPermission(applicationContext)
         batteryOptimizationIgnored = AppUpdateHelper.isBatteryOptimizationIgnored(this)
     }
@@ -261,15 +269,16 @@ class SettingsActivity : ComponentActivity() {
         val current = resolveCurrentHost() ?: return
         store.setPreferredRouteOrigin(current.id, chosenOrigin)
         hosts = store.getAll()
-        val updated = resolveCurrentHost() ?: return
-        val resolvedOrigin = chosenOrigin ?: updated.routeView(probeStates).activeOrigin
-        if (fromSession && activeOrigin != null && resolvedOrigin != activeOrigin) {
+        // Returning to Auto should never reload an active conversation just to improve latency.
+        if (fromSession && chosenOrigin != null && activeOrigin != null && chosenOrigin != activeOrigin) {
             setResult(
                 RESULT_OK,
                 Intent()
                     .putExtra(EXTRA_RESULT_ACTION, ACTION_SWITCH_ROUTE)
-                    .putExtra(EXTRA_RESULT_ROUTE_ORIGIN, resolvedOrigin),
+                    .putExtra(EXTRA_RESULT_ROUTE_ORIGIN, chosenOrigin),
             )
+            finish()
+        } else if (intent.getBooleanExtra(EXTRA_OPEN_ROUTES, false)) {
             finish()
         } else {
             val toastText = if (chosenOrigin == null) {
@@ -355,6 +364,7 @@ class SettingsActivity : ComponentActivity() {
         }
         val name = target.name.trim().takeIf { it.isNotEmpty() } ?: Uri.parse(target.origin).host ?: target.origin
         val enabled = NotificationMonitorService.enable(applicationContext, target.origin, name)
+        if (enabled) notificationTarget = name
         backgroundKeepAlive = enabled
         if (!enabled) {
             Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
@@ -394,6 +404,8 @@ class SettingsActivity : ComponentActivity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_ROUTES = "open_routes"
+        const val EXTRA_OPEN_UPDATE = "open_update"
         const val EXTRA_FROM_SESSION = "from_session"
         const val EXTRA_HOST_ORIGIN = "host_origin"
         const val EXTRA_ACTIVE_ORIGIN = "active_origin"

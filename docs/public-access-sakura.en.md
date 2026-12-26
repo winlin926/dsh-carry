@@ -52,7 +52,7 @@ In your DNS provider, create a `CNAME` record for `dsh2.yourdomain.com` pointing
 2. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh2.yourdomain.com` without a path.
 3. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
 4. Click **Renew** beside the certificate status. The plugin uses the HTTP tunnel for the Let's Encrypt HTTP-01 challenge and writes the certificate to `C:\ProgramData\SakuraFrpService\FrpcWorkingDirectory` by default. If issuance fails, check the tunnels, CNAME and forwarding port.
-5. When prompted that the certificate has been deployed, **reload the HTTPS tunnel** in the SakuraFrp launcher so `frpc` loads the new certificate.
+5. When the panel asks you to reload the tunnel or proxy client, **reload the HTTPS tunnel** in the SakuraFrp launcher so `frpc` loads the new certificate.
 
 ## Step 5: Verify From Your Phone
 

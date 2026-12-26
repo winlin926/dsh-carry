@@ -2,7 +2,7 @@ import type { SayFn } from './types.js'
 
 const css = `
 @media (pointer:coarse) {
-  [data-composer-card] [data-composer-input] { font-size:max(1rem,var(--dsh-content-font-size,16px)); line-height:1.55 }
+  [data-composer-card] [data-composer-input] { font-size:max(16px,1rem,var(--dsh-content-font-size,16px)); line-height:1.55 }
   [data-composer-card] button[aria-haspopup=listbox]:has(+input[type=file]),
   [data-composer-card] button[aria-busy] { min-width:40px; min-height:40px }
   [data-chat-flow-kind="user"], [data-chat-group-part="response"], [data-chat-flow-kind="assistant-step"] {
@@ -12,21 +12,24 @@ const css = `
   [data-composer-card] button:has(>img) ~ button[aria-label]:last-child::after {
     content:""; position:absolute; inset:-7px; border-radius:50%;
   }
-  [data-chat-flow] [data-clock][data-carry-actions] { gap:4px; flex-wrap:wrap; height:auto; min-height:36px; opacity:1 }
+  [data-chat-flow] [data-clock][data-carry-actions] { gap:4px; flex-wrap:wrap; height:auto; min-height:40px; opacity:1 }
+  [data-chat-flow] [data-clock][data-carry-actions] > button { flex:none; min-width:40px; min-height:40px }
+  [data-chat-flow] [data-clock] > .carry-more[hidden],
+  [data-chat-flow] [data-clock]:has([data-action-ongoing]) > .carry-more { display:none }
   [data-chat-flow] [data-clock] > .carry-more {
-    display:inline-grid; place-items:center; width:40px; height:36px; padding:0;
+    display:inline-grid; place-items:center; width:40px; height:40px; padding:0;
     border:none; border-radius:14px; background:none; color:var(--dsw-alias-label-secondary,currentColor);
   }
   [data-clock] > .carry-more svg { width:22px; height:22px; stroke:currentColor; stroke-width:3; stroke-linecap:round }
   [data-clock] > .carry-more:active { background:color-mix(in srgb,currentColor 9%,transparent) }
   [data-chat-flow] [data-clock][data-carry-collapsed]:not(:has([data-action-ongoing]))
-    > :not(.carry-more, button:first-of-type) { display:none !important }
-  [data-chat-flow] [data-clock] > button:first-of-type { min-width:36px; min-height:36px }
+    > button[aria-label]:not(.carry-more, button:first-of-type) { display:none !important }
 }
+@media not all and (pointer:coarse) { [data-chat-flow] .carry-more { display:none } }
 #dsh-rc-attachments {
   box-sizing:border-box; width:min(100%,480px); max-width:100%; margin:auto auto 0; border:0; padding:0 12px calc(18px + env(safe-area-inset-bottom));
-  border-radius:24px 24px 0 0; color:var(--dsw-alias-label-primary,#182333);
-  background:var(--dsw-alias-background-primary,#fff); font:inherit;
+  border-radius:24px 24px 0 0; color:var(--dsw-alias-label-primary,CanvasText);
+  background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,Canvas)); font:inherit;
 }
 #dsh-rc-attachments:focus { outline:none }
 #dsh-rc-attachments::backdrop { background:rgb(10 20 35 / 26%) }
@@ -63,10 +66,55 @@ function installMessageActions(say: SayFn) {
     more.setAttribute('aria-expanded', String(expanded))
     more.parentElement?.toggleAttribute('data-carry-collapsed', !expanded)
   }
+  // Measure DSH's own controls with their current font size, timestamp and plugin actions.
+  // Replacing a single button with More never saves space.
+  const fitActions = (row: Element) => {
+    const more = row.querySelector<HTMLButtonElement>('.carry-more')
+    if (!more) return
+    const expanded = !more.hidden && more.getAttribute('aria-expanded') === 'true'
+    more.hidden = true
+    row.removeAttribute('data-carry-collapsed')
+    if (row.children.length < 4 || !row.clientWidth) return
+    const controls = Array.from(row.children).filter(
+      (child) => child !== more && (child.clientWidth > 0 || (child as HTMLElement).offsetWidth > 0),
+    )
+    if (controls.filter((child) => child.matches('button[aria-label]')).length < 3) return
+    const needed = controls.reduce(
+      (width, child) => width + Math.max(child.scrollWidth, child.clientWidth, (child as HTMLElement).offsetWidth || 0),
+      0,
+    )
+    if (needed + (controls.length - 1) * 4 <= row.clientWidth && row.scrollWidth <= row.clientWidth) return
+    more.hidden = false
+    setExpanded(more, expanded || (row.contains(document.activeElement) && document.activeElement !== more))
+  }
+  const widths = new WeakMap<Element, number>()
+  const resize =
+    typeof ResizeObserver === 'function'
+      ? new ResizeObserver((entries) => {
+          for (const { target, contentRect } of entries) {
+            if (widths.get(target) === contentRect.width) continue
+            widths.set(target, contentRect.width)
+            fitActions(target)
+          }
+        })
+      : null
   const enhance = (row: Element) => {
-    if (!row.closest('[data-chat-flow]') || row.querySelector('.carry-more')) return
+    if (!row.closest('[data-chat-flow]')) return
+    const existing = row.querySelector('.carry-more')
     const copy = row.querySelector(':scope > button:first-of-type')
-    if (!copy?.matches('[aria-label]')) return
+    if (
+      !copy?.matches('[aria-label]') ||
+      !/^(?:复制|已复制|copy\b|copied\b)/i.test(copy.getAttribute('aria-label') ?? '')
+    ) {
+      if (existing) {
+        resize?.unobserve(row)
+        row.removeAttribute('data-carry-collapsed')
+        row.removeAttribute('data-carry-actions')
+        existing.remove()
+      }
+      return
+    }
+    if (existing) return fitActions(row)
     const more = pickerButton(
       say('更多操作', 'More actions'),
       'M5 12h.01M12 12h.01M19 12h.01',
@@ -78,8 +126,10 @@ function installMessageActions(say: SayFn) {
     more.className = 'carry-more'
     row.setAttribute('data-carry-actions', '')
     copy.after(more)
-    setExpanded(more, false)
-    row.setAttribute('data-carry-collapsed', '')
+    more.hidden = true
+    more.setAttribute('aria-expanded', 'false')
+    resize?.observe(row)
+    if (!resize) fitActions(row)
   }
   const pending = new Set<Element>()
   let flushScheduled = false
@@ -117,7 +167,7 @@ function installMessageActions(say: SayFn) {
       if (
         (activeFlow && node.contains(activeFlow)) ||
         node.matches(scopeSelector) ||
-        Boolean(node.closest(scopeSelector)) ||
+        node.closest(scopeSelector) ||
         !activeFlow
       ) {
         for (const flow of node.querySelectorAll('[data-chat-flow]')) {
@@ -139,9 +189,13 @@ function installMessageActions(say: SayFn) {
   const observer = new MutationObserver((changes) => {
     let added = false
     for (const change of changes) {
+      if (change.target instanceof Element && change.target.matches(selector) && change.removedNodes?.length) {
+        pending.add(change.target)
+        added = true
+      }
       for (const node of change.addedNodes) {
         if (!(node instanceof Element) || node.classList.contains('carry-more')) continue
-        pending.add(node)
+        pending.add(node.closest(selector) ?? node)
         added = true
       }
     }
@@ -149,23 +203,21 @@ function installMessageActions(say: SayFn) {
   })
   observer.observe(document.documentElement, { childList: true, subtree: true })
   document.querySelectorAll(selector).forEach(enhance)
-  document.addEventListener('contextmenu', (event) => {
-    if (!(event.target instanceof Element) || event.target.closest('button,a,input,textarea,img,pre,[contenteditable]'))
-      return
-    const message = event.target.closest('[data-chat-flow-kind=user],[data-turn-tail]')
-    const more = message?.querySelector<HTMLButtonElement>('.carry-more')
-    if (!more || !window.getSelection()?.isCollapsed) return
-    event.preventDefault()
-    setExpanded(more, true)
-  })
 }
 
 export function installMobileComposer(say: SayFn) {
-  if (!/\bDshCarry\//.test(navigator.userAgent ?? '') || typeof HTMLDialogElement === 'undefined') return
-  if (window.matchMedia('(pointer:coarse)').matches) installMessageActions(say)
+  if (!window.matchMedia?.('(pointer:coarse)').matches) return
   const style = document.createElement('style')
   style.textContent = css
   ;(document.head ?? document.documentElement).append(style)
+  if (typeof MutationObserver === 'function') installMessageActions(say)
+  // Browsers and installed PWAs keep their own file picker and selection gestures.
+  if (
+    !/\bDshCarry\//.test(navigator.userAgent ?? '') ||
+    typeof HTMLDialogElement === 'undefined' ||
+    typeof HTMLDialogElement.prototype.showModal !== 'function'
+  )
+    return
   document.addEventListener(
     'click',
     (event) => {

@@ -160,15 +160,13 @@
     return active;
   }
 
-  // A tap on More or a long press can expose several independent message rows.
+  // Tapping More can expose several independent message rows.
   // Keep only their order, without retaining messages removed by the host.
   const actionOrder = new WeakMap();
   let actionSequence = 0;
   function rememberActions(event) {
     if (!isAuthorizedOrigin()) return;
-    const toggle = event.type === 'contextmenu'
-      ? event.target.closest?.('[data-chat-flow-kind="user"], [data-turn-tail]')?.querySelector('button.carry-more')
-      : event.target.closest?.('button.carry-more');
+    const toggle = event.target.closest?.('button.carry-more');
     if (toggle) actionOrder.set(toggle, ++actionSequence);
   }
 
@@ -868,7 +866,7 @@
           row.click?.();
         }
       }
-      const sessionMatched = !wantSession || !main || main.getAttribute?.('data-conversation-session') === wantSession;
+      const sessionMatched = !wantSession || main?.getAttribute?.('data-conversation-session') === wantSession;
       if (sessionMatched) {
         if (!draftRestored && wantDraft) {
           const input = main?.querySelector?.('[data-composer-seat] [data-composer-input], [data-composer-input]') ||
@@ -884,9 +882,9 @@
         }
       }
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if ((draftRestored && scrollRestored) || now >= deadline) {
+      if ((sessionMatched && draftRestored && scrollRestored) || now >= deadline) {
         cleanupRestore();
-        postAction({ type: 'restorePageStateResult', ok: draftRestored && scrollRestored, draftRestored, scrollRestored });
+        postAction({ type: 'restorePageStateResult', ok: sessionMatched && draftRestored && scrollRestored, draftRestored, scrollRestored });
         return;
       }
       clearTimeout(restoreTimer);
@@ -970,9 +968,14 @@
       { defineAs: 'openHostList' },
     );
     exportFunction(
-      function openAppSettings() {
+      () => isAuthorizedOrigin() ? state.routePreference : '',
+      bridge,
+      { defineAs: 'getRoutePreference' },
+    );
+    exportFunction(
+      function openAppSettings(section) {
         if (!isAuthorizedOrigin()) return false;
-        return postAction({ type: 'openAppSettings' });
+        return postAction({ type: 'openAppSettings', routes: section === 'routes' });
       },
       bridge,
       { defineAs: 'openAppSettings' },
@@ -1061,7 +1064,6 @@
       document.addEventListener('click', rememberConversation, true);
       document.addEventListener('click', trackPluginNavigation, true);
       document.addEventListener('click', rememberActions, true);
-      document.addEventListener('contextmenu', rememberActions, true);
     }
     notifyFocus();
     dispatchPageEvent('dsh-rc-native-ready');
@@ -1086,6 +1088,7 @@
         expectedOrigin: origin,
         lanEntry: message.lanEntry === true,
         canReturnToPublic: message.canReturnToPublic === true,
+        routePreference: message.routePreference || '',
         bridgeVersion: typeof message.bridgeVersion === 'number' ? message.bridgeVersion : 1,
         platform: typeof message.platform === 'string' ? message.platform : 'android',
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
@@ -1097,6 +1100,10 @@
       };
       installBridge();
     } else if (message.type === 'state') {
+      if (typeof message.routePreference === 'string' && state.routePreference !== message.routePreference) {
+        state.routePreference = message.routePreference;
+        if (installed && isAuthorizedOrigin()) dispatchPageEvent('dsh-rc-route-preference');
+      }
       if (typeof message.bgNotifyState === 'string') {
         state.bgNotifyState = message.bgNotifyState;
       }

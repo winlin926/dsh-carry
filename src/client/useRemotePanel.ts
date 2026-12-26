@@ -5,6 +5,7 @@ import {
   checkedAtLabel,
   command,
   copyText,
+  hostMessage,
   localizedMessage,
   remoteRuntime,
   type ClientLocale,
@@ -385,11 +386,13 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
         showToast(text('已关闭外网连接，回到局域网模式。', 'Public access turned off; back to LAN.'))
       else if (action === 'checkPublicUrl') {
         const chk = data.checkedPublicUrl ?? data.publicUrlCheck
-        showToast(
-          chk?.reachable
-            ? text(`连通性检测通过（HTTP ${chk.status ?? 200}）。`, `Reachable (HTTP ${chk.status ?? 200}).`)
-            : text(chk?.error || '域名暂不可达，请检查转发配置。', chk?.error || 'Domain unreachable.'),
-        )
+        if (chk?.reachable) showToast(text('域名可用', 'Domain reachable'))
+        else
+          setError(
+            chk?.error
+              ? hostMessage(chk.error, locale, 'Check the domain and forwarding settings.')
+              : text('电脑暂时无法验证外网，可用手机流量试连。', 'Try the public address using mobile data.'),
+          )
       } else if (action === 'probeRoutes') {
         const probes = data.routeProbes
         const bestId = probes?.bestId
@@ -464,6 +467,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
         showToast(text('节点身份已确认，正在重新检测。', 'Node identity confirmed; probing again.'))
         refreshSoon()
       } else if (action === 'removePublicNode') {
+        if (data.serviceNode?.unregisterNotice) return true
         showToast(
           text(
             '自建服务器已删除，通过它的设备授权已撤销。',

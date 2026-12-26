@@ -11,6 +11,10 @@ import android.widget.Toast
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.BrowserEngineFactory
+import com.winlin926.dshcarry.engine.LaunchTiming
+import com.winlin926.dshcarry.net.HttpProbeCall
+import com.winlin926.dshcarry.net.RouteAccess
+import com.winlin926.dshcarry.update.UpdateTransfer
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.update.HostUpdateRelay
@@ -25,9 +29,10 @@ internal object AppUpdateHelper {
     const val REPOSITORY_URL = "https://github.com/winlin926/dsh-carry"
     const val RELEASES_URL = "https://github.com/winlin926/dsh-carry/releases"
 
-    fun candidateUpdateOrigins(appContext: Context, preferredOrigin: String?): List<String> {
+    private fun candidateUpdateOrigins(appContext: Context, preferredOrigin: String?, transfer: UpdateTransfer? = null): Sequence<String> {
         val ordered = LinkedHashSet<String>()
         val records = HostStore(appContext).getAll()
+        val network = LaunchTiming.detectNetworkState(appContext)
         preferredOrigin?.let { raw ->
             HostUrlPolicy.normalizeHostOrigin(raw)?.let { normalized ->
                 ordered.add(normalized)
@@ -39,7 +44,19 @@ internal object AppUpdateHelper {
         for (record in records) {
             record.effectiveRoutes().forEach { ordered.add(it.origin) }
         }
-        return ordered.toList()
+        return ordered.asSequence().takeWhile { transfer?.cancelled != true }.filter { origin ->
+            val host = runCatching { URI(origin).host }.getOrNull() ?: return@filter false
+            if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) return@filter true
+            if (network.physical == "none" || (network.physical == "cellular" && !network.vpn)) return@filter false
+            // A private IP may now belong to a different computer. Never send a cookie to an
+            // unverified candidate, including when a cellular VPN exposes a remote LAN.
+            val separate = records.firstOrNull { it.origin == origin }
+            val record = separate ?: records.firstOrNull { hostRecord ->
+                hostRecord.effectiveRoutes().any { it.origin == origin }
+            }
+            RouteAccess.candidate(record, origin, separate) &&
+                HttpProbeCall(origin, 450, 450).execute().matches(record?.fingerprint)
+        }
     }
 
     fun fetchManifestFromPairedHosts(appContext: Context, preferredOrigin: String?): UpdateManifest? {
@@ -57,20 +74,27 @@ internal object AppUpdateHelper {
         appContext: Context,
         preferredOrigin: String?,
         manifest: UpdateManifest,
+        transfer: UpdateTransfer,
+        onPreparing: () -> Unit,
     ): Pair<String, String>? {
         val cookieStore = BrowserEngineFactory.cookieStore(appContext)
-        for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
+        for (origin in candidateUpdateOrigins(appContext, preferredOrigin, transfer)) {
+            if (transfer.cancelled) break
             val host = runCatching { URI(origin).host }.getOrNull() ?: continue
             if (!HostUrlPolicy.isPrivateOrLoopbackHost(host)) continue
             val cookie = runCatching { cookieStore.getCookieHeader(origin) }.getOrNull() ?: continue
             if (cookie.isBlank()) continue
-            val lanUrl = HostUpdateRelay.prepareLanApkUrl(origin, cookie, manifest)
+            onPreparing()
+            val lanUrl = HostUpdateRelay.prepareLanApkUrl(origin, cookie, manifest, transfer)
             if (lanUrl != null) return origin to lanUrl
         }
         return null
     }
 
     fun updateCheckErrorMessage(context: Context, code: UpdateCheckError): String = when (code) {
+        UpdateCheckError.INVALID_MIN_SDK -> context.getString(R.string.update_check_error_sdk)
+        UpdateCheckError.INVALID_VERSION -> context.getString(R.string.update_check_error_version)
+        UpdateCheckError.INVALID_NOTES -> context.getString(R.string.update_check_error_notes)
         UpdateCheckError.TIMEOUT -> context.getString(R.string.update_check_error_timeout)
         UpdateCheckError.NETWORK -> context.getString(R.string.update_check_error_network)
         UpdateCheckError.HTTP -> context.getString(R.string.update_check_error_http)

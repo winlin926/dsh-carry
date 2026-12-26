@@ -36,6 +36,7 @@ export function installBootProgress(options: {
   let loading = 0
   let completedResources = 0
   const errors: string[] = []
+  let failureSummary = ''
   const resources: Array<{
     origin: string
     path: string
@@ -50,7 +51,7 @@ export function installBootProgress(options: {
       const rev = url.searchParams.get('rev')
       return {
         origin: url.origin.slice(0, 120),
-        path: url.pathname.slice(0, 160),
+        path: url.pathname.replace(/(\/rc\/(?:workspace-preview|app-download)\/).*/i, '$1[redacted]').slice(0, 160),
         ...(rev && /^[\w-]{1,64}$/.test(rev) ? { rev } : {}),
       }
     } catch {
@@ -305,7 +306,7 @@ export function installBootProgress(options: {
       progress = 1
     } else if (phase === 'failed' || result === 'failed') {
       stage = 'failed'
-      label = say('启动失败', 'Startup failed')
+      label = failureSummary || say('插件加载失败，请重试', 'Plugins failed to load. Try again.')
     } else if (!graph) {
       // Until the Host publishes its plugin graph the page is still downloading/booting its shell.
       const shellSettled =
@@ -505,6 +506,15 @@ export function installBootProgress(options: {
     observer.disconnect()
     scheduleReport(100)
     if (isNativeShell) {
+      // Only display the short reason on this device. The diagnostic report keeps the category alone.
+      const reason = (boot.textContent ?? '')
+        .split(/Failed to load plugins|插件加载失败/i)[1]
+        ?.replace(/https?:\/\/\S+|bearer\s+\S+|\S{48,}|\S*[?#=]\S*/gi, '…')
+        .replace(/^[:：\s]+/, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 84)
+      if (reason) failureSummary = say('插件加载失败 · ', 'Plugin load failed · ') + reason
       paint()
       removeScreen()
       return

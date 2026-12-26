@@ -204,6 +204,8 @@ function hasHorizontalScrollInDirection(target: EventTarget | null, dx: number):
     if (cur instanceof HTMLElement && cur.scrollWidth > cur.clientWidth + 1) {
       const overflowX = window.getComputedStyle(cur).overflowX
       if (overflowX === 'auto' || overflowX === 'scroll') {
+        // A swipe that starts in a wide code block or table belongs to it, even at either edge.
+        if (target.closest('pre,table,[role="table"],[role="grid"]') || cur.querySelector('pre,table')) return true
         // Swiping right (dx > 0) scrolls content left (toward scrollLeft = 0); swiping left scrolls right.
         if (dx > 0 && cur.scrollLeft > 1) return true
         if (dx < 0 && cur.scrollLeft + cur.clientWidth < cur.scrollWidth - 1) return true

@@ -256,7 +256,7 @@ export function pairingScript(
       }
       target.textContent = derived.toUpperCase().match(/.{4}/g).join('-')
     } catch {
-      verificationError = 'verifyUnavailable'
+      verificationError = globalThis.isSecureContext === false || location.protocol === 'http:' ? 'verifyHttps' : 'verifyUnavailable'
       render()
       return
     }

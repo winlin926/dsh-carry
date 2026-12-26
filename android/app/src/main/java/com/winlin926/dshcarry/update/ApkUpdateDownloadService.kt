@@ -26,7 +26,6 @@ import java.util.Locale
  */
 class ApkUpdateDownloadService : Service() {
     private var notificationManager: NotificationManager? = null
-    private var workerRunning = false
     private var lastNotifyMs = 0L
 
     override fun onCreate() {
@@ -38,6 +37,11 @@ class ApkUpdateDownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val id = intent?.getLongExtra(EXTRA_TRANSFER_ID, -1L) ?: -1L
+        if (!AppUpdateManager.isActive(id)) {
+            if (AppUpdateManager.currentSnapshot().phase !is AppUpdatePhase.Downloading) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_CANCEL -> {
                 AppUpdateManager.cancelDownload(applicationContext)
@@ -46,48 +50,28 @@ class ApkUpdateDownloadService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                val versionName = intent.getStringExtra(EXTRA_VERSION_NAME).orEmpty()
-                val initialPercent = intent.getIntExtra(EXTRA_INITIAL_PERCENT, 0).coerceIn(0, 100)
-                val startedFg = enterForeground(
-                    buildProgressNotification(
-                        versionName = versionName,
-                        downloadedBytes = 0L,
-                        totalBytes = 0L,
-                        percent = initialPercent,
-                        verifying = false,
-                    ),
-                )
-                if (!startedFg) {
-                    // Continue in-process without foreground promotion if the OS refused FGS start.
-                    stopSelf()
-                    Thread({
-                        AppUpdateManager.runActiveDownload(applicationContext, null, null)
-                    }, "dsh-update-download-nofgs").start()
-                    return START_NOT_STICKY
-                }
-                if (!workerRunning) {
-                    workerRunning = true
-                    Thread({
-                        AppUpdateManager.runActiveDownload(
-                            appContext = applicationContext,
-                            onProgressNotification = { ver, downloaded, total, percent, verifying ->
-                                val now = SystemClock.elapsedRealtime()
-                                if (verifying || percent == 100 || now - lastNotifyMs >= NOTIFY_THROTTLE_MS) {
-                                    lastNotifyMs = now
-                                    postProgressNotification(ver, downloaded, total, percent, verifying)
-                                }
-                            },
-                            onFinished = { readyManifest, postReady ->
-                                workerRunning = false
-                                stopForegroundCompat()
-                                if (readyManifest != null && postReady) {
-                                    postReadyNotification(applicationContext, readyManifest.versionName)
-                                }
-                                stopSelf()
-                            },
-                        )
-                    }, "dsh-update-download").start()
-                }
+                val current = AppUpdateManager.currentSnapshot().phase
+                val startedFg = enterForeground(buildProgressNotification(id, current))
+                if (!startedFg) stopSelf(startId)
+                Thread({
+                    AppUpdateManager.runActiveDownload(
+                        appContext = applicationContext,
+                        id = id,
+                        onProgressNotification = { phase ->
+                            val now = SystemClock.elapsedRealtime()
+                            val waiting = (phase as? AppUpdatePhase.Downloading)?.waitingLabel
+                            if (startedFg && (waiting != null || phase is AppUpdatePhase.Verifying || now - lastNotifyMs >= NOTIFY_THROTTLE_MS)) {
+                                lastNotifyMs = now
+                                runCatching { notificationManager?.notify(NOTIFICATION_ID_PROGRESS, buildProgressNotification(id, phase)) }
+                            }
+                        },
+                        onFinished = { readyManifest, postReady ->
+                            if (startedFg) stopForegroundCompat()
+                            if (readyManifest != null && postReady) postReadyNotification(applicationContext, readyManifest.versionName)
+                            stopSelf(startId)
+                        },
+                    )
+                }, "dsh-update-download").start()
                 return START_NOT_STICKY
             }
             else -> {
@@ -133,43 +117,24 @@ class ApkUpdateDownloadService : Service() {
         runCatching { notificationManager?.cancel(NOTIFICATION_ID_PROGRESS) }
     }
 
-    private fun postProgressNotification(
-        versionName: String,
-        downloadedBytes: Long,
-        totalBytes: Long,
-        percent: Int,
-        verifying: Boolean,
-    ) {
-        if (!NotificationMonitorService.hasNotificationPermission(this)) return
-        runCatching {
-            notificationManager?.notify(
-                NOTIFICATION_ID_PROGRESS,
-                buildProgressNotification(versionName, downloadedBytes, totalBytes, percent, verifying),
-            )
-        }
-    }
-
-    private fun buildProgressNotification(
-        versionName: String,
-        downloadedBytes: Long,
-        totalBytes: Long,
-        percent: Int,
-        verifying: Boolean,
-    ): Notification {
-        val title = if (versionName.isNotBlank()) {
-            getString(R.string.update_notify_downloading_title, versionName)
-        } else {
-            getString(R.string.update_install_progress_title)
+    private fun buildProgressNotification(id: Long, phase: AppUpdatePhase): Notification {
+        val download = phase as? AppUpdatePhase.Downloading
+        val percent = download?.percent ?: 0
+        val waiting = download?.waitingLabel
+        val title = when {
+            download == null -> getString(R.string.update_install_verifying_title)
+            waiting != null -> getString(R.string.update_available_title)
+            else -> getString(R.string.update_notify_downloading_title, download.manifest.versionName)
         }
         val contentText = when {
-            verifying -> getString(R.string.update_notify_verifying_text)
-            totalBytes > 0L -> getString(
+            download == null -> getString(R.string.update_notify_verifying_text)
+            waiting != null -> getString(waiting)
+            else -> getString(
                 R.string.update_notify_downloading_detail,
-                formatCompactSize(downloadedBytes),
-                formatCompactSize(totalBytes),
+                formatCompactSize(download.downloadedBytes),
+                formatCompactSize(download.totalBytes),
                 percent,
             )
-            else -> getString(R.string.update_notify_downloading_percent, percent)
         }
 
         val openIntent = Intent(this, HostListActivity::class.java).apply {
@@ -187,10 +152,11 @@ class ApkUpdateDownloadService : Service() {
 
         val cancelIntent = Intent(this, ApkUpdateDownloadService::class.java).apply {
             action = ACTION_CANCEL
+            putExtra(EXTRA_TRANSFER_ID, id)
         }
         val cancelPending = PendingIntent.getService(
             this,
-            REQ_CANCEL,
+            REQ_CANCEL + id.toInt(),
             cancelIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -202,15 +168,17 @@ class ApkUpdateDownloadService : Service() {
             .setContentIntent(openPending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(100, percent.coerceIn(0, 100), verifying)
+            .setProgress(100, percent.coerceIn(0, 100), download == null || waiting != null)
             .setCategory(Notification.CATEGORY_PROGRESS)
-            .addAction(
+        if (download != null) {
+            builder.addAction(
                 Notification.Action.Builder(
                     null,
                     getString(R.string.action_cancel),
                     cancelPending,
                 ).build(),
             )
+        }
         return builder.build()
     }
 
@@ -226,18 +194,16 @@ class ApkUpdateDownloadService : Service() {
 
         private const val ACTION_START = "com.winlin926.dshcarry.action.START_UPDATE_DOWNLOAD"
         private const val ACTION_CANCEL = "com.winlin926.dshcarry.action.CANCEL_UPDATE_DOWNLOAD"
-        private const val EXTRA_VERSION_NAME = "version_name"
-        private const val EXTRA_INITIAL_PERCENT = "initial_percent"
+        private const val EXTRA_TRANSFER_ID = "transfer_id"
 
-        fun startDownload(context: Context, versionName: String, initialPercent: Int): Boolean {
+        fun startDownload(context: Context, id: Long): Boolean {
             val appContext = context.applicationContext ?: context
             if (!NotificationMonitorService.hasNotificationPermission(appContext)) {
                 return false
             }
             val intent = Intent(appContext, ApkUpdateDownloadService::class.java).apply {
                 action = ACTION_START
-                putExtra(EXTRA_VERSION_NAME, versionName)
-                putExtra(EXTRA_INITIAL_PERCENT, initialPercent)
+                putExtra(EXTRA_TRANSFER_ID, id)
             }
             return try {
                 appContext.startForegroundService(intent)

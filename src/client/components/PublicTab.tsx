@@ -1,6 +1,8 @@
 import * as React from 'react'
 import {
   publicDomainHealth,
+  quickPublicFallback,
+  hostMessage,
   quickPublicFailure,
   relayUnregisterNotice,
   resolveActivePublicChannel,
@@ -26,6 +28,7 @@ interface PublicTabProps {
   currentNode: PublicNode | null
   domainInput: React.RefObject<HTMLInputElement | null>
   initialMethod?: PublicMethodRowId | null
+  actionError?: string
   disabled: boolean
   workingAction: string
   workingNode: string
@@ -39,14 +42,16 @@ export function PublicTab({
   currentNode,
   domainInput,
   initialMethod = null,
+  actionError = '',
   disabled,
   workingAction,
   workingNode,
   copy,
-  act,
+  act: runAction,
   locale,
 }: PublicTabProps): React.ReactElement {
   const text = useText(locale)
+  const lastDrawer = React.useRef<PublicMethodRowId | null>(null)
   const identityChanged = !!currentNode?.identityChange
   const domainBlocked = state.mode === 'public' && !state.publicUrl && currentNode?.kind !== 'service'
   const failure = quickPublicFailure(state.quickPublic, locale)
@@ -54,6 +59,16 @@ export function PublicTab({
   const [activeMethod, setActiveMethod] = React.useState<PublicMethodRowId | null>(
     () => initialMethod ?? (identityChanged ? 'relay' : domainBlocked ? 'domain' : (failure?.provider ?? null)),
   )
+
+  const act: PublicTabProps['act'] = (...args) => {
+    lastDrawer.current = null
+    return runAction(...args)
+  }
+  const drawerAction: PublicTabProps['act'] = (...args) => {
+    lastDrawer.current = activeMethod
+    return runAction(...args)
+  }
+  const drawerError = activeMethod && lastDrawer.current === activeMethod ? actionError : ''
 
   React.useEffect(() => {
     if (initialMethod === 'domain' && activeMethod === 'domain') domainInput.current?.focus()
@@ -74,6 +89,7 @@ export function PublicTab({
   const chosen = resolveActivePublicChannel(state, currentNode, locale)
   const tsReady = chosen?.id === 'tailscale'
   const cfReady = chosen?.id === 'cloudflared'
+  const fallback = cfReady && quickPublicFallback(qp, locale)
   const domReady = chosen?.id === 'domain'
   const relReady = chosen?.id === 'relay'
 
@@ -139,7 +155,7 @@ export function PublicTab({
     const open = activeMethod === id
     const channelId = id === 'proxy' ? null : id
     const probeRes = channelId ? probes?.results[channelId] : undefined
-    const isBest = !probing && channelId !== null && probes?.bestId === channelId
+    const isBest = !probing && tone !== 'error' && tone !== 'warn' && channelId !== null && probes?.bestId === channelId
     const fasterDomain = channelId === 'domain' && domReady && probes?.bestDomain && probes.bestDomain !== chosen.url
     const isCurrent = channelId !== null && chosen?.id === channelId && !fasterDomain
     const isOk = tone === 'ok'
@@ -204,7 +220,16 @@ export function PublicTab({
             </button>
           ) : null}
         </div>
-        {open ? <div className="dsrc-net-drawer">{body}</div> : null}
+        {open ? (
+          <div className="dsrc-net-drawer">
+            {body}
+            {drawerError ? (
+              <p role="alert" className="dsrc-error dsrc-drawer-error">
+                {drawerError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     )
   }
@@ -329,6 +354,8 @@ export function PublicTab({
         </div>
       </div>
 
+      {actionError && !drawerError ? <InlineNotice tone="danger">{actionError}</InlineNotice> : null}
+      {fallback ? <p className="dsrc-note dsrc-drawer-error">{fallback}</p> : null}
       {failure && activeMethod !== failure.provider ? (
         <InlineNotice
           tone="warn"
@@ -343,7 +370,7 @@ export function PublicTab({
           tone="danger"
           action={{ label: text('查看节点', 'Review'), onClick: () => setActiveMethod('relay') }}
         >
-          {state.serviceNode.lastError}
+          {relayState?.reason}
         </InlineNotice>
       ) : null}
 
@@ -352,7 +379,11 @@ export function PublicTab({
           tone="warn"
           action={{ label: text('查看节点', 'Review'), onClick: () => setActiveMethod('relay') }}
         >
-          {unregisterNotice.message}
+          {hostMessage(
+            unregisterNotice.message,
+            locale,
+            'Removed locally. Verify that the relay also removed this computer.',
+          )}
         </InlineNotice>
       ) : null}
 
@@ -361,7 +392,7 @@ export function PublicTab({
           tone="danger"
           action={{ label: text('查看域名', 'Review'), onClick: () => setActiveMethod('domain') }}
         >
-          {state.publicUrlCheck.error}
+          {hostMessage(state.publicUrlCheck.error, locale, 'Check the domain and its forwarding target.')}
         </InlineNotice>
       ) : null}
 
@@ -390,7 +421,7 @@ export function PublicTab({
             disabled={disabled}
             workingAction={workingAction}
             copy={copy}
-            act={act}
+            act={drawerAction}
             locale={locale}
           />,
         )}
@@ -419,7 +450,7 @@ export function PublicTab({
             disabled={disabled}
             workingAction={workingAction}
             copy={copy}
-            act={act}
+            act={drawerAction}
             locale={locale}
           />,
         )}
@@ -453,7 +484,7 @@ export function PublicTab({
             disabled={disabled}
             workingAction={workingAction}
             workingNode={workingNode}
-            act={act}
+            act={drawerAction}
             locale={locale}
           />,
         )}
@@ -481,7 +512,7 @@ export function PublicTab({
             disabled={disabled}
             workingAction={workingAction}
             workingNode={workingNode}
-            act={act}
+            act={drawerAction}
             locale={locale}
           />,
         )}
@@ -493,7 +524,13 @@ export function PublicTab({
           text('用于检测域名、申请证书和发送手机通知', 'Used for domain checks, cert renewal & Web Push'),
           proxyLabel,
           '',
-          <ProxyDrawer state={state} disabled={disabled} workingAction={workingAction} act={act} locale={locale} />,
+          <ProxyDrawer
+            state={state}
+            disabled={disabled}
+            workingAction={workingAction}
+            act={drawerAction}
+            locale={locale}
+          />,
         )}
       </div>
     </div>

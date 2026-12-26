@@ -193,6 +193,8 @@ export function runRemoteBoot(context: BootContext | null): void {
     announceLan,
     say,
   }).probeAuthorization
+  // Preserve DSH's LAN worker and XHR progress. Routed uploads share the same failure handling as writes.
+  if (link || typeof window.Worker !== 'function') globals.__DSH_FILE_UPLOAD__ = { fetch: window.fetch }
 
   // Lightweight foreground visibility heartbeat for Web Push suppression, local notifications & Wake Lock sync.
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
@@ -372,7 +374,9 @@ export function runRemoteBoot(context: BootContext | null): void {
       /* CustomEvent may be unavailable in a minimal environment. */
     }
   }
+  const nativeShell = /\bDshCarry\//.test(navigator.userAgent ?? '')
   const failWakeLock = (error: 'unsupported' | 'failed'): void => {
+    if (nativeShell && (!getNativeBridge() || wakeLockState.active)) return
     writeStorageFlag(WAKELOCK_STORAGE_KEY, false)
     publishWakeLockState({ active: false, error })
   }
@@ -396,6 +400,8 @@ export function runRemoteBoot(context: BootContext | null): void {
       if (wakeLockState.active) publishWakeLockState({ active: false })
       return
     }
+    // On HTTP the bridge is the only wake lock provider. Preserve the preference until it arrives.
+    if (nativeShell && !native) return
     if (native) {
       let enabled = false
       try {
@@ -452,6 +458,7 @@ export function runRemoteBoot(context: BootContext | null): void {
   }
   document.addEventListener('visibilitychange', syncActivity)
   window.addEventListener('dsh-rc-wakelock-change', syncActivity)
+  window.addEventListener('dsh-rc-native-ready', syncWakeLock)
   window.addEventListener('dsh-rc-push-change', sendHeartbeat)
   window.addEventListener('dsh-rc-http-alerts-change', refreshHttpAlerts)
   runtime.api.subscribe(() => {

@@ -628,7 +628,7 @@ it('shows an update pill and confirmation dialog directly in the header', async 
   const restarted = render()
   const restartHint = byClass(restarted, 'dsrc-ver-pill')
   expect(restartHint.props['data-phase']).toBe('installed-restart')
-  expect(textOf(restartHint)).toBe('需重启')
+  expect(textOf(restartHint)).toBe('重启 DSH 后生效')
   showToast.mockClear()
   ;(restartHint.props.onClick as () => void)()
   expect(showToast).toHaveBeenCalledWith('已更新到 1.1.0，重启 DSH 后生效', 4200)

@@ -263,10 +263,8 @@ export const responsive = `
     font-size: 16px;
   }
 
-  .dsrc-device-list {
-    max-height: none;
-    overflow: visible;
-    overscroll-behavior: auto;
+  @container (max-width:610px) {
+    .dsrc-device-list { max-height:none; overflow:visible; overscroll-behavior:auto; }
   }
 
   .dsrc-icon-ops:not([hidden]) {
@@ -654,9 +652,7 @@ export const responsive = `
   font-size: 11.5px;
   color: var(--rc-muted);
   line-height: 1.25;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 .dsrc-m-app-download {

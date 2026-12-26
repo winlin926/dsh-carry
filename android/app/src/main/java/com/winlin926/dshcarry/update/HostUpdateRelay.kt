@@ -133,10 +133,11 @@ object HostUpdateRelay {
      * Asks a paired LAN host to prepare and verify the release APK locally, returning its
      * single-use same-origin LAN download URL or null when unavailable.
      */
-    fun prepareLanApkUrl(
+    internal fun prepareLanApkUrl(
         rawLanOrigin: String,
         cookieHeader: String,
         expected: UpdateManifest,
+        transfer: UpdateTransfer,
     ): String? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawLanOrigin) ?: return null
         val host = try {
@@ -145,16 +146,17 @@ object HostUpdateRelay {
             null
         } ?: return null
         if (!HostUrlPolicy.isPrivateOrLoopbackHost(host) || cookieHeader.isBlank()) return null
-        val body = postManage(origin, cookieHeader, "{\"action\":\"androidAppPrepareLan\"}", PREPARE_TIMEOUT_MS)
+        val body = postManage(origin, cookieHeader, "{\"action\":\"androidAppPrepareLan\"}", PREPARE_TIMEOUT_MS, transfer)
             ?: return null
         return parseLanPrepareResponse(body, origin, expected)
     }
 
-    private fun postManage(origin: String, cookieHeader: String, payload: String, readTimeoutMs: Int): String? {
+    private fun postManage(origin: String, cookieHeader: String, payload: String, readTimeoutMs: Int, transfer: UpdateTransfer? = null): String? {
         var connection: HttpURLConnection? = null
         return try {
             val opened = URL("$origin$MANAGE_PATH").openConnection() as? HttpURLConnection ?: return null
             connection = opened
+            if (transfer?.attach(opened) == false) return null
             opened.instanceFollowRedirects = false
             opened.connectTimeout = UpdateChecker.TIMEOUT_MS
             opened.readTimeout = readTimeoutMs
@@ -178,6 +180,7 @@ object HostUpdateRelay {
         } catch (_: RuntimeException) {
             null
         } finally {
+            connection?.let { transfer?.detach(it) }
             connection?.disconnect()
         }
     }

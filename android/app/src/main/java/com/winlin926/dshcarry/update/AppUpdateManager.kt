@@ -12,7 +12,6 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.ui.AppUpdateHelper
 import java.lang.ref.WeakReference
 import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Process-wide update phase shared across HostListActivity, SettingsActivity, and the download service. */
 sealed interface AppUpdatePhase {
@@ -29,7 +28,14 @@ sealed interface AppUpdatePhase {
         val totalBytes: Long,
         val percent: Int,
         val inBackground: Boolean = false,
-    ) : AppUpdatePhase
+        val preparingOnHost: Boolean = false,
+    ) : AppUpdatePhase {
+        val waitingLabel: Int? get() = when {
+            preparingOnHost -> R.string.update_preparing_on_host
+            downloadedBytes <= 0L -> R.string.update_connecting_download
+            else -> null
+        }
+    }
 
     data class Verifying(val manifest: UpdateManifest) : AppUpdatePhase
 
@@ -84,11 +90,16 @@ object AppUpdateManager {
     private var initialized = false
 
     private var checkRunning = false
-    private var downloadRunning = false
-    private var activeCancelSignal: AtomicBoolean? = null
-    private var activeDownloadManifest: UpdateManifest? = null
-    private var activeDownloadOrigin: String? = null
-    private var activeDownloadMethod: InstallMethod = ApkInstallPolicy.preferredMethod()
+    private class Download(
+        val manifest: UpdateManifest,
+        val origin: String?,
+        val method: InstallMethod,
+        val transfer: UpdateTransfer = UpdateTransfer(),
+        var started: Boolean = false,
+    )
+    private var activeDownload: Download? = null
+
+    internal fun isActive(id: Long): Boolean = synchronized(lock) { activeDownload?.transfer?.id == id }
 
     private var foregroundUiActivity: WeakReference<Activity>? = null
     private var sheetExpandHandler: (() -> Unit)? = null
@@ -122,6 +133,7 @@ object AppUpdateManager {
         val ready = installer.findVerifiedReadyApk(cached)
         if (ready != null) {
             updateSnapshot {
+                if (it.phase !is AppUpdatePhase.Idle) return@updateSnapshot it
                 it.copy(
                     availableManifest = cached,
                     phase = AppUpdatePhase.ReadyToInstall(cached),
@@ -132,6 +144,7 @@ object AppUpdateManager {
         val partial = installer.partialDownloadBytes(cached)
         if (partial > 0L) {
             updateSnapshot {
+                if (it.phase !is AppUpdatePhase.Idle) return@updateSnapshot it
                 it.copy(
                     availableManifest = cached,
                     phase = AppUpdatePhase.Available(cached, partialBytes = partial),
@@ -142,8 +155,7 @@ object AppUpdateManager {
 
     fun addListener(listener: (AppUpdateSnapshot) -> Unit) {
         listeners.add(listener)
-        val current = snapshot
-        mainHandler.post { listener(current) }
+        mainHandler.post { if (listener in listeners) listener(snapshot) }
     }
 
     fun removeListener(listener: (AppUpdateSnapshot) -> Unit) {
@@ -184,6 +196,7 @@ object AppUpdateManager {
         context: Context,
         manual: Boolean,
         preferredOrigin: String?,
+        force: Boolean = manual,
         onManualOutcome: ((ManualCheckOutcome) -> Unit)? = null,
     ) {
         val appContext = context.applicationContext ?: context
@@ -197,7 +210,7 @@ object AppUpdateManager {
         Thread({
             val result = try {
                 UpdateChecker(appContext).checkBlocking(
-                    force = manual,
+                    force = force,
                     hostFallback = { AppUpdateHelper.fetchManifestFromPairedHosts(appContext, preferredOrigin) },
                 )
             } catch (_: Throwable) {
@@ -307,36 +320,19 @@ object AppUpdateManager {
         AppUpdateStore(appContext).saveCachedManifest(manifest)
         ApkUpdateDownloadService.cancelReadyNotification(appContext)
 
-        // Fast path: verified APK already downloaded on disk (including after swipe-away restart or retry).
-        val existingReady = installer.findVerifiedReadyApk(manifest)
-        if (existingReady != null) {
-            launchReadyApkAsync(appContext, manifest, existingReady, method)
-            return
-        }
-
+        // The worker verifies any cached APK. Hashing the file here would block the UI.
         val partialBytes = installer.partialDownloadBytes(manifest)
-        val initialPercent = if (manifest.size > 0L) ((partialBytes * 100L) / manifest.size).toInt().coerceIn(0, 99) else 0
-        synchronized(lock) {
-            if (downloadRunning) {
-                // Already downloading this update: bring the sheet back into foreground view.
-                activeDownloadMethod = method
+        val initialPercent = ((partialBytes * 100L) / manifest.size).toInt().coerceIn(0, 99)
+        val download = synchronized(lock) {
+            if (activeDownload != null) {
                 updateSnapshot { prev ->
                     val current = prev.phase
-                    if (current is AppUpdatePhase.Downloading) {
-                        prev.copy(phase = current.copy(inBackground = false))
-                    } else {
-                        prev
-                    }
+                    if (current is AppUpdatePhase.Downloading) prev.copy(phase = current.copy(inBackground = false)) else prev
                 }
                 return
             }
-            downloadRunning = true
-            activeCancelSignal = AtomicBoolean(false)
-            activeDownloadManifest = manifest
-            activeDownloadOrigin = preferredOrigin
-            activeDownloadMethod = method
+            Download(manifest, preferredOrigin, method).also { activeDownload = it }
         }
-
         updateSnapshot {
             it.copy(
                 availableManifest = manifest,
@@ -352,10 +348,10 @@ object AppUpdateManager {
 
         // Start foreground download service for notification progress & background survival;
         // if the OS restricts FGS start, gracefully fall back to in-process background thread.
-        val startedService = ApkUpdateDownloadService.startDownload(appContext, manifest.versionName, initialPercent)
+        val startedService = ApkUpdateDownloadService.startDownload(appContext, download.transfer.id)
         if (!startedService) {
             Thread({
-                runActiveDownload(appContext, onProgressNotification = null, onFinished = null)
+                runActiveDownload(appContext, download.transfer.id, onProgressNotification = null, onFinished = null)
             }, "dsh-update-download-fallback").start()
         }
     }
@@ -373,136 +369,88 @@ object AppUpdateManager {
 
     fun cancelDownload(context: Context) {
         val appContext = context.applicationContext ?: context
-        val manifestToClean: UpdateManifest?
-        synchronized(lock) {
-            activeCancelSignal?.set(true)
-            manifestToClean = activeDownloadManifest ?: snapshot.activeManifest
+        val job = synchronized(lock) {
+            val current = activeDownload ?: return
+            if (snapshot.phase !is AppUpdatePhase.Downloading) return
+            current.transfer.cancel()
+            activeDownload = null
+            current
         }
         ApkUpdateDownloadService.stopAndClear(appContext)
-        if (manifestToClean != null) {
-            ApkUpdateInstaller(appContext).deletePartialFor(manifestToClean)
-            updateSnapshot {
-                it.copy(
-                    availableManifest = manifestToClean,
-                    phase = AppUpdatePhase.Available(manifestToClean, partialBytes = 0L),
-                )
-            }
-        } else {
-            updateSnapshot { it.copy(phase = AppUpdatePhase.Idle) }
-        }
+        ApkUpdateInstaller(appContext).deletePartialFor(job.manifest)
+        updateSnapshot { it.copy(availableManifest = job.manifest, phase = AppUpdatePhase.Available(job.manifest)) }
     }
 
-    /** Called by [ApkUpdateDownloadService] (or fallback thread) on a worker thread. */
+    /** A late service start or callback must not acquire or overwrite the next download. */
     internal fun runActiveDownload(
         appContext: Context,
-        onProgressNotification: ((versionName: String, downloadedBytes: Long, totalBytes: Long, percent: Int, verifying: Boolean) -> Unit)?,
+        id: Long,
+        onProgressNotification: ((AppUpdatePhase) -> Unit)?,
         onFinished: ((readyManifest: UpdateManifest?, postReadyNotification: Boolean) -> Unit)?,
     ) {
-        val manifest: UpdateManifest
-        val origin: String?
-        val cancelSignal: AtomicBoolean
-        val method: InstallMethod
-        synchronized(lock) {
-            manifest = activeDownloadManifest ?: run {
-                downloadRunning = false
-                onFinished?.invoke(null, false)
-                return
-            }
-            origin = activeDownloadOrigin
-            cancelSignal = activeCancelSignal ?: AtomicBoolean(false)
-            method = activeDownloadMethod
+        val job = synchronized(lock) {
+            val current = activeDownload?.takeIf { it.transfer.id == id && !it.started } ?: return
+            current.started = true
+            current
         }
-
+        val manifest = job.manifest
         val installer = ApkUpdateInstaller(appContext)
+        fun progress(next: (AppUpdatePhase.Downloading) -> AppUpdatePhase) {
+            mainHandler.post {
+                if (!isActive(id)) return@post
+                val current = snapshot.phase as? AppUpdatePhase.Downloading ?: return@post
+                val phase = next(current)
+                if (phase == current) return@post
+                updateSnapshot { it.copy(phase = phase) }
+                onProgressNotification?.invoke(phase)
+            }
+        }
         val prepared = try {
             installer.prepareAndVerifyApk(
                 manifest = manifest,
-                lanDownloadProvider = { AppUpdateHelper.prepareLanApkDownload(appContext, origin, manifest) },
-                cancelSignal = cancelSignal,
+                transfer = job.transfer,
+                lanDownloadProvider = {
+                    try {
+                        AppUpdateHelper.prepareLanApkDownload(appContext, job.origin, manifest, job.transfer) {
+                            progress { it.copy(preparingOnHost = true) }
+                        }
+                    } finally {
+                        progress { it.copy(preparingOnHost = false) }
+                    }
+                },
                 onProgressBytes = { downloaded, total, percent ->
-                    updateSnapshot { prev ->
-                        val inBg = (prev.phase as? AppUpdatePhase.Downloading)?.inBackground ?: false
-                        prev.copy(
-                            availableManifest = manifest,
-                            phase = AppUpdatePhase.Downloading(
-                                manifest = manifest,
-                                downloadedBytes = downloaded,
-                                totalBytes = total,
-                                percent = percent,
-                                inBackground = inBg,
-                            ),
-                        )
-                    }
-                    onProgressNotification?.invoke(manifest.versionName, downloaded, total, percent, false)
+                    progress { it.copy(downloadedBytes = downloaded, totalBytes = total, percent = percent) }
                 },
-                onVerifying = {
-                    updateSnapshot { prev ->
-                        prev.copy(
-                            availableManifest = manifest,
-                            phase = AppUpdatePhase.Verifying(manifest),
-                        )
-                    }
-                    onProgressNotification?.invoke(manifest.versionName, manifest.size, manifest.size, 100, true)
-                },
+                onVerifying = { progress { AppUpdatePhase.Verifying(manifest) } },
             )
         } catch (_: Throwable) {
             PreparedApkResult.Failed(InstallError.STORAGE)
         }
-
-        synchronized(lock) {
-            downloadRunning = false
-            activeCancelSignal = null
-            activeDownloadManifest = null
-        }
-
-        when (prepared) {
-            is PreparedApkResult.Ready -> {
-                updateSnapshot {
-                    it.copy(
-                        availableManifest = manifest,
-                        phase = AppUpdatePhase.ReadyToInstall(manifest),
-                    )
-                }
-                val fgActivity = foregroundActivityOrNull()
-                if (fgActivity != null) {
-                    // User is looking at HostList or Settings: seamlessly launch the installer now.
-                    onFinished?.invoke(manifest, false)
-                    launchReadyApkAsync(appContext, manifest, prepared.apkFile, method)
-                } else {
-                    // User is chatting in SessionWebViewActivity or backgrounded the app:
-                    // notify gently without interrupting typing.
-                    onFinished?.invoke(manifest, true)
-                }
+        mainHandler.post {
+            synchronized(lock) {
+                if (activeDownload !== job) return@post
+                activeDownload = null
             }
-            PreparedApkResult.Cancelled -> {
-                installer.deletePartialFor(manifest)
-                updateSnapshot {
-                    it.copy(
-                        availableManifest = manifest,
-                        phase = AppUpdatePhase.Available(manifest, partialBytes = 0L),
-                    )
+            when (prepared) {
+                is PreparedApkResult.Ready -> {
+                    updateSnapshot { it.copy(phase = AppUpdatePhase.ReadyToInstall(manifest)) }
+                    val foreground = foregroundActivityOrNull() != null
+                    onFinished?.invoke(manifest, !foreground)
+                    if (foreground) launchReadyApkAsync(appContext, manifest, prepared.apkFile, job.method)
                 }
-                onFinished?.invoke(null, false)
-            }
-            is PreparedApkResult.Failed -> {
-                val partial = installer.partialDownloadBytes(manifest)
-                updateSnapshot {
-                    it.copy(
-                        availableManifest = manifest,
-                        phase = AppUpdatePhase.InstallFailed(
-                            manifest = manifest,
-                            message = AppUpdateHelper.installErrorMessage(appContext, prepared.code),
-                            retryMethod = null,
-                            showBrowserFallback = true,
-                        ),
-                    )
+                PreparedApkResult.Cancelled -> {
+                    updateSnapshot { it.copy(phase = AppUpdatePhase.Available(manifest)) }
+                    onFinished?.invoke(null, false)
                 }
-                // Keep partial bytes on disk so retry resumes automatically; surface the sheet if visible.
-                if (partial > 0L) {
-                    AppUpdateStore(appContext).saveCachedManifest(manifest)
+                is PreparedApkResult.Failed -> {
+                    updateSnapshot {
+                        it.copy(phase = AppUpdatePhase.InstallFailed(
+                            manifest, AppUpdateHelper.installErrorMessage(appContext, prepared.code),
+                        ))
+                    }
+                    onFinished?.invoke(null, false)
+                    requestForegroundSheetOpen()
                 }
-                onFinished?.invoke(null, false)
-                requestForegroundSheetOpen()
             }
         }
     }
@@ -685,6 +633,7 @@ object AppUpdateManager {
             updated
         }
         mainHandler.post {
+            if (snapshot !== next) return@post
             for (listener in listeners) {
                 listener(next)
             }

@@ -46,7 +46,7 @@ You can also pass the [AI setup guide](docs/ai-setup.en.md) to your local AI ass
 
 ### 2. Scan to pair
 
-In the DSH sidebar on your computer, open **Remote Control → Connection & Devices** and click **Enable**. Once **Same Wi-Fi** appears, scan the code:
+In the DSH sidebar on your computer, open **Remote Control → Connection & Devices** and click **Enable**. When **Same Wi-Fi only** appears, scan the code from a phone on that network.
 
 - **Mobile browser** (iPhone / iPad / Android): scan with your camera and open the link—no app required.
 - **[Android app](#android-app)**: open the app and tap **Scan** to add the computer.
@@ -85,7 +85,9 @@ Built for regular use and switching between multiple computers: saved hosts, aut
 <summary>Gestures & navigation</summary>
 
 - The launch wave and counter show live plugin initialization progress.
-- Swipe from either edge to open or close sidebars; Back dismisses keyboards, menus, and dialogs one layer at a time while preserving drafts.
+- Swipe to open or close sidebars. Wide code and tables keep horizontal swipes even at the edge. Long press text to select it. Tap **More actions** when the controls do not fit.
+- If your computer has multiple routes, set your preference from the session or computer details. Temporary fallback keeps your selection. If switching could interrupt an upload or lose a draft, save your work before tapping **Switch to public**.
+- With multiple computers paired, **Background alerts** shows which computer you receive alerts from.
 - Press Back twice within two seconds on a loaded chat, or tap **App settings** / **Switch** in the control center, to adjust appearance, routes, cache, or switch computers.
 
 </details>
@@ -100,6 +102,8 @@ Test over cellular data before leaving your desk. In **Remote Access**, click **
 | Stable fixed URL | [Tailscale Funnel](docs/public-access-tailscale.en.md) — sign in to Tailscale and enable Funnel. |
 | Your own domain | [Custom domain](docs/public-access-caddy.en.md), compatible with [SakuraFrp](docs/public-access-sakura.en.md) and [Cloudflare Tunnel](docs/public-access-cloudflare.en.md). |
 | Self-managed relay | [Self-hosted server](docs/self-host.en.md) with `/hosts` multi-host switching (requires `1.1.0+` on both sides). |
+
+If the computer cannot verify a public address, try mobile data or select **Use LAN QR** to pair on the same Wi-Fi. A failed certificate or fingerprint check disables the public QR until verification succeeds.
 
 With multiple routes configured, click **Test latency** in the panel to compare speeds. Removing the active or last public configuration returns to LAN mode and keeps the connection switch in its previous state. If an old configuration leaves you at **Set domain**, select **Use LAN only**.
 
@@ -125,7 +129,7 @@ DSH Carry 1.3.x supports:
 ## Common questions
 
 **Pairing link won’t open?**  
-Confirm remote control is enabled and both devices are on the same LAN. On multi-NIC machines, click **Same Wi-Fi** above the QR code to switch to a reachable adapter and rescan.
+Confirm remote control is enabled and both devices are on the same LAN. On multi-NIC machines, click **Same Wi-Fi only** above the QR code to switch to a reachable adapter and rescan.
 
 **Does it work while the computer is locked?**  
 Yes. Enable **Keep computer awake** to prevent idle sleep (closing a laptop lid may still sleep). Shutting down or quitting DSH disconnects access.
@@ -134,7 +138,7 @@ Yes. Enable **Keep computer awake** to prevent idle sleep (closing a laptop lid 
 Allow notifications and turn on **Background alerts** in the Android app. On iPhone/iPad, add the HTTPS URL to the Home Screen in Safari and enable alerts there. Other browsers depend on OS push support and fall back to foreground alerts.
 
 **How do I update?**  
-Click the version badge beside **Remote Control** on the computer to update the plugin and restart DSH. Update the Android app separately from its computer list.
+Click the version beside **Remote Control** to check for plugin updates. Restart DSH only if the panel says **Restart DSH to apply**. Update Android separately in App Settings. For LAN downloads, your computer prepares the APK first. The percentage shows the transfer to your phone.
 
 ## Documentation & feedback
 

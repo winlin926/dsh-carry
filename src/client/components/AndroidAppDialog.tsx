@@ -49,7 +49,7 @@ type InfoState =
       releasesUrl: string
     }
   | { phase: 'not-published'; lan: AndroidLanAvailability; releasesUrl: string }
-  | { phase: 'error'; lan: AndroidLanAvailability; releasesUrl: string }
+  | { phase: 'error'; lan: AndroidLanAvailability; releasesUrl: string; message?: string }
 
 type LanState =
   | { phase: 'idle' | 'loading' }
@@ -109,13 +109,19 @@ export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): Re
         }
         setInfo({
           phase: 'error',
+          message: localizedMessage(result.localized, result.error, locale),
           lan: result.lan,
           releasesUrl: result.releasesUrl,
         })
       })
-      .catch(() => {
+      .catch((failure) => {
         if (ticket !== requestRef.current) return
-        setInfo({ phase: 'error', lan: { available: false }, releasesUrl: ANDROID_APP_RELEASES_URL })
+        setInfo({
+          phase: 'error',
+          message: failure instanceof Error ? failure.message : undefined,
+          lan: { available: false },
+          releasesUrl: ANDROID_APP_RELEASES_URL,
+        })
       })
   }, [locale])
 
@@ -366,7 +372,7 @@ export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): Re
                     {text('暂时无法获取下载信息', 'Could not load download info')}
                   </div>
                   <div className="dsrc-android-state-desc">
-                    {text('请检查网络连接后重试。', 'Check your connection and try again.')}
+                    {info.message || text('请检查网络连接后重试。', 'Check your connection and try again.')}
                   </div>
                   <button type="button" className="dsrc-android-pill-btn" data-action="retry-info" onClick={loadInfo}>
                     {text('重试', 'Retry')}
@@ -446,7 +452,9 @@ export function AndroidAppDialog({ locale, version }: AndroidAppDialogProps): Re
                   {lanPreparing ? (
                     <div className="dsrc-android-qr-overlay" role="status" aria-live="polite">
                       <span className="dsrc-loading-mark" aria-hidden="true" />
-                      <span className="dsrc-android-overlay-hint">{text('正在准备局域网通道…', 'Preparing LAN…')}</span>
+                      <span className="dsrc-android-overlay-hint">
+                        {text('电脑正在下载并校验安装包…', 'Downloading and verifying the APK on this computer…')}
+                      </span>
                     </div>
                   ) : lanExpiredOnLan ? (
                     <div className="dsrc-android-qr-overlay" role="status">
