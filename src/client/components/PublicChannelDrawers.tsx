@@ -6,9 +6,12 @@ import {
   nodeFingerprintGroups,
   nodeHost,
   parsePublicNodeAddress,
+  publicDomainHealth,
   publicNodeFingerprint,
   publicNodeProtocolLabel,
   quickPublicFailure,
+  relayUnregisterNotice,
+  serviceStateLabel,
   sortPublicNodes,
   when,
   type ClientLocale,
@@ -268,14 +271,17 @@ export function CustomDomainDrawer({
   const customPort = state.customPublicPort ?? null
   const domainResults = state.routeProbes?.domainResults
   const bestDomain = state.routeProbes?.bestDomain ?? null
+  const activeDomainHealth = isActive ? publicDomainHealth(state.publicUrlCheck) : 'ok'
 
   const certLabel = cert?.pending
     ? text('证书申请中…', 'Renewing cert…')
     : cert?.error
       ? text('证书异常', 'Cert error')
-      : cert?.expiresAt
-        ? text(`证书有效至 ${when(cert.expiresAt, locale)}`, `Cert valid ${when(cert.expiresAt, locale)}`)
-        : text('自动 HTTPS 证书', 'ACME HTTPS cert')
+      : cert?.selfSigned
+        ? text('自签证书（不被信任）', 'Self-signed cert')
+        : cert?.expiresAt
+          ? text(`证书有效至 ${when(cert.expiresAt, locale)}`, `Cert valid ${when(cert.expiresAt, locale)}`)
+          : text('自动 HTTPS 证书', 'ACME HTTPS cert')
 
   const submitDomain = (event: React.FormEvent) => {
     event.preventDefault()
@@ -327,11 +333,18 @@ export function CustomDomainDrawer({
             const probe = domainResults?.[origin]
             const isFastest = domains.length > 1 && bestDomain === origin && probe?.ok
             const rowAction = workingNode === origin ? workingAction : ''
+            const dotClass = !current
+              ? 'dsrc-dev-dot'
+              : activeDomainHealth === 'confirmed-failure'
+                ? 'dsrc-dev-dot is-danger'
+                : activeDomainHealth === 'unverified'
+                  ? 'dsrc-dev-dot is-warn'
+                  : 'dsrc-dev-dot is-online'
             return (
               <div key={origin} className="dsrc-slim-node-wrap">
                 <div className="dsrc-slim-node">
                   <div className="dsrc-slim-node-info">
-                    <span className={current ? 'dsrc-dev-dot is-online' : 'dsrc-dev-dot'} aria-hidden="true" />
+                    <span className={dotClass} aria-hidden="true" />
                     <span className="dsrc-slim-node-name">{nodeHost(origin)}</span>
                     {isFastest ? <span className="dsrc-best-pill">{text('最快', 'Fastest')}</span> : null}
                     {probe ? (
@@ -390,6 +403,19 @@ export function CustomDomainDrawer({
             )
           })}
         </div>
+      ) : null}
+
+      {isActive && activeDomainHealth === 'confirmed-failure' && state.publicUrlCheck?.error ? (
+        <p role="alert" className="dsrc-error dsrc-drawer-error">
+          {state.publicUrlCheck.error}
+        </p>
+      ) : isActive && activeDomainHealth === 'unverified' ? (
+        <p role="status" className="dsrc-note dsrc-drawer-error">
+          {text(
+            '电脑暂时无法验证外网，可用手机流量试连。',
+            'This computer cannot verify the public address right now. You can still try connecting over mobile data.',
+          )}
+        </p>
       ) : null}
 
       <form className="dsrc-input dsrc-drawer-input" onSubmit={submitDomain} noValidate>
@@ -515,6 +541,14 @@ export function CustomDomainDrawer({
           {cert.error}
         </p>
       ) : null}
+      {cert?.restartRequired ? (
+        <p role="status" className="dsrc-note dsrc-drawer-error">
+          {text(
+            '证书已更新，请重启或重载隧道/反代客户端以生效。',
+            'Certificate updated. Restart or reload your tunnel or proxy client to apply it.',
+          )}
+        </p>
+      ) : null}
       {portError ? (
         <p id={portErrorId} role="alert" className="dsrc-error dsrc-drawer-error">
           {portError}
@@ -572,6 +606,8 @@ export function RelayNodesDrawer({
   const entries = state.publicNodes
   const currentId = entries?.current ?? null
   const nodes = sortPublicNodes(entries?.list ?? [], currentId)
+  const service = state.serviceNode
+  const unregisterNotice = relayUnregisterNotice(state)
 
   const submitAdd = (event: React.FormEvent) => {
     event.preventDefault()
@@ -588,11 +624,26 @@ export function RelayNodesDrawer({
 
   return (
     <>
+      {unregisterNotice ? (
+        <p role="alert" className="dsrc-error dsrc-drawer-error" data-unregister-notice={unregisterNotice.origin}>
+          {unregisterNotice.message}
+        </p>
+      ) : null}
       {nodes.length ? (
         <div className="dsrc-slim-node-list">
           {nodes.map((node) => {
             const current = node.id === currentId
             const active = isRelayActive && current
+            const tunnelMatches = Boolean(active && service && service.origin === node.url)
+            const connected = tunnelMatches && service?.connected === true
+            const serviceStatus = tunnelMatches && service ? serviceStateLabel(service, locale) : null
+            const dotClass = !active
+              ? 'dsrc-dev-dot'
+              : connected
+                ? 'dsrc-dev-dot is-online'
+                : serviceStatus?.tone === 'danger'
+                  ? 'dsrc-dev-dot is-danger'
+                  : 'dsrc-dev-dot is-warn'
             const change = node.identityChange
             const rowAction = workingNode === node.id ? workingAction : ''
             const check = nodeCheckStatus(node, locale)
@@ -601,9 +652,14 @@ export function RelayNodesDrawer({
               <div key={node.id} className="dsrc-slim-node-wrap">
                 <div className="dsrc-slim-node">
                   <div className="dsrc-slim-node-info">
-                    <span className={active ? 'dsrc-dev-dot is-online' : 'dsrc-dev-dot'} aria-hidden="true" />
+                    <span className={dotClass} aria-hidden="true" />
                     <span className="dsrc-slim-node-name">{node.name?.trim() || nodeHost(node.url)}</span>
                     <span className="dsrc-slim-node-url">{node.url.replace(/^https?:\/\//, '')}</span>
+                    {serviceStatus ? (
+                      <span className="dsrc-tag" data-tone={serviceStatus.tone}>
+                        {serviceStatus.label}
+                      </span>
+                    ) : null}
                     {node.protocol ? (
                       <span className="dsrc-tag dsrc-node-protocol" data-protocol={node.protocol === 2 ? 'v2' : 'v1'}>
                         {publicNodeProtocolLabel(node.protocol, locale)}
@@ -681,6 +737,12 @@ export function RelayNodesDrawer({
                     ) : null}
                     {node.lastCheckError ? <span className="dsrc-node-error-inline">{node.lastCheckError}</span> : null}
                   </div>
+                ) : null}
+
+                {active && !connected && serviceStatus?.reason ? (
+                  <p role="alert" className="dsrc-error dsrc-drawer-error">
+                    {serviceStatus.reason}
+                  </p>
                 ) : null}
 
                 {change ? (

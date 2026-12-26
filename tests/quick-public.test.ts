@@ -8,6 +8,8 @@ import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   QuickPublicError,
+  TAILSCALE_FUNNEL_MARKER_FILE,
+  cleanupStaleTailscaleFunnel,
   detectQuickPublicTools,
   installHints,
   openQuickPublic,
@@ -464,6 +466,60 @@ describe('one-click provider selection', () => {
     expect(linuxCloudflared?.command).toContain('/etc/apt/sources.list.d/cloudflared.list')
     expect(linuxCloudflared?.command).toContain('apt-get install -y cloudflared')
     expect(await detectQuickPublicTools(quickOptions({ command: missing }))).toEqual({})
+  })
+
+  it('persists a Tailscale Funnel marker only for app-created funnels and cleans up only that leftover after a crash', async () => {
+    const storage = folder()
+    const markerFile = join(storage, TAILSCALE_FUNNEL_MARKER_FILE)
+
+    // 1. App creates a funnel when none existed -> marker written, clean stop turns off funnel and removes marker.
+    const clean = fakeCommand()
+    const opening = await openQuickPublic(quickOptions({ command: clean.command, storage }))
+    expect(existsSync(markerFile)).toBe(true)
+    expect(JSON.parse(readFileSync(markerFile, 'utf8'))).toMatchObject({
+      version: 1,
+      target: 'http://127.0.0.1:43128',
+      port: 43128,
+      origin: `https://${TS_DOMAIN}`,
+    })
+    await opening.tunnel.stop()
+    expect(existsSync(markerFile)).toBe(false)
+
+    // 2. Simulate unclean exit (marker stays on disk, funnel still points ONLY at our target) -> startup cleans it up.
+    const crashed = fakeCommand()
+    await openQuickPublic(quickOptions({ command: crashed.command, storage }))
+    expect(existsSync(markerFile)).toBe(true)
+    const cleaned = await cleanupStaleTailscaleFunnel({
+      storage,
+      platform: 'linux',
+      env: {},
+      command: crashed.command,
+    })
+    expect(cleaned).toBe(true)
+    expect(existsSync(markerFile)).toBe(false)
+    expect(crashed.calls.at(-1)?.args).toEqual(['funnel', '--https=443', 'off'])
+
+    // 3. Simulate unclean exit where user replaced Funnel with their own target -> NEVER touch user Funnel!
+    const userOwned = fakeCommand({ funnelTarget: 'http://127.0.0.1:9999' })
+    const startBeforeUser = fakeCommand()
+    await openQuickPublic(quickOptions({ command: startBeforeUser.command, storage }))
+    expect(existsSync(markerFile)).toBe(true)
+    const touchedUser = await cleanupStaleTailscaleFunnel({
+      storage,
+      platform: 'linux',
+      env: {},
+      command: userOwned.command,
+    })
+    expect(touchedUser).toBe(false)
+    expect(existsSync(markerFile)).toBe(false)
+    expect(userOwned.calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
+
+    // 4. Pre-existing user Funnel on the same port -> NEVER writes a marker and NEVER turns it off.
+    const preexisting = fakeCommand({ funnelTarget: 'http://127.0.0.1:43128' })
+    const reused = await openQuickPublic(quickOptions({ command: preexisting.command, storage }))
+    expect(existsSync(markerFile)).toBe(false)
+    await reused.tunnel.stop()
+    expect(preexisting.calls.some((call) => call.args.join(' ') === 'funnel --https=443 off')).toBe(false)
   })
 })
 

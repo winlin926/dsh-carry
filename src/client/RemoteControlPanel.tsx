@@ -6,7 +6,7 @@ import { AuthorizedDevicesSection, QuickPublicBar } from './components/PairingAn
 import { PanelHeader, type GlobalStatusBadge } from './components/PanelHeader.js'
 import { CheckIcon, GitHubIcon, InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
-import type { ClientLocale } from './model.js'
+import type { ClientLocale, Status } from './model.js'
 import { useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
 
 export type { UpdateManagerResolver }
@@ -126,6 +126,18 @@ function UsageConsentDialog({
   )
 }
 
+export function shouldShowTopError(
+  error: string,
+  state: Pick<Status, 'error'> | null,
+  activeTab: 'connect' | 'public',
+  identityChanged: boolean,
+): boolean {
+  if (!error) return false
+  if (activeTab !== 'connect') return true
+  if (!state || identityChanged) return true
+  return error !== state.error
+}
+
 export function RemoteControlPanel({ manager, locale }: PanelProps): React.ReactElement {
   const panel = useRemotePanel(manager, locale)
   const { text, state, remote, statusError, error, toast, showToast, copyFallback, copiedMainLink, feedback } = panel
@@ -207,7 +219,9 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
           {statusError}
         </InlineNotice>
       ) : null}
-      {error && error !== state?.error ? <InlineNotice tone="danger">{error}</InlineNotice> : null}
+      {shouldShowTopError(error, state, activeTab, !!currentNode?.identityChange) ? (
+        <InlineNotice tone="danger">{error}</InlineNotice>
+      ) : null}
       {copyFallback !== null ? (
         <div className="dsrc-panel-message" data-tone="info" role="status">
           {text('浏览器不允许自动复制，请选中下方内容手动复制。', 'Select the text below to copy it manually.')}

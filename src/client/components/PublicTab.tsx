@@ -1,7 +1,10 @@
 import * as React from 'react'
 import {
+  publicDomainHealth,
   quickPublicFailure,
+  relayUnregisterNotice,
   resolveActivePublicChannel,
+  serviceStateLabel,
   type ClientLocale,
   type PublicChannelId,
   type PublicNode,
@@ -74,6 +77,15 @@ export function PublicTab({
   const domReady = chosen?.id === 'domain'
   const relReady = chosen?.id === 'relay'
 
+  const relayState = relReady && state.serviceNode ? serviceStateLabel(state.serviceNode, locale) : null
+  const relayConnected = relReady && state.serviceNode?.connected === true
+  const relayDisconnected = relReady && relayState?.tone === 'danger'
+  const relayConnecting = relReady && !relayConnected && !relayDisconnected
+  const domainHealth = domReady ? publicDomainHealth(state.publicUrlCheck) : 'ok'
+  const domainConfirmedFailure = domainHealth === 'confirmed-failure'
+  const domainUnverified = domainHealth === 'unverified'
+  const unregisterNotice = relayUnregisterNotice(state)
+
   const probes = state.routeProbes
   const probing = workingAction === 'probeRoutes'
   const savedDomains = state.savedPublicDomains?.length
@@ -121,7 +133,7 @@ export function PublicTab({
     desc: string,
     hint: string,
     stateLabel: string,
-    isOk: boolean,
+    tone: 'ok' | 'warn' | 'error' | '',
     body: React.ReactNode,
   ) => {
     const open = activeMethod === id
@@ -130,9 +142,11 @@ export function PublicTab({
     const isBest = !probing && channelId !== null && probes?.bestId === channelId
     const fasterDomain = channelId === 'domain' && domReady && probes?.bestDomain && probes.bestDomain !== chosen.url
     const isCurrent = channelId !== null && chosen?.id === channelId && !fasterDomain
+    const isOk = tone === 'ok'
+    const hasProblem = tone === 'error' || tone === 'warn'
 
     let rightText = stateLabel
-    let rightTone = isOk ? 'is-ok' : ''
+    let rightTone = tone ? `is-${tone}` : ''
     if (probing && channelId) {
       const canProbe =
         channelId === 'tailscale' ||
@@ -143,7 +157,7 @@ export function PublicTab({
         rightText = text('测速中…', 'Testing…')
         rightTone = 'is-probing'
       }
-    } else if (probeRes?.ok && probeRes.ms !== undefined) {
+    } else if (!hasProblem && probeRes?.ok && probeRes.ms !== undefined) {
       if (probeRes.kind === 'edge') {
         rightText = `${text('边缘估算', 'Edge estimate')} · ${probeRes.ms} ms`
       } else if (!isOk || fasterDomain) {
@@ -201,19 +215,37 @@ export function PublicTab({
   const domMs = probes?.results.domain?.ok ? probes.results.domain.ms : undefined
   const relMs = probes?.results.relay?.ok ? probes.results.relay.ms : undefined
 
+  const heroDotClass = !chosen
+    ? 'dsrc-net-head-dot is-off'
+    : relayDisconnected || domainConfirmedFailure
+      ? 'dsrc-net-head-dot is-error'
+      : relayConnecting || domainUnverified
+        ? 'dsrc-net-head-dot is-warn'
+        : 'dsrc-net-head-dot'
+  const heroTitle = !chosen
+    ? text('外网未开启', 'Remote access off')
+    : relayDisconnected
+      ? text(`外网已断开 · ${chosen.short}`, `Disconnected · ${chosen.short}`)
+      : relayConnecting
+        ? text(`正在连接 · ${chosen.short}`, `Connecting · ${chosen.short}`)
+        : domainConfirmedFailure
+          ? text(`外网入口异常 · ${chosen.short}`, `Entry error · ${chosen.short}`)
+          : domainUnverified
+            ? text(`外网已开启 · ${chosen.short}（暂未验证）`, `Remote access on · ${chosen.short} (unverified)`)
+            : text(`外网已开启 · ${chosen.short}`, `Remote access on · ${chosen.short}`)
+  const showHeroMs = Boolean(
+    chosen?.ms !== undefined && !relayDisconnected && !relayConnecting && !domainConfirmedFailure && !domainUnverified,
+  )
+
   return (
     <div className="dsrc-net-panel" data-section="public-access">
       <div className="dsrc-net-hero">
         <div className="dsrc-net-head-identity">
           <div className="dsrc-net-head-info">
             <div className="dsrc-net-head-title">
-              <span className={chosen ? 'dsrc-net-head-dot' : 'dsrc-net-head-dot is-off'} aria-hidden="true" />
-              <span>
-                {chosen
-                  ? text(`外网已开启 · ${chosen.short}`, `Remote access on · ${chosen.short}`)
-                  : text('外网未开启', 'Remote access off')}
-              </span>
-              {chosen?.ms !== undefined ? <span className="dsrc-net-head-ms">{`· ${chosen.ms} ms`}</span> : null}
+              <span className={heroDotClass} aria-hidden="true" />
+              <span>{heroTitle}</span>
+              {showHeroMs ? <span className="dsrc-net-head-ms">{`· ${chosen!.ms} ms`}</span> : null}
             </div>
             <div className="dsrc-net-head-sub">
               {chosen ? (
@@ -306,6 +338,33 @@ export function PublicTab({
         </InlineNotice>
       ) : null}
 
+      {relayDisconnected && state.serviceNode?.lastError && activeMethod !== 'relay' ? (
+        <InlineNotice
+          tone="danger"
+          action={{ label: text('查看节点', 'Review'), onClick: () => setActiveMethod('relay') }}
+        >
+          {state.serviceNode.lastError}
+        </InlineNotice>
+      ) : null}
+
+      {unregisterNotice && activeMethod !== 'relay' ? (
+        <InlineNotice
+          tone="warn"
+          action={{ label: text('查看节点', 'Review'), onClick: () => setActiveMethod('relay') }}
+        >
+          {unregisterNotice.message}
+        </InlineNotice>
+      ) : null}
+
+      {domainConfirmedFailure && state.publicUrlCheck?.error && activeMethod !== 'domain' ? (
+        <InlineNotice
+          tone="danger"
+          action={{ label: text('查看域名', 'Review'), onClick: () => setActiveMethod('domain') }}
+        >
+          {state.publicUrlCheck.error}
+        </InlineNotice>
+      ) : null}
+
       <div className="pub-list-body">
         {renderRow(
           'tailscale',
@@ -322,7 +381,7 @@ export function PublicTab({
                 ? text(`已开启 · ${tsMs} ms`, `Active · ${tsMs} ms`)
                 : text('已开启', 'Active')
               : text('未开启', 'Off'),
-          tsReady,
+          tsReady ? 'ok' : '',
           <QuickTunnelDrawer
             provider="tailscale"
             state={state}
@@ -351,7 +410,7 @@ export function PublicTab({
                 ? text(`已开启 · ${cfMs} ms`, `Active · ${cfMs} ms`)
                 : text('已开启', 'Active')
               : text('未开启', 'Off'),
-          cfReady,
+          cfReady ? 'ok' : '',
           <QuickTunnelDrawer
             provider="cloudflared"
             state={state}
@@ -374,15 +433,19 @@ export function PublicTab({
             `Forward any https:// domain to 127.0.0.1:${port}, e.g. FRP, ZeroNews, cpolar, Cloudflare Named Tunnel, Caddy / Nginx, or DDNS`,
           ),
           domReady
-            ? domMs !== undefined
-              ? text(`已开启 · ${domMs} ms`, `Active · ${domMs} ms`)
-              : text('已开启', 'Active')
+            ? domainConfirmedFailure
+              ? text('入口异常', 'Entry error')
+              : domainUnverified
+                ? text('暂未验证', 'Unverified')
+                : domMs !== undefined
+                  ? text(`已开启 · ${domMs} ms`, `Active · ${domMs} ms`)
+                  : text('已开启', 'Active')
             : savedDomains.length > 1
               ? text(`已配置 ${savedDomains.length} 个`, `${savedDomains.length} saved`)
               : savedDomains.length === 1
                 ? text('已配置', 'Configured')
                 : text('未配置', 'Not set'),
-          domReady,
+          domReady ? (domainConfirmedFailure ? 'error' : domainUnverified ? 'warn' : 'ok') : '',
           <CustomDomainDrawer
             state={state}
             domainInput={domainInput}
@@ -401,13 +464,17 @@ export function PublicTab({
           text('通过个人服务器中转，支持多机切换', 'Forward through your own server with multi-host switching'),
           text('用自己的服务器中转连接，支持手机端切换多台电脑', 'Your own server with multi-host switching'),
           relReady
-            ? relMs !== undefined
-              ? text(`已开启 · ${relMs} ms`, `Active · ${relMs} ms`)
-              : text('已开启', 'Active')
+            ? relayConnected
+              ? relMs !== undefined
+                ? text(`已连接 · ${relMs} ms`, `Connected · ${relMs} ms`)
+                : text('已连接', 'Connected')
+              : relayDisconnected
+                ? text('已断开', 'Disconnected')
+                : text('正在连接…', 'Connecting…')
             : identityChanged
               ? text('身份待确认', 'Review needed')
               : text('未开启', 'Off'),
-          relReady,
+          relReady ? (relayConnected ? 'ok' : relayDisconnected ? 'error' : 'warn') : '',
           <RelayNodesDrawer
             state={state}
             isRelayActive={relReady}
@@ -425,7 +492,7 @@ export function PublicTab({
           text('外网检测或通道异常时走本地代理', 'Use local proxy when remote checks or tunnels fail'),
           text('用于检测域名、申请证书和发送手机通知', 'Used for domain checks, cert renewal & Web Push'),
           proxyLabel,
-          false,
+          '',
           <ProxyDrawer state={state} disabled={disabled} workingAction={workingAction} act={act} locale={locale} />,
         )}
       </div>

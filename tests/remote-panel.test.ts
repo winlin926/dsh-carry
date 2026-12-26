@@ -8,8 +8,13 @@ import { HostControls } from '../src/client/components/HostControls.js'
 import { ConfirmDialog, InlineNotice } from '../src/client/components/Primitives.js'
 import { PluginUpdate } from '../src/client/plugin-update.js'
 import { PanelHeader } from '../src/client/components/PanelHeader.js'
-import { CustomDomainDrawer, QuickTunnelDrawer } from '../src/client/components/PublicChannelDrawers.js'
+import {
+  CustomDomainDrawer,
+  QuickTunnelDrawer,
+  RelayNodesDrawer,
+} from '../src/client/components/PublicChannelDrawers.js'
 import { PublicTab } from '../src/client/components/PublicTab.js'
+import { shouldShowTopError } from '../src/client/RemoteControlPanel.js'
 import {
   activeAtLabel,
   resolveActivePublicChannel,
@@ -1125,4 +1130,152 @@ it('uses 5s panel polling when idle ready and drops to 2s when busy, working, or
       false,
     ),
   ).toBe(2_000)
+})
+
+it.each(['zh', 'en'] as const)(
+  'surfaces disconnected relay state, lastError, and unregisterNotice truthfully without false green dots in %s',
+  (language) => {
+    const locale: ClientLocale = {
+      resolveText: (pair) => pair[language],
+      getSnapshot: () => ({ revision: 1 }),
+      subscribe: () => () => {},
+    }
+    const relayNode: PublicNode = {
+      id: 'svc-1',
+      url: 'https://relay.example.com',
+      kind: 'service',
+      name: 'My Relay',
+      version: '1.0.0',
+      protocol: 2,
+      capabilities: ['pairing'],
+      hostId: null,
+      fingerprint: '0123456789abcdef0123456789abcdef',
+      node: { id: 'node-1', fingerprint: '0123456789abcdef0123456789abcdef', publicKey: 'pk' },
+      identityChange: null,
+      addedAt: now,
+      lastCheckAt: now,
+      lastCheckOk: true,
+      lastCheckError: null,
+      pending: false,
+    }
+    const disconnectedState: Status = {
+      ...status,
+      mode: 'public',
+      activeMode: 'public',
+      activePublicChannel: 'relay',
+      publicNodes: { current: relayNode.id, list: [relayNode], pendingReview: false },
+      serviceNode: {
+        origin: relayNode.url,
+        connected: false,
+        lastError: 'relay tunnel closed',
+        pendingPairings: [],
+        unregisterNotice: {
+          origin: 'https://old-relay.example.com',
+          message: 'Old relay registration may remain.',
+        },
+      },
+      routeProbes: {
+        testedAt: now,
+        bestId: 'relay',
+        results: { relay: { ok: true, ms: 18, kind: 'real' } },
+      },
+    }
+
+    beginRender()
+    const tab = PublicTab({
+      state: disconnectedState,
+      currentNode: relayNode,
+      domainInput: { current: null },
+      disabled: false,
+      workingAction: '',
+      workingNode: '',
+      copy: async () => {},
+      act: async () => true,
+      locale,
+    })
+    const heroDot = findElements(tab, (el) => String(el.props.className ?? '').includes('dsrc-net-head-dot'))[0]!
+    expect(String(heroDot.props.className)).toContain('is-error')
+    const tabText = textOf(tab)
+    expect(tabText).toContain(language === 'zh' ? '已断开' : 'Disconnected')
+    expect(tabText).toContain('relay tunnel closed')
+    expect(tabText).toContain('Old relay registration may remain.')
+
+    reset()
+    beginRender()
+    const drawer = RelayNodesDrawer({
+      state: disconnectedState,
+      isRelayActive: true,
+      disabled: false,
+      workingAction: '',
+      workingNode: '',
+      act: async () => true,
+      locale,
+    })
+    const dots = findElements(drawer, (el) => String(el.props.className ?? '').includes('dsrc-dev-dot'))
+    expect(dots).toHaveLength(1)
+    expect(String(dots[0]!.props.className)).not.toContain('is-online')
+    expect(String(dots[0]!.props.className)).toContain('is-danger')
+    const drawerText = textOf(drawer)
+    expect(drawerText).toContain(language === 'zh' ? '未连接' : 'Disconnected')
+    expect(drawerText).toContain('relay tunnel closed')
+    expect(drawerText).toContain('Old relay registration may remain.')
+    const noticeEl = findElements(
+      drawer,
+      (el) => el.props['data-unregister-notice'] === 'https://old-relay.example.com',
+    )
+    expect(noticeEl).toHaveLength(1)
+  },
+)
+
+it.each(['zh', 'en'] as const)(
+  'surfaces selfSigned, restartRequired, and domain verification errors truthfully in CustomDomainDrawer (%s)',
+  (language) => {
+    const locale: ClientLocale = {
+      resolveText: (pair) => pair[language],
+      getSnapshot: () => ({ revision: 1 }),
+      subscribe: () => () => {},
+    }
+    beginRender()
+    const drawer = CustomDomainDrawer({
+      state: {
+        ...status,
+        mode: 'public',
+        activeMode: 'public',
+        activePublicChannel: 'domain',
+        publicUrl: 'https://home.example.com',
+        savedPublicUrl: 'https://home.example.com',
+        savedPublicDomains: ['https://home.example.com'],
+        publicUrlCheck: { at: now, reachable: false, status: null, failure: 'tls', error: 'TLS verification failed' },
+        certificate: {
+          domain: 'home.example.com',
+          selfSigned: true,
+          pending: false,
+          restartRequired: true,
+        },
+      },
+      domainInput: { current: null },
+      isActive: true,
+      disabled: false,
+      workingAction: '',
+      workingNode: '',
+      act: async () => true,
+      locale,
+    })
+    const dot = findElements(drawer, (el) => String(el.props.className ?? '').includes('dsrc-dev-dot'))[0]!
+    expect(String(dot.props.className)).not.toContain('is-online')
+    expect(String(dot.props.className)).toContain('is-danger')
+    const drawerText = textOf(drawer)
+    expect(drawerText).toContain('TLS verification failed')
+    expect(drawerText).toContain(language === 'zh' ? '自签证书' : 'Self-signed cert')
+    expect(drawerText).toContain(language === 'zh' ? '重启或重载' : 'Restart or reload')
+  },
+)
+
+it('keeps top-level action error visible on PublicTab even when it matches state.error', () => {
+  expect(shouldShowTopError('', { error: 'boom' }, 'public', false)).toBe(false)
+  expect(shouldShowTopError('boom', { error: 'boom' }, 'public', false)).toBe(true)
+  expect(shouldShowTopError('boom', { error: 'boom' }, 'connect', false)).toBe(false)
+  expect(shouldShowTopError('boom', { error: 'boom' }, 'connect', true)).toBe(true)
+  expect(shouldShowTopError('action failed', { error: 'other error' }, 'connect', false)).toBe(true)
+  expect(shouldShowTopError('boom', null, 'connect', false)).toBe(true)
 })

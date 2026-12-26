@@ -554,6 +554,29 @@ export function resolveActivePublicChannel(
   }
 }
 
+export type PublicDomainHealth = 'ok' | 'unverified' | 'confirmed-failure'
+
+/** Classify the active custom domain's probe check into healthy, temporary unreachable, or confirmed failure. */
+export function publicDomainHealth(check: Status['publicUrlCheck']): PublicDomainHealth {
+  if (!check || check.reachable) return 'ok'
+  if (check.failure === 'identity' || check.failure === 'tls' || check.failure === 'incompatible') {
+    return 'confirmed-failure'
+  }
+  return 'unverified'
+}
+
+/** Resolve any leftover relay unregistration notice (explicit or legacy shape when the node was removed). */
+export function relayUnregisterNotice(state: Status): { origin: string; message: string } | null {
+  const svc = state.serviceNode
+  if (!svc) return null
+  if (svc.unregisterNotice) return svc.unregisterNotice
+  const listed = state.publicNodes?.list ?? []
+  if (!svc.connected && svc.lastError && !listed.some((node) => node.url === svc.origin)) {
+    return { origin: svc.origin, message: svc.lastError }
+  }
+  return null
+}
+
 /** Strip scheme and port from a LAN base URL for compact display inside the NIC popover pill. */
 export function shortHostLabel(base: string): string {
   return base.replace(/^https?:\/\//, '').replace(/:\d+$/, '')

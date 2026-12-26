@@ -236,4 +236,30 @@ export class RouteProbes {
     this.snapshot = rank(results, domains)
     return check
   }
+
+  /** Record a background domain probe result without clobbering an in-flight manual check for the same URL. */
+  record(url: string, check: PublicUrlCheck, started: number): void {
+    const targets = this.sync()
+    if (this.checks.has(url)) return
+    const results = { ...this.snapshot?.results }
+    const domains = { ...this.snapshot?.domainResults }
+    const result = realResult(started, check.reachable ? undefined : check.error || 'unreachable')
+    let matched = false
+    if (targets.savedDomains.includes(url)) {
+      domains[url] = result
+      matched = true
+    }
+    if (targets.quickProvider === 'cloudflared' && targets.quickReadyUrl === url) {
+      results.cloudflared = result
+      matched = true
+    }
+    if (configuredTailscale(targets) === url) {
+      results.tailscale = result
+      matched = true
+    }
+    if (!matched) return
+    this.checkSequence += 1
+    this.checkApplied.set(url, this.checkSequence)
+    this.snapshot = rank(results, domains)
+  }
 }

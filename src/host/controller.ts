@@ -133,6 +133,8 @@ export class HostController {
   private disposed = false
   private activePlan: LaunchPlan | undefined
   private preferredLanBase: string | undefined
+  private manualLanQr = false
+  private lastShownEntry: Mode | undefined
   private generation = 0
   private deferredDisconnect: string | undefined
   private qr: { token: string; expiresAt: number } | undefined
@@ -175,6 +177,9 @@ export class HostController {
       onRevoke: (id, relayClientId, fromRelay) => {
         if (this.deferredDisconnect === id) return
         this.disconnectRevoked(id, relayClientId, fromRelay)
+      },
+      onRevokeAll: () => {
+        this.serviceCoordinator?.notifyAllRevoked()
       },
       onEphemeralCleared: (ids) => {
         for (const id of ids) this.cleanupRevokedPush(id)
@@ -230,6 +235,8 @@ export class HostController {
 
     this.quickCoordinator = new QuickPublicCoordinator({
       access: this.access,
+      storage: options.storage,
+      log: options.logWarn,
       publicPort: () => this.publicPort,
       resolveProxy: (signal) => this.resolveProxy(signal),
       isDisposed: () => this.disposed,
@@ -309,6 +316,11 @@ export class HostController {
     }
     await this.access.migrate()
     this.migrateDevices()
+    await this.quickCoordinator.cleanupStaleTailscaleFunnel().catch((failure) => {
+      this.options.logWarn?.(
+        `[quick-public] stale Tailscale Funnel cleanup error: ${failure instanceof Error ? failure.message : String(failure)}`,
+      )
+    })
     this.access.certificates.startAutoRenew()
   }
 
@@ -469,21 +481,45 @@ export class HostController {
       seen.add(origin)
       routes.push({ type, origin })
     }
+    const addLanRoutes = (port: number) => {
+      if (this.lanTls) {
+        add('lan', this.lanTls.origin)
+        return
+      }
+      if (this.preferredLanBase && this.lanURLs().includes(this.preferredLanBase)) {
+        add('lan', this.preferredLanBase)
+      }
+      for (const ip of lanRouteHints()) add('lan', `http://${ip}:${port}`)
+    }
     const plan = this.activePlan
     if (plan?.kind === 'lan') {
-      for (const ip of lanRouteHints()) add('lan', `http://${ip}:${plan.port}`)
+      addLanRoutes(plan.port)
     } else if (plan) {
       add(plan.kind === 'service' ? 'selfhost' : 'public', plan.origin)
       // The gateway listens on all interfaces, so the same port is also a LAN candidate when the phone is nearby.
-      for (const ip of lanRouteHints()) add('lan', `http://${ip}:${plan.port}`)
+      addLanRoutes(plan.port)
     }
     return { ...this.options.discovery, name: this.hostDisplayName(), routes }
   }
 
   selectLanAddress(base: unknown): void {
-    if (typeof base !== 'string' || !this.lanURLs().includes(base))
+    if (base === null) {
+      this.manualLanQr = false
+      return
+    }
+    const urls = this.lanURLs()
+    if (base === undefined) {
+      if (!urls.length) throw new Error('当前没有可用的局域网地址。')
+      if (!this.preferredLanBase || !urls.includes(this.preferredLanBase)) this.preferredLanBase = urls[0]
+      if (this.activePlan && this.activePlan.kind !== 'lan') this.manualLanQr = true
+      if (this.enabled && !this.qr && !this.pairing.outstanding()) this.qr = this.pairing.issue()
+      return
+    }
+    if (typeof base !== 'string' || !urls.includes(base))
       throw new Error('该局域网地址已不可用，请选择当前可用的地址。')
     this.preferredLanBase = base
+    if (this.activePlan && this.activePlan.kind !== 'lan') this.manualLanQr = true
+    if (this.enabled && !this.qr && !this.pairing.outstanding()) this.qr = this.pairing.issue()
   }
 
   private async systemProxy(fresh = false, signal?: AbortSignal): Promise<SystemProxy | null> {
@@ -528,7 +564,7 @@ export class HostController {
     this.gateway?.revoke(id)
     this.cleanupRevokedPush(id)
     if (!fromRelay && id.startsWith('relay-')) {
-      this.serviceCoordinator.notifyDeviceRevoked(id, relayClientId)
+      this.serviceCoordinator?.notifyDeviceRevoked(id, relayClientId)
     }
   }
 
@@ -589,8 +625,15 @@ export class HostController {
     if (!plan || this.probing === plan) return
     this.probing = plan
     try {
-      const first = await this.access.checkDomain(undefined, plan.origin)
-      if (!first.reachable && this.activePlan === plan) await this.access.checkDomain(undefined, plan.origin)
+      let started = performance.now()
+      let result = await this.access.checkDomain(undefined, plan.origin, { countMiss: false })
+      if (!result.reachable && this.activePlan === plan) {
+        started = performance.now()
+        result = await this.access.checkDomain(undefined, plan.origin, { countMiss: true })
+      }
+      if (this.activePlan === plan) {
+        this.routeProbes.record(plan.origin, result, started)
+      }
     } catch {
       /* the check reports its own failures */
     } finally {
@@ -609,6 +652,8 @@ export class HostController {
     ++this.generation
     this.activePlan = undefined
     this.lanTls = undefined
+    this.manualLanQr = false
+    this.lastShownEntry = undefined
     this.access.setActive(false)
     this.access.setRuntimeDomain(null)
     this.qr = undefined
@@ -954,7 +999,7 @@ export class HostController {
     if (this.currentNode()?.identityChange && !this.enabled) throw new Error(IDENTITY_CHANGE_ERROR)
     if (!this.enabled) throw new Error('请先开启远程连接。')
     if (this.quickCoordinator.isInProgress()) throw new Error('一键开启外网正在进行，请稍候。')
-    if (this.serviceCoordinator.isConnected) {
+    if (!this.manualLanQr && this.serviceCoordinator.isConnected) {
       await this.serviceCoordinator.issueServiceQr()
       const ticket = this.serviceCoordinator.ticket
       if (ticket && ticket.expiresAt > Date.now()) return
@@ -1145,7 +1190,10 @@ export class HostController {
       }
       throw failure
     }
-    if (previous.proxy !== next.proxy || previous.proxyMode !== next.proxyMode) await this.access.resetOutbound()
+    if (previous.proxy !== next.proxy || previous.proxyMode !== next.proxyMode) {
+      await this.access.resetOutbound()
+      this.serviceCoordinator.reconnect()
+    }
     if (previous.publicPort !== next.publicPort && this.activePlan?.kind === 'gateway') {
       try {
         await this.start()
@@ -1270,9 +1318,16 @@ export class HostController {
       gatewayPlan,
       quick,
       lastCheckReachable: this.access.lastCheck?.reachable === true,
+      lastCheckFailure: this.access.lastCheck?.failure,
       toleratedMiss: this.toleratedMiss,
     })
-    const { entry, expiresAt, links } = pairingEntryStatus(local, this.qr, () => this.lanURLs(), publicEntry)
+    const lanUrls = local ? this.lanURLs() : []
+    const { entry, expiresAt, links } = pairingEntryStatus(local, this.qr, () => lanUrls, publicEntry, {
+      preferLan: this.manualLanQr,
+      holdEntry: this.lastShownEntry,
+      hasPendingPairing: this.pairing.outstanding() > 0,
+    })
+    if (local && this.enabled) this.lastShownEntry = entry
     const active = new Set(this.gateway?.onlineIds() ?? [])
     const devices = this.pairing.list()
     const publicNodeList = this.publicNodes?.list() ?? []
@@ -1341,6 +1396,8 @@ export class HostController {
       version: this.options.nodeVersion,
       gatewayPort: plan?.port ?? 0,
       local,
+      lanAvailable: local ? lanUrls.length > 0 : undefined,
+      manualLanQr: local ? this.manualLanQr : undefined,
       expiresAt,
       links,
       qr: local && links[0]?.url ? await this.qrImage(links[0].url) : undefined,

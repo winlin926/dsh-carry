@@ -90,6 +90,14 @@ export const publicToolbar = `
   background: color-mix(in srgb,var(--rc-muted) 40%,transparent);
 }
 
+.dsrc-net-head-dot.is-warn {
+  background: var(--rc-warm);
+}
+
+.dsrc-net-head-dot.is-error {
+  background: var(--rc-danger);
+}
+
 .dsrc-net-head-ms {
   color: var(--rc-muted);
   font-size: 13px;
@@ -276,6 +284,16 @@ export const publicSettings = `
 
 .dsrc-net-row-right.is-fair {
   color: var(--rc-warm);
+  font-weight: 560;
+}
+
+.dsrc-net-row-right.is-warn {
+  color: var(--rc-warm);
+  font-weight: 560;
+}
+
+.dsrc-net-row-right.is-error {
+  color: var(--rc-danger);
   font-weight: 560;
 }
 
@@ -589,6 +607,16 @@ export const publicSettings = `
 .dsrc-dev-dot.is-online {
   background: var(--rc-teal);
   box-shadow: 0 0 0 3px color-mix(in srgb,var(--rc-teal) 16%,transparent);
+}
+
+.dsrc-dev-dot.is-warn {
+  background: var(--rc-warm);
+  box-shadow: 0 0 0 3px color-mix(in srgb,var(--rc-warm) 16%,transparent);
+}
+
+.dsrc-dev-dot.is-danger {
+  background: var(--rc-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb,var(--rc-danger) 16%,transparent);
 }
 
 .dsrc-node-protocol[data-protocol=v2] {

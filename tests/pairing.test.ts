@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash, generateKeyPairSync, webcrypto } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -844,4 +844,22 @@ it('tolerates transient disk-write failures in touch() and records relay origin 
   rmSync(file, { recursive: true, force: true })
   service.prune((d) => d.host === 'relay.example.com')
   expect(service.list()).toHaveLength(0)
+})
+
+it('fires onRevokeAll even with zero recorded devices and skips it when persistence fails', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-revoke-all-'))
+  folders.push(folder)
+  const file = join(folder, 'devices.json')
+  const onRevokeAll = vi.fn()
+  const service = new PairingService({ file, onRevokeAll })
+
+  // Even when devices is empty (e.g., newly paired relay device without prior HTTP traffic), revokeAll notifies.
+  service.revokeAll()
+  expect(onRevokeAll).toHaveBeenCalledTimes(1)
+
+  // If persisting fails, onRevokeAll must NOT fire.
+  rmSync(file, { force: true })
+  mkdirSync(file)
+  expect(() => service.revokeAll()).toThrow()
+  expect(onRevokeAll).toHaveBeenCalledTimes(1)
 })

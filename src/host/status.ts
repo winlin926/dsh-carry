@@ -1,3 +1,4 @@
+import type { PublicUrlFailure } from '../public-access.js'
 import type { PublicNodeRecord } from '../public-node-config.js'
 import type { ServiceNodeStatus } from '../service-node.js'
 import type { PublicChannelId, Status } from '../shared/manage-contract.js'
@@ -7,8 +8,12 @@ import type { LaunchPlan, Mode } from './types.js'
 type PairingTicket = { token: string; expiresAt: number }
 type RelayTicket = { url: string; expiresAt: number }
 
+export function isConfirmedPublicFailure(failure: PublicUrlFailure | null | undefined): boolean {
+  return failure === 'identity' || failure === 'tls' || failure === 'incompatible'
+}
+
 export type PublicEntry =
-  | { kind: 'gateway' | 'quick'; base: string; reachable: boolean }
+  | { kind: 'gateway' | 'quick'; base: string; reachable: boolean; confirmedFailure?: boolean }
   | { kind: 'service'; base: string; connected?: boolean; ticket?: RelayTicket }
 
 export function pairingEntryStatus(
@@ -16,28 +21,35 @@ export function pairingEntryStatus(
   qr: PairingTicket | undefined,
   lanUrls: () => string[],
   publicEntry?: PublicEntry,
+  options: { preferLan?: boolean; holdEntry?: Mode; hasPendingPairing?: boolean } = {},
 ) {
   const service = publicEntry?.kind === 'service' ? publicEntry : undefined
   const ticket =
     service?.connected && service.ticket && service.ticket.expiresAt > Date.now() ? service.ticket : undefined
-  // A fixed public gateway is the entry the user configured and the QR code was issued for. A slow or
-  // failed outbound probe is a warning, not a reason to silently replace its address with a LAN URL that
-  // a phone on another network cannot reach. Quick tunnels are different: their temporary URL only
-  // exists while their provider reports it ready and reachable.
+  // A fixed public gateway keeps its QR through temporary unreachable/timeout probes, but a confirmed
+  // failure (identity mismatch, TLS verification failure, incompatible node) withdraws it immediately.
+  // Quick tunnels only stay public while their provider reports ready and reachable (or tolerated).
   const gateway =
-    publicEntry && publicEntry.kind !== 'service' && (publicEntry.kind === 'gateway' || publicEntry.reachable)
+    publicEntry &&
+    publicEntry.kind !== 'service' &&
+    !publicEntry.confirmedFailure &&
+    (publicEntry.kind === 'gateway' || publicEntry.reachable)
       ? publicEntry
       : undefined
-  const entry: Mode = ticket || gateway ? 'public' : 'lan'
+  const naturalPublic = Boolean(ticket || gateway)
+  // Never overwrite a user's manually chosen LAN QR, and never swap a still-valid LAN QR mid-pairing
+  // when a public entry recovers in the background.
+  const usePublic = naturalPublic && !options.preferLan && !(options.hasPendingPairing && options.holdEntry === 'lan')
+  const entry: Mode = usePublic ? 'public' : 'lan'
   if (!local) return { entry, expiresAt: undefined, links: [] }
 
   const pairingUrl = (base: string) => (qr ? `${base}/pair#pair=${qr.token}` : undefined)
-  const publicUrl = ticket?.url ?? (gateway && pairingUrl(gateway.base))
+  const publicUrl = usePublic ? (ticket?.url ?? (gateway && pairingUrl(gateway.base))) : undefined
   const links =
-    publicEntry && publicUrl
+    usePublic && publicEntry && publicUrl
       ? [{ base: publicEntry.base, url: publicUrl }]
       : lanUrls().map((base) => ({ base, url: pairingUrl(base) }))
-  return { entry, expiresAt: ticket?.expiresAt ?? qr?.expiresAt, links }
+  return { entry, expiresAt: usePublic ? (ticket?.expiresAt ?? qr?.expiresAt) : qr?.expiresAt, links }
 }
 
 export function serviceNodeStatus(
@@ -51,11 +63,18 @@ export function serviceNodeStatus(
       origin: record.url,
       connected: tunnel?.connected ?? false,
       ...(lastError ? { lastError } : {}),
+      ...(notice ? { unregisterNotice: notice } : {}),
       pendingPairings: tunnel?.pendingPairings ?? [],
     }
   }
-  return !record && notice
-    ? { origin: notice.origin, connected: false, lastError: notice.message, pendingPairings: [] }
+  return notice
+    ? {
+        origin: notice.origin,
+        connected: false,
+        lastError: notice.message,
+        unregisterNotice: notice,
+        pendingPairings: [],
+      }
     : null
 }
 
@@ -68,10 +87,21 @@ export function resolvePublicEntry(params: {
   gatewayPlan: Extract<LaunchPlan, { kind: 'gateway' | 'quick' }> | undefined
   quick: QuickPublicState
   lastCheckReachable: boolean
+  lastCheckFailure?: PublicUrlFailure | null
   toleratedMiss: boolean
 }): PublicEntry | undefined {
-  const { identityBlocked, plan, activeNode, tunnel, ticket, gatewayPlan, quick, lastCheckReachable, toleratedMiss } =
-    params
+  const {
+    identityBlocked,
+    plan,
+    activeNode,
+    tunnel,
+    ticket,
+    gatewayPlan,
+    quick,
+    lastCheckReachable,
+    lastCheckFailure,
+    toleratedMiss,
+  } = params
   if (identityBlocked) return undefined
   if (plan?.kind === 'service' && activeNode) {
     return {
@@ -82,10 +112,15 @@ export function resolvePublicEntry(params: {
     }
   }
   if (gatewayPlan) {
+    const confirmedFailure = isConfirmedPublicFailure(lastCheckFailure)
     return {
       kind: gatewayPlan.kind,
       base: gatewayPlan.origin,
-      reachable: (gatewayPlan.kind === 'gateway' || quick.phase === 'ready') && (lastCheckReachable || toleratedMiss),
+      confirmedFailure,
+      reachable:
+        !confirmedFailure &&
+        (gatewayPlan.kind === 'gateway' || quick.phase === 'ready') &&
+        (lastCheckReachable || toleratedMiss),
     }
   }
   return undefined

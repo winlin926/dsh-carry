@@ -151,6 +151,7 @@ export interface PairingOptions {
   file: string
   now?: () => number
   onRevoke?: (id: string, relayClientId?: string, fromRelay?: boolean) => void
+  onRevokeAll?: () => void
   onEphemeralCleared?: (ids: string[]) => void
   idleMs?: number
   isOnline?: (id: string) => boolean
@@ -682,6 +683,7 @@ export class PairingService {
       this.rememberRemoval(device)
       this.disconnectDevice(device.id, device.relayClientId)
     }
+    this.options.onRevokeAll?.()
     this.invalidate()
   }
 }

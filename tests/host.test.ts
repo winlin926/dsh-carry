@@ -906,6 +906,221 @@ it('advertises physical LAN addresses without virtual adapter noise as discovery
     }
   }))
 
+it('treats Windows hotspot/Wi-Fi Direct virtual adapters as virtual and puts preferredLanBase first in discovery', () =>
+  withHost(async (command) => {
+    const wifi = '192.168.3.11'
+    const ethernet = '192.168.4.12'
+    const iface = (address: string) => ({
+      address,
+      family: 'IPv4' as const,
+      internal: false,
+      netmask: '255.255.255.0',
+      mac: '00:00:00:00:00:01',
+      cidr: `${address}/24`,
+    })
+    const interfaces = vi.mocked(networkInterfaces)
+    interfaces.mockReturnValue({
+      'Local Area Connection* 2': [iface('192.168.137.1')],
+      '本地连接* 10': [iface('192.168.137.2')],
+      WiFi: [iface(wifi)],
+      Ethernet: [iface(ethernet)],
+    })
+    try {
+      const started = await command('start')
+      expect(started.links[0].base).toBe(`http://${wifi}:${started.gatewayPort}`)
+      const doc1 = await (await fetch(`http://127.0.0.1:${started.gatewayPort}/.well-known/dsh-remote`)).json()
+      expect(doc1.routes).toEqual([
+        { type: 'lan', origin: `http://${wifi}:${started.gatewayPort}` },
+        { type: 'lan', origin: `http://${ethernet}:${started.gatewayPort}` },
+      ])
+
+      const ethBase = `http://${ethernet}:${started.gatewayPort}`
+      expect((await command('selectLanAddress', { base: ethBase })).status).toBe(200)
+      const doc2 = await (await fetch(`http://127.0.0.1:${started.gatewayPort}/.well-known/dsh-remote`)).json()
+      expect(doc2.routes[0]).toEqual({ type: 'lan', origin: ethBase })
+    } finally {
+      interfaces.mockReset()
+    }
+  }))
+
+it('broadcasts only the HTTPS lanTls origin in discoveryDocument when lanTls is enabled', async () => {
+  const port = await freeGatewayPort()
+  const fixtures = join(import.meta.dirname, 'fixtures', 'lan-tls')
+  const certFile = join(fixtures, 'server.pem')
+  const keyFile = join(fixtures, 'key-1.pem')
+  await withHost(
+    async (command) => {
+      const state = await command('start')
+      const origin = `https://lan.example.test:${port}`
+      expect(state.lanTls).toMatchObject({ origin })
+      const discovery = await new Promise<any>((resolve, reject) => {
+        const req = httpsRequest(
+          {
+            hostname: '127.0.0.1',
+            servername: 'lan.example.test',
+            port,
+            path: '/.well-known/dsh-remote',
+            method: 'GET',
+            ca: readFileSync(certFile),
+            headers: { host: new URL(origin).host },
+          },
+          (res) => {
+            let value = ''
+            res.setEncoding('utf8')
+            res.on('data', (chunk) => (value += chunk))
+            res.on('end', () => resolve(JSON.parse(value)))
+          },
+        )
+        req.on('error', reject)
+        req.end()
+      })
+      expect(discovery.routes).toEqual([{ type: 'lan', origin }])
+    },
+    { gatewayPort: port, lanTls: { hostname: 'lan.example.test', certFile, keyFile } },
+  )
+})
+
+it('keeps public QR through repeated timeouts, honors manual LAN QR, withdraws immediately on confirmed failure, and never swaps mid-pairing', () =>
+  withHost(async (command) => {
+    const wifi = '192.168.3.11'
+    const iface = (address: string) => ({
+      address,
+      family: 'IPv4' as const,
+      internal: false,
+      netmask: '255.255.255.0',
+      mac: '00:00:00:00:00:01',
+      cidr: `${address}/24`,
+    })
+    const interfaces = vi.mocked(networkInterfaces)
+    interfaces.mockReturnValue({ WiFi: [iface(wifi)] })
+    let nextCheck: PublicUrlCheck = { at: Date.now(), reachable: true, status: 200, failure: null, error: null }
+    vi.spyOn(PublicAccess.prototype, 'checkDomain').mockImplementation(async function (this: PublicAccess) {
+      this.lastCheck = nextCheck
+      return nextCheck
+    })
+    try {
+      await command('preferences', { mode: 'public', publicUrl: 'https://fixed.example.com' })
+      const started = await command('start')
+      expect(started).toMatchObject({
+        entry: 'public',
+        lanAvailable: true,
+        manualLanQr: false,
+        links: [{ base: 'https://fixed.example.com' }],
+      })
+      const initialToken = new URL(started.links[0].url).hash
+
+      // 1. Multiple consecutive temporary unreachable timeouts keep the public URL & QR intact.
+      nextCheck = { at: Date.now(), reachable: false, status: null, failure: 'unreachable', error: 'timeout' }
+      for (let round = 0; round < 5; round++) {
+        const afterTimeout = await command('checkPublicUrl')
+        expect(afterTimeout).toMatchObject({
+          entry: 'public',
+          links: [{ base: 'https://fixed.example.com' }],
+          publicUrlCheck: { reachable: false, failure: 'unreachable' },
+        })
+        expect(new URL(afterTimeout.links[0].url).hash).toBe(initialToken)
+      }
+
+      // 2. User manually switches to LAN QR; healthy recovery must NOT overwrite their manual choice.
+      const manualLan = await command('selectLanAddress')
+      expect(manualLan).toMatchObject({
+        entry: 'lan',
+        manualLanQr: true,
+        links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
+      })
+      nextCheck = { at: Date.now(), reachable: true, status: 200, failure: null, error: null }
+      const recoveredWhileManual = await command('checkPublicUrl')
+      expect(recoveredWhileManual).toMatchObject({
+        entry: 'lan',
+        manualLanQr: true,
+        links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
+      })
+
+      // Switching back via base: null restores the public QR.
+      const backToPublic = await command('selectLanAddress', { base: null })
+      expect(backToPublic).toMatchObject({
+        entry: 'public',
+        manualLanQr: false,
+        links: [{ base: 'https://fixed.example.com' }],
+      })
+
+      // 3. Confirmed TLS or identity failure immediately withdraws the public QR.
+      for (const failure of ['identity', 'tls'] as const) {
+        nextCheck = { at: Date.now(), reachable: false, status: null, failure, error: `confirmed ${failure}` }
+        const failed = await command('checkPublicUrl')
+        expect(failed).toMatchObject({
+          entry: 'lan',
+          manualLanQr: false,
+          publicUrl: 'https://fixed.example.com',
+          links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
+          publicUrlCheck: { reachable: false, failure },
+        })
+      }
+
+      // 4. If user starts pairing with the LAN QR while public recovers, never swap mid-pairing.
+      const lanStatus = await command('status')
+      const lanToken = new URL(lanStatus.links[0].url).hash.slice(6)
+      const base = `http://127.0.0.1:${started.gatewayPort}`
+      const pendingReq = await (
+        await fetch(`${base}/rc/pair/request`, {
+          method: 'POST',
+          headers: { origin: base, 'content-type': 'application/json' },
+          body: JSON.stringify({ token: lanToken }),
+        })
+      ).json()
+      nextCheck = { at: Date.now(), reachable: true, status: 200, failure: null, error: null }
+      const duringPairing = await command('checkPublicUrl')
+      expect(duringPairing).toMatchObject({
+        entry: 'lan',
+        links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
+      })
+
+      // Once pairing finishes, public QR automatically restores.
+      await command('reject', { id: pendingReq.id })
+      const restored = await command('status')
+      expect(restored).toMatchObject({
+        entry: 'public',
+        links: [{ base: 'https://fixed.example.com' }],
+      })
+
+      // 5. Confirmed failure with NO LAN interfaces withdraws QR completely.
+      interfaces.mockReturnValue({})
+      nextCheck = { at: Date.now(), reachable: false, status: null, failure: 'tls', error: 'cert invalid' }
+      const noLan = await command('checkPublicUrl')
+      expect(noLan).toMatchObject({ entry: 'lan', lanAvailable: false, links: [] })
+      expect(noLan.qr).toBeUndefined()
+    } finally {
+      interfaces.mockReset()
+    }
+  }))
+
+it('counts an immediate retry within a single background probe tick as at most one miss and updates routeProbes', () =>
+  withHost(async (command) => {
+    const calls: Array<{ countMiss?: boolean }> = []
+    const realCheckDomain = PublicAccess.prototype.checkDomain
+    let observedMisses = 0
+    vi.spyOn(PublicAccess.prototype, 'checkDomain').mockImplementation(async function (
+      this: PublicAccess,
+      signal,
+      domain,
+      options,
+    ) {
+      calls.push({ countMiss: options?.countMiss })
+      vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new TypeError('network down'))
+      const result = await realCheckDomain.call(this, signal, domain, options)
+      observedMisses = this.consecutiveMisses
+      return result
+    })
+    await command('preferences', { mode: 'public', publicUrl: 'https://retry-miss.example.com' })
+    await command('start')
+    // Wait for the immediate startup probe tick (first attempt + 1 immediate retry) to complete.
+    await vi.waitFor(() => expect(calls.length).toBe(2))
+    expect(calls).toEqual([{ countMiss: false }, { countMiss: true }])
+    expect(observedMisses).toBe(1)
+    const after = await command('status')
+    expect(after.routeProbes?.domainResults?.['https://retry-miss.example.com']).toMatchObject({ ok: false })
+  }))
+
 it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission without legacy launch tokens', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-modern-'))
   const previous = process.env.DSH_HOME
