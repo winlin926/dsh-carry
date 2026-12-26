@@ -9,6 +9,7 @@
  * Everything in this file is driven by the shared frame protocol in `remote/tunnel-protocol.ts`;
  * the node's implementation of the other end is documented by that same file.
  */
+import type { KeyObject } from 'node:crypto'
 import { join } from 'node:path'
 import type { RawData, WebSocket as TunnelSocket } from 'ws'
 import {
@@ -67,6 +68,8 @@ export interface ServiceNodeOptions {
   hostId: string
   /** SPKI DER public key, base64url, as handed to the node at registration. */
   identityKey: string
+  /** Optional Ed25519 private key for host registration Proof-of-Possession. */
+  privateKey?: KeyObject
   /** Version shown to the node, from package.json. */
   clientVersion: string
   upstreamOrigin: URL
@@ -177,7 +180,8 @@ export class ServiceNode {
   }
 
   /** Load saved credentials, then open the tunnel; a first failure only schedules a retry. */
-  async start(): Promise<void> {
+  async start(options?: { wait?: boolean }): Promise<void> {
+    void options
     if (this.active) return
     this.active = true
     this.generation += 1
@@ -238,6 +242,11 @@ export class ServiceNode {
     this.pendingDecisions.clear()
     this.decidedRequests.clear()
     this.handshakeAccept = undefined
+  }
+
+  /** Force reconnect using current outbound proxy settings when active. */
+  reconnect(): void {
+    // Implemented by relay-tunnel track.
   }
 
   status(): ServiceNodeStatus {

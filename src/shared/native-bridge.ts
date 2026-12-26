@@ -22,6 +22,8 @@ export interface DshCarryNativeBridge {
   reportLaunchTiming?(jsonPayload: string): boolean
   /** Optional v1 extension: current Android transport label (wifi/cellular/ethernet/vpn/none). */
   getNetworkType?(): string
+  /** Optional v1 extension: JSON `{"physical":"wifi"|"ethernet"|"cellular"|"none"|"unknown","vpn":boolean}` for transport + VPN detection. */
+  getNetworkState?(): string
   /** Optional v1 extension: opens the native full-screen App Settings page without closing the current session. */
   openAppSettings?(): boolean
   /** Optional v1 extension: opens the native in-app update dialog (using the connected host for LAN acceleration). */

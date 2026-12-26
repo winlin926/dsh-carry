@@ -43,6 +43,8 @@ export interface CertificateManagerOptions {
   log?(message: string): void
   beforeIssue?(domain: string): Promise<void>
   issue?(request: { domain: string; challengeDir: string }): Promise<{ certificate: string; key: string }>
+  /** Optional predicate checked before scheduled auto-renewal runs; defaults to true. */
+  shouldAutoRenew?(): boolean
 }
 
 type DeployedCertificate = { expiresAt: number; selfSigned: boolean }
