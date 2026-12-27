@@ -59,7 +59,7 @@ internal object RouteAccess {
         mirror: (String, String) -> Boolean,
         advertised: (HostRecord, String) -> Boolean = ::advertisedByGateway,
         check: (String, String) -> AuthCheckResult = ::checkAuthorization,
-        setOriginCookie: (String, String) -> Boolean = { _, _ -> false },
+        setOriginCookie: (String, String, Int) -> Boolean = { _, _, _ -> false },
         requestLan: (String, String, String) -> String? = ::requestLanCredential,
     ): AuthCheckResult {
         if (!candidate(record, target, separate)) return AuthCheckResult.UNAUTHORIZED
@@ -132,7 +132,7 @@ internal object RouteAccess {
         sourceCookieHeader: String?,
         advertised: (HostRecord, String) -> Boolean,
         requestLan: (String, String, String) -> String?,
-        setOriginCookie: (String, String) -> Boolean,
+        setOriginCookie: (String, String, Int) -> Boolean,
         check: (String, String) -> AuthCheckResult,
         fallback: AuthCheckResult,
     ): AuthCheckResult {
@@ -142,7 +142,7 @@ internal object RouteAccess {
         if (!CREDENTIAL_PATTERN.matches(issued)) return fallback
         val result = check(target, "dsh_rc=$issued")
         if (result != AuthCheckResult.AUTHORIZED) return result
-        return if (setOriginCookie(target, issued)) result else AuthCheckResult.TRANSIENT_ERROR
+        return if (setOriginCookie(target, issued, 0)) result else AuthCheckResult.TRANSIENT_ERROR
     }
 
     /** Old hosts without /rc/lan-credential return 404/405 and degrade silently. */
@@ -182,7 +182,7 @@ internal object RouteAccess {
         record: HostRecord,
         publicOrigin: String,
         cookies: (String) -> String?,
-        setOriginCookie: (String, String) -> Boolean,
+        setOriginCookie: (String, String, Int) -> Boolean,
         check: (String, String) -> AuthCheckResult = ::checkAuthorization,
     ): AuthCheckResult {
         if (!publicOrigin.startsWith("https://") || !BootstrapKeyStore.hasPendingKey(publicOrigin)) {
@@ -190,6 +190,8 @@ internal object RouteAccess {
         }
         val deviceId = record.effectiveRoutes()
             .filter { it.type == HostRouteType.LAN || it.origin == publicOrigin }
+            .sortedBy { it.origin == publicOrigin }
+            .asSequence()
             .mapNotNull { route ->
                 credentialValue(cookies(route.origin), route.type == HostRouteType.SELF_HOSTED)?.substringBefore('.')
             }
@@ -220,10 +222,11 @@ internal object RouteAccess {
                 .toString()
             connection.outputStream.use { it.write(payload.toByteArray(StandardCharsets.UTF_8)) }
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return AuthCheckResult.UNAUTHORIZED
-            val issued = discoveryDocument(connection)?.optString("credential", "") ?: return AuthCheckResult.UNAUTHORIZED
+            val response = discoveryDocument(connection) ?: return AuthCheckResult.UNAUTHORIZED
+            val issued = response.optString("credential", "")
             if (!CREDENTIAL_PATTERN.matches(issued)) return AuthCheckResult.UNAUTHORIZED
             if (check(publicOrigin, "dsh_rc=$issued") != AuthCheckResult.AUTHORIZED) return AuthCheckResult.UNAUTHORIZED
-            if (!setOriginCookie(publicOrigin, issued)) return AuthCheckResult.TRANSIENT_ERROR
+            if (!setOriginCookie(publicOrigin, issued, response.optInt("maxAge", 0))) return AuthCheckResult.TRANSIENT_ERROR
             BootstrapKeyStore.clear(publicOrigin)
             AuthCheckResult.AUTHORIZED
         } catch (_: Exception) {

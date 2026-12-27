@@ -26,17 +26,6 @@ class GeckoSessionEnginePolicyTest {
     }
 
     @Test
-    fun switchingBetweenTwoWifiNetworksNotifiesOnce() {
-        val d = NetworkChangeDebouncer(500)
-        d.baseline(NetworkChangePolicy.WIFI)
-        assertTrue(d.onSignal(NetworkChangePolicy.WIFI, 100, networkChanged = true))
-        assertFalse(d.onSignal(NetworkChangePolicy.WIFI, 150))
-        assertTrue(d.shouldEmit(600))
-        assertTrue(d.consume())
-        assertFalse(d.consume())
-    }
-
-    @Test
     fun userAgentAppendsDshCarryVersionToStandardMobileUa() {
         assertEquals(
             "Mozilla/5.0 (Android 15; Mobile; rv:150.0) Gecko/150.0 Firefox/150.0 DshCarry/0.1.0",
@@ -104,28 +93,14 @@ class GeckoSessionEnginePolicyTest {
     }
 
     @Test
-    fun physicalAndVpnAreSeparatedAndCellularVpnDependsOnLanReachability() {
-        val cellularVpn = NetworkChangePolicy.VPN or NetworkChangePolicy.CELLULAR
-        val wifiVpn = NetworkChangePolicy.VPN or NetworkChangePolicy.WIFI
-
-        assertEquals(NetworkState("cellular", true), NetworkChangePolicy.state(cellularVpn))
-        assertEquals("""{"physical":"cellular","vpn":true}""", NetworkChangePolicy.state(cellularVpn).toJson())
-        assertEquals(NetworkState("wifi", true), NetworkChangePolicy.state(wifiVpn))
-        assertEquals("""{"physical":"wifi","vpn":true}""", NetworkChangePolicy.state(wifiVpn).toJson())
-
-        assertTrue(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.CELLULAR))
-        assertTrue(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.NONE))
-        assertFalse(NetworkChangePolicy.shouldPauseLan(NetworkChangePolicy.WIFI or NetworkChangePolicy.CELLULAR))
-        assertFalse(NetworkChangePolicy.shouldPauseLan(wifiVpn))
-
-        // Cellular+VPN needs a short LAN reachability probe: WireGuard/Tailscale keeps LAN; Clash/AdGuard pauses LAN.
-        assertTrue(NetworkChangePolicy.needsVpnLanProbe(cellularVpn))
-        assertFalse(NetworkChangePolicy.needsVpnLanProbe(wifiVpn))
-        assertFalse(NetworkChangePolicy.needsVpnLanProbe(NetworkChangePolicy.CELLULAR))
-        assertFalse(NetworkChangePolicy.shouldPauseLan(cellularVpn, lanReachableOverVpn = true))
-        assertTrue(NetworkChangePolicy.shouldPauseLan(cellularVpn, lanReachableOverVpn = false))
-        assertEquals("cellular", NetworkChangePolicy.typeName(cellularVpn))
-        assertEquals("wifi", NetworkChangePolicy.typeName(wifiVpn))
+    fun onlyOfflineAndPlainCellularPauseLanImmediately() {
+        assertTrue(NetworkState.NONE.shouldPauseLan())
+        assertTrue(NetworkState("cellular", false).shouldPauseLan())
+        val vpn = NetworkState("cellular", true)
+        assertFalse(vpn.shouldPauseLan())
+        assertTrue(vpn.needsVpnLanProbe())
+        assertEquals("cellular", vpn.legacyType())
+        assertFalse(NetworkState("wifi", true).needsVpnLanProbe())
     }
 
     @Test
@@ -156,66 +131,6 @@ class GeckoSessionEnginePolicyTest {
         cache.invalidateHost(host)
         assertNull(cache.get(host, wifi))
         assertNull(cache.get(host, cellularVpn))
-    }
-
-    @Test
-    fun networkTransportMaskDetectsWifiCellularAndVpnChanges() {
-        assertEquals(NetworkChangePolicy.WIFI, NetworkChangePolicy.mask(true, false, false, false))
-        assertEquals(NetworkChangePolicy.CELLULAR, NetworkChangePolicy.mask(false, true, false, false))
-        assertEquals(
-            NetworkChangePolicy.WIFI or NetworkChangePolicy.VPN,
-            NetworkChangePolicy.mask(true, false, false, true),
-        )
-        assertEquals(NetworkChangePolicy.ETHERNET, NetworkChangePolicy.mask(false, false, true, false))
-        assertEquals(NetworkChangePolicy.OTHER, NetworkChangePolicy.mask(false, false, false, false))
-        assertEquals(NetworkChangePolicy.NONE, 0)
-        assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI))
-        assertEquals("ethernet", NetworkChangePolicy.typeName(NetworkChangePolicy.ETHERNET))
-        assertEquals("cellular", NetworkChangePolicy.typeName(NetworkChangePolicy.CELLULAR))
-        assertEquals("vpn", NetworkChangePolicy.typeName(NetworkChangePolicy.VPN))
-        assertEquals("none", NetworkChangePolicy.typeName(NetworkChangePolicy.NONE))
-        assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI or NetworkChangePolicy.CELLULAR))
-        assertEquals("wifi", NetworkChangePolicy.typeName(NetworkChangePolicy.WIFI or NetworkChangePolicy.VPN))
-    }
-
-    @Test
-    fun debouncerIgnoresBaselineAndSameTransport() {
-        val debouncer = NetworkChangeDebouncer(500L)
-        debouncer.baseline(NetworkChangePolicy.WIFI)
-        assertFalse(debouncer.onSignal(NetworkChangePolicy.WIFI, 1_000L))
-        assertFalse(debouncer.isDirty())
-        assertFalse(debouncer.shouldEmit(2_000L))
-    }
-
-    @Test
-    fun debouncerCoalescesTransportSwitchIntoOneEventAfter500ms() {
-        val debouncer = NetworkChangeDebouncer(500L)
-        debouncer.baseline(NetworkChangePolicy.WIFI)
-        // Wi-Fi -> none -> cellular during handover: each change restarts the 500ms window.
-        assertTrue(debouncer.onSignal(NetworkChangePolicy.NONE, 1_000L))
-        assertTrue(debouncer.isDirty())
-        assertFalse(debouncer.shouldEmit(1_499L))
-        assertTrue(debouncer.onSignal(NetworkChangePolicy.CELLULAR, 1_200L))
-        assertFalse(debouncer.shouldEmit(1_500L))
-        assertFalse(debouncer.shouldEmit(1_699L))
-        assertTrue(debouncer.shouldEmit(1_700L))
-        assertTrue(debouncer.consume())
-        assertFalse(debouncer.shouldEmit(2_000L))
-        assertFalse(debouncer.consume())
-    }
-
-    @Test
-    fun debouncerReemitsWhenTransportFlapsBackAndSupportsCancel() {
-        val debouncer = NetworkChangeDebouncer(500L)
-        debouncer.baseline(NetworkChangePolicy.WIFI)
-        assertTrue(debouncer.onSignal(NetworkChangePolicy.CELLULAR, 10L))
-        assertTrue(debouncer.onSignal(NetworkChangePolicy.WIFI, 20L))
-        assertTrue(debouncer.shouldEmit(520L))
-        assertTrue(debouncer.consume())
-        assertTrue(debouncer.onSignal(NetworkChangePolicy.NONE, 1_000L))
-        debouncer.cancel()
-        assertFalse(debouncer.isDirty())
-        assertFalse(debouncer.shouldEmit(5_000L))
     }
 
     @Test

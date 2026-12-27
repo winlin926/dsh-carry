@@ -41,7 +41,7 @@ function loadContentScript(env?: { document?: unknown; MutationObserver?: unknow
   } as Record<string, any>
   const window = {
     wrappedJSObject: pageWindow,
-    location: { origin: 'https://rc.example' },
+    location: { origin: 'https://rc.example', pathname: '/' },
     dispatchEvent: (event: FakeEvent) => {
       events.push(event.type)
       return true
@@ -626,4 +626,14 @@ it('reports restore results under the native id, never confirms an error page, a
     clock.mockRestore()
     vi.useRealTimers()
   }
+})
+
+it('restricts the native bootstrap key to the active pairing page', () => {
+  const content = loadContentScript()
+  content.window.location.pathname = '/pair'
+  content.init({ pairingBootstrapKey: 'key' })
+  const bridge = content.pageWindow.dshCarryNative
+  expect(bridge.getPairingBootstrapKey()).toBe('key')
+  content.window.location.pathname = '/'
+  expect(bridge.getPairingBootstrapKey()).toBe('')
 })

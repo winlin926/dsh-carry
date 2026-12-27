@@ -440,7 +440,7 @@ internal object GeckoRuntimeHolder {
     }
 
     /** Writes an independent scoped credential to one exact origin; never logs the credential. */
-    fun setOriginCookie(originRaw: String, credential: String, timeoutMs: Long = 1800L): Boolean {
+    fun setOriginCookie(originRaw: String, credential: String, maxAge: Int, timeoutMs: Long = 1800L): Boolean {
         val origin = HostUrlPolicy.normalizeHostOrigin(originRaw) ?: return false
         if (!CREDENTIAL_PATTERN.matches(credential)) return false
         val id = UUID.randomUUID().toString()
@@ -450,6 +450,7 @@ internal object GeckoRuntimeHolder {
             .put("type", "setOriginCookie")
             .put("origin", origin)
             .put("credential", credential)
+            .put("maxAge", maxAge)
             .put("id", id)
         if (!postCookieMessage(message)) {
             pendingSetOriginWaiters.remove(id)
@@ -468,16 +469,6 @@ internal object GeckoRuntimeHolder {
             pendingSetOriginResults.remove(id)
             synchronized(cookieCommandLock) { pendingCookieCommands.remove(message) }
         }
-    }
-
-    /** Arms or clears the one-time LAN pairing bootstrap public key in the bridge extension. */
-    fun setPairingBootstrapKey(publicOrigin: String, spkiBase64: String?) {
-        val origin = HostUrlPolicy.normalizeHostOrigin(publicOrigin) ?: return
-        val message = JSONObject()
-            .put("type", "setPairingBootstrapKey")
-            .put("origin", origin)
-            .put("key", spkiBase64 ?: JSONObject.NULL)
-        postCookieMessage(message)
     }
 
     private fun postCookieMessage(message: JSONObject): Boolean {

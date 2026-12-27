@@ -104,10 +104,9 @@ internal object LaunchTiming {
 
     internal fun detectNetworkState(context: Context?): NetworkState {
         val cm = context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return NetworkState("unknown", false)
+            ?: return NetworkState.UNKNOWN
         val caps = runCatching { cm.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
-            ?: return NetworkState("none", false)
-        return NetworkChangePolicy.fromCapabilities(caps)
+        return NetworkState.fromCapabilities(caps)
     }
 
     internal fun detectNetworkType(context: Context?): String =

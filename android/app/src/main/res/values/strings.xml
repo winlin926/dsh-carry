@@ -33,7 +33,7 @@
     <string name="settings_connection_route">Connection route</string>
     <string name="settings_route_auto">Auto</string>
     <string name="settings_route_auto_with_detail">Auto · %1$s</string>
-    <string name="settings_route_auto_desc">Use the fastest available connection</string>
+    <string name="settings_route_auto_desc">Switch when another connection stays faster</string>
     <string name="settings_route_recommended">Recommended</string>
     <string name="settings_route_reprobe">Re-check</string>
     <string name="settings_route_sheet_hint">Your preference is saved. If that route is unavailable, another connection can be used temporarily.</string>

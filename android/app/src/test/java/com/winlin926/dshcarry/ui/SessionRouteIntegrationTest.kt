@@ -22,6 +22,101 @@ class SessionRouteIntegrationTest {
         HostRoute(HostRouteType.LAN, other), HostRoute(HostRouteType.LAN, home), HostRoute(HostRouteType.LAN, lan),
     ), preferredRouteOrigin = home)
 
+    @Test fun autoComparesTheSameRoutesRegardlessOfSavedOrActiveOrigin() {
+        val second = "https://second.example"
+        val relay = "https://relay.example"
+        val routes = host.routes + listOf(
+            HostRoute(HostRouteType.PUBLIC, public), HostRoute(HostRouteType.PUBLIC, second),
+            HostRoute(HostRouteType.SELF_HOSTED, relay),
+        )
+        val eligible = setOf(public, second, lan, home)
+        for (saved in eligible) for (active in eligible) {
+            val record = host.copy(origin = saved, routes = routes, preferredRouteOrigin = null)
+            val candidates = LanEntryPolicy.alternateEntries(record, active, NetworkState("wifi", false),
+                null, null, { it == other }, { null })
+            assertEquals("$saved via $active", eligible - active, candidates.toSet())
+            assertEquals(candidates.distinct(), candidates)
+        }
+    }
+
+    @Test fun reloadingNeedsAMeaningfulWinEvenOnLowLatencyNetworks() {
+        for ((slow, fast) in listOf(40L to 5L, 30L to 2L, 8L to 4L)) {
+            assertTrue(LanEntryPolicy.worthNavigating(slow, fast))
+            assertFalse(LanEntryPolicy.worthNavigating(fast, slow))
+        }
+        for ((slow, fast) in listOf(5L to 3L, 40L to 38L, 900L to 850L)) {
+            assertFalse(LanEntryPolicy.worthNavigating(slow, fast))
+        }
+    }
+
+    @Test fun twoWinsAreRequiredAndFastestUnauthorizedOrForeignEntryDoesNotBlockTheNext() = runBlocking {
+        for ((active, authorized) in listOf(public to lan, lan to public)) {
+            val checks = mutableListOf<String>()
+            val choice = LanEntryPolicy.chooseForSession(
+                active, listOf(authorized, home, other), "known", null, { null },
+                probe = { origin ->
+                    val ms = when (origin) {
+                        active -> 40L
+                        authorized -> 5L
+                        home -> 3L
+                        else -> 1L
+                    }
+                    ProbeResult(true, ms, fingerprint = if (origin == other) "foreign" else "known")
+                },
+                authorize = {
+                    checks.add(it)
+                    if (it == authorized) AuthCheckResult.AUTHORIZED else AuthCheckResult.UNAUTHORIZED
+                },
+            )
+            assertEquals(listOf(home, authorized), checks)
+            assertEquals(LanEntryPolicy.Choice(authorized, 5L, LanEntryPolicy.Reason.FASTER), choice)
+        }
+    }
+
+    @Test fun aSingleSpikeAnActivePinOrAFasterWebRtcChannelPreventsNavigation() = runBlocking {
+        suspend fun compare(pin: String? = null, direct: Long? = null): LanEntryPolicy.Choice? {
+            var samples = 0
+            return LanEntryPolicy.chooseForSession(
+                public, listOf(lan), "known", pin, { direct },
+                probe = { origin ->
+                    val ms = if (origin == public) 40L else if (++samples == 1) 5L else 60L
+                    ProbeResult(true, ms, fingerprint = "known")
+                },
+                authorize = { error("must not touch credentials") },
+            ).also { assertEquals(if (pin == null && direct == null) 2 else 0, samples) }
+        }
+        assertNull(compare())
+        assertNull(compare(pin = public))
+        assertNull(compare(direct = 2L))
+    }
+
+    @Test fun aLostPinnedEntryCanFailOverAndOnlyDefiniteRejectionNeedsPairing() = runBlocking {
+        for (result in AuthCheckResult.entries) {
+            val choice = LanEntryPolicy.chooseForSession(
+                lan, listOf(public), "known", lan, { null },
+                probe = { if (it == lan) ProbeResult.OFFLINE else ProbeResult(true, 90L, fingerprint = "known") },
+                authorize = { result },
+            )
+            val expected = when (result) {
+                AuthCheckResult.AUTHORIZED -> LanEntryPolicy.Reason.FAILOVER
+                AuthCheckResult.TRANSIENT_ERROR -> null
+                AuthCheckResult.REVOKED, AuthCheckResult.UNAUTHORIZED -> LanEntryPolicy.Reason.NEEDS_PAIRING
+            }
+            assertEquals(result.name, expected, choice?.reason)
+        }
+    }
+
+    @Test fun aRejectedShortcutNeverPromptsWhileTheCurrentEntryWorks() = runBlocking {
+        var attempted = false
+        val choice = LanEntryPolicy.chooseForSession(
+            public, listOf(lan), "known", null, { null },
+            probe = { ProbeResult(true, if (it == public) 40L else 5L, fingerprint = "known") },
+            authorize = { attempted = true; AuthCheckResult.UNAUTHORIZED },
+        )
+        assertTrue(attempted)
+        assertNull(choice)
+    }
+
     @Test fun returnsHomeOnlyAfterFingerprintAdvertisementAndAuthenticatedPing() = runBlocking {
         val candidates = LanEntryPolicy.alternateEntries(host, public, NetworkState("wifi", false), null,
             RouteReachabilityCache.Entry.Reachable(other), { false }, { null })
@@ -127,7 +222,7 @@ class SessionRouteIntegrationTest {
             mirror = { _, _ -> error("plaintext mirror") },
             advertised = { _, _ -> true },
             check = { _, cookie -> if (cookie == "dsh_rc=$issued") AuthCheckResult.AUTHORIZED else AuthCheckResult.UNAUTHORIZED },
-            setOriginCookie = { origin, credential -> written.add(origin to credential); true },
+            setOriginCookie = { origin, credential, _ -> written.add(origin to credential); true },
             requestLan = { _, _, header ->
                 assertEquals("dsh_rc=public-new", header)
                 issued

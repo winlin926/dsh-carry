@@ -45,7 +45,7 @@ class RouteAccessTest {
             mirror = { _, _ -> error("plaintext mirror forbidden") },
             advertised = { _, _ -> true },
             check = { _, value -> if (value == "dsh_rc=$issued") AuthCheckResult.AUTHORIZED else AuthCheckResult.UNAUTHORIZED },
-            setOriginCookie = { origin, credential -> written.add(origin to credential); true },
+            setOriginCookie = { origin, credential, _ -> written.add(origin to credential); true },
             requestLan = { _, _, header ->
                 assertEquals(publicCookie, header)
                 issued
@@ -62,7 +62,7 @@ class RouteAccessTest {
             mirror = { _, _ -> error("plaintext mirror forbidden") },
             advertised = { _, _ -> true },
             check = { _, _ -> AuthCheckResult.UNAUTHORIZED },
-            setOriginCookie = { origin, credential -> written.add(origin to credential); true },
+            setOriginCookie = { origin, credential, _ -> written.add(origin to credential); true },
             requestLan = { _, _, _ -> null },
         )
         assertEquals(AuthCheckResult.UNAUTHORIZED, legacy)

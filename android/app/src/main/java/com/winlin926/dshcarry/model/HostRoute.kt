@@ -60,11 +60,9 @@ fun sanitizeRoutes(routes: List<HostRoute>?): List<HostRoute> {
 const val MAX_HOST_ROUTES = 8
 
 fun HostRecord.effectiveRoutes(): List<HostRoute> {
-    val primary = HostRoute(HostRouteType.forHost(kind, origin), origin)
     val declared = sanitizeRoutes(routes)
-    if (declared.isEmpty()) return listOf(primary)
     if (declared.any { it.origin == origin }) return declared
-    return listOf(primary) + declared.filter { it.origin != origin }
+    return listOf(HostRoute(HostRouteType.forHost(kind, origin), origin)) + declared
 }
 
 fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {

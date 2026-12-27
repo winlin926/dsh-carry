@@ -6,62 +6,106 @@ import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import com.winlin926.dshcarry.net.ProbeResult
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 import java.net.URI
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 
-/** Pure selection rules for native LAN fast entry and public fallback routing. */
+/** Shared candidate and latency rules for opening and moving a session. */
 internal object LanEntryPolicy {
+    // Same margin as LineSelector. Cross-origin changes must also win two separate rounds.
+    fun worthNavigating(currentMs: Long, targetMs: Long): Boolean =
+        currentMs - targetMs >= maxOf(3L, (currentMs + 9) / 10)
+
+    enum class Reason { FASTER, FAILOVER, NEEDS_PAIRING }
+    data class Choice(val origin: String, val latencyMs: Long, val reason: Reason)
+
+    /** Probe without credentials. Only authorize stable winners, in latency order. */
+    suspend fun chooseForSession(
+        active: String,
+        alternatives: List<String>,
+        fingerprint: String,
+        preferred: String?,
+        directLatency: () -> Long?,
+        probe: suspend (String) -> ProbeResult,
+        authorize: suspend (String) -> RouteAccess.AuthCheckResult,
+    ): Choice? {
+        if (alternatives.isEmpty() || fingerprint.isBlank()) return null
+        suspend fun measure(origin: String) = probe(origin).takeIf { it.matches(fingerprint) }?.latencyMs
+        // A healthy manual choice needs no competing probes. An unavailable one can still fail over.
+        if (preferred == active && (directLatency() != null || measure(active) != null)) return null
+        if (directLatency()?.let { !worthNavigating(it, 0L) } == true) return null
+
+        var reason = Reason.FAILOVER
+        suspend fun round(targets: List<String>): List<Choice> = coroutineScope {
+            val times = (targets + active).map { origin -> async { origin to measure(origin) } }.awaitAll().toMap()
+            // The active document may already be using a faster WebRTC channel.
+            val current = listOfNotNull(times[active], directLatency()).minOrNull()
+            // Only two misses justify interrupting the user with a recovery prompt.
+            if (current != null) reason = Reason.FASTER
+            targets.mapNotNull { origin ->
+                val ms = times[origin] ?: return@mapNotNull null
+                if (current != null && (preferred == active || !worthNavigating(current, ms))) return@mapNotNull null
+                Choice(origin, ms, reason)
+            }
+        }
+        val first = round(alternatives)
+        if (first.isEmpty()) return null
+        delay(500L)
+        val confirmed = round(first.map { it.origin })
+            .sortedWith(compareBy<Choice> { it.origin != preferred }.thenBy { it.latencyMs })
+        var rejected: Choice? = null
+        for (candidate in confirmed) {
+            val result = authorize(candidate.origin)
+            if (result == RouteAccess.AuthCheckResult.AUTHORIZED) return candidate
+            if (reason == Reason.FAILOVER && rejected == null && isAuthorizationRejection(result)) {
+                rejected = candidate.copy(reason = Reason.NEEDS_PAIRING)
+            }
+        }
+        return rejected
+    }
+
+    /** Avoid an extra network round trip when there is only one possible entry. */
+    fun launchCandidates(
+        record: HostRecord?, canonical: String, networkState: NetworkState, requested: String?,
+        cached: RouteReachabilityCache.Entry?, isRevoked: (String) -> Boolean, findPaired: (String) -> HostRecord?,
+    ): List<String> {
+        if (record == null || record.fingerprint.isNullOrBlank()) return emptyList()
+        val alternates = alternateEntries(record, canonical, networkState, requested, cached, isRevoked, findPaired)
+        if (alternates.isEmpty() || isRevoked(canonical)) return alternates
+        if (isLanOrigin(record, canonical) && !networkState.isLocalPhysical() && !networkState.needsVpnLanProbe()) {
+            return alternates
+        }
+        return alternates + canonical
+    }
+
     fun alternateEntries(
         record: HostRecord,
-        canonical: String,
+        active: String,
         networkState: NetworkState,
         requestedEntryOrigin: String?,
         cached: RouteReachabilityCache.Entry?,
         isRevoked: (String) -> Boolean,
         findPaired: (String) -> HostRecord?,
     ): List<String> {
-        val ordered = ArrayList<String>()
-        fun addIfEligible(candidate: String?) {
-            val normalized = candidate?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return
-            if (normalized == canonical || normalized in ordered) return
-            if (isRevoked(normalized)) return
-            if (!RouteAccess.candidate(record, normalized, findPaired(normalized))) return
-            ordered.add(normalized)
+        val routes = record.effectiveRoutes()
+        if (routes.none { it.origin == active }) return emptyList()
+        val skipLan = networkState.needsVpnLanProbe() && cached == RouteReachabilityCache.Entry.Unreachable
+        val lan = if (skipLan) emptyList() else selectCandidates(record, active, networkState)
+        val public = routes.filter { it.type != HostRouteType.LAN }.map { it.origin }
+        val ordered = linkedSetOf<String>()
+        requestedEntryOrigin?.let(HostUrlPolicy::normalizeHostOrigin)?.let(ordered::add)
+        record.preferredRouteOrigin?.takeIf { it in lan || it in public }?.let(ordered::add)
+        (cached as? RouteReachabilityCache.Entry.Reachable)?.origin?.takeIf { it in lan }?.let(ordered::add)
+        ordered.addAll(lan)
+        ordered.addAll(public)
+        return ordered.filter { origin ->
+            origin != active && !isRevoked(origin) && RouteAccess.candidate(record, origin, findPaired(origin))
         }
-        addIfEligible(requestedEntryOrigin)
-        val preferred = record.preferredRouteOrigin
-        if (preferred != null && preferred != canonical &&
-            record.effectiveRoutes().any { it.origin == preferred && it.type != HostRouteType.LAN }
-        ) {
-            addIfEligible(preferred)
-        }
-        val skipLanForCachedVpn = networkState.needsVpnLanProbe() && cached == RouteReachabilityCache.Entry.Unreachable
-        if (!skipLanForCachedVpn) {
-            val cachedOrigin = (cached as? RouteReachabilityCache.Entry.Reachable)?.origin
-            val lanCandidates = selectCandidates(
-                record = record,
-                currentOrigin = canonical,
-                networkState = networkState,
-                pairingLaunch = false,
-            )
-            if (preferred !in lanCandidates && cachedOrigin != null && cachedOrigin in lanCandidates) {
-                addIfEligible(cachedOrigin)
-            }
-            for (lan in lanCandidates) addIfEligible(lan)
-        }
-        // A LAN canonical always keeps its public routes as fallbacks: off local networks they are the
-        // only way in, on local Wi-Fi they wait behind LAN candidates via [lanFirstPreference].
-        val canonicalIsLan = record.effectiveRoutes().firstOrNull { it.origin == canonical }?.type == HostRouteType.LAN ||
-            HostUrlPolicy.isPrivateOrLoopbackHost(runCatching { URI(canonical).host }.getOrNull().orEmpty())
-        // Public routes stay behind LAN candidates on local networks: they are fallbacks for a dead or
-        // unauthorized LAN entry, never a reason to skip LAN when it works (see [lanFirstPreference]).
-        if (canonicalIsLan) {
-            for (pub in publicCandidates(record, canonical, isRevoked)) {
-                addIfEligible(pub)
-            }
-        }
-        return ordered
     }
 
     /**
@@ -91,21 +135,13 @@ internal object LanEntryPolicy {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return false
         val route = record?.effectiveRoutes()?.firstOrNull { it.origin == normalized }
         if (route != null) return route.type == HostRouteType.LAN
-        return HostUrlPolicy.isPrivateOrLoopbackHost(runCatching { URI(normalized).host }.getOrNull().orEmpty())
+        return HostUrlPolicy.isPrivateOrLoopbackHost(URI(normalized).host.orEmpty())
     }
 
-    /**
-     * Probe winner preference on a local physical network. A live manual preference pins that exact
-     * route. Without a manual pin, concurrent LAN and PUBLIC probes race by real latency: the first
-     * verified candidate wins, so a slow public tunnel never makes the app wait for LAN and vice versa.
-     */
-    fun lanFirstPreference(record: HostRecord?, candidates: List<String>, networkState: NetworkState): (String) -> Boolean {
-        if (!networkState.isLocalPhysical()) return { true }
-        val preferred = livePreference(record)
-        if (preferred != null && preferred.origin in candidates) {
-            return { it == preferred.origin }
-        }
-        return { true }
+    /** Only an eligible manual choice can outrank the first verified response. */
+    fun probePreference(record: HostRecord?, candidates: List<String>): (String) -> Boolean {
+        val preferred = livePreference(record)?.origin?.takeIf { it in candidates }
+        return { preferred == null || it == preferred }
     }
 
     /** Definite authorization rejections only: transient probe/auth errors are not missing pairing. */
@@ -134,49 +170,16 @@ internal object LanEntryPolicy {
         record: HostRecord?,
         currentOrigin: String,
         networkState: NetworkState,
-        pairingLaunch: Boolean = false,
     ): List<String> {
-        if (pairingLaunch) return emptyList()
         if (!networkState.isLocalPhysical() && !networkState.needsVpnLanProbe()) return emptyList()
         val current = HostUrlPolicy.normalizeHostOrigin(currentOrigin) ?: return emptyList()
         val host = record ?: return emptyList()
         val routes = host.effectiveRoutes()
         if (routes.none { it.origin == current }) return emptyList()
-        // Only a live LAN preference reorders candidates. A public preference or a stale value keeps the
-        // default order: LAN routes remain available as temporary fallbacks and are never saved back.
-        val preferredLan = livePreference(host)?.takeIf { it.type == HostRouteType.LAN }?.origin
-        val lanRoutes = routes
-            .filter { it.type == HostRouteType.LAN }
-            .mapNotNull { HostUrlPolicy.normalizeHostOrigin(it.origin) }
-            .distinct()
-        if (lanRoutes.isEmpty()) return emptyList()
-        val ordered = ArrayList<String>(lanRoutes.size)
-        if (preferredLan != null && preferredLan != current) {
-            ordered.add(preferredLan)
-        }
-        for (lan in lanRoutes) {
-            if (lan != current && lan.startsWith("https://") && lan !in ordered) ordered.add(lan)
-        }
-        for (lan in lanRoutes) {
-            if (lan != current && !lan.startsWith("https://") && lan !in ordered) ordered.add(lan)
-        }
-        return ordered
-    }
-
-    /** Convenience single-target selector kept for compatibility with existing callers/tests. */
-    fun select(
-        record: HostRecord?,
-        currentOrigin: String,
-        networkType: String,
-        pairingLaunch: Boolean = false,
-    ): String? {
-        if (networkType != "wifi") return null
-        return selectCandidates(
-            record = record,
-            currentOrigin = currentOrigin,
-            networkState = NetworkState.fromLegacyType(networkType),
-            pairingLaunch = pairingLaunch,
-        ).firstOrNull()
+        val preferred = host.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+        return routes.filter { it.type == HostRouteType.LAN && it.origin != current }
+            .map { it.origin }
+            .sortedBy { if (it == preferred) 0 else if (it.startsWith("https://")) 1 else 2 }
     }
 
     /**
@@ -202,44 +205,18 @@ internal object LanEntryPolicy {
         val routes = host.effectiveRoutes()
         val activeRoute = routes.firstOrNull { it.origin == active }
         val activeIsLan = activeRoute?.type == HostRouteType.LAN ||
-            HostUrlPolicy.isPrivateOrLoopbackHost(runCatching { java.net.URI(active).host ?: "" }.getOrDefault(""))
+            HostUrlPolicy.isPrivateOrLoopbackHost(URI(active).host.orEmpty())
         if (!activeIsLan) return null
-        val nonLan = routes.filter { it.type != HostRouteType.LAN && it.origin != active && !isRevoked(it.origin) }
-        if (nonLan.isEmpty()) return null
         val preferred = host.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) }
-        if (preferred != null) {
-            nonLan.firstOrNull { it.origin == preferred }?.let { return it.origin }
-        }
-        nonLan.firstOrNull { it.origin == host.origin }?.let { return it.origin }
-        nonLan.firstOrNull { it.type == HostRouteType.PUBLIC }?.let { return it.origin }
-        return nonLan.first().origin
-    }
-
-    /**
-     * Returns ordered alternate non-LAN routes for a LAN-paired host when on cellular/offline LAN.
-     */
-    fun publicCandidates(
-        record: HostRecord?,
-        currentOrigin: String,
-        isRevoked: (String) -> Boolean = { false },
-    ): List<String> {
-        val current = HostUrlPolicy.normalizeHostOrigin(currentOrigin) ?: return emptyList()
-        val host = record ?: return emptyList()
-        val nonLan = host.effectiveRoutes()
-            .filter { it.type != HostRouteType.LAN && it.origin != current && !isRevoked(it.origin) }
-        if (nonLan.isEmpty()) return emptyList()
-        val preferred = host.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) }
-        val ordered = ArrayList<String>(nonLan.size)
-        if (preferred != null) {
-            nonLan.firstOrNull { it.origin == preferred }?.let { ordered.add(it.origin) }
-        }
-        nonLan.firstOrNull { it.origin == host.origin }?.let { if (it.origin !in ordered) ordered.add(it.origin) }
-        for (route in nonLan) {
-            if (route.type == HostRouteType.PUBLIC && route.origin !in ordered) ordered.add(route.origin)
-        }
-        for (route in nonLan) {
-            if (route.origin !in ordered) ordered.add(route.origin)
-        }
-        return ordered
+        return routes
+            .filter { it.type != HostRouteType.LAN && it.origin != active && !isRevoked(it.origin) }
+            .minByOrNull {
+                when {
+                    it.origin == preferred -> 0
+                    it.origin == host.origin -> 1
+                    it.type == HostRouteType.PUBLIC -> 2
+                    else -> 3
+                }
+            }?.origin
     }
 }

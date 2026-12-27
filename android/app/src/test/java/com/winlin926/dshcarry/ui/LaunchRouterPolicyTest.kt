@@ -36,23 +36,15 @@ class LaunchRouterPolicyTest {
     }
 
     @Test
-    fun lanFastEntryIsOnlySelectedOnWifiWithARememberedLanRoute() {
+    fun lanCandidatesExcludeCurrentAndUnrelatedHosts() {
         val public = "https://dsh.example"
         val lan = "http://192.168.8.176:43128"
-        val record = HostRecord(
-            id = "h1",
-            name = "desktop",
-            origin = public,
-            kind = HostRecord.KIND_GATEWAY,
-            routes = listOf(HostRoute(HostRouteType.PUBLIC, public), HostRoute(HostRouteType.LAN, lan)),
-        )
-        assertEquals(lan, LanEntryPolicy.select(record, public, "wifi"))
-        assertNull(LanEntryPolicy.select(record, public, "cellular"))
-        assertNull(LanEntryPolicy.select(record, public, "ethernet"))
-        assertNull(LanEntryPolicy.select(record, public, "wifi", pairingLaunch = true))
-        assertNull(LanEntryPolicy.select(record, lan, "wifi"))
-        assertNull(LanEntryPolicy.select(record, "https://other.example", "wifi"))
-        assertNull(LanEntryPolicy.select(record.copy(routes = listOf(HostRoute(HostRouteType.PUBLIC, public))), public, "wifi"))
+        val record = HostRecord("h1", "desktop", public, HostRecord.KIND_GATEWAY,
+            routes = listOf(HostRoute(HostRouteType.LAN, lan)))
+        val wifi = NetworkState("wifi", false)
+        assertEquals(listOf(lan), LanEntryPolicy.selectCandidates(record, public, wifi))
+        assertTrue(LanEntryPolicy.selectCandidates(record, lan, wifi).isEmpty())
+        assertTrue(LanEntryPolicy.selectCandidates(record, "https://other.example", wifi).isEmpty())
     }
 
     @Test
@@ -264,7 +256,7 @@ class LaunchRouterPolicyTest {
             LanEntryPolicy.alternateEntries(preferredRelay, pub, NetworkState("wifi", false), null, null, { false }, { null }),
         )
         // While probing, the manual public preference wins over LAN; LAN stays the deferred fallback.
-        val prefer = LanEntryPolicy.lanFirstPreference(preferredRelay, listOf(relay, lanHttps, lan), NetworkState("wifi", false))
+        val prefer = LanEntryPolicy.probePreference(preferredRelay, listOf(relay, lanHttps, lan))
         assertTrue(prefer(relay))
         assertTrue(!prefer(lanHttps))
         assertTrue(!prefer(lan))
@@ -345,13 +337,13 @@ class LaunchRouterPolicyTest {
             LanEntryPolicy.alternateEntries(record, lan, wifi, null, null, { false }, { null }),
         )
         // No manual pin: concurrent LAN and PUBLIC probes race by real latency, arrival order wins.
-        val fastest = LanEntryPolicy.lanFirstPreference(record, listOf(otherLan, pub), wifi)
+        val fastest = LanEntryPolicy.probePreference(record, listOf(otherLan, pub))
         assertTrue(fastest(otherLan))
         assertTrue(fastest(pub))
-        val pinnedLan = LanEntryPolicy.lanFirstPreference(record.copy(preferredRouteOrigin = otherLan), listOf(otherLan, pub), wifi)
+        val pinnedLan = LanEntryPolicy.probePreference(record.copy(preferredRouteOrigin = otherLan), listOf(otherLan, pub))
         assertTrue(pinnedLan(otherLan))
         assertTrue(!pinnedLan(pub))
-        val cellular = LanEntryPolicy.lanFirstPreference(record, listOf(otherLan, pub), NetworkState("cellular", false))
+        val cellular = LanEntryPolicy.probePreference(record.copy(preferredRouteOrigin = otherLan), listOf(pub))
         assertTrue(cellular(pub))
     }
 
@@ -427,5 +419,43 @@ class LaunchRouterPolicyTest {
         }
         assertFalse(publicWins.lanWon)
         assertEquals(link.url, publicWins.url)
+    }
+
+    @Test
+    fun automaticLaunchIncludesTheSavedOriginAndDoesNotSerializeAuth() = runBlocking {
+        val public = "https://dsh.example"
+        val lan = "http://192.168.2.2"
+        val host = HostRecord("id", "Home", public, "gateway", "known",
+            routes = listOf(HostRoute(HostRouteType.LAN, lan)))
+        val candidates = LanEntryPolicy.launchCandidates(host, public, NetworkState("wifi", false), null, null, { false }, { null })
+        assertEquals(listOf(lan, public), candidates)
+        val checkingLan = CompletableDeferred<Unit>()
+        val winner = withTimeoutOrNull(1500L) {
+            LanFastProbe.probeParallel(candidates, "known", probeFn = { origin, _ ->
+                if (origin == public) checkingLan.await()
+                ProbeResult(true, 5L, fingerprint = "known")
+            }) { origin ->
+                if (origin == lan) {
+                    checkingLan.complete(Unit)
+                    delay(5000L)
+                }
+                true
+            }
+        }
+        assertEquals(public, winner?.origin)
+    }
+
+    @Test
+    fun secondNicWinsOnlyWithTheExpectedIdentityAndRelayTicketsStayOnRelay() = runBlocking {
+        val fp = "a".repeat(32)
+        val hints = "&lan=http://192.168.1.1&lan2=http://10.2.2.3&lan3=http://example.org"
+        val link = HostUrlPolicy.parsePairingUrl("https://dsh.example/pair#pair=test$hints&fp=$fp")!!
+        assertEquals(2, link.lanHints.size)
+        val match = LanFastProbe.racePairing(link) { origin, _ ->
+            ProbeResult(true, 5L, fingerprint = if (origin == "http://10.2.2.3") fp else "foreign")
+        }
+        assertEquals("http://10.2.2.3/pair#pair=test", match.url)
+        val relay = HostUrlPolicy.parsePairingUrl("https://relay.example/pair#v=1&ticket=test&key=k$hints")!!
+        assertEquals(relay.url, LanFastProbe.racePairing(relay) { _, _ -> error("relay ticket") }.url)
     }
 }

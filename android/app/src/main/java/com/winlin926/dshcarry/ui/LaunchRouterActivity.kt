@@ -10,7 +10,6 @@ import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanPrefetch
-import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 
 /** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
@@ -56,31 +55,10 @@ class LaunchRouterActivity : ComponentActivity() {
         try {
             if (origin != null) {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session"))
-                // Start the process-wide extension while Android launches the session Activity.
-                GeckoRuntimeHolder.getOrCreate(applicationContext)
                 val networkState = LaunchTiming.detectNetworkState(applicationContext)
-                val cachedEntry = RouteReachabilityCache.shared.get(origin, networkState)
-                val skipLanForCachedVpn = networkState.needsVpnLanProbe() && cachedEntry == RouteReachabilityCache.Entry.Unreachable
-                val rawCandidates = if (skipLanForCachedVpn) {
-                    emptyList()
-                } else {
-                    LanEntryPolicy.selectCandidates(
-                        record = recent,
-                        currentOrigin = origin,
-                        networkState = networkState,
-                        pairingLaunch = false,
-                    )
-                }
-                val cachedOrigin = (cachedEntry as? RouteReachabilityCache.Entry.Reachable)?.origin
-                val eligibleCandidates = rawCandidates
-                    .filter { !store.isRevoked(it) && RouteAccess.candidate(recent, it, store.findByOrigin(it)) }
-                    .let { list ->
-                        if (cachedOrigin != null && cachedOrigin in list) {
-                            listOf(cachedOrigin) + list.filter { it != cachedOrigin }
-                        } else {
-                            list
-                        }
-                    }
+                val eligibleCandidates = if (LanEntryPolicy.prefersUpstreamEntry(recent, origin, null)) emptyList() else
+                    LanEntryPolicy.launchCandidates(recent, origin, networkState, null,
+                        RouteReachabilityCache.shared.get(origin, networkState), store::isRevoked, store::findByOrigin)
                 if (eligibleCandidates.isNotEmpty()) {
                     val budget = if (networkState.needsVpnLanProbe()) {
                         SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS
@@ -93,6 +71,8 @@ class LaunchRouterActivity : ComponentActivity() {
                     )
                     LanPrefetch.startCandidates(origin, eligibleCandidates, budget)
                 }
+                // Overlap discovery with process-wide Gecko and bridge initialization.
+                GeckoRuntimeHolder.getOrCreate(applicationContext)
                 startActivity(
                     Intent(this, SessionWebViewActivity::class.java)
                         .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin),

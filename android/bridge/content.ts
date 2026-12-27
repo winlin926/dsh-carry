@@ -89,6 +89,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     appVersion: '',
     bgNotifyState: DEFAULT_NOTIFY_STATE,
     deviceName: '',
+    pairingBootstrapKey: '',
     networkType: 'unknown',
     networkState: DEFAULT_NETWORK_STATE,
     networkStateObj: { physical: 'unknown', vpn: false },
@@ -1129,6 +1130,15 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       bridge,
       { defineAs: 'setBackgroundNotifyEnabled' },
     )
+    if (state.pairingBootstrapKey && window.location.pathname === '/pair') {
+      exportFunction(
+        function getPairingBootstrapKey() {
+          return isAuthorizedOrigin() && window.location.pathname === '/pair' ? state.pairingBootstrapKey : ''
+        },
+        bridge,
+        { defineAs: 'getPairingBootstrapKey' },
+      )
+    }
     exportFunction(
       function getDeviceName() {
         return isAuthorizedOrigin() ? state.deviceName : ''
@@ -1220,6 +1230,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         platform: typeof message.platform === 'string' ? message.platform : 'android',
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
         bgNotifyState: typeof message.bgNotifyState === 'string' ? message.bgNotifyState : DEFAULT_NOTIFY_STATE,
+        pairingBootstrapKey: typeof message.pairingBootstrapKey === 'string' ? message.pairingBootstrapKey : '',
         deviceName: typeof message.deviceName === 'string' ? message.deviceName : '',
         networkType,
         networkState: normalized.json,

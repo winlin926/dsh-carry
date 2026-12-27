@@ -16,9 +16,12 @@ object HostUrlPolicy {
     data class PairingUrl(
         val origin: String,
         val url: String,
-        val lanHint: String? = null,
+        val lanHints: List<String> = emptyList(),
         val pairToken: String? = null,
-    )
+        val fingerprint: String? = null,
+    ) {
+        val lanHint: String? get() = lanHints.firstOrNull()
+    }
 
     private data class OriginParts(val scheme: String, val host: String, val port: Int)
 
@@ -81,20 +84,22 @@ object HostUrlPolicy {
             if (!isValidTokenValue(params.getValue("ticket"))) return null
             if (!isValidTokenValue(params.getValue("key"))) return null
         }
-        val lanHint = params["lan"]?.let { rawLan ->
-            normalizeHostOrigin(rawLan)?.takeIf { lan ->
-                val host = runCatching { URI(lan).host }.getOrNull().orEmpty()
-                isPrivateOrLoopbackHost(host)
-            }
-        }
-        return PairingUrl(origin, "$origin/pair#$rawFragment", lanHint, params["pair"])
+        val fingerprint = params["fp"]
+        if (fingerprint != null && !Regex("[0-9a-f]{32}").matches(fingerprint)) return null
+        val hints = listOf("lan", "lan2", "lan3", "lan4").mapNotNull { field ->
+            val rawLan = params[field] ?: return@mapNotNull null
+            val lan = normalizeHostOrigin(rawLan) ?: return@mapNotNull null
+            val host = runCatching { URI(lan).host }.getOrNull().orEmpty()
+            lan.takeIf { it != origin && isPrivateOrLoopbackHost(host) }
+        }.distinct().take(3)
+        return PairingUrl(origin, "$origin/pair#$rawFragment", hints, params["pair"], fingerprint)
     }
 
-    /** Gateway LAN pairing URL rewritten from a unified public QR; null when no pair token or LAN hint. */
-    fun lanPairingUrl(link: PairingUrl): String? {
-        val lan = link.lanHint ?: return null
+    /** A relay ticket never leaves the relay. Preserve only the gateway token on LAN. */
+    fun lanPairingUrl(link: PairingUrl, target: String? = link.lanHint): String? {
+        val lan = target?.takeIf { it in link.lanHints } ?: return null
         val token = link.pairToken ?: return null
-        return "$lan/pair#pair=$token"
+        return "$lan/pair#pair=${java.net.URLEncoder.encode(token, "UTF-8")}"
     }
 
     /** Compares scheme + canonical host + effective port; paths/queries/fragments are ignored. */

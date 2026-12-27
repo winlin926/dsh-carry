@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -67,21 +68,22 @@ internal object LanFastProbe {
         budgetMs: Long = 450L,
         probeFn: suspend (String, Long) -> ProbeResult = LanFastProbe::probe,
     ): PairingRaceWinner {
-        val lan = link.lanHint?.takeIf { HostUrlPolicy.lanPairingUrl(link) != null }
-        val lanUrl = lan?.let { HostUrlPolicy.lanPairingUrl(link) }
-        if (lan == null || lanUrl == null) return PairingRaceWinner(link.url, null, false, null)
+        val original = PairingRaceWinner(link.url, null, false, null)
+        if (link.pairToken == null || link.lanHints.isEmpty()) return original
         val match = probeParallel(
-            candidates = listOf(lan, link.origin),
-            expectedFingerprint = null,
+            candidates = link.lanHints + link.origin,
+            expectedFingerprint = link.fingerprint,
             budgetMs = budgetMs,
             probeFn = probeFn,
-        )
-        val lanWon = match?.origin == lan
+        ) ?: return original
+        val lanUrl = HostUrlPolicy.lanPairingUrl(link, match.origin)
+        // A multi-NIC LAN-only QR has no public credential to redeem.
+        val publicEntry = link.origin.startsWith("https://")
         return PairingRaceWinner(
-            url = if (lanWon) lanUrl else link.url,
-            hostOrigin = link.origin,
-            lanWon = lanWon,
-            fingerprint = match?.result?.fingerprint,
+            url = lanUrl ?: link.url,
+            hostOrigin = if (publicEntry) link.origin else match.origin,
+            lanWon = lanUrl != null && publicEntry,
+            fingerprint = match.result.fingerprint,
         )
     }
 
@@ -152,20 +154,35 @@ internal class ParallelPrefetchHandle internal constructor(
         prefer: (String) -> Boolean = { true },
         verify: suspend (String) -> Boolean = { true },
     ): ParallelProbeMatch? {
+        // A fast discovery can still have a slow cookie lookup or authenticated ping.
+        // Do not serialize checks, or join a losing blocking HTTP call on the launch path.
+        val checks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val verified = Channel<ParallelProbeMatch>(slot.candidates.size)
+        val producer = checks.launch {
+            for (item in slot.results) {
+                if (expectedFingerprint != null && !item.result.matches(expectedFingerprint)) continue
+                if (!item.result.online) continue
+                launch {
+                    try {
+                        if (verify(item.origin)) verified.trySend(item)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // A failed authorization affects only this candidate.
+                    }
+                }
+            }
+        }
+        producer.invokeOnCompletion { verified.close() }
         var deferred: ParallelProbeMatch? = null
         return try {
-            for (item in slot.results) {
-                val matched = if (expectedFingerprint != null) {
-                    item.result.matches(expectedFingerprint)
-                } else {
-                    item.result.online
-                }
-                if (!matched || !verify(item.origin)) continue
+            for (item in verified) {
                 if (prefer(item.origin)) return item
                 if (deferred == null) deferred = item
             }
             deferred
         } finally {
+            checks.cancel()
             slot.cancel()
         }
     }

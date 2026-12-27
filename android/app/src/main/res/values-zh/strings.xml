@@ -33,7 +33,7 @@
     <string name="settings_connection_route">连接线路</string>
     <string name="settings_route_auto">自动选路</string>
     <string name="settings_route_auto_with_detail">自动 · %1$s</string>
-    <string name="settings_route_auto_desc">优先使用更快的可用连接</string>
+    <string name="settings_route_auto_desc">其他线路持续更快时自动切换</string>
     <string name="settings_route_recommended">推荐</string>
     <string name="settings_route_reprobe">重新测速</string>
     <string name="settings_route_sheet_hint">首选线路不可用时，会临时使用其他可用连接，保留你的选择。</string>

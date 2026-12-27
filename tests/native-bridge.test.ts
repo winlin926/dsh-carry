@@ -170,7 +170,6 @@ function loadBackground() {
     set: vi.fn(async () => undefined),
     onChanged: { addListener: vi.fn() },
   }
-  const webRequest = { onBeforeRequest: { addListener: vi.fn() } }
   new Function('browser', backgroundSource)({
     runtime: {
       connectNative: () => ({
@@ -184,9 +183,8 @@ function loadBackground() {
       }),
     },
     cookies,
-    webRequest,
   })
-  return { receive, postMessage, cookies, webRequest }
+  return { receive, postMessage, cookies }
 }
 
 const credential = '11111111-2222-3333-4444-555555555555.abcdefghijklmnopqrstuvwxyz0123456789'
@@ -241,33 +239,14 @@ it('keeps mirrorCookie strictly HTTPS-to-HTTPS', async () => {
   expect(bg.cookies.set).not.toHaveBeenCalled()
 })
 
-it('injects the one-time bootstrap public key only into plain HTTP LAN pairing requests', async () => {
+it('persists the redeemed HTTPS cookie for the lifetime supplied by the gateway', async () => {
   const bg = loadBackground()
-  const listener = bg.webRequest.onBeforeRequest.addListener.mock.calls[0]?.[0] as (details: unknown) => unknown
-  expect(typeof listener).toBe('function')
-  expect(
-    listener({
-      method: 'POST',
-      url: 'http://192.168.1.10/rc/pair/request',
-      requestBody: { raw: [{ bytes: new TextEncoder().encode('{"token":"abc"}') }] },
-    }),
-  ).toBeUndefined()
-
-  bg.receive({ type: 'setPairingBootstrapKey', origin: 'https://dsh.example.com', key: 'A'.repeat(128) })
-  const modified = listener({
-    method: 'POST',
-    url: 'http://192.168.1.10/rc/pair/request',
-    requestBody: { raw: [{ bytes: new TextEncoder().encode('{"token":"abc"}') }] },
-  }) as { requestBody: { raw: Array<{ bytes: Uint8Array }> } }
-  expect(JSON.parse(new TextDecoder().decode(modified.requestBody.raw[0]!.bytes))).toEqual({
-    token: 'abc',
-    publicBootstrapKey: 'A'.repeat(128),
-  })
-  expect(
-    listener({
-      method: 'POST',
-      url: 'https://dsh.example.com/rc/pair/request',
-      requestBody: { raw: [{ bytes: new TextEncoder().encode('{"token":"abc"}') }] },
-    }),
-  ).toBeUndefined()
+  const before = Math.floor(Date.now() / 1000)
+  bg.receive({ type: 'setOriginCookie', origin: 'https://dsh.example.com', credential, id: 'issued', maxAge: 86400 })
+  expect(bg.cookies.set).toHaveBeenCalledWith(
+    expect.objectContaining({ secure: true, expirationDate: expect.any(Number) }),
+  )
+  const cookie = (bg.cookies.set.mock.calls as unknown as [{ expirationDate: number }][])[0]![0]
+  expect(cookie.expirationDate).toBeGreaterThanOrEqual(before + 86400)
+  expect(cookie.expirationDate).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 86400)
 })

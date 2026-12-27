@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.model
 
+import com.winlin926.dshcarry.engine.NetworkState
 import com.winlin926.dshcarry.ui.LanEntryPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -72,7 +73,7 @@ class HostRouteTest {
         )
         assertEquals(pub.origin, bothOnline.activeOrigin)
         // A manual public preference keeps LAN available as the temporary fallback candidate.
-        assertEquals(lan.origin, LanEntryPolicy.select(preferredPublic, pub.origin, networkType = "wifi"))
+        assertEquals(listOf(lan.origin), LanEntryPolicy.selectCandidates(preferredPublic, pub.origin, NetworkState("wifi", false)))
         assertEquals(pub.origin, preferredPublic.preferredRouteOrigin)
 
         val preferredOffline = preferredPublic.routeView(
@@ -84,7 +85,7 @@ class HostRouteTest {
         assertEquals(lan.origin, preferredOffline.activeOrigin)
 
         val preferredLan = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = lan.origin)
-        assertEquals(lan.origin, LanEntryPolicy.select(preferredLan, pub.origin, networkType = "wifi"))
+        assertEquals(listOf(lan.origin), LanEntryPolicy.selectCandidates(preferredLan, pub.origin, NetworkState("wifi", false)))
     }
 
     @Test

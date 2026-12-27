@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -111,8 +110,10 @@ internal class GeckoSessionEngine(
         },
     )
 
+    private var suspended = false
     private val suspendSessionRunnable = Runnable {
         if (destroyed) return@Runnable
+        suspended = true
         session.setActive(false)
         popupSession?.setActive(false)
     }
@@ -247,6 +248,9 @@ internal class GeckoSessionEngine(
                 .put("routePreference", host.routePreference)
                 .put("networkType", currentState.legacyType())
                 .put("networkState", currentState.toJson())
+            if (Uri.parse(senderUrl).path == "/pair") {
+                host.pairingBootstrapKey?.let { initMsg.put("pairingBootstrapKey", it) }
+            }
             runCatching { port.postMessage(initMsg) }
             host.pendingPageStateRestore()?.let { restore ->
                 pushRestorePageState(port, restore)
@@ -576,12 +580,26 @@ internal class GeckoSessionEngine(
     fun loadInitial() {
         if (destroyed || initialNavigation != null) return
         LaunchTiming.mark("load_initial")
-        // Install the extension first (or in parallel with LAN probing). Never load a page that
-        // would have to be reloaded to inject the bridge at document_start.
-        val navigation = InitialNavigation { lan ->
-            if (lan == null) startUpstreamLoad() else startLanLoad(lan)
+        // Discovery, cookie lookup and bridge installation overlap. Only the chosen
+        // page is loaded, once both the extension and the route decision are ready.
+        val navigation = InitialNavigation { selected ->
+            if (selected != null && selected != host.expectedOrigin) host.useAlternateEntry(selected)
+            val target = if (host.canReturnToPublic) "lan" else "upstream"
+            LaunchTiming.mark("load_uri", mapOf("target" to target))
+            loadSessionUri(host.initialUrl)
         }
         initialNavigation = navigation
+        if (host.hasAlternateEntryProbe) {
+            Thread({
+                val selected = host.awaitAuthorizedAlternateEntry(1200L)
+                mainHandler.post {
+                    if (destroyed || navigation !== initialNavigation) return@post
+                    val fallback = if (selected == null) host.consumeUnauthorizedAlternateEntry() else null
+                    if (fallback != null) host.onAlternateEntryUnauthorized(fallback)
+                    navigation.routeReady(selected ?: fallback)
+                }
+            }, "dsh-entry-race").apply { isDaemon = true }.start()
+        } else navigation.routeReady(null)
         GeckoRuntimeHolder.ensureBridgeExtension(host) { extension ->
             if (destroyed || navigation !== initialNavigation) return@ensureBridgeExtension
             if (extension == null) {
@@ -591,43 +609,6 @@ internal class GeckoSessionEngine(
             attachedExtension = extension
             session.webExtensionController.setMessageDelegate(extension, bridgeMessageDelegate, BRIDGE_NAME)
             navigation.bridgeReady()
-            if (host.hasAlternateEntryProbe) {
-                // Parallel candidate resolution runs after extension installation so authorization
-                // (cookie fetch / HTTPS-only mirror + /rc/ping) can verify each arriving candidate immediately.
-                Thread({
-                    val started = SystemClock.elapsedRealtime()
-                    val authorizedOrigin = host.awaitAuthorizedAlternateEntry(1200L)
-                    val elapsed = SystemClock.elapsedRealtime() - started
-                    mainHandler.post {
-                        if (destroyed || navigation !== initialNavigation) return@post
-                        if (authorizedOrigin != null) {
-                            host.useLanEntry(authorizedOrigin)
-                            LaunchTiming.mark(
-                                "load_uri",
-                                mapOf("target" to "lan", "authorizationMs" to elapsed),
-                            )
-                            loadSessionUri(host.initialUrl)
-                        } else {
-                            // A reachable but unauthorized public entry beats falling back to a dead LAN
-                            // canonical page: keep the reachable page and let the host explain why to pair.
-                            val unauthorized = host.consumeUnauthorizedAlternateEntry()
-                            if (unauthorized != null) {
-                                host.useLanEntry(unauthorized)
-                                host.onAlternateEntryUnauthorized(unauthorized)
-                                LaunchTiming.mark(
-                                    "load_uri",
-                                    mapOf("target" to "public", "reason" to "authorization_failed"),
-                                )
-                                loadSessionUri(host.initialUrl)
-                            } else {
-                                startUpstreamLoad()
-                            }
-                        }
-                    }
-                }, "dsh-lan-decision").apply { isDaemon = true }.start()
-            } else {
-                navigation.routeReady(null)
-            }
         }
     }
 
@@ -647,37 +628,6 @@ internal class GeckoSessionEngine(
         pendingNavCacheClearEpoch = 0L
         pendingNavCacheClearOrigin = null
         session.loadUri(url)
-    }
-
-    private fun startUpstreamLoad() {
-        LaunchTiming.mark("load_uri", mapOf("target" to "upstream"))
-        loadSessionUri(host.initialUrl)
-    }
-
-    private fun startLanLoad(lanOrigin: String) {
-        val navigation = initialNavigation
-        LaunchTiming.mark("route_authorization_start")
-        Thread({
-            val started = SystemClock.elapsedRealtime()
-            // Extension installation can finish well before its background port starts.
-            // Wait off the UI thread, returning immediately when the bridge answers.
-            val authorized = host.authorizeEntry(lanOrigin)
-            val elapsed = SystemClock.elapsedRealtime() - started
-            mainHandler.post {
-                if (destroyed || initialNavigation !== navigation) return@post
-                if (authorized) {
-                    host.useLanEntry(lanOrigin)
-                    LaunchTiming.mark(
-                        "load_uri",
-                        mapOf("target" to "lan", "authorizationMs" to elapsed),
-                    )
-                    loadSessionUri(host.initialUrl)
-                } else {
-                    LaunchTiming.mark("lan_entry_aborted", mapOf("reason" to "authorization_failed", "elapsedMs" to elapsed))
-                    startUpstreamLoad()
-                }
-            }
-        }, "dsh-route-authorization").apply { isDaemon = true }.start()
     }
 
     fun reloadOrLoadInitial() {
@@ -1023,6 +973,10 @@ internal class GeckoSessionEngine(
         if (destroyed) return
         session.setActive(true)
         popupSession?.setActive(true)
+        if (suspended) {
+            suspended = false
+            handleNetworkStateChanged(networkMonitor.currentState())
+        }
     }
 
     fun onPause() {

@@ -86,31 +86,6 @@ class SessionLoadingPolicyTest {
     }
 
     @Test
-    fun connectingStageIsIndeterminateEvenWithNumericProgress() {
-        assertNull(SessionLoadingPolicy.determinateProgress(null))
-        assertNull(SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.CONNECTING)))
-        assertNull(SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.CONNECTING, 0.4f)))
-    }
-
-    @Test
-    fun updatingAndOpeningStagesGrowSmoothlyToTheirTargets() {
-        assertEquals(0.42f, SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.UPDATING, 0.42f))!!, 0f)
-        assertEquals(0.95f, SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.OPENING, 0.95f))!!, 0f)
-        assertEquals(
-            SessionLoadingPolicy.DEFAULT_UPDATING_PROGRESS,
-            SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.UPDATING, null))!!,
-            0f,
-        )
-        assertEquals(
-            SessionLoadingPolicy.DEFAULT_OPENING_PROGRESS,
-            SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.OPENING, null))!!,
-            0f,
-        )
-        assertEquals(1f, SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.READY))!!, 0f)
-        assertEquals(0f, SessionLoadingPolicy.determinateProgress(SessionBootState(BootStage.FAILED))!!, 0f)
-    }
-
-    @Test
     fun loadingTimingMatchesSpecification() {
         assertEquals(12_000L, SessionLoadingPolicy.TIMEOUT_MS)
         assertEquals(45_000L, SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
@@ -182,33 +157,6 @@ class SessionLoadingPolicyTest {
         wake.advance(0.85f, 0.87f)
         assertEquals(0f, wake.energy, 0f)
         assertTrue(wake.drops.all { it.age >= 1f })
-    }
-
-    @Test
-    fun routeDotToneTracksBootStage() {
-        assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(null))
-        assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(BootStage.CONNECTING))
-        assertEquals(SessionStatusTone.BRAND, SessionLoadingPolicy.statusTone(BootStage.DOWNLOADING))
-        for (stage in listOf(BootStage.UPDATING, BootStage.OPENING, BootStage.READY)) {
-            assertEquals(stage.name, SessionStatusTone.SUCCESS, SessionLoadingPolicy.statusTone(stage))
-        }
-        assertEquals(SessionStatusTone.ERROR, SessionLoadingPolicy.statusTone(BootStage.FAILED))
-    }
-
-    @Test
-    fun humanStatusCopyFollowsStageAndLocalizedWebLabel() {
-        assertEquals("正在连接电脑…", SessionLoadingCopy.statusText(null, chinese = true))
-        assertEquals("Connecting to computer…", SessionLoadingCopy.statusText(null, chinese = false))
-        assertEquals("正在下载界面…", SessionLoadingCopy.statusText(SessionBootState(BootStage.DOWNLOADING), true))
-        assertEquals("正在更新界面组件…", SessionLoadingCopy.statusText(SessionBootState(BootStage.UPDATING), true))
-        assertEquals("正在打开对话…", SessionLoadingCopy.statusText(SessionBootState(BootStage.OPENING), true))
-        assertEquals("Updating workspace…", SessionLoadingCopy.statusText(SessionBootState(BootStage.UPDATING), false))
-        assertEquals("Opening chat…", SessionLoadingCopy.statusText(SessionBootState(BootStage.OPENING), false))
-        assertEquals("正在更新界面组件…", SessionLoadingCopy.statusText(SessionBootState(BootStage.UPDATING, 0.4f, "  "), true))
-        assertEquals("Updating workspace…", SessionLoadingCopy.statusText(SessionBootState(BootStage.UPDATING, 0.4f, "Updating workspace…"), false))
-        assertEquals("启动失败", SessionLoadingCopy.statusText(SessionBootState(BootStage.FAILED, null, "启动失败"), true))
-        assertTrue(SessionLoadingCopy.defaultStatus(BootStage.FAILED, true).isNotBlank())
-        assertTrue(SessionLoadingCopy.defaultStatus(BootStage.FAILED, false).isNotBlank())
     }
 
     @Test

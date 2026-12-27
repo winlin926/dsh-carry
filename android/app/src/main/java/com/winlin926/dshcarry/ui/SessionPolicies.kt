@@ -1,7 +1,5 @@
 package com.winlin926.dshcarry.ui
 
-import com.winlin926.dshcarry.engine.BootStage
-import com.winlin926.dshcarry.engine.SessionBootState
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.net.URI
 import java.util.Locale
@@ -141,48 +139,14 @@ internal object SessionBackPolicy {
     }
 }
 
-internal enum class SessionStatusTone { BRAND, SUCCESS, ERROR }
-
 internal object SessionLoadingPolicy {
     const val TIMEOUT_MS = 12_000L
     const val ACTIVE_BOOT_TIMEOUT_MS = 45_000L
-    const val DEFAULT_UPDATING_PROGRESS = 0.35f
-    const val DEFAULT_OPENING_PROGRESS = 0.85f
-
-    /** Null means the flowing indeterminate capsule; otherwise the determinate target 0..1. */
-    fun determinateProgress(state: SessionBootState?): Float? = when (state?.stage) {
-        null, BootStage.CONNECTING, BootStage.DOWNLOADING -> null
-        BootStage.UPDATING -> (state.progress ?: DEFAULT_UPDATING_PROGRESS).coerceIn(0f, 1f)
-        BootStage.OPENING -> (state.progress ?: DEFAULT_OPENING_PROGRESS).coerceIn(0f, 1f)
-        BootStage.READY -> 1f
-        BootStage.FAILED -> 0f
-    }
-
-    /** Route capsule status dot: connecting=brand blue, active/completed=green, failed=error. */
-    fun statusTone(stage: BootStage?): SessionStatusTone = when (stage) {
-        null, BootStage.CONNECTING, BootStage.DOWNLOADING -> SessionStatusTone.BRAND
-        BootStage.UPDATING, BootStage.OPENING, BootStage.READY -> SessionStatusTone.SUCCESS
-        BootStage.FAILED -> SessionStatusTone.ERROR
-    }
 }
 
 /** Inline bilingual copy for the native loading screen (no shared string resources touched). */
 internal object SessionLoadingCopy {
     fun isChinese(language: String?): Boolean = language?.startsWith("zh", ignoreCase = true) == true
-
-    fun defaultStatus(stage: BootStage?, chinese: Boolean): String = when (stage) {
-        null, BootStage.CONNECTING -> if (chinese) "正在连接电脑…" else "Connecting to computer…"
-        BootStage.DOWNLOADING -> if (chinese) "正在下载界面…" else "Downloading interface…"
-        BootStage.UPDATING -> if (chinese) "正在更新界面组件…" else "Updating workspace…"
-        BootStage.OPENING -> if (chinese) "正在打开对话…" else "Opening chat…"
-        BootStage.READY -> if (chinese) "已就绪" else "Ready"
-        BootStage.FAILED -> if (chinese) "启动失败，请返回重试" else "Startup failed. Please go back and try again."
-    }
-
-    fun statusText(state: SessionBootState?, chinese: Boolean): String {
-        val label = state?.label?.trim()?.takeIf { it.isNotEmpty() }
-        return label ?: defaultStatus(state?.stage, chinese)
-    }
 
     fun exitHint(chinese: Boolean): String =
         if (chinese) "再滑一次退到后台" else "Swipe again to run in background"

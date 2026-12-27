@@ -16,6 +16,8 @@ export interface DshCarryNativeBridge {
   setBackgroundNotifyEnabled?(enabled: boolean): boolean
   /** Optional v1 extension: cleaned, human-friendly device name from the native shell. */
   getDeviceName?(): string
+  /** Available on the app's LAN pairing page for an HTTPS gateway. */
+  getPairingBootstrapKey?(): string
   /** Optional v1 extension: pushes the current boot stage JSON to the native startup screen. */
   reportBootState?(jsonPayload: string): void
   /** Optional v1 extension: reports a cold-start milestone to the native timing recorder. */

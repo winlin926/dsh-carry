@@ -10,7 +10,6 @@
   let reconnectDelay = 25
   let changeTimer = null
   const dirtyOrigins = new Set()
-  let pairingBootstrapKey = null
 
   function hostnameOf(origin) {
     try {
@@ -150,7 +149,7 @@
     })
   }
 
-  async function setOriginCookie(origin, credential, id) {
+  async function setOriginCookie(origin, credential, id, maxAge) {
     let ok = false
     if (!isCanonicalHttpOrigin(origin) || !isValidCredential(credential)) {
       safePost({ type: 'setOriginCookieResult', id: id || null, ok: false })
@@ -165,31 +164,15 @@
         httpOnly: true,
         sameSite: 'lax',
         secure: origin.startsWith('https://'),
+        ...(isSecureOrigin(origin) && Number.isInteger(maxAge) && maxAge > 0 && maxAge <= 2592000
+          ? { expirationDate: Math.floor(Date.now() / 1000) + maxAge }
+          : {}),
       })
       ok = true
     } catch (_err) {
       // Write failures leave the existing credential untouched.
     }
     safePost({ type: 'setOriginCookieResult', id: id || null, ok })
-  }
-
-  if (browser.webRequest && browser.webRequest.onBeforeRequest) {
-    browser.webRequest.onBeforeRequest.addListener(
-      (details) => {
-        const raw = details?.requestBody?.raw?.[0]?.bytes
-        if (details?.method !== 'POST' || !pairingBootstrapKey || !details.url.startsWith('http://') || !raw) return
-        try {
-          const parsed = JSON.parse(new TextDecoder().decode(raw))
-          if (!parsed || typeof parsed !== 'object' || parsed.publicBootstrapKey) return
-          parsed.publicBootstrapKey = pairingBootstrapKey
-          return { requestBody: { raw: [{ bytes: new TextEncoder().encode(JSON.stringify(parsed)) }] } }
-        } catch (_err) {
-          return
-        }
-      },
-      { urls: ['http://*/rc/pair/request'] },
-      ['blocking', 'requestBody'],
-    )
   }
 
   function connect() {
@@ -220,10 +203,8 @@
           origin,
           typeof message.credential === 'string' ? message.credential : '',
           typeof message.id === 'string' ? message.id : null,
+          message.maxAge,
         )
-      } else if (message.type === 'setPairingBootstrapKey') {
-        const key = typeof message.key === 'string' ? message.key : ''
-        pairingBootstrapKey = /^[A-Za-z0-9+/=]{64,1024}$/.test(key) ? key : null
       } else if (message.type === 'trackOrigin') {
         trackedOrigins.add(origin)
         void pushCookies(origin, null)
