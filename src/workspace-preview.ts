@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { constants as fsConstants, realpathSync, type BigIntStats } from 'node:fs'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { pipeline } from 'node:stream/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'node:path'
 import { body, json } from './http.js'
@@ -27,36 +28,11 @@ export const PREVIEW_MIME: Record<string, string> = {
   txt: 'text/plain; charset=utf-8',
   md: 'text/plain; charset=utf-8',
   csv: 'text/plain; charset=utf-8',
-  ts: 'text/plain; charset=utf-8',
-  tsx: 'text/plain; charset=utf-8',
-  mts: 'text/plain; charset=utf-8',
-  cts: 'text/plain; charset=utf-8',
-  jsx: 'text/plain; charset=utf-8',
-  py: 'text/plain; charset=utf-8',
-  rs: 'text/plain; charset=utf-8',
-  go: 'text/plain; charset=utf-8',
-  java: 'text/plain; charset=utf-8',
-  kt: 'text/plain; charset=utf-8',
-  c: 'text/plain; charset=utf-8',
-  cpp: 'text/plain; charset=utf-8',
-  h: 'text/plain; charset=utf-8',
-  hpp: 'text/plain; charset=utf-8',
-  cs: 'text/plain; charset=utf-8',
-  rb: 'text/plain; charset=utf-8',
-  php: 'text/plain; charset=utf-8',
-  swift: 'text/plain; charset=utf-8',
-  sh: 'text/plain; charset=utf-8',
-  bash: 'text/plain; charset=utf-8',
-  ps1: 'text/plain; charset=utf-8',
-  yaml: 'text/plain; charset=utf-8',
-  yml: 'text/plain; charset=utf-8',
-  toml: 'text/plain; charset=utf-8',
-  ini: 'text/plain; charset=utf-8',
-  sql: 'text/plain; charset=utf-8',
-  graphql: 'text/plain; charset=utf-8',
-  log: 'text/plain; charset=utf-8',
-  diff: 'text/plain; charset=utf-8',
-  patch: 'text/plain; charset=utf-8',
+  ...Object.fromEntries(
+    'ts tsx mts cts jsx py rs go java kt c cpp h hpp cs rb php swift sh bash ps1 yaml yml toml ini sql graphql log diff patch'
+      .split(' ')
+      .map((ext) => [ext, 'text/plain; charset=utf-8']),
+  ),
   xml: 'application/xml; charset=utf-8',
   geojson: 'application/geo+json',
   tsv: 'text/tab-separated-values; charset=utf-8',
@@ -126,15 +102,6 @@ function normalizeProtectedPath(filePath: string): string {
   return resolved || '/'
 }
 
-function insideProtected(root: string, target: string): boolean {
-  const normalizedRoot = normalizeProtectedPath(root)
-  const normalizedTarget = normalizeProtectedPath(target)
-  return (
-    normalizedTarget === normalizedRoot ||
-    normalizedTarget.startsWith(normalizedRoot.endsWith('/') ? normalizedRoot : `${normalizedRoot}/`)
-  )
-}
-
 function inside(root: string, target: string): boolean {
   const part = relative(normalizeForComparison(root), normalizeForComparison(target))
   return part === '' || (!isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`))
@@ -142,18 +109,10 @@ function inside(root: string, target: string): boolean {
 
 function canonicalPath(filePath: string): string {
   try {
-    return typeof realpathSync.native === 'function' ? realpathSync.native(filePath) : realpathSync(filePath)
+    return realpathSync.native(filePath)
   } catch {
     return isWindowsStylePath(filePath) ? win32.normalize(filePath) : resolve(filePath)
   }
-}
-
-function insideProtectedRoot(root: string, realFilePath: string): boolean {
-  if (insideProtected(root, realFilePath)) return true
-  const resolvedRoot = canonicalPath(root)
-  if (insideProtected(resolvedRoot, realFilePath)) return true
-  const resolvedTarget = canonicalPath(realFilePath)
-  return insideProtected(root, resolvedTarget) || insideProtected(resolvedRoot, resolvedTarget)
 }
 
 interface VerifiedOpenFile {
@@ -226,28 +185,23 @@ export function isProtectedPath(realFilePath: string, storageHome?: string): boo
     roots.push(child('Mozilla', 'Firefox', 'Profiles'))
   }
 
-  for (const root of roots) {
-    if (insideProtectedRoot(root, normalized)) return true
-  }
-
   const segments = normalized
     .split(/[\\/]+/)
     .filter(Boolean)
     .map((part) => part.toLowerCase())
   const base = segments.at(-1) ?? ''
   if (PROTECTED_BASENAMES.has(base) || base.startsWith('.env.')) return true
-  if (
-    base.endsWith('.pem') ||
-    base.endsWith('.key') ||
-    base.endsWith('.p12') ||
-    base.endsWith('.pfx') ||
-    base.endsWith('.kdbx')
-  )
-    return true
+  if (/\.(pem|key|p12|pfx|kdbx)$/.test(base)) return true
+  if (segments.at(-2) === '.git' && base === 'config') return true
 
-  if (segments.length >= 2 && segments.at(-2) === '.git' && segments.at(-1) === 'config') return true
-
-  return false
+  const target = normalizeProtectedPath(normalized)
+  const canonical = normalizeProtectedPath(canonicalPath(normalized))
+  const contains = (directory: string) => {
+    const root = normalizeProtectedPath(directory)
+    const prefix = root.endsWith('/') ? root : `${root}/`
+    return target === root || target.startsWith(prefix) || canonical === root || canonical.startsWith(prefix)
+  }
+  return roots.some((root) => contains(root) || contains(canonicalPath(root)))
 }
 
 type ParsedByteRange = { start: number; end: number } | 'unsatisfiable' | null
@@ -404,102 +358,31 @@ export class WorkspacePreviews {
       json(res, 400, { error: '文件路径不正确。' })
       return
     }
-    let resolvedPath: string
     try {
-      resolvedPath = await realpath(cleaned)
-    } catch {
-      json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
-      return
-    }
-    if (isProtectedPath(resolvedPath)) {
-      json(res, 403, { error: '该文件属于受保护的敏感凭据路径，禁止远程预览。' })
-      return
-    }
-    if (
-      /\.html?$/i.test(resolvedPath) ||
-      (direct && /\.(?:svg|xml)$/i.test(resolvedPath) && url.searchParams.get('preview') === '1')
-    ) {
-      try {
-        const opened = await openVerifiedFile(resolvedPath)
-        const resources = new PreviewResources(basename(resolvedPath))
-        try {
-          if (opened.info.size > WORKSPACE_FILE_MAX_BYTES) {
-            json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
-            return
-          }
-          await resources.discover(resources.entry, opened.file, Number(opened.info.size))
-        } finally {
-          await opened.file.close().catch(() => undefined)
-        }
-        if (res.destroyed) return
-        const token = randomBytes(32).toString('base64url')
-        this.add(token, deviceId, resolvedPath, resources)
-        const location = PREVIEW_PREFIX + token + '/' + previewEntry(resolvedPath)
-        res.writeHead(303, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-        res.end()
-      } catch {
-        json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
+      const path = await realpath(cleaned)
+      if (isProtectedPath(path)) {
+        json(res, 403, { error: '该文件属于受保护的敏感凭据路径，禁止远程预览。' })
+        return
       }
-      return
-    }
-    const mime = PREVIEW_MIME[resolvedPath.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
-    try {
-      const opened = await openVerifiedFile(resolvedPath)
-      const file = opened.file
+      const redirect =
+        /\.html?$/i.test(path) || (direct && /\.(?:svg|xml)$/i.test(path) && url.searchParams.get('preview') === '1')
+      if (!redirect) return await sendFile(path, req, res)
+
+      const { file, info } = await openVerifiedFile(path)
       try {
-        const size = Number(opened.info.size)
-        if (size > WORKSPACE_FILE_MAX_BYTES) {
+        if (info.size > WORKSPACE_FILE_MAX_BYTES) {
           json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
           return
         }
+        const resources = new PreviewResources(basename(path))
+        await resources.discover(resources.entry, file, Number(info.size))
         if (res.destroyed) return
-        const range = parseByteRange(req.headers.range, size)
-        if (range === 'unsatisfiable') {
-          res.writeHead(416, {
-            'content-range': `bytes */${size}`,
-            'accept-ranges': 'bytes',
-            'cache-control': 'no-store',
-          })
-          res.end()
-          return
-        }
-        const baseHeaders: Record<string, string | number> = {
-          'content-type': mime,
-          'accept-ranges': 'bytes',
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'referrer-policy': 'no-referrer',
-          'content-security-policy': 'sandbox',
-        }
-        if (range) {
-          const length = range.end - range.start + 1
-          res.writeHead(206, {
-            ...baseHeaders,
-            'content-length': length,
-            'content-range': `bytes ${range.start}-${range.end}/${size}`,
-          })
-        } else {
-          res.writeHead(200, {
-            ...baseHeaders,
-            'content-length': size,
-          })
-        }
-        if (req.method === 'HEAD') {
-          res.end()
-          return
-        }
-        const stream = file.createReadStream(
-          range ? { start: range.start, end: range.end, autoClose: false } : { autoClose: false },
-        )
-        stream.on('error', () => res.destroy())
-        res.once('close', () => stream.destroy())
-        await new Promise<void>((resolveStream) => {
-          stream.once('close', resolveStream)
-          stream.once('end', resolveStream)
-          stream.pipe(res)
-        })
+        const token = randomBytes(32).toString('base64url')
+        this.add(token, deviceId, path, resources)
+        const location = `${PREVIEW_PREFIX}${token}/${encodeURIComponent(resources.entry)}`
+        res.writeHead(303, { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }).end()
       } finally {
-        await file.close().catch(() => undefined)
+        await file.close()
       }
     } catch {
       if (!res.headersSent) json(res, 404, { error: '文件不存在或无法读取，可能已被移动或删除。' })
@@ -543,47 +426,59 @@ export class WorkspacePreviews {
         }
         return
       }
-      const opened = await openVerifiedFile(path)
-      const file = opened.file
-      try {
-        if (!inside(preview.root, path) || normalizeForComparison(path) !== normalizeForComparison(candidate)) {
-          if (!res.destroyed) {
-            res.writeHead(404)
-            res.end()
-          }
-          return
-        }
-        const size = Number(opened.info.size)
-        if (size > WORKSPACE_FILE_MAX_BYTES) {
-          if (!res.destroyed) json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
-          return
-        }
-        if (res.destroyed) return
-        const range = parseByteRange(req.headers.range, size)
-        if (range === 'unsatisfiable') {
-          res.writeHead(416, {
-            'content-range': `bytes */${size}`,
-            'accept-ranges': 'bytes',
-            'cache-control': 'no-store',
-          })
-          res.end()
-          return
-        }
-        if (relativePath.split('/').some((part) => part.startsWith('.')) || !preview.resources.permits(relativePath)) {
-          res.writeHead(404, { 'cache-control': 'no-store' }).end()
-          return
-        }
-        if (relativePath !== preview.resources.entry) await preview.resources.discover(relativePath, file, size)
-        const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
-        const headers: Record<string, string | number> = {
-          'content-type': mime,
-          'accept-ranges': 'bytes',
-          'cache-control': 'no-store',
-          'x-content-type-options': 'nosniff',
-          'referrer-policy': 'no-referrer',
-          'origin-agent-cluster': '?1',
-          'access-control-allow-origin': 'null',
-        }
+      await sendFile(path, req, res, { resources: preview.resources, relativePath })
+    } catch {
+      if (!res.headersSent) res.writeHead(404).end()
+      else res.destroy()
+    }
+  }
+}
+
+async function sendFile(
+  path: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+  preview?: { resources: PreviewResources; relativePath: string },
+) {
+  const { file, info } = await openVerifiedFile(path)
+  try {
+    if (res.destroyed) return
+    const size = Number(info.size)
+    if (size > WORKSPACE_FILE_MAX_BYTES) {
+      json(res, 413, { error: '文件超过 48 MiB，请在电脑上打开。' })
+      return
+    }
+    if (
+      preview &&
+      (preview.relativePath.split('/').some((part) => part.startsWith('.')) ||
+        !preview.resources.permits(preview.relativePath))
+    ) {
+      res.writeHead(404, { 'cache-control': 'no-store' }).end()
+      return
+    }
+    const range = parseByteRange(req.headers.range, size)
+    if (range === 'unsatisfiable') {
+      res
+        .writeHead(416, { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes', 'cache-control': 'no-store' })
+        .end()
+      return
+    }
+    const mime = PREVIEW_MIME[path.split('.').at(-1)?.toLowerCase() ?? ''] ?? 'application/octet-stream'
+    const headers: Record<string, string | number> = {
+      'content-type': mime,
+      'content-length': range ? range.end - range.start + 1 : size,
+      'accept-ranges': 'bytes',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': 'sandbox',
+    }
+    if (preview) {
+      const { resources, relativePath } = preview
+      if (relativePath !== resources.entry) await resources.discover(relativePath, file, size)
+      headers['origin-agent-cluster'] = '?1'
+      headers['access-control-allow-origin'] = 'null'
+      if (mime.startsWith('text/html')) {
         // Navigating to any other document (including XML) starts a fresh sandbox.
         // WebKit does not match 'self' against a sandboxed document's opaque origin, so the
         // preview's own gateway origin is named explicitly. Public HTTPS/WSS resources are always
@@ -592,58 +487,29 @@ export class WorkspacePreviews {
         const local = origin ? `'self' ${origin}` : "'self'"
         const external = origin?.startsWith('https:') ? 'https:' : 'https: http:'
         const sockets = origin?.startsWith('https:') ? 'https: wss:' : 'https: wss: http: ws:'
-        headers['content-security-policy'] = mime.startsWith('text/html')
-          ? [
-              'sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads',
-              "default-src 'none'",
-              `base-uri ${local}`,
-              "form-action 'none'",
-              `script-src ${local} 'unsafe-inline' 'wasm-unsafe-eval' ${external} blob: data:`,
-              `style-src ${local} 'unsafe-inline' ${external} data:`,
-              `connect-src ${local} ${sockets} data: blob:`,
-              `img-src ${local} ${external} data: blob:`,
-              `font-src ${local} ${external} data:`,
-              `media-src ${local} ${external} blob: data:`,
-              `worker-src ${local} blob:`,
-              `frame-src ${local} ${external}`,
-            ].join('; ')
-          : 'sandbox'
-        if (range) {
-          headers['content-length'] = range.end - range.start + 1
-          headers['content-range'] = `bytes ${range.start}-${range.end}/${size}`
-          res.writeHead(206, headers)
-        } else {
-          headers['content-length'] = size
-          res.writeHead(200, headers)
-        }
-        if (req.method === 'HEAD') {
-          res.end()
-          return
-        }
-        const stream = file.createReadStream(
-          range ? { start: range.start, end: range.end, autoClose: false } : { autoClose: false },
-        )
-        stream.on('error', () => res.destroy())
-        res.once('close', () => stream.destroy())
-        await new Promise<void>((resolveStream) => {
-          stream.once('close', resolveStream)
-          stream.once('end', resolveStream)
-          stream.pipe(res)
-        })
-      } finally {
-        await file.close().catch(() => undefined)
+        headers['content-security-policy'] = [
+          'sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads',
+          "default-src 'none'",
+          `base-uri ${local}`,
+          "form-action 'none'",
+          `script-src ${local} 'unsafe-inline' 'wasm-unsafe-eval' ${external} blob: data:`,
+          `style-src ${local} 'unsafe-inline' ${external} data:`,
+          `connect-src ${local} ${sockets} data: blob:`,
+          `img-src ${local} ${external} data: blob:`,
+          `font-src ${local} ${external} data:`,
+          `media-src ${local} ${external} blob: data:`,
+          `worker-src ${local} blob:`,
+          `frame-src ${local} ${external}`,
+        ].join('; ')
       }
-    } catch {
-      if (!res.headersSent) {
-        res.writeHead(404)
-        res.end()
-      } else res.destroy()
     }
+    if (range) headers['content-range'] = `bytes ${range.start}-${range.end}/${size}`
+    res.writeHead(range ? 206 : 200, headers)
+    if (req.method === 'HEAD') res.end()
+    else await pipeline(file.createReadStream({ ...range, autoClose: false }), res)
+  } finally {
+    await file.close()
   }
-}
-
-export function previewEntry(path: string): string {
-  return encodeURIComponent(basename(path))
 }
 
 /** The origin the preview is being served from, or undefined when the Host header is unusable. */
