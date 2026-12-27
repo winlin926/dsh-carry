@@ -1,14 +1,9 @@
-import { DIRECT_MAX_FRAME, DIRECT_MAX_SOCKET_MESSAGE } from '../direct/protocol.js'
+import { calculateSocketWireBytes, DIRECT_MAX_SOCKET_MESSAGE } from '../direct/protocol.js'
+
+export { calculateSocketWireBytes }
 
 /** Maximum bufferedAmount allowed on the underlying DataChannel before rejecting a socket write. */
 export const DIRECT_MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024
-
-/** Compute total wire bytes (including per-frame header + FIN byte) for a chunked socket message. */
-export function calculateSocketWireBytes(id: string, payloadBytes: number): number {
-  const chunkLimit = DIRECT_MAX_FRAME - 1
-  const frames = Math.max(1, Math.ceil(payloadBytes / chunkLimit))
-  return payloadBytes + frames * (4 + id.length)
-}
 
 /** Validate message size and DataChannel headroom before emitting any frames of a socket message. */
 export function assertSocketSendCapacity(
@@ -25,6 +20,7 @@ export function assertSocketSendCapacity(
 }
 
 type QueuedSend = string | Uint8Array | Blob
+const encoder = new TextEncoder()
 
 /** One WebSocket carried over the direct DataChannel, shaped like the browser's own WebSocket. */
 export class ChannelSocket extends EventTarget {
@@ -44,28 +40,19 @@ export class ChannelSocket extends EventTarget {
   onclose: ((event: CloseEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
   binaryType: BinaryType = 'arraybuffer'
-  readonly url: string
   extensions = ''
   protocol = ''
   bufferedAmount = 0
 
-  private readonly sendText: (data: string) => void
-  private readonly sendBinary: (data: Uint8Array) => void
-  private readonly sendClose: (code: number, reason: string) => void
-  private readonly sendQueue: { data: QueuedSend; size: number }[] = []
-  private draining = false
+  private readonly sendQueue = new Set<{ data: QueuedSend; size: number }>()
 
   constructor(
-    url: string,
-    sendText: (data: string) => void,
-    sendBinary: (data: Uint8Array) => void,
-    sendClose: (code: number, reason: string) => void,
+    readonly url: string,
+    private readonly sendText: (data: string) => void,
+    private readonly sendBinary: (data: Uint8Array) => void,
+    private readonly sendClose: (code: number, reason: string) => void,
   ) {
     super()
-    this.url = url
-    this.sendText = sendText
-    this.sendBinary = sendBinary
-    this.sendClose = sendClose
   }
 
   emit(event: Event): void {
@@ -89,7 +76,7 @@ export class ChannelSocket extends EventTarget {
 
   emitBinary(data: Uint8Array): void {
     if (this.readyState !== 1) return
-    const copy = data.slice()
+    const copy = new Uint8Array(data)
     const value = this.binaryType === 'blob' ? new Blob([copy]) : copy.buffer
     this.emit(new MessageEvent('message', { data: value }))
   }
@@ -102,15 +89,15 @@ export class ChannelSocket extends EventTarget {
     if (this.readyState === 3) return
     this.readyState = 3
     this.bufferedAmount = 0
-    this.sendQueue.length = 0
+    this.sendQueue.clear()
     this.emit(new CloseEvent('close', { code, reason, wasClean }))
   }
 
   private async drainQueue(): Promise<void> {
-    this.draining = true
     try {
-      while (this.readyState === 1 && this.sendQueue.length) {
-        const { data, size } = this.sendQueue[0]!
+      // The live iterator includes writes appended while a Blob is being read.
+      for (const item of this.sendQueue) {
+        const { data, size } = item
         if (typeof data === 'string') this.sendText(data)
         else {
           const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data
@@ -119,7 +106,7 @@ export class ChannelSocket extends EventTarget {
         }
         if (this.readyState !== 1) return
         this.bufferedAmount -= size
-        this.sendQueue.shift()
+        this.sendQueue.delete(item)
       }
     } catch {
       // An asynchronous write cannot throw back to send(). Never skip a failed frame.
@@ -128,8 +115,6 @@ export class ChannelSocket extends EventTarget {
         this.emitError()
         this.emitClose(1006, 'Queued write failed', false)
       }
-    } finally {
-      this.draining = false
     }
   }
 
@@ -142,28 +127,24 @@ export class ChannelSocket extends EventTarget {
         : ArrayBuffer.isView(data)
           ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
           : new Uint8Array(data)
-    if (!this.draining && !(item instanceof Blob)) {
+    if (!this.sendQueue.size && !(item instanceof Blob)) {
       if (typeof item === 'string') this.sendText(item)
       else this.sendBinary(item)
       return
     }
     const size =
-      typeof item === 'string'
-        ? new TextEncoder().encode(item).length
-        : item instanceof Blob
-          ? item.size
-          : item.byteLength
+      typeof item === 'string' ? encoder.encode(item).length : item instanceof Blob ? item.size : item.byteLength
     if (this.bufferedAmount + size > DIRECT_MAX_BUFFERED_AMOUNT) throw new Error('直连发送队列已满。')
     this.bufferedAmount += size
-    this.sendQueue.push({ data: item instanceof Uint8Array ? item.slice() : item, size })
-    if (!this.draining) void this.drainQueue()
+    this.sendQueue.add({ data: item instanceof Uint8Array ? item.slice() : item, size })
+    if (this.sendQueue.size === 1) void this.drainQueue()
   }
 
   close(code?: number, reason?: string): void {
     if (this.readyState >= 2) return
     this.readyState = 2
     this.bufferedAmount = 0
-    this.sendQueue.length = 0
+    this.sendQueue.clear()
     try {
       this.sendClose(code ?? 1000, reason ?? '')
     } catch {

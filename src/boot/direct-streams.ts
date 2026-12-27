@@ -1,11 +1,13 @@
 import { ChannelSocket, assertSocketSendCapacity } from './channel-socket.js'
 import {
   DIRECT_MAX_FRAME,
-  DIRECT_MAX_SOCKET_MESSAGE,
   controlPayload,
   readControl,
+  readSocketMessage,
+  sendSocketFrames,
   type DirectFrame,
   type DirectFrameType,
+  type DirectSocket,
 } from '../direct/protocol.js'
 
 export interface DirectStreamOptions {
@@ -50,7 +52,7 @@ export function createDirectStreams(
   }
 
   const calls = new Map<string, Call>()
-  const sockets = new Map<string, { socket: ChannelSocket; chunks: Uint8Array[]; size: number; binary?: boolean }>()
+  const sockets = new Map<string, DirectSocket<ChannelSocket>>()
 
   function waitForDrain(dc: RTCDataChannel, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -103,19 +105,10 @@ export function createDirectStreams(
     settle(id, error)
   }
 
+  const sendFrame = ({ t, id, payload }: DirectFrame) => send(t, id, payload)
   function sendSocketMessage(id: string, data: Uint8Array, binary: boolean): void {
     assertSocketSendCapacity(activeChannel(), id, data.length)
-    const type = binary ? 'ws.bin' : 'ws.text'
-    const limit = DIRECT_MAX_FRAME - 1
-    let offset = 0
-    do {
-      const end = Math.min(offset + limit, data.length)
-      const payload = new Uint8Array(end - offset + 1)
-      payload[0] = end === data.length ? 1 : 0
-      payload.set(data.subarray(offset, end), 1)
-      send(offset === 0 ? type : 'ws.cont', id, payload)
-      offset = end
-    } while (offset < data.length)
+    sendSocketFrames(id, data, binary, sendFrame)
   }
 
   function onFrame(frame: DirectFrame): void {
@@ -133,37 +126,14 @@ export function createDirectStreams(
       return
     }
     if (frame.t === 'ws.text' || frame.t === 'ws.bin' || frame.t === 'ws.cont') {
-      if (!pending || !frame.payload.length || (frame.payload[0] !== 0 && frame.payload[0] !== 1)) return
-      if (frame.t !== 'ws.cont') {
-        if (pending.binary !== undefined) {
-          pending.socket.close(1002, 'Invalid message sequence')
-          return
-        }
-        pending.binary = frame.t === 'ws.bin'
-      } else if (pending.binary === undefined) {
-        pending.socket.close(1002, 'Unexpected continuation')
-        return
-      }
-      const chunk = frame.payload.slice(1)
-      pending.size += chunk.length
-      if (pending.size > DIRECT_MAX_SOCKET_MESSAGE) {
-        pending.socket.close(1009, 'Message too large')
-        return
-      }
-      pending.chunks.push(chunk)
-      if (frame.payload[0] === 0) return
-      const value = new Uint8Array(pending.size)
-      let offset = 0
-      for (const part of pending.chunks) {
-        value.set(part, offset)
-        offset += part.length
-      }
-      const binary = pending.binary
-      pending.chunks = []
-      pending.size = 0
-      pending.binary = undefined
-      if (binary) pending.socket.emitBinary(value)
-      else pending.socket.emitText(decoder.decode(value))
+      if (!pending || (frame.payload[0] !== 0 && frame.payload[0] !== 1)) return
+      const message = readSocketMessage(pending, frame)
+      if (!message) return
+      if (message === 1002)
+        pending.socket.close(1002, frame.t === 'ws.cont' ? 'Unexpected continuation' : 'Invalid message sequence')
+      else if (message === 1009) pending.socket.close(1009, 'Message too large')
+      else if (message.binary) pending.socket.emitBinary(message.data)
+      else pending.socket.emitText(decoder.decode(message.data))
       return
     }
     if (frame.t === 'ws.close') {
@@ -412,7 +382,7 @@ export function createDirectStreams(
           }
         },
       )
-      sockets.set(socketId, { socket, chunks: [], size: 0 })
+      sockets.set(socketId, { socket })
       try {
         send('ws.open', socketId, controlPayload({ path: url.pathname + url.search, protocols: list }))
       } catch {

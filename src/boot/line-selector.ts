@@ -2,38 +2,29 @@ export type DirectRouteLine = 'direct' | 'upstream'
 export type RoutePreference = 'lan' | 'public'
 
 const SLOW_RTT_MS = 800
-const SLOW_STREAK_THRESHOLD = 2
+const WORSE_SAMPLES = 2
 const UPSTREAM_FAILURES_TO_FALLBACK = 3
 const RECOVERY_DEBOUNCE_MS = 10_000
 const UPSTREAM_FRESH_MS = 5_000
 const FAST_DIRECT_RTT_MS = 150
-const DIRECT_WORSE_FACTOR = 1.5
-const DIRECT_WORSE_OFFSET_MS = 30
 
-function normalizeLatencyMs(value: number): number | undefined {
-  return Number.isFinite(value) && value >= 0 ? Math.max(1, Math.round(value)) : undefined
+// Same margin as Android's LanEntryPolicy. Ignore timer noise and small relative changes.
+function faster(current: number, candidate: number): boolean {
+  return current - candidate >= Math.max(3, current / 10)
 }
 
-/**
- * Pure dual-route RTT hysteresis state machine.
- * Decides between the direct WebRTC DataChannel ('direct') and the HTTP/WS entry ('upstream')
- * while respecting manual preference switches, 10s auto-recovery debounce, and bidirectional RTT
- * comparison (direct falls back when consistently slow or significantly worse; upstream returns
- * to direct only when direct is actually faster).
- */
+/** Compare the in-page WebRTC channel with its HTTP/WS entry without flapping on RTT noise. */
 export class LineSelector {
   line: DirectRouteLine = 'upstream'
   preference: RoutePreference
   preferenceSwitchPending = false
-  ready = false
   hasConnected = false
 
-  directLatency = Infinity
+  directLatencyMs?: number
   directHealthySince = 0
-  directSlow = 0
   directWorse = 0
 
-  upstreamLatency = Infinity
+  upstreamLatencyMs?: number
   upstreamHealthySince = 0
   upstreamFailures = 0
   healthyUntil = 0
@@ -42,16 +33,16 @@ export class LineSelector {
     this.preference = initialPreference
   }
 
-  get directLatencyMs(): number | undefined {
-    return normalizeLatencyMs(this.directLatency)
+  get ready(): boolean {
+    return this.directLatencyMs !== undefined
   }
 
-  get upstreamLatencyMs(): number | undefined {
-    return normalizeLatencyMs(this.upstreamLatency)
+  get directSlow(): boolean {
+    return (this.directLatencyMs ?? 0) >= SLOW_RTT_MS
   }
 
   get isUpstreamHealthy(): boolean {
-    return this.upstreamHealthySince > 0 && this.upstreamFailures === 0
+    return this.upstreamLatencyMs !== undefined
   }
 
   isUpstreamFresh(now = Date.now()): boolean {
@@ -68,8 +59,14 @@ export class LineSelector {
   recordUpstreamSuccess(started: number, now: number, preferredHeader?: string | null): { preferenceChanged: boolean } {
     const preferenceChanged =
       preferredHeader === 'lan' || preferredHeader === 'public' ? this.setPreference(preferredHeader) : false
-    this.upstreamLatency = Math.max(0, now - started)
+    this.upstreamLatencyMs = Math.max(1, Math.round(now - started))
     this.upstreamFailures = 0
+    // The HTTP response and direct pong may arrive in either order. A newer
+    // measurement can invalidate a streak, but must not count the same pong twice.
+    if (this.directLatencyMs !== undefined) {
+      if (!faster(this.upstreamLatencyMs, this.directLatencyMs)) this.directHealthySince = 0
+      if (!faster(this.directLatencyMs, this.upstreamLatencyMs)) this.directWorse = 0
+    }
     // A completed response is healthy even when the public link is slow. Latency is useful for
     // preferring an already-working direct line, but it must never masquerade as an outage.
     this.upstreamHealthySince = this.upstreamHealthySince || started || now || 1
@@ -78,31 +75,27 @@ export class LineSelector {
   }
 
   recordUpstreamFailure(): void {
-    this.healthyUntil = 0
+    this.invalidateUpstream()
     this.upstreamFailures++
-    this.upstreamHealthySince = 0
-    this.upstreamLatency = Infinity
   }
 
   invalidateUpstream(): void {
     this.healthyUntil = 0
     this.upstreamHealthySince = 0
+    this.upstreamLatencyMs = undefined
+    this.directWorse = 0
+    this.directHealthySince = 0
   }
 
-  recordDirectPong(probeStarted: number, now: number): { initial: boolean } {
-    this.directLatency = Math.max(0, now - probeStarted)
-    const direct = normalizeLatencyMs(this.directLatency)
-    const upstream = normalizeLatencyMs(this.upstreamLatency)
-    const worseThanUpstream =
-      direct !== undefined && upstream !== undefined && direct > upstream * DIRECT_WORSE_FACTOR + DIRECT_WORSE_OFFSET_MS
-    const slow = this.directLatency >= SLOW_RTT_MS
-    this.directSlow = slow ? this.directSlow + 1 : 0
-    this.directWorse = worseThanUpstream ? this.directWorse + 1 : 0
-    if (slow || worseThanUpstream) this.directHealthySince = 0
+  recordDirectPong(probeStarted: number, now: number): void {
+    const direct = Math.max(1, Math.round(now - probeStarted))
+    this.directLatencyMs = direct
+    const upstream = this.upstreamLatencyMs
+    this.directWorse = upstream !== undefined && faster(direct, upstream) ? this.directWorse + 1 : 0
+    const preferred =
+      upstream === undefined ? !this.directSlow : this.hasConnected ? faster(upstream, direct) : direct <= upstream
+    if (!preferred) this.directHealthySince = 0
     else if (!this.directHealthySince) this.directHealthySince = probeStarted
-    const initial = !this.ready
-    this.ready = true
-    return { initial }
   }
 
   markDirectConnected(): void {
@@ -110,56 +103,34 @@ export class LineSelector {
   }
 
   resetDirect(): void {
-    this.ready = false
     this.directHealthySince = 0
-    this.directLatency = Infinity
-    this.directSlow = 0
+    this.directLatencyMs = undefined
     this.directWorse = 0
-  }
-
-  /** Direct is a viable choice only when it is measured faster than upstream, or fast enough before upstream is sampled. */
-  private directPreferred(): boolean {
-    if (!this.ready) return false
-    const direct = normalizeLatencyMs(this.directLatency)
-    const upstream = normalizeLatencyMs(this.upstreamLatency)
-    if (direct === undefined) return false
-    if (upstream !== undefined) return direct <= upstream
-    return direct < FAST_DIRECT_RTT_MS
   }
 
   select(now = Date.now()): { line: DirectRouteLine; changed: boolean } {
     const previous = this.line
+    const direct = this.directLatencyMs
+    const upstream = this.upstreamLatencyMs
     if (this.line === 'direct') {
-      const upstreamRecovered = this.upstreamHealthySince > 0 && this.upstreamFailures === 0
-      const direct = normalizeLatencyMs(this.directLatency)
-      const upstream = normalizeLatencyMs(this.upstreamLatency)
-      const directWorse =
-        this.directWorse >= SLOW_STREAK_THRESHOLD &&
-        upstreamRecovered &&
-        direct !== undefined &&
-        upstream !== undefined &&
-        direct > upstream * DIRECT_WORSE_FACTOR + DIRECT_WORSE_OFFSET_MS
       if (
         !this.ready ||
-        directWorse ||
+        (this.directWorse >= WORSE_SAMPLES && this.isUpstreamFresh(now)) ||
         (this.preference === 'public' &&
-          upstreamRecovered &&
+          this.isUpstreamHealthy &&
           (this.preferenceSwitchPending || now - this.upstreamHealthySince >= RECOVERY_DEBOUNCE_MS))
       ) {
         this.line = 'upstream'
       }
-    } else if (this.ready) {
-      if (this.upstreamFailures >= UPSTREAM_FAILURES_TO_FALLBACK) {
+    } else if (direct !== undefined) {
+      if (this.upstreamFailures >= (this.preference === 'public' ? UPSTREAM_FAILURES_TO_FALLBACK : 1)) {
         this.line = 'direct'
-      } else if (this.preference !== 'public' && this.preferenceSwitchPending) {
-        this.line = 'direct'
-      } else if (
-        this.preference !== 'public' &&
-        this.directPreferred() &&
-        this.directHealthySince > 0 &&
-        (!this.hasConnected || now - this.directHealthySince >= RECOVERY_DEBOUNCE_MS)
-      ) {
-        this.line = 'direct'
+      } else if (this.preference === 'lan') {
+        const preferred = upstream === undefined ? direct < FAST_DIRECT_RTT_MS : direct <= upstream
+        const stable =
+          this.directHealthySince > 0 && (!this.hasConnected || now - this.directHealthySince >= RECOVERY_DEBOUNCE_MS)
+        if (preferred && (this.preferenceSwitchPending || stable)) this.line = 'direct'
+        this.preferenceSwitchPending = false
       }
     }
 

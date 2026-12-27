@@ -1,18 +1,23 @@
 import { request as httpRequest } from 'node:http'
 import type { ClientRequest, IncomingMessage } from 'node:http'
 import { WebSocket } from 'ws'
-import { safePath, closeCode } from '../gateway.js'
+import { safePath } from '../gateway.js'
+import { bytesOf, closeCode } from '../remote/tunnel-protocol.js'
 import {
   DIRECT_MAX_FRAME,
   DIRECT_MAX_SOCKET_MESSAGE,
   DIRECT_REQUEST_TIMEOUT_MS,
   DIRECT_MARK,
   DirectFrameError,
+  calculateSocketWireBytes,
   controlPayload,
   decodeDirectFrame,
   encodeDirectFrame,
   readControl,
+  readSocketMessage,
+  sendSocketFrames,
   type DirectFrame,
+  type DirectSocket,
 } from './protocol.js'
 
 /** Everything the bridge needs from the connection it rides on. */
@@ -78,11 +83,6 @@ interface HttpCall {
   flowPaused?: boolean
   pump?: () => void
 }
-interface SocketMessage {
-  binary: boolean
-  chunks: Buffer[]
-  size: number
-}
 
 /**
  * One direct connection's traffic, carried as frames and replayed against the computer's own
@@ -91,8 +91,7 @@ interface SocketMessage {
  */
 export class DirectBridge {
   private readonly calls = new Map<string, HttpCall>()
-  private readonly sockets = new Map<string, WebSocket>()
-  private readonly socketMessages = new Map<string, SocketMessage>()
+  private readonly sockets = new Map<string, DirectSocket<WebSocket>>()
   private disposed = false
   private readonly stats: DirectStats = { requests: 0, sockets: 0, received: 0, sent: 0 }
 
@@ -186,14 +185,16 @@ export class DirectBridge {
               this.openSocket(frame.id, readControl(frame), reply, send, transport)
               return
             case 'ws.text':
-              this.startSocketMessage(frame.id, false, frame.payload)
-              return
             case 'ws.bin':
-              this.startSocketMessage(frame.id, true, frame.payload)
+            case 'ws.cont': {
+              const stream = this.sockets.get(frame.id)
+              if (stream?.socket.readyState !== WebSocket.OPEN) return
+              const message = readSocketMessage(stream, frame)
+              if (message === 1002) stream.socket.close(1002)
+              else if (message === 1009) stream.socket.close(1009, 'message too large')
+              else if (message) stream.socket.send(message.data, { binary: message.binary })
               return
-            case 'ws.cont':
-              this.continueSocketMessage(frame.id, frame.payload)
-              return
+            }
             case 'ws.close':
               this.closeSocket(frame.id, readControl(frame))
               return
@@ -208,9 +209,8 @@ export class DirectBridge {
         this.disposed = true
         unsubscribe()
         for (const id of [...this.calls.keys()]) this.cancel(id)
-        for (const id of [...this.sockets.keys()]) this.sockets.get(id)?.terminate()
+        for (const { socket } of this.sockets.values()) socket.terminate()
         this.sockets.clear()
-        this.socketMessages.clear()
       },
     }
   }
@@ -402,11 +402,7 @@ export class DirectBridge {
       call.res?.destroy()
       call.req.destroy()
     }
-    const socket = this.sockets.get(id)
-    if (socket) {
-      this.socketMessages.delete(id)
-      socket.terminate()
-    }
+    this.sockets.get(id)?.socket.terminate()
   }
 
   private finish(id: string): void {
@@ -416,43 +412,6 @@ export class DirectBridge {
     this.calls.delete(id)
   }
 
-  private startSocketMessage(id: string, binary: boolean, payload: Uint8Array): void {
-    if (this.sockets.get(id)?.readyState !== WebSocket.OPEN) return
-    if (!payload.length || (payload[0] !== 0 && payload[0] !== 1) || this.socketMessages.has(id)) {
-      this.sockets.get(id)?.close(1002)
-      return
-    }
-    this.appendSocketMessage(id, { binary, chunks: [], size: 0 }, payload)
-  }
-
-  private continueSocketMessage(id: string, payload: Uint8Array): void {
-    const message = this.socketMessages.get(id)
-    if (!message || !payload.length || (payload[0] !== 0 && payload[0] !== 1)) {
-      this.sockets.get(id)?.close(1002)
-      return
-    }
-    this.appendSocketMessage(id, message, payload)
-  }
-
-  private appendSocketMessage(id: string, message: SocketMessage, payload: Uint8Array): void {
-    const end = payload[0] === 1
-    const chunk = Buffer.from(payload.subarray(1))
-    message.size += chunk.length
-    if (message.size > DIRECT_MAX_SOCKET_MESSAGE) {
-      this.socketMessages.delete(id)
-      this.sockets.get(id)?.close(1009, 'message too large')
-      return
-    }
-    message.chunks.push(chunk)
-    if (!end) {
-      this.socketMessages.set(id, message)
-      return
-    }
-    this.socketMessages.delete(id)
-    const socket = this.sockets.get(id)
-    if (socket?.readyState === WebSocket.OPEN) socket.send(Buffer.concat(message.chunks), { binary: message.binary })
-  }
-
   private sendSocketMessage(
     id: string,
     data: Buffer,
@@ -460,28 +419,17 @@ export class DirectBridge {
     send: (frame: DirectFrame) => void,
     transport: DirectTransport,
   ): void {
-    const socket = this.sockets.get(id)
+    const socket = this.sockets.get(id)?.socket
     if (socket?.readyState !== WebSocket.OPEN) return
-    const type = binary ? 'ws.bin' : 'ws.text'
-    const limit = DIRECT_MAX_FRAME - 1
-    const frames = Math.max(1, Math.ceil(data.length / limit))
-    const wireBytes = data.length + frames * (4 + id.length)
+    const wireBytes = calculateSocketWireBytes(id, data.length)
     // ponytail: reserve space in the shared ordered queue. Use another channel if short
     // messages need to overtake bytes already queued.
-    const reserve = frames === 1 ? CONTROL_SEND_RESERVE : SHORT_MESSAGE_SEND_RESERVE
+    const reserve = data.length < DIRECT_MAX_FRAME ? CONTROL_SEND_RESERVE : SHORT_MESSAGE_SEND_RESERVE
     if (transport.bufferedAmount + wireBytes > DIRECT_SEND_QUEUE_LIMIT - reserve) {
       socket.close(1013, 'WebSocket send queue full')
       return
     }
-    let offset = 0
-    do {
-      const end = Math.min(offset + limit, data.length)
-      const payload = new Uint8Array(end - offset + 1)
-      payload[0] = end === data.length ? 1 : 0
-      payload.set(data.subarray(offset, end), 1)
-      send({ t: offset === 0 ? type : 'ws.cont', id, payload })
-      offset = end
-    } while (offset < data.length)
+    sendSocketFrames(id, data, binary, send)
   }
 
   private openSocket(
@@ -511,17 +459,16 @@ export class DirectBridge {
       perMessageDeflate: false,
       handshakeTimeout: 10_000,
     })
-    this.sockets.set(id, socket)
+    this.sockets.set(id, { socket })
     this.stats.sockets += 1
     let opened = false
     socket.once('open', () => {
       opened = true
       reply('ws.ack', id, { ok: true, protocol: socket.protocol })
     })
-    socket.on('message', (data, binary) => this.sendSocketMessage(id, toBuffer(data), binary, send, transport))
+    socket.on('message', (data, binary) => this.sendSocketMessage(id, bytesOf(data), binary, send, transport))
     socket.once('close', (code, reason) => {
       this.sockets.delete(id)
-      this.socketMessages.delete(id)
       if (opened) reply('ws.close', id, { code, reason: reason.toString('utf8') })
       else reply('ws.ack', id, { ok: false, message: '网关关闭了 WebSocket 连接。' })
     })
@@ -532,9 +479,10 @@ export class DirectBridge {
   }
 
   private closeSocket(id: string, input: Record<string, unknown>): void {
-    const socket = this.sockets.get(id)
-    if (!socket) return
-    this.socketMessages.delete(id)
+    const stream = this.sockets.get(id)
+    if (!stream) return
+    stream.partial = undefined
+    const { socket } = stream
     const code = typeof input.code === 'number' ? input.code : 1000
     const reason = typeof input.reason === 'string' ? input.reason : ''
     try {
@@ -549,10 +497,4 @@ function describe(failure: unknown): string {
   if (failure instanceof DirectFrameError) return failure.message
   const node = failure as NodeJS.ErrnoException | undefined
   return node?.code ? node.code : failure instanceof Error ? failure.message : '未知错误'
-}
-
-function toBuffer(data: Buffer | ArrayBuffer | Buffer[]): Buffer {
-  if (Buffer.isBuffer(data)) return data
-  if (Array.isArray(data)) return Buffer.concat(data)
-  return Buffer.from(data)
 }

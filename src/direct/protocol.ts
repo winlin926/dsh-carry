@@ -68,6 +68,69 @@ export interface DirectFrame {
   payload: Uint8Array
 }
 
+// Each socket fragment starts with FIN. Even an empty message needs one frame.
+const SOCKET_CHUNK = DIRECT_MAX_FRAME - 1
+
+export function calculateSocketWireBytes(id: string, payloadBytes: number): number {
+  const frames = Math.max(1, Math.ceil(payloadBytes / SOCKET_CHUNK))
+  return payloadBytes + frames * (4 + id.length)
+}
+
+export function sendSocketFrames(id: string, data: Uint8Array, binary: boolean, send: (frame: DirectFrame) => void) {
+  let type: DirectFrameType = binary ? 'ws.bin' : 'ws.text'
+  let offset = 0
+  do {
+    const end = Math.min(offset + SOCKET_CHUNK, data.length)
+    const payload = new Uint8Array(end - offset + 1)
+    payload[0] = Number(end === data.length)
+    payload.set(data.subarray(offset, end), 1)
+    send({ t: type, id, payload })
+    type = 'ws.cont'
+    offset = end
+  } while (offset < data.length)
+}
+
+export interface DirectSocket<T> {
+  socket: T
+  partial?: { binary: boolean; chunks: Uint8Array[]; size: number }
+}
+
+/** One socket owns its partial message. Numbers are WebSocket close codes. */
+export function readSocketMessage(
+  state: DirectSocket<unknown>,
+  { t, payload }: DirectFrame,
+): { binary: boolean; data: Uint8Array } | 1002 | 1009 | undefined {
+  const partial = state.partial
+  const fin = payload[0]
+  if ((fin !== 0 && fin !== 1) || (t === 'ws.cont') !== !!partial) {
+    state.partial = undefined
+    return 1002
+  }
+  const chunk = payload.subarray(1)
+  const binary = partial?.binary ?? t === 'ws.bin'
+  if (fin && !partial) return { binary, data: chunk }
+  state.partial ??= { binary, chunks: [], size: 0 }
+  const message = state.partial
+  message.size += chunk.length
+  if (message.size > DIRECT_MAX_SOCKET_MESSAGE) {
+    state.partial = undefined
+    return 1009
+  }
+  if (!fin) {
+    if (chunk.length) message.chunks.push(new Uint8Array(chunk))
+    return
+  }
+  state.partial = undefined
+  const data = new Uint8Array(message.size)
+  let offset = 0
+  for (const part of message.chunks) {
+    data.set(part, offset)
+    offset += part.length
+  }
+  data.set(chunk, offset)
+  return { binary, data }
+}
+
 export class DirectFrameError extends Error {
   constructor(
     readonly code: string,
@@ -88,12 +151,13 @@ export function encodeDirectFrame(frame: DirectFrame): Uint8Array<ArrayBuffer> {
   if (!ID.test(frame.id)) throw new DirectFrameError('BAD_ID', '直连帧的 id 不合法。')
   if (frame.payload.length > maxPayloadFor(frame.t))
     throw new DirectFrameError('FRAME_TOO_LARGE', '直连帧超过大小上限。')
-  const id = encoder.encode(frame.id)
+  const id = frame.id
   const out = new Uint8Array(3 + id.length + frame.payload.length)
   out[0] = code
   out[1] = id.length >> 8
   out[2] = id.length & 0xff
-  out.set(id, 3)
+  // IDs are validated ASCII. Write them directly into the packet without a second allocation.
+  for (let i = 0; i < id.length; i++) out[3 + i] = id.charCodeAt(i)
   out.set(frame.payload, 3 + id.length)
   return out
 }

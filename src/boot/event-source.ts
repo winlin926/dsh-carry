@@ -29,7 +29,6 @@ export function installEventSource({
     onerror: ((event: Event) => void) | null = null
     private socket?: WebSocket
     private timer?: ReturnType<typeof setTimeout>
-    private buffer = ''
     private lastId = ''
     private retry = 3000
     private backoff = 0
@@ -51,17 +50,11 @@ export function installEventSource({
       window.addEventListener('dsh-rc-network-changed', this.onResume)
       this.connect()
     }
-    private emit(type: string, event: Event): void {
+    private emit(event: Event): void {
       this.dispatchEvent(event)
-      const callback =
-        type === 'open'
-          ? this.onopen
-          : type === 'error'
-            ? this.onerror
-            : type === 'message'
-              ? this.onmessage
-              : undefined
-      callback?.call(this, event as MessageEvent)
+      if (event.type === 'open') this.onopen?.(event)
+      else if (event.type === 'error') this.onerror?.(event)
+      else if (event.type === 'message') this.onmessage?.(event as MessageEvent)
     }
     private offPriority?: () => void
     private connect(waitForSession = true): void {
@@ -85,58 +78,72 @@ export function installEventSource({
       if (this.lastId) url.searchParams.set('lastEventId', this.lastId)
       const socket = new NativeSocket(url)
       this.socket = socket
+      // Only a completed block commits its ID. Fragments belong to this connection.
+      let id = this.lastId
+      let type = 'message'
+      const data: string[] = []
+      let partial = ''
+      let first = true
+      let afterCR = false
       socket.onmessage = (event) => {
+        if (this.readyState === 2 || socket !== this.socket) return
         let frame: { type?: string; data?: string; retryable?: boolean }
         try {
           frame = JSON.parse(event.data)
         } catch {
           return
         }
+        if (!frame) return
         if (frame.type === 'ready') {
           this.readyState = 1
           this.backoff = 0
-          this.emit('open', new Event('open'))
+          this.emit(new Event('open'))
           return
         }
         if (frame.type === 'error') {
           if (!frame.retryable) this.close()
-          this.emit('error', new Event('error'))
+          this.emit(new Event('error'))
           return
         }
-        if (frame.type !== 'chunk' || typeof frame.data !== 'string') return
-        this.buffer += frame.data
-        for (;;) {
-          const match = /\r\n\r\n|\n\n|\r\r/.exec(this.buffer)
-          if (!match) break
-          const text = this.buffer.slice(0, match.index)
-          this.buffer = this.buffer.slice(match.index + match[0].length)
-          let type = 'message'
-          const data: string[] = []
-          for (const line of text.split(/\r\n|\r|\n/)) {
-            const colon = line.indexOf(':')
-            const field = colon < 0 ? line : line.slice(0, colon)
-            const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '')
-            if (field === 'data') data.push(value)
-            else if (field === 'event') type = value || 'message'
-            else if (field === 'id' && !value.includes('\0')) this.lastId = value
-            else if (field === 'retry' && /^\d+$/.test(value))
-              this.retry = Math.min(30000, Math.max(500, Number(value)))
+        if (frame.type !== 'chunk' || typeof frame.data !== 'string' || !frame.data) return
+        let chunk = frame.data
+        if ((first && chunk.startsWith('\uFEFF')) || (afterCR && chunk.startsWith('\n'))) chunk = chunk.slice(1)
+        first = false
+        afterCR = chunk.endsWith('\r')
+        // Split only the new text, so a long line arriving in pieces is scanned once.
+        const lines = chunk.split(/\r\n?|\n/)
+        lines[0] = partial + lines[0]
+        partial = lines.pop()!
+        for (const line of lines) {
+          if (!line) {
+            this.lastId = id
+            const message = data.length
+              ? new MessageEvent(type, { data: data.join('\n'), lastEventId: id, origin: location.origin })
+              : undefined
+            type = 'message'
+            data.length = 0
+            if (message) this.emit(message)
+            if (this.readyState === this.CLOSED) return
+            continue
           }
-          if (data.length)
-            this.emit(
-              type,
-              new MessageEvent(type, { data: data.join('\n'), lastEventId: this.lastId, origin: location.origin }),
-            )
+          const colon = line.indexOf(':')
+          const field = colon < 0 ? line : line.slice(0, colon)
+          const value = colon < 0 ? '' : line.slice(colon + 1).replace(/^ /, '')
+          if (field === 'data') data.push(value)
+          else if (field === 'event') type = value || 'message'
+          else if (field === 'id' && !value.includes('\0')) id = value
+          else if (field === 'retry' && /^\d+$/.test(value)) this.retry = Math.min(30000, Math.max(500, Number(value)))
         }
       }
-      socket.onerror = () => this.emit('error', new Event('error'))
+      socket.onerror = () => this.emit(new Event('error'))
       // A sleeping computer or a restarting Host comes back in minutes, not in one fixed interval:
       // every failed attempt waits twice as long as the one before, up to 30s, and a live
       // connection resets the wait.
       socket.onclose = () => {
+        if (this.socket !== socket) return
+        this.socket = undefined
         if (this.readyState !== 2) {
           this.readyState = 0
-          this.buffer = ''
           this.backoff = Math.min(30000, this.backoff ? this.backoff * 2 : this.retry)
           probe()
           this.timer = setTimeout(() => {

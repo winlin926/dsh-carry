@@ -76,6 +76,9 @@ class StandInSocket {
   fire(type: string): void {
     for (const listener of this.listeners.get(type) ?? []) listener(new Event(type))
   }
+  close(): void {
+    this.onclose?.()
+  }
 }
 class StandInElement {
   innerHTML = ''
@@ -1407,6 +1410,46 @@ it('hands a cross-origin EventSource to the browser instead of throwing on const
   const same = new window.EventSource('/api/sse')
   expect(same).not.toBeInstanceOf(NativeEventSource)
   expect(sockets).toHaveLength(1)
+})
+
+it('delivers identical SSE events at every split, including inside CRLF and a surrogate pair', () => {
+  const { window, sockets } = bootPage()
+  const stream = '\uFEFFid: 7\r\n\r\nevent: tick\rdata:  中🙂\r\ndata\nid: bad\0\n\rdata: end\r\nid\n\n'
+  for (let cut = 0; cut <= stream.length; cut++) {
+    const source = new window.EventSource('/api/events')
+    const seen: string[][] = []
+    source.onmessage = (event: MessageEvent) => seen.push([event.type, event.data, event.lastEventId])
+    source.addEventListener('tick', source.onmessage)
+    const socket = sockets.at(-1)!
+    for (const data of [stream.slice(0, cut), '', stream.slice(cut)]) {
+      socket.onmessage!({ data: JSON.stringify({ type: 'chunk', data }) })
+    }
+    expect(seen, `split ${cut}`).toEqual([
+      ['tick', ' 中🙂\n', '7'],
+      ['message', 'end', ''],
+    ])
+    source.close()
+  }
+})
+
+it('resumes SSE on foreground from the last complete event and discards partial or malformed input', () => {
+  const f = bootPage()
+  const source = new f.window.EventSource('/api/events')
+  const seen: string[] = []
+  source.onmessage = (event: MessageEvent) => seen.push(event.data)
+  const chunk = (data: string) => f.sockets.at(-1)!.onmessage!({ data: JSON.stringify({ type: 'chunk', data }) })
+  for (const data of ['{broken-json', 'null']) f.sockets[0]!.onmessage!({ data })
+  chunk('id: 1\ndata: first\n\nid: 2\n\nid: 3\ndata: unfinished')
+  f.document.hidden = true
+  f.sockets[0]!.close()
+  expect(f.sockets).toHaveLength(1)
+  f.document.hidden = false
+  f.fire('visibilitychange', new Event('visibilitychange'))
+  expect(f.sockets).toHaveLength(2)
+  expect(new URL(String(f.sockets[1]!.url)).searchParams.get('lastEventId')).toBe('2')
+  chunk('data: resumed\n\n')
+  source.close()
+  expect(seen).toEqual(['first', 'resumed'])
 })
 
 it('deduplicates authorization probes after the first session opens', async () => {

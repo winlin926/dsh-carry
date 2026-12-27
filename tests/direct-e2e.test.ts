@@ -213,34 +213,15 @@ describe('direct line end to end', () => {
     await s.link.start()
     await until(() => s.link.ready)
     const socket = s.link.socket('ws://127.0.0.1:' + s.gateway.port + '/api/socket', ['echo.v1'])
-    const message = new Promise<string>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('WebSocket echo timed out')), 5000)
-      socket.addEventListener(
-        'open',
-        () => {
-          expect(socket.protocol).toBe('echo.v1')
-          socket.send('direct channel message '.repeat(1200))
-        },
-        { once: true },
-      )
-      socket.addEventListener(
-        'message',
-        (event) => {
-          clearTimeout(timeout)
-          resolve(String((event as MessageEvent).data))
-        },
-        { once: true },
-      )
-      socket.addEventListener(
-        'error',
-        () => {
-          clearTimeout(timeout)
-          reject(new Error('WebSocket connection failed'))
-        },
-        { once: true },
-      )
-    })
-    expect(await message).toBe('direct channel message '.repeat(1200))
+    const signal = AbortSignal.timeout(5000)
+    await once(socket, 'open', { signal })
+    expect(socket.protocol).toBe('echo.v1')
+    for (const value of ['', new Uint8Array(), 'x'.repeat(16_382) + '中🙂', new Uint8Array(32_767).fill(211)]) {
+      const reply = once(socket, 'message', { signal })
+      socket.send(value)
+      const [event] = await reply
+      expect(event.data).toEqual(typeof value === 'string' ? value : value.buffer)
+    }
     socket.close()
     expect(s.host.state()[0]!.stats.sockets).toBe(1)
   }, 40_000)

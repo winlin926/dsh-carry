@@ -1,7 +1,13 @@
 import { gzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ChannelSocket, DirectUnsentError, LineSelector, remoteDirect } from '../src/boot-direct.js'
-import { assertSocketSendCapacity } from '../src/boot/channel-socket.js'
+import {
+  ChannelSocket,
+  DirectUnsentError,
+  LineSelector,
+  remoteDirect,
+  type RemoteDirectOptions,
+} from '../src/boot-direct.js'
+import { assertSocketSendCapacity, DIRECT_MAX_BUFFERED_AMOUNT } from '../src/boot/channel-socket.js'
 import { createDirectControl, createRoutedFetch } from '../src/boot/direct-transport.js'
 import { UPSTREAM_WIFI_MEMORY_TTL_MS, createLocalRouteMemory } from '../src/boot/route-cache.js'
 import { DIRECT_PROTOCOL } from '../src/direct/protocol.js'
@@ -58,8 +64,16 @@ function fakePeer() {
     async setRemoteDescription() {}
     close() {}
   }
-  ;(globalThis as Record<string, unknown>).RTCPeerConnection = Peer as never
-  return { channel, sent, peers, Peer }
+  vi.stubGlobal('RTCPeerConnection', Peer)
+  const frames = (type: string) => sent.map(({ payload }) => payload).filter((bytes) => readType(bytes) === type)
+  const receive = (type: string, id: string, data = new Uint8Array()) =>
+    channel.onmessage?.({ data: encode(type, id, data).buffer as ArrayBuffer })
+  const open = () => {
+    channel.readyState = 'open'
+    channel.onopen?.()
+  }
+  const answerPing = () => receive('pong', readId(frames('ping').at(-1)!))
+  return { channel, sent, peers, Peer, frames, receive, open, answerPing }
 }
 
 const TYPES = [
@@ -104,113 +118,112 @@ const readType = (bytes: Uint8Array) => TYPES[bytes[0]! - 1]!
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
 const healthy = () => new Response(null, { status: 204 })
 
-async function connectedPhone() {
-  const { channel, sent } = fakePeer()
-  const get = vi.fn(async () => healthy())
-  const link = remoteDirect({
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+const noPolling = { setInterval: () => 0, clearInterval() {} }
+const signalAnswer =
+  (sessionId: string): RemoteDirectOptions['fetch'] =>
+  async (_, init) =>
+    init?.method === 'POST' ? Response.json({ sessionId, sdp: 'v=0' }) : healthy()
+
+function testLink(options: Partial<RemoteDirectOptions>) {
+  return remoteDirect({
     signalPath: '/rc/direct/signal',
+    baseUrl: () => 'https://example.test/',
+    preference: () => 'lan',
+    fetch: signalAnswer('s'),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    ...options,
+  })
+}
+
+const storage = () => {
+  const values = new Map<string, string>()
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+  }
+}
+
+function stubPage({ secure = false, userAgent = 'Mozilla/5.0 Phone' } = {}) {
+  const worker = Object.assign(new EventTarget(), { register: async () => ({}) })
+  const page = Object.assign(new EventTarget(), {
+    WebSocket: class extends EventTarget {
+      close() {}
+    },
+    isSecureContext: secure,
+  })
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }))
+  vi.stubGlobal('window', page)
+  vi.stubGlobal('location', new URL('https://example.test/'))
+  vi.stubGlobal('navigator', { userAgent, onLine: true, serviceWorker: secure ? worker : undefined })
+  const ask = (url: string) =>
+    new Promise<{ status: number } | null>((resolve) => {
+      worker.dispatchEvent(
+        Object.assign(new Event('message'), {
+          data: { type: 'dsh-direct-asset', url },
+          ports: [{ postMessage: resolve }],
+          source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
+        }),
+      )
+    })
+  return { page, ask }
+}
+
+async function connectedPhone() {
+  const peer = fakePeer()
+  const get = vi.fn(async () => healthy())
+  const link = testLink({
     baseUrl: () => 'https://phone.test/',
     preference: () => 'public',
     fetch: async (_input, init) => (init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : get()),
-    setTimeout,
-    clearTimeout,
-    setInterval: () => 0,
-    clearInterval() {},
+    ...noPolling,
   })
-  const frames = (type: string) => sent.map(({ payload }) => payload).filter((bytes) => readType(bytes) === type)
-  const receive = (type: string, id: string, data = new Uint8Array()) =>
-    channel.onmessage?.({ data: encode(type, id, data).buffer as ArrayBuffer })
   await link.start()
-  channel.readyState = 'open'
-  channel.onopen?.()
-  receive('pong', readId(frames('ping')[0]!))
+  peer.open()
+  peer.answerPing()
   await link.probe()
-  return { channel, link, get, frames, receive }
+  return { ...peer, link, get }
 }
 
 describe('phone direct client', () => {
-  afterEach(() => {
-    delete (globalThis as Record<string, unknown>).RTCPeerConnection
-  })
-
   it('opens only after a probe answers, then carries a whole request over the channel', async () => {
     const peer = fakePeer()
-    const created = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'http://127.0.0.1:18443/',
-      preference: () => 'lan',
-      fetch: async (_input, init) =>
-        init?.method === 'GET'
-          ? new Response(null, { status: 204 })
-          : new Response(JSON.stringify({ sessionId: 's-1', sdp: 'v=0' }), { status: 200 }),
-      setTimeout: (fn, ms) => setTimeout(fn, ms) as never,
-      clearTimeout: (handle) => clearTimeout(handle),
-      setInterval: () => 0 as never,
-      clearInterval: () => {},
-    })
+    const created = testLink({ baseUrl: () => 'http://127.0.0.1:18443/', fetch: signalAnswer('s-1'), ...noPolling })
     await created.start()
     expect(created.ready).toBe(false)
-    peer.channel.readyState = 'open'
-    peer.channel.onopen?.()
-    // Answer the first probe right away: a fast direct line is preferred over the upstream entry.
-    peer.channel.onmessage?.({
-      data: encode(
-        'pong',
-        readId(peer.sent.find((frame) => readType(frame.payload) === 'ping')!.payload),
-        new Uint8Array(),
-      ).buffer as ArrayBuffer,
-    })
-    await settle()
-    const hello = peer.sent.find((frame) => readType(frame.payload) === 'hello')
-    expect(hello).toBeDefined()
+    peer.open()
+    expect(peer.frames('hello')).toHaveLength(1)
+    expect(created.ready).toBe(false)
+    peer.answerPing()
     expect(created.ready).toBe(true)
     expect(created.line).toBe('direct')
     const pending = created.fetch('/api/hello?x=1', { method: 'POST', body: 'body-bytes' })
-    await settle()
-    const open = peer.sent.find((frame) => readType(frame.payload) === 'open')!
-    expect(readId(open.payload)).toBeTruthy()
-    const requestId = readId(open.payload)
-    peer.channel.onmessage?.({
-      data: encode('result', requestId, control({ status: 200, headers: { 'content-type': 'text/plain' } }))
-        .buffer as ArrayBuffer,
-    })
-    peer.channel.onmessage?.({
-      data: encode('chunk', requestId, new TextEncoder().encode('hello ')).buffer as ArrayBuffer,
-    })
-    peer.channel.onmessage?.({
-      data: encode('chunk', requestId, new TextEncoder().encode('world')).buffer as ArrayBuffer,
-    })
-    peer.channel.onmessage?.({ data: encode('done', requestId, new Uint8Array()).buffer as ArrayBuffer })
+    await vi.waitFor(() => expect(peer.frames('end')).toHaveLength(1))
+    const requestId = readId(peer.frames('open')[0]!)
+    expect(requestId).toBeTruthy()
+    peer.receive('result', requestId, control({ status: 200, headers: { 'content-type': 'text/plain' } }))
+    peer.receive('chunk', requestId, new TextEncoder().encode('hello '))
+    peer.receive('chunk', requestId, new TextEncoder().encode('world'))
+    peer.receive('done', requestId)
     const response = await pending
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('hello world')
+    created.stop()
   })
 
   it('goes back to the upstream line when the channel closes', async () => {
     const peer = fakePeer()
-    const created = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'http://127.0.0.1:18443/',
-      preference: () => 'lan',
-      fetch: async (_input, init) =>
-        init?.method === 'GET'
-          ? new Response(null, { status: 204 })
-          : new Response(JSON.stringify({ sessionId: 's', sdp: 'v=0' }), { status: 200 }),
-      setTimeout: (fn, ms) => setTimeout(fn, ms) as never,
-      clearTimeout: (handle) => clearTimeout(handle),
-      setInterval: () => 0 as never,
-      clearInterval: () => {},
-    })
+    const created = testLink({ baseUrl: () => 'http://127.0.0.1:18443/', ...noPolling })
     await created.start()
-    peer.channel.readyState = 'open'
-    peer.channel.onopen?.()
-    peer.channel.onmessage?.({
-      data: encode(
-        'pong',
-        readId(peer.sent.find((frame) => readType(frame.payload) === 'ping')!.payload),
-        new Uint8Array(),
-      ).buffer as ArrayBuffer,
-    })
+    peer.open()
+    peer.answerPing()
     expect(created.line).toBe('direct')
     peer.channel.onclose?.()
     expect(created.ready).toBe(false)
@@ -221,8 +234,7 @@ describe('phone direct client', () => {
   it('keeps a slow public probe alive for ten seconds before treating it as a failure', async () => {
     vi.useFakeTimers()
     let signal: AbortSignal | undefined
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
+    const link = testLink({
       baseUrl: () => 'https://phone.test/',
       preference: () => 'public',
       fetch: (_input, init) =>
@@ -230,10 +242,7 @@ describe('phone direct client', () => {
           signal = init?.signal ?? undefined
           signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
         }),
-      setTimeout,
-      clearTimeout,
-      setInterval: () => 0,
-      clearInterval() {},
+      ...noPolling,
     })
     try {
       const pending = link.probe()
@@ -246,7 +255,6 @@ describe('phone direct client', () => {
       await pending
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -269,7 +277,6 @@ describe('phone direct client', () => {
       expect(get).toHaveBeenCalledTimes(baseline + 1)
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -315,7 +322,6 @@ describe('phone direct client', () => {
       expect(get).toHaveBeenCalledTimes(baseline + 5)
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -351,7 +357,6 @@ describe('phone direct client', () => {
     } finally {
       arrayBuffer.mockRestore()
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -411,7 +416,6 @@ describe('phone direct client', () => {
         }
       } finally {
         link.stop()
-        vi.useRealTimers()
       }
     },
   )
@@ -503,7 +507,6 @@ describe('phone direct client', () => {
       expect(await (await events).text()).toBe('data: awake\n\n')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -511,28 +514,17 @@ describe('phone direct client', () => {
     vi.useFakeTimers()
     const peer = fakePeer()
     let available = true
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
+    const link = testLink({
       preference: () => 'public',
       fetch: async (_input, init) =>
         init?.method === 'POST'
           ? Response.json({ sessionId: 's', sdp: 'v=0' })
           : new Response(null, { status: available ? 204 : 503 }),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
-    const answer = () => {
-      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
-      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-    }
     try {
       await link.start()
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      answer()
+      peer.open()
+      peer.answerPing()
       await link.probe()
       expect(link.line).toBe('upstream')
       available = false
@@ -547,33 +539,26 @@ describe('phone direct client', () => {
       expect(link.line).toBe('direct')
       for (let i = 0; i < 6; i++) {
         await vi.advanceTimersByTimeAsync(5000)
-        answer()
+        peer.answerPing()
       }
       expect(link.line).toBe('upstream')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 })
 
 describe('foreground resume & transport edge cases', () => {
   it('immediately resets to upstream on connectionstatechange failed and closes ChannelSocket when send throws', async () => {
-    const { channel, sent, peers } = fakePeer()
+    const { channel, sent, peers, open } = fakePeer()
     let probeCalls = 0
-    const link = remoteDirect({
+    const link = testLink({
       signalPath: '/rc/direct',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
       fetch: async (_input, init) => {
         if (init?.method === 'POST') return Response.json({ sessionId: 's-fast', sdp: 'v=0' })
         probeCalls++
         return healthy()
       },
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     try {
       await link.start()
@@ -583,8 +568,7 @@ describe('foreground resume & transport edge cases', () => {
       await settle()
       expect(probeCalls).toBeGreaterThan(beforeCheck)
 
-      channel.readyState = 'open'
-      channel.onopen?.()
+      open()
       const ping = sent.find((frame) => readType(frame.payload) === 'ping')!
       channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer })
       await settle()
@@ -619,141 +603,26 @@ describe('foreground resume & transport edge cases', () => {
       link.stop()
     }
   })
-
-  it('RemoteEventSource resumes immediately on foreground visibilitychange and ignores malformed JSON frames', async () => {
-    vi.useFakeTimers()
-    const docTarget = new EventTarget()
-    const winTarget = new EventTarget()
-    let hidden = false
-    const sockets: Array<{
-      url: string
-      onmessage: ((ev: { data: string }) => void) | null
-      onerror: (() => void) | null
-      onclose: (() => void) | null
-      close: () => void
-    }> = []
-
-    class FakeWs {
-      onmessage: ((ev: { data: string }) => void) | null = null
-      onerror: (() => void) | null = null
-      onclose: (() => void) | null = null
-      constructor(readonly url: URL | string) {
-        sockets.push({
-          url: String(url),
-          get onmessage() {
-            return self.onmessage
-          },
-          set onmessage(fn) {
-            self.onmessage = fn
-          },
-          get onerror() {
-            return self.onerror
-          },
-          set onerror(fn) {
-            self.onerror = fn
-          },
-          get onclose() {
-            return self.onclose
-          },
-          set onclose(fn) {
-            self.onclose = fn
-          },
-          close: () => this.close(),
-        })
-        const self = this
-      }
-      addEventListener() {}
-      close() {}
-    }
-
-    const prevDoc = globalThis.document
-    const prevWin = globalThis.window
-    const prevLoc = globalThis.location
-    try {
-      ;(globalThis as any).document = {
-        get hidden() {
-          return hidden
-        },
-        addEventListener: docTarget.addEventListener.bind(docTarget),
-        removeEventListener: docTarget.removeEventListener.bind(docTarget),
-      }
-      ;(globalThis as any).window = {
-        WebSocket: FakeWs,
-        isSecureContext: false,
-        addEventListener: winTarget.addEventListener.bind(winTarget),
-        removeEventListener: winTarget.removeEventListener.bind(winTarget),
-      }
-      ;(globalThis as any).location = new URL('https://example.test/')
-
-      const globals: Record<string, any> = { EventSource: class {} }
-      createDirectControl({
-        globals,
-        context: null,
-        originalFetch: async () => new Response('ok'),
-        runtime: createRemoteRuntime(),
-        onMuxLost: () => {},
-      })
-
-      const es = new globals.EventSource('/api/events')
-      expect(sockets).toHaveLength(1)
-
-      // Malformed JSON frame must be ignored without throwing.
-      expect(() => sockets[0]!.onmessage?.({ data: '{broken-json' })).not.toThrow()
-
-      // Simulate disconnect while in background -> enters backoff timer (3000ms).
-      hidden = true
-      sockets[0]!.onclose?.()
-      expect(sockets).toHaveLength(1)
-
-      // Returning to foreground clears backoff timer and reconnects immediately (without advancing 3000ms).
-      hidden = false
-      docTarget.dispatchEvent(new Event('visibilitychange'))
-      expect(sockets).toHaveLength(2)
-
-      es.close()
-    } finally {
-      ;(globalThis as any).document = prevDoc
-      ;(globalThis as any).window = prevWin
-      ;(globalThis as any).location = prevLoc
-      vi.useRealTimers()
-    }
-  })
 })
 
 describe('manual line preference switching', () => {
-  afterEach(() => {
-    delete (globalThis as Record<string, unknown>).RTCPeerConnection
-  })
-
   it('switches immediately from direct to upstream on manual public preference when upstream is healthy, and preserves 10s debounce for later auto-recovery', async () => {
     vi.useFakeTimers()
     const peer = fakePeer()
     let serverPref: 'lan' | 'public' = 'lan'
     let upstreamAvailable = true
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       fetch: async (_input, init) =>
         init?.method === 'POST'
           ? Response.json({ sessionId: 's', sdp: 'v=0' })
           : upstreamAvailable
             ? new Response(null, { status: 204, headers: { 'x-dsh-line-preference': serverPref } })
             : new Response(null, { status: 503 }),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
-    const answer = () => {
-      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
-      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-    }
     try {
       await link.start()
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      answer()
+      peer.open()
+      peer.answerPing()
       await link.probe()
       expect(link.line).toBe('direct')
 
@@ -772,14 +641,13 @@ describe('manual line preference switching', () => {
       await link.probe()
       expect(link.line).toBe('direct')
       await vi.advanceTimersByTimeAsync(5_000)
-      answer()
+      peer.answerPing()
       expect(link.line).toBe('direct')
       await vi.advanceTimersByTimeAsync(5_000)
-      answer()
+      peer.answerPing()
       expect(link.line).toBe('upstream')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -788,29 +656,18 @@ describe('manual line preference switching', () => {
     const peer = fakePeer()
     let serverPref: 'lan' | 'public' = 'lan'
     let slowUpstream = false
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       fetch: async (_input, init) => {
         if (init?.method === 'POST') return Response.json({ sessionId: 's', sdp: 'v=0' })
         if (slowUpstream) vi.setSystemTime(Date.now() + 1_600)
         return new Response(null, { status: 204, headers: { 'x-dsh-line-preference': serverPref } })
       },
-      setTimeout,
-      clearTimeout,
-      setInterval: () => 0 as never,
-      clearInterval: () => {},
+      ...noPolling,
     })
-    const answer = () => {
-      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
-      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-    }
     try {
       await link.start()
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      answer()
+      peer.open()
+      peer.answerPing()
       await link.probe()
       expect(link.line).toBe('direct')
 
@@ -826,7 +683,6 @@ describe('manual line preference switching', () => {
       expect(link.line).toBe('upstream')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -834,23 +690,14 @@ describe('manual line preference switching', () => {
     vi.useFakeTimers()
     const peer = fakePeer()
     let serverPref: 'lan' | 'public' = 'public'
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
+    const link = testLink({
       preference: () => 'public',
       fetch: async (_input, init) =>
         init?.method === 'POST'
           ? Response.json({ sessionId: 's', sdp: 'v=0' })
           : new Response(null, { status: 204, headers: { 'x-dsh-line-preference': serverPref } }),
-      setTimeout,
-      clearTimeout,
-      setInterval: () => 0 as never,
-      clearInterval: () => {},
+      ...noPolling,
     })
-    const answer = () => {
-      const ping = peer.sent.findLast((frame) => readType(frame.payload) === 'ping')!
-      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-    }
     try {
       await link.start()
       await link.probe()
@@ -863,9 +710,8 @@ describe('manual line preference switching', () => {
       expect(link.line).toBe('upstream')
 
       // Once direct channel opens and answers pong, switch immediately to direct.
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      answer()
+      peer.open()
+      peer.answerPing()
       await link.probe()
       expect(link.ready).toBe(true)
       expect(link.line).toBe('direct')
@@ -880,44 +726,70 @@ describe('manual line preference switching', () => {
       expect(link.line).toBe('direct')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 })
 
 describe('ChannelSocket FIFO ordering & capacity pre-check', () => {
-  it('preserves strict FIFO send order when send(Blob) is followed immediately by send(string) and send(Uint8Array)', async () => {
-    const delivered: Array<{ kind: 'text' | 'bin'; value: string }> = []
-    const decoder = new TextDecoder()
+  it('keeps duplicate and mutable writes in order while a Blob is pending', async () => {
+    const delivered: string[] = []
     const socket = new ChannelSocket(
       'wss://example.test/ws',
-      (text) => delivered.push({ kind: 'text', value: text }),
-      (bin) => delivered.push({ kind: 'bin', value: decoder.decode(bin) }),
+      (text) => delivered.push(`text:${text}`),
+      (bin) => delivered.push(`bin:${new TextDecoder().decode(bin)}`),
       () => {},
     )
     socket.emitOpen('')
+    for (const text of ['', 'same', '中文🙂']) {
+      const bytes = new TextEncoder().encode(text)
+      const gate = Promise.withResolvers<ArrayBuffer>()
+      const blob = new Blob([bytes])
+      vi.spyOn(blob, 'arrayBuffer').mockReturnValueOnce(gate.promise)
+      for (const item of [blob, text, bytes, text, blob]) socket.send(item)
+      expect(socket.bufferedAmount).toBe(bytes.length * 5)
+      bytes.fill(0)
+      expect(delivered).toEqual([])
+      gate.resolve(new TextEncoder().encode(text).buffer)
+      await vi.waitFor(() => expect(delivered).toHaveLength(5))
+      expect(delivered.splice(0)).toEqual([`bin:${text}`, `text:${text}`, `bin:${text}`, `text:${text}`, `bin:${text}`])
+      expect(socket.bufferedAmount).toBe(0)
+    }
+  })
 
-    const deferred = Promise.withResolvers<ArrayBuffer>()
-    const slowBlob = new Blob(['first-blob'])
-    vi.spyOn(slowBlob, 'arrayBuffer').mockReturnValueOnce(deferred.promise)
-
-    socket.send(slowBlob)
-    socket.send('second-text')
-    socket.send(new TextEncoder().encode('third-bin'))
-
-    // Nothing after the pending Blob may jump ahead before the Blob finishes reading.
-    expect(delivered).toEqual([])
-
-    deferred.resolve(new TextEncoder().encode('first-blob').buffer)
-    await vi.waitFor(() => {
-      expect(delivered).toHaveLength(3)
-    })
-
-    expect(delivered).toEqual([
-      { kind: 'bin', value: 'first-blob' },
-      { kind: 'text', value: 'second-text' },
-      { kind: 'bin', value: 'third-bin' },
-    ])
+  it('reserves the exact wire size before sending and round-trips each message across frame boundaries', async () => {
+    const { channel, link, frames, receive, sent } = await connectedPhone()
+    try {
+      const socket = link.socket('/api/socket')
+      const id = readId(frames('ws.open')[0]!)
+      receive('ws.ack', id, control({ ok: true }))
+      const messages: unknown[] = []
+      socket.onmessage = (event) => messages.push(event.data)
+      // Protocol 2: 16 KiB including one FIN byte, plus three header bytes and the ASCII ID.
+      for (const n of [0, 1, 16_382, 16_383, 16_384, 32_766, 32_767]) {
+        for (const message of [new Uint8Array(n).fill(97), 'x'.repeat(n) + (n ? '🙂' : '')]) {
+          const text = typeof message === 'string'
+          const length = text ? new TextEncoder().encode(message).length : message.length
+          const count = Math.max(1, Math.ceil(length / 16_383))
+          const wire = length + count * (4 + id.length)
+          channel.bufferedAmount = DIRECT_MAX_BUFFERED_AMOUNT - wire + 1
+          const start = sent.length
+          expect(() => socket.send(message)).toThrow('直连发送队列已满')
+          expect(sent).toHaveLength(start)
+          channel.bufferedAmount--
+          socket.send(message)
+          expect(channel.bufferedAmount).toBe(DIRECT_MAX_BUFFERED_AMOUNT)
+          expect(sent).toHaveLength(start + count)
+          for (const [index, { payload }] of sent.slice(start).entries()) {
+            expect(readType(payload)).toBe(index ? 'ws.cont' : text ? 'ws.text' : 'ws.bin')
+            expect(payload[3 + id.length]).toBe(Number(index === count - 1))
+            channel.onmessage?.({ data: payload.buffer as ArrayBuffer })
+          }
+          expect(messages.splice(0)).toEqual([text ? message : message.buffer])
+        }
+      }
+    } finally {
+      link.stop()
+    }
   })
 
   it('releases a failed Blob queue without letting later writes overtake it', async () => {
@@ -939,6 +811,22 @@ describe('ChannelSocket FIFO ordering & capacity pre-check', () => {
     await vi.waitFor(() => expect(socket.readyState).toBe(3))
     expect(failed).toHaveBeenCalledOnce()
     expect(text).not.toHaveBeenCalled()
+    expect(socket.bufferedAmount).toBe(0)
+  })
+
+  it('discards queued writes when closed before a Blob finishes reading', async () => {
+    const sent = vi.fn()
+    const socket = new ChannelSocket('wss://example.test', sent, sent, vi.fn())
+    socket.emitOpen('')
+    const gate = Promise.withResolvers<ArrayBuffer>()
+    const blob = new Blob(['pending'])
+    vi.spyOn(blob, 'arrayBuffer').mockReturnValue(gate.promise)
+    socket.send(blob)
+    socket.send('later')
+    socket.close()
+    gate.resolve(new ArrayBuffer(blob.size))
+    await gate.promise
+    expect(sent).not.toHaveBeenCalled()
     expect(socket.bufferedAmount).toBe(0)
   })
 
@@ -985,25 +873,14 @@ describe('LineSelector hysteresis state machine', () => {
 })
 
 describe('cellular ICE retry pause & wake', () => {
-  afterEach(() => {
-    delete (globalThis as Record<string, unknown>).RTCPeerConnection
-  })
-
   it('pauses background 30s ICE retries after 3 consecutive handshake timeouts while upstream is healthy, and wakes on reprobe', async () => {
     vi.useFakeTimers()
     const { peers } = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       fetch: async (_input, init) =>
         init?.method === 'POST'
           ? Response.json({ sessionId: 's-cell', sdp: 'v=0' })
           : new Response(null, { status: 204 }),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     try {
       await link.probe()
@@ -1042,33 +919,17 @@ describe('cellular ICE retry pause & wake', () => {
       expect(peers).toHaveLength(4)
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 })
 
 describe('network-aware direct probing policy', () => {
-  afterEach(() => {
-    delete (globalThis as Record<string, unknown>).RTCPeerConnection
-  })
-
-  const storage = () => {
-    const values = new Map<string, string>()
-    return {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => void values.set(key, value),
-    }
-  }
-
   it('skips direct ICE and signaling on cellular when direct was not previously proven', async () => {
     vi.useFakeTimers()
     const { peers } = fakePeer()
     const memory = createLocalRouteMemory(storage())
     let signalingPosts = 0
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       network: () => ({ type: 'cellular', entry: 'public' }),
       routeMemory: memory,
       fetch: async (_input, init) => {
@@ -1078,10 +939,6 @@ describe('network-aware direct probing policy', () => {
         }
         return healthy()
       },
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     try {
       await link.start()
@@ -1093,7 +950,6 @@ describe('network-aware direct probing policy', () => {
       expect(memory.read('cellular:public')?.line).toBe('upstream')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -1102,19 +958,9 @@ describe('network-aware direct probing policy', () => {
     const memory = createLocalRouteMemory(storage())
     memory.write('cellular:public', 'direct')
     const { peers } = fakePeer()
-    const fetch = async (_input: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : healthy()
-    const cell = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const cell = testLink({
       network: () => ({ type: 'cellular', entry: 'public' }),
       routeMemory: memory,
-      fetch,
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     try {
       await cell.start()
@@ -1122,17 +968,9 @@ describe('network-aware direct probing policy', () => {
       cell.stop()
 
       memory.write('wifi:public', 'upstream')
-      const wifi = remoteDirect({
-        signalPath: '/rc/direct/signal',
-        baseUrl: () => 'https://example.test/',
-        preference: () => 'lan',
+      const wifi = testLink({
         network: () => ({ type: 'wifi', entry: 'public' }),
         routeMemory: memory,
-        fetch,
-        setTimeout,
-        clearTimeout,
-        setInterval,
-        clearInterval,
       })
       try {
         await wifi.start()
@@ -1146,26 +984,18 @@ describe('network-aware direct probing policy', () => {
       }
     } finally {
       cell.stop()
-      vi.useRealTimers()
     }
   })
 
   it('falls back to direct on cellular when upstream fails, then remembers a proven direct line', async () => {
     vi.useFakeTimers()
     const memory = createLocalRouteMemory(storage())
-    const { channel, sent, peers } = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const { channel, sent, peers, open } = fakePeer()
+    const link = testLink({
       network: () => ({ type: 'cellular', entry: 'public' }),
       routeMemory: memory,
       fetch: async (_input, init) =>
         init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : new Response(null, { status: 503 }),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     try {
       await link.start()
@@ -1173,8 +1003,7 @@ describe('network-aware direct probing policy', () => {
       await link.probe()
       await vi.advanceTimersByTimeAsync(0)
       expect(peers).toHaveLength(1)
-      channel.readyState = 'open'
-      channel.onopen?.()
+      open()
       const ping = sent.map(({ payload }) => payload).find((bytes) => readType(bytes) === 'ping')!
       channel.onmessage?.({
         data: encode('pong', readId(ping), new Uint8Array()).buffer as ArrayBuffer,
@@ -1184,26 +1013,17 @@ describe('network-aware direct probing policy', () => {
       expect(memory.read('cellular:public')?.line).toBe('direct')
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
   it('does not poison Wi-Fi route memory during active negotiation, on direct channel disconnect, or before 3 ICE failures', async () => {
     vi.useFakeTimers()
     const memory = createLocalRouteMemory(storage())
-    const { channel, sent, peers } = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const { channel, peers, open, answerPing } = fakePeer()
+    const link = testLink({
       network: () => ({ type: 'wifi', entry: 'public' }),
       routeMemory: memory,
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's-wifi', sdp: 'v=0' }) : healthy(),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
+      fetch: signalAnswer('s-wifi'),
     })
     try {
       await link.start()
@@ -1213,10 +1033,8 @@ describe('network-aware direct probing policy', () => {
       expect(memory.read('wifi:public')).toBeUndefined()
 
       // Once direct connects and later closes (e.g. screen lock), keep `direct` memory intact.
-      channel.readyState = 'open'
-      channel.onopen?.()
-      const ping = sent.map(({ payload }) => payload).find((bytes) => readType(bytes) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(ping), new Uint8Array()).buffer as ArrayBuffer })
+      open()
+      answerPing()
       await vi.advanceTimersByTimeAsync(0)
       expect(link.line).toBe('direct')
       expect(memory.read('wifi:public')?.line).toBe('direct')
@@ -1233,18 +1051,10 @@ describe('network-aware direct probing policy', () => {
     // and reprobe('lan') clears the negative memory.
     const memory2 = createLocalRouteMemory(storage())
     const peer2 = fakePeer()
-    const link2 = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link2 = testLink({
       network: () => ({ type: 'wifi', entry: 'public' }),
       routeMemory: memory2,
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's-wifi-2', sdp: 'v=0' }) : healthy(),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
+      fetch: signalAnswer('s-wifi-2'),
     })
     try {
       await link2.probe()
@@ -1275,7 +1085,6 @@ describe('network-aware direct probing policy', () => {
       expect(peer2.peers).toHaveLength(4)
     } finally {
       link2.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -1307,16 +1116,9 @@ describe('network-aware direct probing policy', () => {
 describe('phone direct flow control and protocol handshake', () => {
   const phone = () => {
     const peer = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
+    const link = testLink({
       baseUrl: () => 'https://phone.test/',
-      preference: () => 'lan',
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : healthy(),
-      setTimeout: (fn, ms) => setTimeout(fn, ms) as never,
-      clearTimeout: (handle) => clearTimeout(handle),
-      setInterval: () => 0 as never,
-      clearInterval() {},
+      ...noPolling,
     })
     return { peer, link }
   }
@@ -1365,31 +1167,16 @@ describe('phone direct flow control and protocol handshake', () => {
   it('stops reconnecting with a user-visible error when the Host rejects the handshake', async () => {
     const peer = fakePeer()
     const states: Array<{ ready: boolean; line: string; reason?: string }> = []
-    const tracked = remoteDirect({
-      signalPath: '/rc/direct/signal',
+    const tracked = testLink({
       baseUrl: () => 'https://phone.test/',
-      preference: () => 'lan',
       onState: (state) => states.push(state),
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : healthy(),
-      setTimeout: (fn, ms) => setTimeout(fn, ms) as never,
-      clearTimeout: (handle) => clearTimeout(handle),
-      setInterval: () => 0 as never,
-      clearInterval() {},
+      ...noPolling,
     })
     try {
       await tracked.start()
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      const ping = peer.sent.find((frame) => readType(frame.payload) === 'ping')!
-      peer.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-      peer.channel.onmessage?.({
-        data: encode(
-          'fail',
-          'hello',
-          control({ code: 'PROTOCOL_VERSION', message: '直连协议版本不兼容，请刷新页面。' }),
-        ).buffer as ArrayBuffer,
-      })
+      peer.open()
+      peer.answerPing()
+      peer.receive('fail', 'hello', control({ code: 'PROTOCOL_VERSION', message: '直连协议版本不兼容，请刷新页面。' }))
       expect(tracked.line).toBe('upstream')
       expect(tracked.ready).toBe(false)
       expect(states.at(-1)?.reason).toContain('协议版本')
@@ -1401,37 +1188,21 @@ describe('phone direct flow control and protocol handshake', () => {
     }
   })
 
-  it('stops when the Host hello announces an incompatible protocol', async () => {
-    const { peer, link } = phone()
-    try {
-      await link.start()
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      peer.channel.onmessage?.({
-        data: encode('hello', 'hello', control({ protocol: DIRECT_PROTOCOL + 1 })).buffer as ArrayBuffer,
-      })
-      expect(link.line).toBe('upstream')
-      expect(link.ready).toBe(false)
-    } finally {
-      link.stop()
-    }
-  })
-
-  it('accepts a matching Host hello', async () => {
-    const { peer, link } = phone()
-    try {
-      await link.start()
-      peer.channel.readyState = 'open'
-      peer.channel.onopen?.()
-      peer.channel.onmessage?.({
-        data: encode('hello', 'hello', control({ protocol: DIRECT_PROTOCOL })).buffer as ArrayBuffer,
-      })
-      expect(link.ready).toBe(true)
-      expect(link.line).toBe('direct')
-    } finally {
-      link.stop()
-    }
-  })
+  it.each([DIRECT_PROTOCOL - 1, DIRECT_PROTOCOL, DIRECT_PROTOCOL + 1])(
+    'accepts only a compatible Host hello (protocol %i)',
+    async (protocol) => {
+      const { peer, link } = phone()
+      try {
+        await link.start()
+        peer.open()
+        peer.receive('hello', 'hello', control({ protocol }))
+        expect(link.ready).toBe(protocol === DIRECT_PROTOCOL)
+        expect(link.line).toBe(protocol === DIRECT_PROTOCOL ? 'direct' : 'upstream')
+      } finally {
+        link.stop()
+      }
+    },
+  )
 
   it('rejects a request when the Host answers with a fail frame', async () => {
     const { link, frames, receive } = await connectedPhone()
@@ -1447,30 +1218,19 @@ describe('phone direct flow control and protocol handshake', () => {
 
   it('backs off upstream probes 5s -> 15s -> 30s while direct is stable and resets on reprobe()', async () => {
     vi.useFakeTimers()
-    const { channel, sent } = fakePeer()
+    const { open, answerPing } = fakePeer()
     let upstreamCalls = 0
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
+    const link = testLink({
       baseUrl: () => 'https://phone.test/',
-      preference: () => 'lan',
       fetch: async (_input, init) => {
         if (init?.method === 'POST') return Response.json({ sessionId: 's', sdp: 'v=0' })
         upstreamCalls++
         return healthy()
       },
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
-    const answerPing = () => {
-      const ping = sent.map(({ payload }) => payload).findLast((bytes) => readType(bytes) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(ping), new Uint8Array()).buffer as ArrayBuffer })
-    }
     try {
       await link.start()
-      channel.readyState = 'open'
-      channel.onopen?.()
+      open()
       await vi.advanceTimersByTimeAsync(0)
       answerPing()
       await vi.advanceTimersByTimeAsync(0)
@@ -1527,7 +1287,6 @@ describe('phone direct flow control and protocol handshake', () => {
       expect(upstreamCalls).toBe(baseline + 7)
     } finally {
       link.stop()
-      vi.useRealTimers()
     }
   })
 
@@ -1558,42 +1317,19 @@ describe('phone direct flow control and protocol handshake', () => {
 })
 
 describe('network transition, stale peer teardown, icePaused TTL, and liveness vs RTT', () => {
-  afterEach(() => {
-    delete (globalThis as Record<string, unknown>).RTCPeerConnection
-    vi.useRealTimers()
-  })
-
-  const storage = () => {
-    const values = new Map<string, string>()
-    return {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => void values.set(key, value),
-    }
-  }
-
   it('falls back immediately on wifi -> cellular transition without VPN and pauses ICE', async () => {
     vi.useFakeTimers()
-    const { channel, sent } = fakePeer()
+    const { open, answerPing } = fakePeer()
     let hint = { physical: 'wifi', vpn: false, entry: 'public' as const }
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       network: () => hint,
       routeMemory: createLocalRouteMemory(storage()),
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's-wf', sdp: 'v=0' }) : healthy(),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
+      fetch: signalAnswer('s-wf'),
     })
     try {
       await link.start()
-      channel.readyState = 'open'
-      channel.onopen?.()
-      const ping = sent.find((f) => readType(f.payload) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+      open()
+      answerPing()
       await vi.advanceTimersByTimeAsync(0)
       expect(link.line).toBe('direct')
 
@@ -1610,25 +1346,15 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
 
   it('does not let >128 KiB upload backlog suppress ping or timeout after disconnect and retries immediately on first failure', async () => {
     vi.useFakeTimers()
-    const { channel, sent, peers } = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const { channel, sent, peers, open, answerPing } = fakePeer()
+    const link = testLink({
       network: () => ({ physical: 'wifi', vpn: false, entry: 'public' }),
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's-backlog', sdp: 'v=0' }) : healthy(),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
+      fetch: signalAnswer('s-backlog'),
     })
     try {
       await link.start()
-      channel.readyState = 'open'
-      channel.onopen?.()
-      const initPing = sent.find((f) => readType(f.payload) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(initPing.payload), new Uint8Array()).buffer as ArrayBuffer })
+      open()
+      answerPing()
       await vi.advanceTimersByTimeAsync(0)
       expect(link.line).toBe('direct')
 
@@ -1657,84 +1383,56 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
   })
 
   it('auto-reroutes confirmed unsent writes before open frame, and never retries ambiguous POSTs after open is sent', async () => {
-    const docTarget = new EventTarget()
-    const winTarget = new EventTarget()
-    const prevDoc = globalThis.document
-    const prevWin = globalThis.window
-    const prevLoc = globalThis.location
-    try {
-      ;(globalThis as any).document = {
-        hidden: false,
-        addEventListener: docTarget.addEventListener.bind(docTarget),
-        removeEventListener: docTarget.removeEventListener.bind(docTarget),
+    stubPage()
+    const { channel, sent, open, answerPing } = fakePeer()
+    const upstreamCalls: Array<{ url: string; method?: string; body?: unknown }> = []
+    const originalFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+      if (url === '/rc/direct/signal') {
+        return init?.method === 'POST' ? Response.json({ sessionId: 's-write', sdp: 'v=0' }) : healthy()
       }
-      ;(globalThis as any).window = {
-        WebSocket: class {
-          addEventListener() {}
-          close() {}
-        },
-        isSecureContext: false,
-        addEventListener: winTarget.addEventListener.bind(winTarget),
-        removeEventListener: winTarget.removeEventListener.bind(winTarget),
-      }
-      ;(globalThis as any).location = new URL('https://example.test/')
+      upstreamCalls.push({ url, method: init?.method, body: init?.body })
+      return new Response('upstream-ok', { status: 200 })
+    })
 
-      const { channel, sent } = fakePeer()
-      const upstreamCalls: Array<{ url: string; method?: string; body?: unknown }> = []
-      const originalFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
-        if (url === '/rc/direct/signal') {
-          return init?.method === 'POST' ? Response.json({ sessionId: 's-write', sdp: 'v=0' }) : healthy()
-        }
-        upstreamCalls.push({ url, method: init?.method, body: init?.body })
-        return new Response('upstream-ok', { status: 200 })
-      })
+    const globals: Record<string, any> = { EventSource: class {} }
+    const control = createDirectControl({
+      globals,
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      originalFetch: originalFetch as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+    })
+    const link = control.link!
+    await settle()
+    open()
+    answerPing()
+    await settle()
+    expect(link.line).toBe('direct')
 
-      const globals: Record<string, any> = { EventSource: class {} }
-      const control = createDirectControl({
-        globals,
-        context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
-        originalFetch: originalFetch as typeof fetch,
-        runtime: createRemoteRuntime('public'),
-        onMuxLost: () => {},
-      })
-      const link = control.link!
-      await settle()
-      channel.readyState = 'open'
-      channel.onopen?.()
-      const ping = sent.find((f) => readType(f.payload) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-      await settle()
-      expect(link.line).toBe('direct')
-
-      // Case 1: Confirmed unsent POST (send('open') throws because send queue is full) -> safely reroutes upstream.
-      const origSend = channel.send
-      channel.send = () => {
-        throw new Error('channel full')
-      }
-      const unsentRes = await control.routedFetch('/api/message', { method: 'POST', body: '{"msg":"unsent"}' })
-      expect(await unsentRes.text()).toBe('upstream-ok')
-      expect(upstreamCalls).toHaveLength(1)
-      expect(upstreamCalls[0]).toMatchObject({ url: '/api/message', method: 'POST', body: '{"msg":"unsent"}' })
-      channel.send = origSend
-
-      // Case 2: Ambiguous POST (open frame already written to SCTP, then channel drops) -> NEVER retried upstream!
-      const ambiguous = control.routedFetch('/api/approve', { method: 'POST', body: '{"approve":true}' })
-      await settle()
-      expect(sent.some((f) => readType(f.payload) === 'open')).toBe(true)
-      channel.readyState = 'closed'
-      channel.onclose?.()
-      await expect(ambiguous).rejects.toThrow('直连通道已断开')
-      expect(upstreamCalls).toHaveLength(1)
-
-      // DirectUnsentError is thrown when direct fetch is called on a closed channel directly.
-      await expect(link.fetch('/api/another', { method: 'POST', body: 'x' })).rejects.toBeInstanceOf(DirectUnsentError)
-      link.stop()
-    } finally {
-      ;(globalThis as any).document = prevDoc
-      ;(globalThis as any).window = prevWin
-      ;(globalThis as any).location = prevLoc
+    // Case 1: Confirmed unsent POST (send('open') throws because send queue is full) -> safely reroutes upstream.
+    const origSend = channel.send
+    channel.send = () => {
+      throw new Error('channel full')
     }
+    const unsentRes = await control.routedFetch('/api/message', { method: 'POST', body: '{"msg":"unsent"}' })
+    expect(await unsentRes.text()).toBe('upstream-ok')
+    expect(upstreamCalls).toHaveLength(1)
+    expect(upstreamCalls[0]).toMatchObject({ url: '/api/message', method: 'POST', body: '{"msg":"unsent"}' })
+    channel.send = origSend
+
+    // Case 2: Ambiguous POST (open frame already written to SCTP, then channel drops) -> NEVER retried upstream!
+    const ambiguous = control.routedFetch('/api/approve', { method: 'POST', body: '{"approve":true}' })
+    await settle()
+    expect(sent.some((f) => readType(f.payload) === 'open')).toBe(true)
+    channel.readyState = 'closed'
+    channel.onclose?.()
+    await expect(ambiguous).rejects.toThrow('直连通道已断开')
+    expect(upstreamCalls).toHaveLength(1)
+
+    // DirectUnsentError is thrown when direct fetch is called on a closed channel directly.
+    await expect(link.fetch('/api/another', { method: 'POST', body: 'x' })).rejects.toBeInstanceOf(DirectUnsentError)
+    link.stop()
   })
 
   it('aborts in-flight /rc/direct/signal fetch on stop/reset and tears down stale connecting peer on checkLines(true)/reprobe', async () => {
@@ -1749,10 +1447,7 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
 
     const signalAborts: AbortSignal[] = []
     const pendingOffers: Array<PromiseWithResolvers<Response>> = []
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       network: () => ({ physical: 'wifi', vpn: false, entry: 'public' }),
       fetch: (_input, init) => {
         if (init?.method === 'POST') {
@@ -1766,10 +1461,6 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
         }
         return Promise.resolve(healthy())
       },
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
 
     try {
@@ -1812,9 +1503,7 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     const { peers } = fakePeer()
     let pref: 'lan' | 'public' = 'lan'
     let hint = { physical: 'wifi', vpn: false, entry: 'public' as const }
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
+    const link = testLink({
       preference: () => pref,
       network: () => hint,
       routeMemory: memory,
@@ -1822,10 +1511,6 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
         init?.method === 'POST'
           ? Response.json({ sessionId: 's-ttl', sdp: 'v=0' })
           : new Response(null, { status: 204, headers: { 'x-dsh-line-preference': pref } }),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     try {
       await link.probe()
@@ -1890,27 +1575,19 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
 
   it('separates liveness from pong RTT so streaming data frames cannot fake low direct RTT', async () => {
     vi.useFakeTimers()
-    const { channel, sent } = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const { channel, sent, open } = fakePeer()
+    const link = testLink({
       fetch: async (_input, init) => {
         if (init?.method === 'POST') return Response.json({ sessionId: 's-rtt', sdp: 'v=0' })
         // Fast upstream: 20ms RTT.
         vi.setSystemTime(Date.now() + 20)
         return healthy()
       },
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
     })
     const lastPingId = () => readId(sent.findLast((f) => readType(f.payload) === 'ping')!.payload)
     try {
       await link.start()
-      channel.readyState = 'open'
-      channel.onopen?.()
+      open()
       const firstPing = lastPingId()
       vi.setSystemTime(Date.now() + 5)
       channel.onmessage?.({ data: encode('pong', firstPing, new Uint8Array()).buffer as ArrayBuffer })
@@ -1958,18 +1635,10 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     vi.useFakeTimers()
     const memory = createLocalRouteMemory(storage())
     const { peers } = fakePeer()
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const link = testLink({
       network: () => ({ physical: 'cellular', vpn: true, entry: 'public' }),
       routeMemory: memory,
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's-vpn', sdp: 'v=0' }) : healthy(),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
+      fetch: signalAnswer('s-vpn'),
     })
     try {
       await link.probe()
@@ -1990,26 +1659,16 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     // WireGuard/Tailscale case: when LAN IS reachable over cellular+vpn, direct connects and caches `direct`.
     const memory2 = createLocalRouteMemory(storage())
     const peer2 = fakePeer()
-    const wg = remoteDirect({
-      signalPath: '/rc/direct/signal',
-      baseUrl: () => 'https://example.test/',
-      preference: () => 'lan',
+    const wg = testLink({
       network: () => ({ physical: 'cellular', vpn: true, entry: 'public' }),
       routeMemory: memory2,
-      fetch: async (_input, init) =>
-        init?.method === 'POST' ? Response.json({ sessionId: 's-wg', sdp: 'v=0' }) : healthy(),
-      setTimeout,
-      clearTimeout,
-      setInterval,
-      clearInterval,
+      fetch: signalAnswer('s-wg'),
     })
     try {
       await wg.start()
       expect(peer2.peers).toHaveLength(1)
-      peer2.channel.readyState = 'open'
-      peer2.channel.onopen?.()
-      const ping = peer2.sent.find((f) => readType(f.payload) === 'ping')!
-      peer2.channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+      peer2.open()
+      peer2.answerPing()
       await vi.advanceTimersByTimeAsync(0)
       expect(wg.line).toBe('direct')
       expect(memory2.read('cellular+vpn:public')?.line).toBe('direct')
@@ -2020,233 +1679,138 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
 
   it('starts direct negotiation immediately and aborts doomed blind negotiation on cellular when native-ready arrives', async () => {
     vi.useFakeTimers()
-    const docTarget = new EventTarget()
-    const winTarget = new EventTarget()
-    const prevDoc = globalThis.document
-    const prevWin = globalThis.window
-    const prevLoc = globalThis.location
-    try {
-      const winObj: Record<string, any> = {
-        WebSocket: class {
-          addEventListener() {}
-          close() {}
-        },
-        isSecureContext: false,
-        addEventListener: winTarget.addEventListener.bind(winTarget),
-        removeEventListener: winTarget.removeEventListener.bind(winTarget),
-      }
-      ;(globalThis as any).document = {
-        hidden: false,
-        addEventListener: docTarget.addEventListener.bind(docTarget),
-        removeEventListener: docTarget.removeEventListener.bind(docTarget),
-      }
-      ;(globalThis as any).window = winObj
-      ;(globalThis as any).location = new URL('https://example.test/')
-      vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 DshCarry/1.3', onLine: true })
-
-      const { peers } = fakePeer()
-      let offerSignal: AbortSignal | undefined
-      const control = createDirectControl({
-        globals: { EventSource: class {} },
-        context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
-        originalFetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
-          if (init?.method === 'POST') {
-            offerSignal = init.signal ?? undefined
-            return new Promise<Response>((_resolve, reject) => {
-              init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
-                once: true,
-              })
+    const { page } = stubPage({ userAgent: 'Mozilla/5.0 DshCarry/1.3' })
+    const { peers } = fakePeer()
+    let offerSignal: AbortSignal | undefined
+    const control = createDirectControl({
+      globals: { EventSource: class {} },
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      originalFetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'POST') {
+          offerSignal = init.signal ?? undefined
+          return new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
+              once: true,
             })
-          }
-          return healthy()
-        }) as typeof fetch,
-        runtime: createRemoteRuntime('public'),
-        onMuxLost: () => {},
-      })
+          })
+        }
+        return healthy()
+      }) as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+    })
 
-      // Before the first timer tick, waiting for native bridge: no peer started yet.
-      expect(peers).toHaveLength(0)
+    // Before the first timer tick, waiting for native bridge: no peer started yet.
+    expect(peers).toHaveLength(0)
 
-      // The fallback starts blind negotiation on the next tick with network=unknown.
-      await vi.advanceTimersByTimeAsync(0)
-      expect(peers).toHaveLength(1)
-      expect(offerSignal?.aborted).toBe(false)
+    // The fallback starts blind negotiation on the next tick with network=unknown.
+    await vi.advanceTimersByTimeAsync(0)
+    expect(peers).toHaveLength(1)
+    expect(offerSignal?.aborted).toBe(false)
 
-      // At 500ms native bridge arrives reporting cellular without VPN -> aborts doomed negotiation & pauses ICE!
-      winObj.dshCarryNative = {
+    // At 500ms native bridge arrives reporting cellular without VPN -> aborts doomed negotiation & pauses ICE!
+    Object.assign(page, {
+      dshCarryNative: {
         getBridgeVersion: () => 1,
         getPlatform: () => 'android',
         getAppVersion: () => '1.3.5',
         setKeepScreenOn: () => true,
         getNetworkState: () => '{"physical":"cellular","vpn":false}',
-      }
-      winTarget.dispatchEvent(new Event('dsh-rc-native-ready'))
+      },
+    })
+    page.dispatchEvent(new Event('dsh-rc-native-ready'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(offerSignal?.aborted).toBe(true)
+    expect(control.link!.state().icePaused).toBe(true)
+    control.link!.stop()
+  })
+  it('keeps native route comparisons up to date while the same direct channel stays selected', async () => {
+    vi.useFakeTimers()
+    stubPage()
+    const { open, answerPing } = fakePeer()
+    const samples: unknown[] = []
+    const { link } = createDirectControl({
+      globals: { EventSource: class {} },
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      originalFetch: signalAnswer('direct-rtt') as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+      timing(event, detail) {
+        if (event === 'direct_state' && detail?.line === 'direct') samples.push(detail.directLatencyMs)
+      },
+    })
+    try {
       await vi.advanceTimersByTimeAsync(0)
-      expect(offerSignal?.aborted).toBe(true)
-      expect(control.link!.state().icePaused).toBe(true)
-      control.link!.stop()
+      open()
+      answerPing()
+      await vi.advanceTimersByTimeAsync(5_008)
+      answerPing()
+      expect(link!.line).toBe('direct')
+      expect(samples).toEqual([1, 8])
     } finally {
-      vi.unstubAllGlobals()
-      ;(globalThis as any).document = prevDoc
-      ;(globalThis as any).window = prevWin
-      ;(globalThis as any).location = prevLoc
+      link!.stop()
     }
   })
+
   it('serves whitelisted /plugins/ assets over the WebRTC direct link and rejects non-static paths', async () => {
-    const docTarget = new EventTarget()
-    const winTarget = new EventTarget()
-    const swTarget = new EventTarget()
-    const prevDoc = globalThis.document
-    const prevWin = globalThis.window
-    const prevLoc = globalThis.location
-    try {
-      ;(globalThis as any).document = {
-        hidden: false,
-        addEventListener: docTarget.addEventListener.bind(docTarget),
-        removeEventListener: docTarget.removeEventListener.bind(docTarget),
-      }
-      ;(globalThis as any).window = {
-        WebSocket: class {
-          addEventListener() {}
-          close() {}
-        },
-        isSecureContext: true,
-        addEventListener: winTarget.addEventListener.bind(winTarget),
-        removeEventListener: winTarget.removeEventListener.bind(winTarget),
-      }
-      ;(globalThis as any).location = new URL('https://example.test/')
-      vi.stubGlobal('navigator', {
-        userAgent: 'Mozilla/5.0 Phone',
-        onLine: true,
-        serviceWorker: {
-          addEventListener: swTarget.addEventListener.bind(swTarget),
-          register: vi.fn(async () => ({})),
-        },
-      })
-      const { channel, sent } = fakePeer()
-      const control = createDirectControl({
-        globals: { EventSource: class {} },
-        context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
-        originalFetch: (async (_input: RequestInfo | URL, init?: RequestInit) =>
-          init?.method === 'POST' ? Response.json({ sessionId: 's-asset', sdp: 'v=0' }) : healthy()) as typeof fetch,
-        runtime: createRemoteRuntime('public'),
-        onMuxLost: () => {},
-      })
-      await settle()
-      channel.readyState = 'open'
-      channel.onopen?.()
-      const ping = sent.find((f) => readType(f.payload) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
-      await settle()
-      expect(control.link!.line).toBe('direct')
-      const fetchSpy = vi
-        .spyOn(control.link!, 'fetch')
-        .mockResolvedValue(new Response('direct-plugin', { status: 200 }))
-      const ask = (url: string) =>
-        new Promise<any>((resolve) => {
-          const event = Object.assign(new Event('message'), {
-            data: { type: 'dsh-direct-asset', url },
-            ports: [{ postMessage: (value: any) => resolve(value) }],
-            source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
-          })
-          swTarget.dispatchEvent(event)
-        })
-      const assetUrl = 'https://example.test/plugins/??a/client.js&rev=r2'
-      const result = await ask(assetUrl)
-      expect(result.status).toBe(200)
-      expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(new URL(assetUrl))
-      fetchSpy.mockClear()
-      for (const url of [
-        'https://evil.test/plugins/??a/client.js&rev=r2',
-        'https://example.test/api/state?rev=r2',
-        'https://example.test/rc/pair?rev=r2',
-        'https://example.test/rc/direct/signal?rev=r2',
-        'https://example.test/plugins/plain.js',
-      ]) {
-        expect(await ask(url), url).toBeNull()
-      }
-      expect(fetchSpy).not.toHaveBeenCalled()
-      control.link!.stop()
-    } finally {
-      vi.unstubAllGlobals()
-      ;(globalThis as any).document = prevDoc
-      ;(globalThis as any).window = prevWin
-      ;(globalThis as any).location = prevLoc
+    const { ask } = stubPage({ secure: true })
+    const { open, answerPing } = fakePeer()
+    const control = createDirectControl({
+      globals: { EventSource: class {} },
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      originalFetch: (async (_input: RequestInfo | URL, init?: RequestInit) =>
+        init?.method === 'POST' ? Response.json({ sessionId: 's-asset', sdp: 'v=0' }) : healthy()) as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+    })
+    await settle()
+    open()
+    answerPing()
+    await settle()
+    expect(control.link!.line).toBe('direct')
+    const fetchSpy = vi.spyOn(control.link!, 'fetch').mockResolvedValue(new Response('direct-plugin', { status: 200 }))
+    const assetUrl = 'https://example.test/plugins/??a/client.js&rev=r2'
+    const result = await ask(assetUrl)
+    expect(result?.status).toBe(200)
+    expect(fetchSpy).toHaveBeenCalledExactlyOnceWith(new URL(assetUrl))
+    fetchSpy.mockClear()
+    for (const url of [
+      'https://evil.test/plugins/??a/client.js&rev=r2',
+      'https://example.test/api/state?rev=r2',
+      'https://example.test/rc/pair?rev=r2',
+      'https://example.test/rc/direct/signal?rev=r2',
+      'https://example.test/plugins/plain.js',
+    ]) {
+      expect(await ask(url), url).toBeNull()
     }
+    expect(fetchSpy).not.toHaveBeenCalled()
+    control.link!.stop()
   })
 
   it('waits briefly for a connecting direct link and returns null when the 5s window expires', async () => {
     vi.useFakeTimers()
-    const docTarget = new EventTarget()
-    const winTarget = new EventTarget()
-    const swTarget = new EventTarget()
-    const prevDoc = globalThis.document
-    const prevWin = globalThis.window
-    const prevLoc = globalThis.location
-    try {
-      ;(globalThis as any).document = {
-        hidden: false,
-        addEventListener: docTarget.addEventListener.bind(docTarget),
-        removeEventListener: docTarget.removeEventListener.bind(docTarget),
-      }
-      ;(globalThis as any).window = {
-        WebSocket: class {
-          addEventListener() {}
-          close() {}
-        },
-        isSecureContext: true,
-        addEventListener: winTarget.addEventListener.bind(winTarget),
-        removeEventListener: winTarget.removeEventListener.bind(winTarget),
-      }
-      ;(globalThis as any).location = new URL('https://example.test/')
-      vi.stubGlobal('navigator', {
-        userAgent: 'Mozilla/5.0 Phone',
-        onLine: true,
-        serviceWorker: {
-          addEventListener: swTarget.addEventListener.bind(swTarget),
-          register: vi.fn(async () => ({})),
-        },
-      })
-      const stub = {
-        line: 'upstream' as const,
-        ready: false,
-        fetch: vi.fn(async () => new Response('direct', { status: 200 })),
-        state: () => ({ ready: false, line: 'upstream' }),
-        reconnectSockets: () => {},
-        invalidateUpstream: () => {},
-        checkLines: () => {},
-      }
-      const control = createDirectControl({
-        globals: { __DSH_TEST_DIRECT__: stub, EventSource: class {} },
-        context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'public' } },
-        originalFetch: (async () => healthy()) as typeof fetch,
-        runtime: createRemoteRuntime('public'),
-        onMuxLost: () => {},
-      })
-      const ask = () =>
-        new Promise<any>((resolve) => {
-          const event = Object.assign(new Event('message'), {
-            data: { type: 'dsh-direct-asset', url: 'https://example.test/plugins/??a/client.js&rev=r2' },
-            ports: [{ postMessage: (value: any) => resolve(value) }],
-            source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
-          })
-          swTarget.dispatchEvent(event)
-        })
-      let expired: any = 'pending'
-      void ask().then((value) => {
-        expired = value
-      })
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(expired).toBeNull()
-      expect(stub.fetch).not.toHaveBeenCalled()
-      expect(control.link).toBe(stub)
-    } finally {
-      vi.useRealTimers()
-      vi.unstubAllGlobals()
-      ;(globalThis as any).document = prevDoc
-      ;(globalThis as any).window = prevWin
-      ;(globalThis as any).location = prevLoc
+    const { ask } = stubPage({ secure: true })
+    const stub = {
+      line: 'upstream' as const,
+      ready: false,
+      fetch: vi.fn(async () => new Response('direct', { status: 200 })),
+      state: () => ({ ready: false, line: 'upstream' }),
+      reconnectSockets: () => {},
+      invalidateUpstream: () => {},
+      checkLines: () => {},
     }
+    const control = createDirectControl({
+      globals: { __DSH_TEST_DIRECT__: stub, EventSource: class {} },
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'public' } },
+      originalFetch: (async () => healthy()) as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+    })
+    const pending = ask('https://example.test/plugins/??a/client.js&rev=r2')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await pending).toBeNull()
+    expect(stub.fetch).not.toHaveBeenCalled()
+    expect(control.link).toBe(stub)
   })
 })
 
@@ -2254,16 +1818,9 @@ it('ignores an old offer rejection after a network change starts a replacement p
   const { peers, Peer } = fakePeer()
   const old = Promise.withResolvers<{ type: string; sdp: string }>()
   vi.spyOn(Peer.prototype, 'createOffer').mockImplementationOnce(() => old.promise)
-  const link = remoteDirect({
-    signalPath: '/rc/direct/signal',
+  const link = testLink({
     baseUrl: () => 'https://gateway.example/',
-    preference: () => 'lan',
-    fetch: async (_, init) =>
-      init?.method === 'POST' ? Response.json({ sessionId: 'replacement', sdp: 'v=0' }) : healthy(),
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
+    fetch: signalAnswer('replacement'),
   })
   try {
     const first = link.start()
@@ -2279,31 +1836,21 @@ it('ignores an old offer rejection after a network change starts a replacement p
 })
 
 describe('manual route preference reprobe', () => {
-  afterEach(() => {
-    delete (globalThis as Record<string, unknown>).RTCPeerConnection
-  })
-
   /** An open direct peer whose selected line follows `pref`, plus a routed fetch that routes by `link.line`. */
   const phone = async (initial: 'lan' | 'public') => {
     const pref = { value: initial }
-    const { channel, sent } = fakePeer()
+    const { channel, sent, open, answerPing } = fakePeer()
     const get = vi.fn(async () => healthy())
-    const link = remoteDirect({
-      signalPath: '/rc/direct/signal',
+    const link = testLink({
       baseUrl: () => 'https://phone.test/',
       preference: () => pref.value,
       localPreference: () => pref.value,
       fetch: async (_input, init) => (init?.method === 'POST' ? Response.json({ sessionId: 's', sdp: 'v=0' }) : get()),
-      setTimeout,
-      clearTimeout,
-      setInterval: () => 0,
-      clearInterval() {},
+      ...noPolling,
     })
     await link.start()
-    channel.readyState = 'open'
-    channel.onopen?.()
-    const ping = sent.find((frame) => readType(frame.payload) === 'ping')!
-    channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer as ArrayBuffer })
+    open()
+    answerPing()
     expect(link.ready).toBe(true)
     const originalFetch = vi.fn(async () => healthy())
     const routed = createRoutedFetch(

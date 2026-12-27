@@ -7,7 +7,6 @@ import {
   resolveNetworkState,
   type NetworkHint,
   type RouteMemoryAccess,
-  type RouteMemoryEntry,
   type RouteLine,
 } from './boot/route-cache.js'
 import {
@@ -105,38 +104,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
   const maxIceFailuresFor = (hint: NetworkHint): number => (isCellularVpn(hint) ? 1 : MAX_CELLULAR_ICE_FAILURES)
   const connectTimeoutFor = (hint: NetworkHint): number =>
     isCellularVpn(hint) ? CELLULAR_VPN_CONNECT_TIMEOUT_MS : CONNECT_TIMEOUT_MS
-  const recallLine = (): 'direct' | 'upstream' | undefined => {
-    try {
-      return options.routeMemory?.read(currentFingerprint())?.line
-    } catch {
-      return undefined
-    }
-  }
-  const rememberLine = (line: RouteLine): void => {
-    try {
-      options.routeMemory?.write(currentFingerprint(), line)
-    } catch {
-      /* route memory is an optimisation only */
-    }
-  }
+  const recallLine = (hint = currentHint()) => options.routeMemory?.read(networkFingerprint(hint))?.line
+  const rememberLine = (line: RouteLine) => options.routeMemory?.write(currentFingerprint(), line)
   const clearUpstreamMemory = (): void => {
-    try {
-      const fp = currentFingerprint()
-      if (options.routeMemory?.read(fp)?.line === 'upstream') {
-        options.routeMemory.clear?.(fp)
-      }
-    } catch {
-      /* route memory is an optimisation only */
-    }
+    const fp = currentFingerprint()
+    if (options.routeMemory?.read(fp)?.line === 'upstream') options.routeMemory.clear?.(fp)
   }
-  const policyDecision = (now = Date.now()): { allowed: boolean; reason?: string } => {
-    const hint = currentHint()
-    let remembered: RouteMemoryEntry | undefined
-    try {
-      remembered = options.routeMemory?.read(networkFingerprint(hint))
-    } catch {
-      remembered = undefined
-    }
+  const policyDecision = (hint: NetworkHint, now = Date.now()) => {
+    const remembered = options.routeMemory?.read(networkFingerprint(hint))
     const allowed = directAttemptAllowed(hint, remembered, selector.upstreamFailures, now)
     if (allowed) return { allowed: true }
     const { physical, vpn } = resolveNetworkState(hint)
@@ -203,7 +178,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (selector.preference === 'public' && selector.upstreamFailures === 0) return false
     const hint = currentHint()
     const fp = networkFingerprint(hint)
-    const policy = policyDecision(now)
+    const policy = policyDecision(hint, now)
     if (!policy.allowed) return false
     const fpChanged = icePausedFingerprint !== '' && fp !== icePausedFingerprint
     const ttlExpired = icePausedAt > 0 && now - icePausedAt >= UPSTREAM_WIFI_MEMORY_TTL_MS
@@ -269,10 +244,9 @@ export function remoteDirect(options: RemoteDirectOptions) {
         }
         if (
           selector.line === 'direct' &&
-          selector.isUpstreamHealthy &&
-          selector.upstreamFailures === 0 &&
           !selector.preferenceSwitchPending &&
-          selector.directSlow === 0
+          !selector.directSlow &&
+          selector.directWorse === 0
         ) {
           stableUpstreamStreak++
           const interval = stableUpstreamStreak >= 4 ? 30_000 : stableUpstreamStreak >= 3 ? 15_000 : 5_000
@@ -330,7 +304,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (closed || options.visible?.() === false || !channel || channel.readyState !== 'open') return
     const urgent = opts.urgent === true
     const now = Date.now()
-    if (urgent || now >= nextUpstreamProbeAt) void probeUpstream()
+    if (urgent || (now >= nextUpstreamProbeAt && !selector.isUpstreamFresh(now))) void probeUpstream()
     if (probing !== undefined) {
       if (!urgent || probingUrgent) return
       options.clearTimeout(probing)
@@ -388,13 +362,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
 
   function recordRtt(startedAt: number): void {
-    const { initial } = selector.recordDirectPong(startedAt, Date.now())
-    if (selector.directSlow > 0) resetUpstreamBackoff()
+    selector.recordDirectPong(startedAt, Date.now())
+    if (selector.directSlow || selector.directWorse > 0) resetUpstreamBackoff()
     const previousLine = selector.line
     selectLine()
     selector.markDirectConnected()
-    if (selector.line === 'direct') rememberLine('direct')
-    if (initial || selector.line === previousLine) report()
+    if (selector.line === previousLine) {
+      if (selector.line === 'direct') rememberLine('direct')
+      report()
+    }
   }
 
   function failProtocol(reason: string): void {
@@ -504,7 +480,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
   function reset(reason: string, countIceFailure = false) {
     const upstreamWasHealthy = selector.isUpstreamHealthy || (offerAnswered && selector.upstreamFailures === 0)
     if (countIceFailure && !opened) consecutiveIceFailures++
-    resetUpstreamBackoff()
     invalidateUpstream()
     releasePeer(reason)
     schedule(upstreamWasHealthy)
@@ -512,12 +487,13 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   function schedule(upstreamWasHealthy = false): void {
     if (closed || retry !== undefined) return
-    const policy = policyDecision()
+    const hint = currentHint()
+    const policy = policyDecision(hint)
     if (!policy.allowed) {
       pauseIce('跳过自动直连重试：' + policy.reason, 'skipped-' + policy.reason)
       return
     }
-    const limit = maxIceFailuresFor(currentHint())
+    const limit = maxIceFailuresFor(hint)
     // On cellular+VPN or remote Wi-Fi, upstream is healthy while local WebRTC ICE times out.
     // Pause background retries to save battery until network changes, TTL expires, or manual reprobe.
     if (consecutiveIceFailures >= limit && upstreamWasHealthy) {
@@ -543,14 +519,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
 
   async function start(force = false): Promise<void> {
+    const hint = currentHint()
     if (!force) {
-      const policy = policyDecision()
+      const policy = policyDecision(hint)
       if (!policy.allowed) {
         pauseIce('跳过自动直连探测：' + policy.reason, 'skipped-' + policy.reason)
         return
       }
     }
-    const connecting = connect()
+    const connecting = connect(hint)
     const owner = peer
     try {
       await connecting
@@ -561,15 +538,27 @@ export function remoteDirect(options: RemoteDirectOptions) {
     }
   }
 
-  async function connect(): Promise<void> {
+  function checkOpenChannel(hint: NetworkHint): void {
+    const { physical, vpn } = resolveNetworkState(hint)
+    if (physical === 'cellular' && !vpn && selector.upstreamFailures === 0 && recallLine(hint) !== 'direct') {
+      reset('网络已切换到蜂窝数据，已回退公网。')
+      void probeUpstream()
+      return
+    }
+    suspectDisconnect = true
+    probe({ urgent: true })
+  }
+
+  async function connect(hint: NetworkHint): Promise<void> {
     if (closed || peer || options.visible?.() === false) return
     const Connection = globalThis.RTCPeerConnection
     if (!Connection) return
-    const hint = currentHint()
     lastKnownFingerprint = networkFingerprint(hint)
     offerAnswered = false
     const local = new Connection({ iceServers: [] })
     peer = local
+    // Measure the current entry during ICE gathering, before the first direct pong.
+    if (!selector.isUpstreamFresh() && selector.upstreamFailures === 0) void probeUpstream()
     const handleConnectionState = () => {
       if (peer !== local) return
       const state = local.connectionState
@@ -578,18 +567,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
         reset('直连连接已断开。', !opened)
         return
       }
-      if (state === 'disconnected' || ice === 'disconnected') {
-        if (channel?.readyState === 'open') {
-          const current = currentHint()
-          const { physical, vpn } = resolveNetworkState(current)
-          if (physical === 'cellular' && !vpn && recallLine() !== 'direct' && selector.upstreamFailures === 0) {
-            reset('网络已切换到蜂窝数据，已回退公网。')
-            void probeUpstream()
-            return
-          }
-          suspectDisconnect = true
-          probe({ urgent: true })
-        }
+      if ((state === 'disconnected' || ice === 'disconnected') && channel?.readyState === 'open') {
+        checkOpenChannel(currentHint())
       }
     }
     local.onconnectionstatechange = handleConnectionState
@@ -682,8 +661,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
       sessionId = answer.sessionId
       await local.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
       if (dataChannel.readyState === 'open') dataChannel.onopen?.(new Event('open'))
-    } catch (error) {
-      if (peer === local) throw error
     } finally {
       options.clearTimeout(timeout)
       if (signalAbort === abort) signalAbort = undefined
@@ -713,7 +690,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
     resetIceBackoff,
     reprobe(nextPreference?: RoutePreference) {
       resetIceBackoff(nextPreference !== 'public')
-      resetUpstreamBackoff()
       const manual = nextPreference === 'lan' || nextPreference === 'public'
       if (manual) {
         selector.setPreference(nextPreference)
@@ -743,7 +719,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       if (closed) return
       const hint = currentHint()
       lastKnownFingerprint = networkFingerprint(hint)
-      const policy = policyDecision()
+      const policy = policyDecision(hint)
       if (!policy.allowed) {
         if (retry !== undefined) {
           options.clearTimeout(retry)
@@ -788,18 +764,8 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const fpChanged = lastKnownFingerprint !== '' && fp !== lastKnownFingerprint
       lastKnownFingerprint = fp
       if (peer && channel?.readyState === 'open') {
-        if (networkChanged || fpChanged) {
-          const { physical, vpn } = resolveNetworkState(hint)
-          if (physical === 'cellular' && !vpn && recallLine() !== 'direct' && selector.upstreamFailures === 0) {
-            reset('网络已切换到蜂窝数据，已回退公网。')
-            void probeUpstream()
-            return
-          }
-          suspectDisconnect = true
-          probe({ urgent: true })
-          return
-        }
-        probe()
+        if (networkChanged || fpChanged) checkOpenChannel(hint)
+        else probe()
         return
       }
       if (peer && (networkChanged || fpChanged)) {
