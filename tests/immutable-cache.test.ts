@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { immutableAssetCacheControl } from '../src/gateway/proxy.js'
+import { immutableAssetCacheControl as cacheControl } from '../src/gateway/proxy.js'
 
+const immutableAssetCacheControl = (path: string) => cacheControl(new URL(path, 'http://gateway.invalid'))
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
 describe('immutable LAN/HTTP asset cache policy', () => {
@@ -29,6 +30,5 @@ describe('immutable LAN/HTTP asset cache policy', () => {
     expect(immutableAssetCacheControl('/rc/boot.js?rev=r1')).toBeUndefined()
     expect(immutableAssetCacheControl('/api/state?rev=r1')).toBeUndefined()
     expect(immutableAssetCacheControl('/assets/a-abc123.txt')).toBeUndefined()
-    expect(immutableAssetCacheControl(undefined)).toBeUndefined()
   })
 })

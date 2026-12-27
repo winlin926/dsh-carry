@@ -4,15 +4,13 @@ import { pipeline, type Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { constants, createGzip } from 'node:zlib'
 import type { WebSocket, WebSocketServer } from 'ws'
+import { closeCode } from '../remote/tunnel-protocol.js'
 import type { GatewayOptions } from '../gateway.js'
-import { gzipFor, json } from '../http.js'
+import { gzipFor, isCompressibleMime, json } from '../http.js'
 import { rewriteLocation, upstreamRequest, upstreamRequestHeaders, upstreamWebSocket } from '../upstream-http.js'
-import type { GatewayAuth } from './auth.js'
 
 /** `WebSocket.OPEN`, without needing the class at hand. */
 const OPEN = 1
-const HEARTBEAT_INTERVAL_MS = 30_000
-const MAX_MISSED_PONGS = 3
 /** Bound the upstream WebSocket handshake so a stalled Host cannot pin both sockets forever. */
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 12_000
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
@@ -21,7 +19,6 @@ const NO_STORE_DIRECTIVE = /(?:^|,)\s*no-store\s*(?:,|$)/i
 const S_MAXAGE_DIRECTIVE = /(?:^|,)\s*s-maxage\s*=\s*[^,\s]+(?=\s*(?:,|$))/gi
 const MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
 const MAX_CACHE_TOTAL_BYTES = 16 * 1024 * 1024
-const COMPRESSIBLE_MIME = /^(text\/|application\/(javascript|json|manifest\+json|xml)|image\/svg)/
 
 function privatizeCacheControl(value: string | string[]): string {
   const joined = Array.isArray(value) ? value.join(', ') : value
@@ -40,24 +37,10 @@ function privatizeCacheControl(value: string | string[]): string {
 interface CacheEntry {
   body: Buffer
   headers: Record<string, string | string[]>
-  headers304: Record<string, string | string[]>
-  etag?: string
-  hasVary: boolean
-}
-
-function isCompressibleMime(type: string): boolean {
-  return Boolean(type) && !type.includes('event-stream') && COMPRESSIBLE_MIME.test(type)
 }
 
 /** Versioned static assets can bypass revalidation even over plain HTTP on the LAN. */
-export function immutableAssetCacheControl(rawUrl?: string): string | undefined {
-  if (!rawUrl) return undefined
-  let url: URL
-  try {
-    url = new URL(rawUrl, 'http://gateway.invalid')
-  } catch {
-    return undefined
-  }
+export function immutableAssetCacheControl(url: URL): string | undefined {
   if (HASHED_ASSET_PATH.test(url.pathname) || PACKAGE_HASHED_ASSET_PATH.test(url.pathname))
     return IMMUTABLE_CACHE_CONTROL
   const rev = url.searchParams.get('rev')
@@ -70,14 +53,6 @@ export function immutableAssetCacheControl(rawUrl?: string): string | undefined 
   return undefined
 }
 
-/** `ws` throws on a close code it may not send, and a Host close frame can carry 1005/1006. */
-export function closeCode(code: number): number {
-  return (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) ||
-    (code >= 3000 && code <= 4999)
-    ? code
-    : 1011
-}
-
 export class GatewayProxy {
   /** The protocol the Host selected for one in-flight upgrade, consumed by the shared WebSocketServer. */
   private readonly negotiated = new WeakMap<IncomingMessage, string>()
@@ -86,9 +61,7 @@ export class GatewayProxy {
 
   constructor(
     private readonly options: Pick<GatewayOptions, 'upstreamOrigin' | 'upstreamCookie' | 'websocketCompression'>,
-    private readonly auth: GatewayAuth,
     private readonly track: (deviceId: string, cancel: () => void) => () => void,
-    private readonly onLatency?: (deviceId: string, ms: number) => void,
   ) {}
 
   clearCache(): void {
@@ -106,8 +79,7 @@ export class GatewayProxy {
     return undefined
   }
 
-  private putCache(key: string, body: Buffer, headers: Record<string, string | string[]>, hasVary: boolean): void {
-    if (body.byteLength > MAX_CACHE_ENTRY_BYTES) return
+  private putCache(key: string, body: Buffer, headers: Record<string, string | string[]>): void {
     const existing = this.cache.get(key)
     if (existing) {
       this.totalCacheBytes -= existing.body.byteLength
@@ -120,20 +92,7 @@ export class GatewayProxy {
       this.cache.delete(oldestKey)
       if (oldest) this.totalCacheBytes -= oldest.body.byteLength
     }
-    const headers304: Record<string, string | string[]> = { ...headers }
-    delete headers304['content-encoding']
-    delete headers304['content-length']
-    delete headers304.vary
-    delete headers304.etag
-    delete headers304['cache-control']
-    const etag = typeof headers.etag === 'string' ? headers.etag : undefined
-    this.cache.set(key, {
-      body,
-      headers: { ...headers },
-      headers304,
-      ...(etag !== undefined ? { etag } : {}),
-      hasVary,
-    })
+    this.cache.set(key, { body, headers })
     this.totalCacheBytes += body.byteLength
   }
 
@@ -155,13 +114,9 @@ export class GatewayProxy {
       cookie: this.options.upstreamCookie(),
     })
   }
-  http(req: IncomingMessage, res: ServerResponse, deviceId: string): void {
-    const reqUrl = req.url
-    const immutableUrl =
-      (req.method === 'GET' || req.method === 'HEAD') && req.headers.range === undefined && reqUrl
-        ? immutableAssetCacheControl(reqUrl)
-        : undefined
-    if (immutableUrl !== undefined && reqUrl) {
+  http(req: IncomingMessage, res: ServerResponse, deviceId: string, immutable: string | undefined): void {
+    const reqUrl = req.url ?? '/'
+    if (immutable && req.headers.range === undefined) {
       const clientWantsGzip = /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))
       const hit = this.lookupCache(reqUrl, clientWantsGzip)
       if (hit) {
@@ -169,17 +124,14 @@ export class GatewayProxy {
         this.cache.delete(key)
         this.cache.set(key, entry)
         res.removeHeader('set-cookie')
-        if (entry.etag !== undefined && req.headers['if-none-match'] === entry.etag) {
-          res.writeHead(304, {
-            ...entry.headers304,
-            etag: entry.etag,
-            'cache-control': IMMUTABLE_CACHE_CONTROL,
-            ...(entry.hasVary ? { vary: 'accept-encoding' } : {}),
-          })
-          res.end()
+        const headers = { ...entry.headers }
+        if (headers.etag && req.headers['if-none-match'] === headers.etag) {
+          delete headers['content-encoding']
+          delete headers['content-length']
+          res.writeHead(304, headers).end()
           return
         }
-        res.writeHead(200, { ...entry.headers, 'content-length': String(entry.body.byteLength) })
+        res.writeHead(200, { ...headers, 'content-length': String(entry.body.byteLength) })
         res.end(req.method === 'HEAD' ? undefined : entry.body)
         return
       }
@@ -203,21 +155,14 @@ export class GatewayProxy {
         delete headers['transfer-encoding']
         rewriteLocation(headers, this.options.upstreamOrigin)
         const status = incoming.statusCode ?? 502
-        const immutable =
-          (req.method === 'GET' || req.method === 'HEAD') && (status === 200 || status === 304)
-            ? immutableAssetCacheControl(req.url)
-            : undefined
         const hasNoStore = NO_STORE_DIRECTIVE.test(String(headers['cache-control'] ?? ''))
-        if (immutable && !hasNoStore) {
+        if (immutable && (status === 200 || status === 304) && !hasNoStore) {
           res.removeHeader('set-cookie')
           headers['cache-control'] = immutable
         } else if (res.getHeader('set-cookie') !== undefined && headers['cache-control'] !== undefined) {
           headers['cache-control'] = privatizeCacheControl(headers['cache-control'])
         }
-        // The Host now answers with ETag and 304, and a 304 must arrive without a body: it tells the
-        // phone to reuse the copy it already has, which was this plugin's gzip variant.
-        // A 304 carries no representation type, so it is always treated as the variant this gateway
-        // would have compressed: the copy the phone kept is that gzip body.
+        // A 304 for a compressed asset must still vary on Accept-Encoding.
         const contentType = String(headers['content-type'] ?? '')
         const compressible =
           !headers['content-encoding'] &&
@@ -231,100 +176,37 @@ export class GatewayProxy {
           immutable !== undefined &&
           !hasIncomingContentEncoding &&
           !hasSetCookie &&
-          !hasNoStore &&
-          Boolean(reqUrl)
-        if (
-          compressible &&
-          status !== 204 &&
-          status !== 304 &&
-          req.method !== 'HEAD' &&
-          headers['content-length'] !== '0'
-        ) {
+          !hasNoStore
+        const gzip =
+          compressible && status !== 204 && status !== 304 && req.method !== 'HEAD' && headers['content-length'] !== '0'
+            ? createGzip({ level: constants.Z_BEST_SPEED, flush: constants.Z_SYNC_FLUSH })
+            : undefined
+        if (gzip) {
           delete headers['content-length']
-          const responseHeaders = { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' }
-          res.writeHead(status, responseHeaders)
-          // Flushed as it goes, so a response the Host writes in pieces still arrives in pieces.
-          const gzip = createGzip({ level: constants.Z_BEST_SPEED, flush: constants.Z_SYNC_FLUSH })
-          if (cacheable && reqUrl) {
-            const cacheKey = `${reqUrl}\u0000gzip`
-            let chunks: Buffer[] | null = []
-            let bufferedBytes = 0
-            let aborted = false
-            let errored = false
-            const markAborted = () => {
-              aborted = true
-              chunks = null
-            }
-            req.once('aborted', markAborted)
-            incoming.once('aborted', markAborted)
-            res.once('close', () => {
-              if (!res.writableFinished) markAborted()
-            })
-            pipeline(incoming, gzip, res, (err) => {
-              if (err) {
-                errored = true
-                chunks = null
-                return
-              }
-              if (!aborted && !errored && res.writableFinished && incoming.complete !== false && chunks !== null) {
-                this.putCache(cacheKey, Buffer.concat(chunks, bufferedBytes), responseHeaders, true)
-              }
-            })
-            gzip.on('data', (chunk: Buffer) => {
-              if (chunks === null) return
-              bufferedBytes += chunk.byteLength
-              if (bufferedBytes > MAX_CACHE_ENTRY_BYTES) {
-                chunks = null
-                return
-              }
-              chunks.push(Buffer.from(chunk))
-            })
-          } else {
-            pipeline(incoming, gzip, res, () => {})
-          }
-          return
+          headers['content-encoding'] = 'gzip'
+          headers.vary = 'accept-encoding'
         }
         res.writeHead(status, headers)
-        if (cacheable && reqUrl) {
-          const cacheKey = `${reqUrl}\u0000${isCompressibleMime(contentType) ? 'identity' : 'raw'}`
-          const hasVary = /\baccept-encoding\b/i.test(String(headers.vary ?? ''))
-          let chunks: Buffer[] | null = []
-          let bufferedBytes = 0
-          let aborted = false
-          let errored = false
-          const markAborted = () => {
-            aborted = true
-            chunks = null
-          }
-          req.once('aborted', markAborted)
-          incoming.once('aborted', markAborted)
-          res.once('close', () => {
-            if (!res.writableFinished) markAborted()
+        // Store exactly the bytes sent to the phone, only after a complete transfer.
+        let chunks: Buffer[] | undefined
+        let bytes = 0
+        if (cacheable) {
+          chunks = []
+          const output = gzip ?? incoming
+          output.on('data', (chunk: Buffer) => {
+            if (!chunks) return
+            bytes += chunk.length
+            if (bytes > MAX_CACHE_ENTRY_BYTES) chunks = undefined
+            else chunks.push(chunk)
           })
-          pipeline(incoming, res, (err) => {
-            if (err) {
-              errored = true
-              chunks = null
-              return
-            }
-            if (!aborted && !errored && res.writableFinished && incoming.complete !== false && chunks !== null) {
-              const storedHeaders = { ...headers }
-              delete storedHeaders['content-length']
-              this.putCache(cacheKey, Buffer.concat(chunks, bufferedBytes), storedHeaders, hasVary)
-            }
-          })
-          incoming.on('data', (chunk: Buffer) => {
-            if (chunks === null) return
-            bufferedBytes += chunk.byteLength
-            if (bufferedBytes > MAX_CACHE_ENTRY_BYTES) {
-              chunks = null
-              return
-            }
-            chunks.push(Buffer.from(chunk))
-          })
-        } else {
-          pipeline(incoming, res, () => {})
         }
+        const finish = (error: NodeJS.ErrnoException | null) => {
+          if (error || !chunks || !incoming.complete || !res.writableFinished || req.aborted) return
+          const variant = gzip ? 'gzip' : isCompressibleMime(contentType) ? 'identity' : 'raw'
+          this.putCache(`${reqUrl}\u0000${variant}`, Buffer.concat(chunks, bytes), headers)
+        }
+        if (gzip) pipeline(incoming, gzip, res, finish)
+        else pipeline(incoming, res, finish)
       },
     )
     const untrack = this.track(deviceId, () => upstream.destroy())
@@ -381,38 +263,6 @@ export class GatewayProxy {
       this.negotiated.set(req, upstream.protocol)
       transport.wss.handleUpgrade(req, socket, head, (ws) => {
         onOpen(ws)
-        const isLoopbackBridge = Boolean(this.auth.directDevice(req) || this.auth.relayDevice(req))
-        let missedPongs = 0
-        let pingSentAt: number | undefined
-        ws.on('pong', () => {
-          missedPongs = 0
-          if (!isLoopbackBridge && pingSentAt !== undefined) {
-            const rtt = Math.max(1, Math.round(Date.now() - pingSentAt))
-            pingSentAt = undefined
-            this.onLatency?.(deviceId, rtt)
-          }
-        })
-        if (ws.readyState === OPEN) {
-          if (!isLoopbackBridge) pingSentAt = Date.now()
-          ws.ping()
-        }
-        const heartbeat = setInterval(() => {
-          let authorized = false
-          try {
-            authorized = Boolean(this.auth.authenticate(req))
-          } catch {
-            authorized = false
-          }
-          if (!authorized || missedPongs >= MAX_MISSED_PONGS) {
-            ws.terminate()
-            upstream.terminate()
-            return
-          }
-          missedPongs++
-          if (!isLoopbackBridge) pingSentAt = Date.now()
-          ws.ping()
-        }, HEARTBEAT_INTERVAL_MS)
-        heartbeat.unref()
         // Compress history snapshots, but skip zlib work for small streaming deltas on LAN.
         const local = transport.route === 'lan'
         const send = (destination: WebSocket, data: Buffer, binary: boolean, compress: boolean) => {
@@ -429,7 +279,6 @@ export class GatewayProxy {
         )
         ws.on('error', () => upstream.terminate())
         ws.once('close', () => {
-          clearInterval(heartbeat)
           upstream.terminate()
           release()
         })
@@ -484,42 +333,7 @@ export class GatewayProxy {
       upstream.destroy()
       ws.terminate()
     })
-    const isLoopbackBridge = Boolean(this.auth.directDevice(req) || this.auth.relayDevice(req))
-    let missedPongs = 0
-    let pingSentAt: number | undefined
-    ws.on('pong', () => {
-      missedPongs = 0
-      if (!isLoopbackBridge && pingSentAt !== undefined) {
-        const rtt = Math.max(1, Math.round(Date.now() - pingSentAt))
-        pingSentAt = undefined
-        this.onLatency?.(deviceId, rtt)
-      }
-    })
-    if (ws.readyState === OPEN) {
-      if (!isLoopbackBridge) pingSentAt = Date.now()
-      ws.ping()
-    }
-    const ping = setInterval(() => {
-      let authorized = false
-      try {
-        authorized = Boolean(this.auth.authenticate(req))
-      } catch {
-        authorized = false
-      }
-      if (!authorized || missedPongs >= MAX_MISSED_PONGS) {
-        upstream.destroy()
-        ws.terminate()
-        return
-      }
-      if (ws.readyState === OPEN) {
-        missedPongs++
-        if (!isLoopbackBridge) pingSentAt = Date.now()
-        ws.ping()
-      }
-    }, HEARTBEAT_INTERVAL_MS)
-    ping.unref()
     ws.once('close', () => {
-      clearInterval(ping)
       upstream.destroy()
       release()
     })

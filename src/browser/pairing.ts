@@ -162,11 +162,32 @@ export default async function runPairing(
       if (!claim) {
         show('checking')
         const health = await post('/api/dsh-remote-connect/manage', { action: 'requests' })
-        if (health.ok) return finish('approved')
-        if (health.status !== 403 || (await health.json().catch(() => null))?.code !== 'unpaired')
+        const bootstrap = !fingerprint && params.get('bootstrap') === '1' && !!token
+        // An existing LAN-only cookie cannot authorize the public gateway.
+        if (health.ok && !bootstrap) return finish('approved')
+        if (!health.ok && (health.status !== 403 || (await health.json().catch(() => null))?.code !== 'unpaired'))
           return show('network', true)
         if (!token) return finish('qrInvalid')
         if (document.hidden) return
+        let publicBootstrapKey: string | undefined
+        if (bootstrap) {
+          const readKey = () =>
+            (
+              window as Window & { dshCarryNative?: { getPairingBootstrapKey?(): string } }
+            ).dshCarryNative?.getPairingBootstrapKey?.()
+          if (!readKey())
+            await new Promise<void>((resolve) => {
+              const ready = () => {
+                clearTimeout(bridgeTimeout)
+                window.removeEventListener('dsh-rc-native-ready', ready)
+                resolve()
+              }
+              const bridgeTimeout = setTimeout(ready, 1500)
+              window.addEventListener('dsh-rc-native-ready', ready, { once: true })
+            })
+          publicBootstrapKey = readKey()
+          if (!publicBootstrapKey) return show('network', true)
+        }
         let model = ''
         try {
           const nativeName = (
@@ -196,7 +217,7 @@ export default async function runPairing(
         if (!retryKey) retryKey = newRetryKey()
         const response = await post(
           '/rc/pair/request',
-          fingerprint ? { token, model, fingerprint, retryKey } : { token, model, retryKey },
+          fingerprint ? { token, model, fingerprint, retryKey } : { token, model, retryKey, publicBootstrapKey },
         )
         const data = await response.json().catch(() => null)
         if (!response.ok) return refused(data, true)
@@ -238,6 +259,7 @@ export default async function runPairing(
     else if (claim || !retry) void check()
   })
 
+  if (fingerprint && params.has('fp') && params.get('fp') !== fingerprint) return finish('mismatch')
   const target = byId('target-fingerprint')
   // Verify the pinned public key before enabling the public confirmation button.
   if (pinned && target) {

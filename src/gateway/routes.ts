@@ -19,7 +19,7 @@ import { previewWorkerScript } from '../preview-worker.js'
 import { pwaManifestJson, pwaWorkerScript, readPwaBadge, readPwaLogo, readPwaTouchIcon } from '../pwa.js'
 import { APPLE_TOUCH_ICON_PATH, PWA_BADGE_PATH } from '../pwa-paths.js'
 import { LocalizedManageError, type ManageRequestContext } from '../shared/manage-contract.js'
-import { deviceCookieHeader, type GatewayAuth } from './auth.js'
+import { deviceCookieHeader, deviceCookieMaxAge, type GatewayAuth } from './auth.js'
 
 function pageLanguage(req: IncomingMessage): PageLanguage {
   const preferred = req.headers['accept-language']?.split(',')[0]?.trim()
@@ -239,7 +239,7 @@ export class GatewayRoutes {
             model,
             publicRequest ? 'public' : 'lan',
             publicRequest,
-            publicRequest && this.options.ephemeral?.() === true,
+            (publicRequest || typeof input.publicBootstrapKey === 'string') && this.options.ephemeral?.() === true,
             typeof input.retryKey === 'string' ? input.retryKey : undefined,
             !publicRequest && typeof input.publicBootstrapKey === 'string' ? input.publicBootstrapKey : undefined,
           ),
@@ -249,7 +249,12 @@ export class GatewayRoutes {
         if (result.credential)
           res.setHeader(
             'set-cookie',
-            deviceCookieHeader(result.credential, this.hasLanTls() || publicRequest, result.ephemeral),
+            deviceCookieHeader(
+              result.credential,
+              this.hasLanTls() || publicRequest,
+              result.ephemeral,
+              result.lanScoped,
+            ),
           )
         json(res, 200, { state: result.state })
       }
@@ -318,7 +323,7 @@ export class GatewayRoutes {
       json(res, 403, { error: '凭据兑换校验失败。' })
       return
     }
-    json(res, 200, { credential })
+    json(res, 200, { credential, maxAge: deviceCookieMaxAge(this.options.ephemeral?.()) })
   }
 
   async bootReport(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -661,16 +666,28 @@ export class GatewayRoutes {
       res.end(unavailablePage(pageLanguage(req)))
       return
     }
+    // Validate the complete injected document after authorization. Even LAN HTTP clients
+    // without a service worker can reuse the exact document on a 304.
+    const etag = `W/"shell-${bootVersion(html)}"`
+    const headers = {
+      'cache-control': 'private, no-cache, must-revalidate',
+      'referrer-policy': 'no-referrer',
+      'x-dsh-shell': '1',
+      vary: 'accept-encoding',
+      etag,
+    }
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers)
+      res.end()
+      return
+    }
     const raw = Buffer.from(html, 'utf8')
     const useGzip = gzipFor(req, 'text/html; charset=utf-8')
     const payload = useGzip ? gzipSync(raw) : raw
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
-      'x-dsh-shell': '1',
+      ...headers,
       link: `<${BOOT_PATH}?v=${version}>; rel=preload; as=script`,
-      vary: 'accept-encoding',
       ...(useGzip ? { 'content-encoding': 'gzip' } : {}),
       'content-length': payload.byteLength,
     })

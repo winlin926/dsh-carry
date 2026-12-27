@@ -30,6 +30,7 @@ const TEST_DISCOVERY = {
 async function fixture(
   options: {
     publicDomain?: string
+    ephemeral?: boolean
     discovery?: PublicNodeDiscovery
     addresses?: string[]
     directResolve?: (mark: string) => string | undefined
@@ -40,6 +41,7 @@ async function fixture(
   let gateway: Gateway
   let calls = 0
   const reports: Array<{ report: Record<string, unknown>; device?: { id: string; name: string } }> = []
+  const seenCallers: Array<{ action: unknown; local: boolean; callerDeviceId?: string }> = []
   const upstreamCompression: Array<string> = []
   const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: (id) => gateway.revoke(id) })
   const upstream = createServer((req, res) => {
@@ -107,7 +109,8 @@ async function fixture(
     pairing,
     upstreamOrigin: loopbackOrigin(port),
     upstreamCookie: () => 'host-private=secret',
-    manage: async (input, local) => {
+    manage: async (input, local, callerDeviceId) => {
+      seenCallers.push({ action: input.action, local, callerDeviceId })
       if (input.action === 'approve' && !local) throw new Error('本机确认')
       return { local }
     },
@@ -117,6 +120,7 @@ async function fixture(
     onBootReport: (report, device) => {
       reports.push({ report, device })
     },
+    ephemeral: () => options.ephemeral === true,
     ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
     ...(options.discovery ? { discovery: () => options.discovery! } : {}),
     ...(options.addresses ? { addresses: () => options.addresses! } : {}),
@@ -135,6 +139,14 @@ async function fixture(
     base,
     pairing,
     gateway,
+    rate: gateway['rate'].bind(gateway),
+    post: (path: string, body: Record<string, unknown>, cookie?: string) =>
+      fetch(base + path, {
+        method: 'POST',
+        headers: { origin: base, 'content-type': 'application/json', ...(cookie && { cookie }) },
+        body: JSON.stringify(body),
+      }),
+    seenCallers,
     credential,
     folder,
     calls: () => calls,
@@ -911,76 +923,35 @@ describe('gateway admission and transport', () => {
     expect(f.reports[1]!.device).toEqual({ id: expect.any(String), name: expect.any(String) })
     expect(f.reports[0]!.report.errors).toEqual(['资源加载失败: <script> x'])
   })
-  it('limits pair requests per ticket instead of per shared loopback address', async () => {
-    const f = await fixture()
-    const post = (body: Record<string, unknown>) =>
-      fetch(`${f.base}/rc/pair/request`, {
-        method: 'POST',
-        headers: { origin: f.base, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    for (let i = 0; i < 120; i += 1) expect((await post({ token: 'ticket-a' })).status).toBe(400)
-    expect((await post({ token: 'ticket-a' })).status).toBe(429)
-    expect((await post({ token: 'ticket-b' })).status).toBe(400)
-  })
-  it('charges ticketless pair spam only to the global fallback bucket', async () => {
-    const f = await fixture()
-    const post = (body: Record<string, unknown>) =>
-      fetch(`${f.base}/rc/pair/request`, {
-        method: 'POST',
-        headers: { origin: f.base, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    for (let i = 0; i < 130; i += 1) expect((await post({})).status).toBe(400)
-    expect((await post({ token: 'ticket-a' })).status).toBe(400)
-    for (let i = 0; i < 119; i += 1) expect((await post({ token: 'ticket-a' })).status).toBe(400)
-    expect((await post({ token: 'ticket-a' })).status).toBe(429)
-    expect((await post({ token: 'ticket-b' })).status).toBe(400)
+  it.each([0, 130])('preserves each ticket quota after %i ticketless requests', async (anonymous) => {
+    const { post } = await fixture()
+    const request = (token?: string) => post('/rc/pair/request', { token })
+    for (let i = 0; i < anonymous; i++) expect((await request()).status).toBe(400)
+    for (let i = 0; i < 120; i++) expect((await request('ticket-a')).status).toBe(400)
+    expect((await request('ticket-a')).status).toBe(429)
+    expect((await request('ticket-b')).status).toBe(400)
   })
   it('keeps ticket-bound pairing available after shared-loopback fallback buckets are exhausted', async () => {
-    const f = await fixture()
-    const post = (path: string, body: Record<string, unknown>) =>
-      fetch(`${f.base}${path}`, {
-        method: 'POST',
-        headers: { origin: f.base, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    const spam = async (path: string, total: number, batch = 80) => {
-      for (let sent = 0; sent < total; sent += batch) {
-        const replies = await Promise.all(Array.from({ length: batch }, () => post(path, {})))
-        expect(replies.every((reply) => reply.status === 400)).toBe(true)
-      }
+    const { pairing, post, rate } = await fixture()
+    for (let sent = 0; sent < 1200; sent += 80) {
+      const replies = await Promise.all(Array.from({ length: 80 }, () => post('/rc/pair/request', {})))
+      expect(replies.every((reply) => reply.status === 400)).toBe(true)
     }
-    await spam('/rc/pair/request', 1200)
     expect((await post('/rc/pair/request', {})).status).toBe(429)
-
-    const qr = f.pairing.issue()
-    const requested = await post('/rc/pair/request', { token: qr.token })
+    for (const key of ['global:127.0.0.1', 'fallback:loopback']) {
+      for (let i = 0; i < 6000; i++) rate('pair-claim', key, 6000)
+    }
+    expect((await post('/rc/pair/claim', {})).status).toBe(429)
+    const requested = await post('/rc/pair/request', { token: pairing.issue().token })
     expect(requested.status).toBe(200)
     const claim = (await requested.json()) as { id: string; key: string }
-    const pending = await post('/rc/pair/claim', { id: claim.id, key: claim.key })
+    const pending = await post('/rc/pair/claim', claim)
     expect(pending.status).toBe(200)
     expect(await pending.json()).toEqual({ state: 'pending' })
-    f.pairing.approve(claim.id)
-    const approved = await post('/rc/pair/claim', { id: claim.id, key: claim.key })
+    pairing.approve(claim.id)
+    const approved = await post('/rc/pair/claim', claim)
     expect(approved.status).toBe(200)
     expect(approved.headers.get('set-cookie')).toContain('dsh_rc=')
-  })
-  it('does not charge ticket-bound claims to the shared loopback global bucket', async () => {
-    const f = await fixture()
-    const rates = (f.gateway as unknown as { rates: Map<string, { count: number; until: number }> }).rates
-    rates.set('pair-claim:global:127.0.0.1', { count: 6000, until: Date.now() + 60_000 })
-    const post = (path: string, body: Record<string, unknown>) =>
-      fetch(`${f.base}${path}`, {
-        method: 'POST',
-        headers: { origin: f.base, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    const qr = f.pairing.issue()
-    const requested = await post('/rc/pair/request', { token: qr.token })
-    expect(requested.status).toBe(200)
-    const claim = (await requested.json()) as { id: string; key: string }
-    expect((await post('/rc/pair/claim', { id: claim.id, key: claim.key })).status).toBe(200)
   })
 })
 it('normalizes every close code ws refuses to send', () => {
@@ -1175,70 +1146,28 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
   })
 
   it('isolates /rc/boot-report rate limit from pairing and passes callerDeviceId to manage', async () => {
-    const folder = tempDir('dsh-rc-gw-rate-')
-    const upstream = createServer((_req, res) => {
-      res.writeHead(200)
-      res.end('ok')
-    })
-    const upstreamPort = await listenLoopback(upstream)
-    const pairing = new PairingService({ file: join(folder, 'devices.json') })
-    const seenCallers: Array<{ action: unknown; local: boolean; callerDeviceId?: string }> = []
-    const gateway = new Gateway({
-      pairing,
-      upstreamOrigin: loopbackOrigin(upstreamPort),
-      upstreamCookie: () => 'host=1',
-      manage: async (input, local, callerDeviceId) => {
-        seenCallers.push({ action: input.action, local, callerDeviceId })
-        return { ok: true, callerDeviceId }
-      },
-      index: async () => '<!doctype html>',
-      boot: () => '',
-    })
-    await gateway.listen('127.0.0.1')
-    cleanup.push(() => gateway.close())
-    const base = `http://127.0.0.1:${gateway.port}`
-
-    const report = (body: Record<string, unknown>) =>
-      fetch(`${base}/rc/boot-report`, {
-        method: 'POST',
-        headers: { origin: base, 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    // One identity has its own 30/min bucket; another identity on the same loopback address is unaffected.
-    for (let i = 0; i < 30; i += 1) expect((await report({ hostId: 'host-a' })).status).toBe(204)
-    expect((await report({ hostId: 'host-a' })).status).toBe(429)
-    expect((await report({ hostId: 'host-b' })).status).toBe(204)
-    for (let i = 0; i < 30; i += 1) expect((await report({ origin: 'https://a.example' })).status).toBe(204)
-    expect((await report({ origin: 'https://a.example' })).status).toBe(429)
-    expect((await report({ origin: 'https://b.example' })).status).toBe(204)
-    // Ticketless garbage only consumes the much larger global fallback bucket.
-    for (let i = 0; i < 40; i += 1) expect((await report({})).status).toBe(204)
+    const { pairing, post, seenCallers } = await fixture()
+    const report = (body: Record<string, unknown>) => post('/rc/boot-report', body)
+    for (const [field, first, second] of [
+      ['hostId', 'host-a', 'host-b'],
+      ['origin', 'https://a.example', 'https://b.example'],
+    ] as const) {
+      for (let i = 0; i < 30; i++) expect((await report({ [field]: first })).status).toBe(204)
+      expect((await report({ [field]: first })).status).toBe(429)
+      expect((await report({ [field]: second })).status).toBe(204)
+    }
+    for (let i = 0; i < 40; i++) expect((await report({})).status).toBe(204)
     expect((await report({ hostId: 'host-b' })).status).toBe(204)
 
-    // Pairing request uses its own bucket and must still succeed from the same IP.
-    const qr = pairing.issue()
-    const pairReq = await fetch(`${base}/rc/pair/request`, {
-      method: 'POST',
-      headers: { origin: base, 'content-type': 'application/json' },
-      body: JSON.stringify({ token: qr.token }),
-    })
+    const pairReq = await post('/rc/pair/request', { token: pairing.issue().token })
     expect(pairReq.status).toBe(200)
     const claimData = (await pairReq.json()) as { id: string; key: string }
     pairing.approve(claimData.id)
-    const claimed = await fetch(`${base}/rc/pair/claim`, {
-      method: 'POST',
-      headers: { origin: base, 'content-type': 'application/json' },
-      body: JSON.stringify({ id: claimData.id, key: claimData.key }),
-    })
+    const claimed = await post('/rc/pair/claim', claimData)
+    expect(claimed.status).toBe(200)
     const cookie = claimed.headers.get('set-cookie')!.split(';')[0]!
-    const deviceId = pairing.list()[0]!.id
-
-    const manageRes = await fetch(`${base}${MANAGE_PATH}`, {
-      method: 'POST',
-      headers: { origin: base, cookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }),
-    })
-    expect(manageRes.status).toBe(200)
+    const deviceId = pairing.authenticate(cookie.slice('dsh_rc='.length))!.id
+    expect((await post(MANAGE_PATH, { action: 'status' }, cookie)).status).toBe(200)
     expect(seenCallers).toEqual([{ action: 'status', local: false, callerDeviceId: deviceId }])
   })
   it('keeps identified boot reports available after anonymous loopback reports exhaust their fallback', async () => {
@@ -1499,51 +1428,56 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect(unpairCookie).not.toContain('Max-Age=2592000')
   })
 
-  it('isolates global, proxy-ceiling, and per-device rate limits from high-cardinality pairing claim floods', async () => {
+  const isolated = ['pair-request:ticket', 'pair-claim:ticket', 'boot-report:identity']
+  it.each(isolated)('%s evicts in FIFO order without resetting other quotas', async (bucket) => {
+    const { rate } = await fixture()
+    const others = [...isolated, 'pair-request', 'manage', 'direct-signal'].filter((other) => other !== bucket)
+    for (const other of others) expect(rate(other, 'same', 1)).toBe(true)
+    const take = (i: number) => rate(bucket, String(i), 1)
+    for (let i = 0; i < 20_000; i++) {
+      if (!take(i)) throw new Error(`Rejected new subject ${i}`)
+    }
+    // Each denied hit must leave the oldest window first in line for eviction.
+    for (let i = 0; i < 5000; i++) {
+      expect(take(i), `oldest ${i}`).toBe(false)
+      expect(take(i + 20_000)).toBe(true)
+    }
+    expect(take(4999)).toBe(true)
+    for (const other of others) expect(rate(other, 'same', 1), other).toBe(false)
+  })
+
+  it('purges expired windows before evicting a live one even after a clock rollback', async () => {
+    const { rate } = await fixture()
+    const take = (id: string) => rate('pair-claim:ticket', id, 1)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1000)
+      expect(take('oldest')).toBe(true)
+      for (let i = 1; i < 19_999; i++) take(String(i))
+      vi.setSystemTime(0)
+      expect(take('last')).toBe(true)
+      vi.setSystemTime(60_000)
+      expect(take('last')).toBe(false)
+      vi.setSystemTime(60_001)
+      expect(take('new')).toBe(true)
+      expect(take('oldest')).toBe(false)
+      expect(take('last')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves the proxy ceiling and device quota through a pairing claim flood', async () => {
     const f = await fixture()
     const deviceId = f.pairing.list()[0]!.id
-    const internal = f.gateway as unknown as {
-      rates: Map<string, { count: number; until: number }>
-      deviceRates: Map<string, { count: number; until: number }>
-      subjectRates: Map<string, Map<string, { count: number; until: number }>>
-      rate(bucket: string, subject: string, limit: number): boolean
-    }
-    const until = Date.now() + 60_000
-    // Seed global, proxy-ceiling, and per-device buckets right near their ceilings.
-    internal.rates.set('pair-claim:proxy-ceiling:loopback', { count: 35_999, until })
-    internal.rates.set('pair-request:global:203.0.113.10', { count: 1_200, until })
-    internal.deviceRates.set(`manage:${deviceId}`, { count: 300, until })
-    internal.deviceRates.set(`direct-signal:${deviceId}`, { count: 120, until })
+    for (let i = 0; i < 35_999; i++) f.rate('pair-claim', 'proxy-ceiling:loopback', 36_000)
+    for (let i = 0; i < 300; i++) f.rate('manage', deviceId, 300)
+    for (let i = 0; i < 25_000; i++) f.rate('pair-claim:ticket', String(i), 1000)
 
-    // Flood 25,000 unique high-cardinality pairing claim IDs (> 20,000 FIFO cap).
-    for (let i = 0; i < 25_000; i += 1) {
-      expect(internal.rate('pair-claim:ticket', `fake-claim-id-${i}`, 1000)).toBe(true)
-    }
-
-    // High-cardinality map is bounded at 20,000, while global/proxy-ceiling/device limits were NOT evicted.
-    expect(internal.subjectRates.get('pair-claim:ticket')?.size).toBe(20_000)
-    expect(internal.rates.get('pair-claim:proxy-ceiling:loopback')?.count).toBe(35_999)
-    expect(internal.rates.get('pair-request:global:203.0.113.10')?.count).toBe(1_200)
-    expect(internal.deviceRates.get(`manage:${deviceId}`)?.count).toBe(300)
-    expect(internal.deviceRates.get(`direct-signal:${deviceId}`)?.count).toBe(120)
-
-    // Real HTTP /rc/pair/claim hits the proxy ceiling after 1 more request (36,000 allowed, 36,001 -> 429).
-    const postClaim = (id: string) =>
-      fetch(`${f.base}/rc/pair/claim`, {
-        method: 'POST',
-        headers: { origin: f.base, 'content-type': 'application/json' },
-        body: JSON.stringify({ id, key: 'k' }),
-      })
+    const postClaim = (id: string) => f.post('/rc/pair/claim', { id, key: 'k' })
     expect((await postClaim('final-allowed-id')).status).toBe(400)
     expect((await postClaim('over-ceiling-id')).status).toBe(429)
-
-    // Per-device manage rate limit also remained intact after the 25,000-entry ticket flood.
-    const manageRes = await fetch(`${f.base}${MANAGE_PATH}`, {
-      method: 'POST',
-      headers: { origin: f.base, cookie: f.cookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }),
-    })
-    expect(manageRes.status).toBe(429)
+    expect((await f.post(MANAGE_PATH, { action: 'status' }, f.cookie)).status).toBe(429)
   })
 })
 
@@ -1577,6 +1511,10 @@ describe('dual independent LAN and public credentials', () => {
     const shell = await fetch(f.base, { headers: { cookie: lanCookie } })
     expect(shell.status).toBe(200)
     expect(shell.headers.get('x-dsh-shell')).toBe('1')
+    const etag = shell.headers.get('etag')!
+    expect(etag).toMatch(/^W\/"shell-/)
+    expect((await fetch(f.base, { headers: { cookie: lanCookie, 'if-none-match': etag } })).status).toBe(304)
+    expect((await fetch(f.base, { headers: { 'if-none-match': etag } })).status).toBe(403)
     // Public domain, loopback reverse proxy, and forwarding headers can never use a lanHash.
     expect((await rawRequest(f.gateway.port, '/api/data', { host: 'dsh.example', cookie: lanCookie })).status).toBe(403)
     expect(
@@ -1643,8 +1581,8 @@ describe('dual independent LAN and public credentials', () => {
     expect((await post({ cookie: f.cookie })).status).toBe(429)
   })
 
-  it('redeems a signed EC P-256 bootstrap key only over publicRequest and consumes it once', async () => {
-    const f = await fixture({ publicDomain: 'https://dsh.example', discovery: TEST_DISCOVERY }),
+  it.each([false, true])('redeems a signed key once over HTTPS (temporary %s)', async (ephemeral) => {
+    const f = await fixture({ publicDomain: 'https://dsh.example', discovery: TEST_DISCOVERY, ephemeral }),
       { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }),
       publicBootstrapKey = publicKey.export({ format: 'der', type: 'spki' }).toString('base64'),
       qr = f.pairing.issue().token
@@ -1661,6 +1599,8 @@ describe('dual independent LAN and public credentials', () => {
       headers: { origin: f.base, 'content-type': 'application/json' },
       body: JSON.stringify({ id: pair.id, key: pair.key }),
     })
+    expect(claimRes.headers.get('set-cookie')).not.toContain('Secure')
+    expect(claimRes.headers.get('set-cookie')).toContain(`Max-Age=${ephemeral ? 86400 : 2592000}`)
     const lanCookie = claimRes.headers.get('set-cookie')!.split(';')[0]!,
       deviceId = lanCookie.slice('dsh_rc='.length).split('.')[0]!
     expect((await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie } })).status).toBe(200)
@@ -1720,6 +1660,7 @@ describe('dual independent LAN and public credentials', () => {
     expect(redeemed.status).toBe(200)
     expect(redeemed.headers['cache-control']).toBe('no-store')
     expect(redeemed.headers['set-cookie']).toBeUndefined()
+    expect(JSON.parse(redeemed.body).maxAge).toBe(ephemeral ? 86400 : 2592000)
     const { credential } = JSON.parse(redeemed.body) as { credential: string }
     expect(credential.startsWith(`${deviceId}.`)).toBe(true)
     // Replay and second redemption with a fresh nonce are both rejected: the key is consumed.

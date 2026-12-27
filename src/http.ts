@@ -35,7 +35,10 @@ export function cookie(req: IncomingMessage, name = 'dsh_rc'): string | undefine
  * and the app's scripts are several megabytes before compression.
  */
 export function gzipFor(req: IncomingMessage | undefined, type: string | undefined): boolean {
-  if (!req || !/\bgzip\b/.test(String(req.headers['accept-encoding'] ?? ''))) return false
+  return !!req && /\bgzip\b/.test(String(req.headers['accept-encoding'] ?? '')) && isCompressibleMime(type)
+}
+
+export function isCompressibleMime(type: string | undefined): boolean {
   // An event stream must reach the browser as it is written.
   return (
     !!type &&

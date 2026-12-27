@@ -387,7 +387,7 @@ export class PairingService {
       keyHash: hash(key),
       state: 'pending',
       nodeConfirmed: via === 'lan' || nodeConfirmed,
-      ephemeral: ephemeral && via === 'public',
+      ephemeral: ephemeral && (via === 'public' || !!publicBootstrapKey),
       ...(publicBootstrapKey ? { publicBootstrapKey } : {}),
     })
     if (retryMapKey) this.requestKeys.set(retryMapKey, id)
@@ -501,7 +501,7 @@ export class PairingService {
   claim(
     id: string,
     key: string,
-  ): { state: 'pending' | 'approved' | 'rejected'; credential?: string; ephemeral?: boolean } {
+  ): { state: 'pending' | 'approved' | 'rejected'; credential?: string; ephemeral?: boolean; lanScoped?: boolean } {
     this.expire()
     const claim = this.pending.get(id)
     if (!claim || !matches(key, claim.keyHash)) throw new PairingError('claim_invalid', '配对请求已失效。')
@@ -509,6 +509,7 @@ export class PairingService {
       state: claim.state,
       credential: claim.credential,
       ...(claim.state === 'approved' && claim.ephemeral ? { ephemeral: true } : {}),
+      ...(claim.state === 'approved' && claim.publicBootstrapKey ? { lanScoped: true } : {}),
     }
     if (claim.state === 'approved') claim.collected = true
     else if (claim.state === 'rejected') this.forgetPending(id)

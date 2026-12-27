@@ -321,6 +321,26 @@ it('keeps the QR ticket across a reload after preflight fails, then removes it o
   expect(retry.location.hash).toBe('')
 })
 
+it('submits only the native bootstrap key for a unified LAN pairing', async () => {
+  const submitted: unknown[] = []
+  const page = openPairing(
+    pairingPage(),
+    async (path, input) => {
+      if (path.endsWith('/manage')) return unpaired()
+      submitted.push(JSON.parse(input.body))
+      return Response.json({ code: 'qr_invalid' }, { status: 400 })
+    },
+    '#pair=scan-token&bootstrap=1&publicBootstrapKey=ignored',
+    Date.now(),
+    new Map(),
+    {
+      window: { dshCarryNative: { getPairingBootstrapKey: () => 'native-key' } },
+    },
+  )
+  await page.ready
+  expect(submitted).toEqual([expect.objectContaining({ publicBootstrapKey: 'native-key' })])
+})
+
 it('prefers the native bridge device name for model and falls back to high-entropy values', async () => {
   const submitted: unknown[] = []
   const reply = async (path: string, input: { body: string }) => {

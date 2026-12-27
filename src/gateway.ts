@@ -27,7 +27,7 @@ import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
 import type { ManageRequestContext } from './shared/manage-contract.js'
 import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
 
-export { closeCode } from './gateway/proxy.js'
+export { closeCode } from './remote/tunnel-protocol.js'
 export { REMOTE_MARK } from './upstream-http.js'
 
 export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
@@ -50,8 +50,8 @@ export interface GatewayOptions {
   index: () => Promise<string>
   /** The boot script the page loads from {@link BOOT_PATH}, built per request from the plugin settings. */
   boot: (context?: BootContext) => string
-  /** Addresses this computer can currently be reached at; read on every request, since they change with the network. */
-  addresses?: () => string[]
+  /** The socket address is supplied only when the Host header matches it, including the port. */
+  addresses?: (matchedLocalAddress?: string) => string[]
   lanTls?: LanTlsMaterial
   /** Fixed-domain public entry: its domain admits the tunnel, and its mode turns on the double confirmation. */
   public?: () => PublicAccess | undefined
@@ -87,9 +87,13 @@ export interface GatewayOptions {
 }
 
 const ANDROID_APP_DOWNLOAD_PREFIX = '/rc/app-download/'
-const HIGH_CARDINALITY_RATE_BUCKETS = new Set(['pair-request:ticket', 'pair-claim:ticket', 'boot-report:identity'])
-const DEVICE_RATE_BUCKETS = new Set(['manage', 'direct-signal'])
+const RATE_WINDOW_MS = 60_000
 const MAX_RATE_ENTRIES = 20_000
+
+function rateTable() {
+  const rows = new Map<string, { count: number; until: number }>()
+  return { rows, latestStart: 0, unorderedUntil: 0 }
+}
 
 function clearDeviceCookieHeader(secure: boolean, ephemeral = false): string {
   return `dsh_rc=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure || ephemeral ? '; Secure' : ''}`
@@ -147,9 +151,11 @@ export class Gateway {
   // `ws` is loaded when the gateway is opened, not when the plugin is: most Host starts never open one.
   private ws!: typeof import('ws')
   private wss!: WebSocketServer
-  private readonly rates = new Map<string, { count: number; until: number }>()
-  private readonly deviceRates = new Map<string, { count: number; until: number }>()
-  private readonly subjectRates = new Map<string, Map<string, { count: number; until: number }>>()
+  private readonly rates = rateTable()
+  private readonly deviceRates = rateTable()
+  private readonly subjectRates = new Map(
+    ['pair-request:ticket', 'pair-claim:ticket', 'boot-report:identity'].map((bucket) => [bucket, rateTable()]),
+  )
   private readonly authorities = new Set<string>()
   private readonly previews = new WorkspacePreviews()
   private readonly auth: GatewayAuth
@@ -169,15 +175,10 @@ export class Gateway {
           ? [this.lanTls.origin]
           : (this.options.addresses?.() ?? []).map((address) => `http://${address}:${this.port}`),
     )
-    this.proxy = new GatewayProxy(
-      options,
-      this.auth,
-      (deviceId, cancel) => this.track(deviceId, cancel),
-      (deviceId, ms) => this.recordLatency(deviceId, ms),
-    )
+    this.proxy = new GatewayProxy(options, (deviceId, cancel) => this.track(deviceId, cancel))
   }
   allowAuthority(authority: string): void {
-    this.authorities.add(authority.toLowerCase())
+    this.authorities.add(this.port === 80 ? authority.toLowerCase().replace(/:80$/, '') : authority.toLowerCase())
   }
   private validHost(req: IncomingMessage): boolean {
     const host = req.headers.host?.toLowerCase()
@@ -200,12 +201,11 @@ export class Gateway {
       !this.auth.relayDevice(req)
     )
       return false
-    return (
-      [...this.authorities].some((authority) => withoutHttpDefaultPort(authority) === hostKey) ||
-      publicHostKey === hostKey ||
-      (this.options.addresses?.().some((address) => withoutHttpDefaultPort(`${address}:${this.port}`) === hostKey) ??
-        false)
-    )
+    if (this.authorities.has(hostKey) || publicHostKey === hostKey) return true
+    const local = req.socket.localAddress
+    const authority = (ip: string) => (this.port === 80 ? ip : `${ip}:${this.port}`)
+    const matched = local && authority(local) === hostKey ? local : undefined
+    return this.options.addresses?.(matched).some((ip) => authority(ip) === hostKey) ?? false
   }
   async listen(host: '127.0.0.1' | '0.0.0.0', port = 0): Promise<number> {
     if (this.server) throw new Error('远程网关已启动。')
@@ -276,17 +276,11 @@ export class Gateway {
         name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-') || name.startsWith('cf-'),
     )
   }
-  private publicDomainRequest(req: IncomingMessage): boolean {
-    const domain = this.options.public?.()?.domain
-    if (!domain) return false
-    try {
-      return req.headers.host?.toLowerCase() === new URL(domain).host.toLowerCase()
-    } catch {
-      return false
-    }
-  }
-  private isLanDirectRequest(req: IncomingMessage): boolean {
-    return !this.publicRequest(req) && !this.publicDomainRequest(req) && !hasForwardingHeaders(req)
+  private isLanDirectRequest(req: IncomingMessage, isPublic = this.publicRequest(req)): boolean {
+    if (isPublic || hasForwardingHeaders(req)) return false
+    // With LAN TLS, publicRequest skips the domain check. Never grant a public domain LAN privileges.
+    const domain = this.lanTls && this.options.public?.()?.domain
+    return !domain || req.headers.host?.toLowerCase() !== new URL(domain).host
   }
   private track(deviceId: string, cancel: () => void): () => void {
     let set = this.active.get(deviceId)
@@ -326,36 +320,29 @@ export class Gateway {
     for (const cancel of [...(this.active.get(id) ?? [])]) cancel()
     this.active.delete(id)
   }
-  private rateIn(store: Map<string, { count: number; until: number }>, key: string, limit: number): boolean {
+  private rate(bucket: string, subject: string, limit: number): boolean {
+    const isolated = this.subjectRates.get(bucket)
+    const table = isolated ?? (bucket === 'manage' || bucket === 'direct-signal' ? this.deviceRates : this.rates)
+    const key = isolated ? subject : `${bucket}:${subject}`
+    const { rows } = table
     const now = Date.now()
-    if (store.size > 1024) {
-      for (const [entryKey, row] of store) if (row.until < now) store.delete(entryKey)
-    }
-    let row = store.get(key)
-    if (!row || row.until < now) {
-      if (row) store.delete(key)
-      if (store.size >= MAX_RATE_ENTRIES) {
-        const oldest = store.keys().next().value
-        if (oldest !== undefined) store.delete(oldest)
+    // Fixed windows expire in FIFO order. After a clock rollback, scan past live rows until the old windows expire.
+    if (rows.size > 1024) {
+      for (const [id, row] of rows) {
+        if (row.until < now) rows.delete(id)
+        else if (now > table.unorderedUntil) break
       }
-      row = { count: 0, until: now + 60_000 }
-      store.set(key, row)
+    }
+    let row = rows.get(key)
+    if (!row || row.until < now) {
+      if (now < table.latestStart) table.unorderedUntil = table.latestStart + RATE_WINDOW_MS
+      else table.latestStart = now
+      if (row) rows.delete(key)
+      if (rows.size >= MAX_RATE_ENTRIES) rows.delete(rows.keys().next().value!)
+      row = { count: 0, until: now + RATE_WINDOW_MS }
+      rows.set(key, row)
     }
     return ++row.count <= limit
-  }
-  private rate(bucket: string, subject: string, limit: number): boolean {
-    if (HIGH_CARDINALITY_RATE_BUCKETS.has(bucket)) {
-      let store = this.subjectRates.get(bucket)
-      if (!store) {
-        store = new Map()
-        this.subjectRates.set(bucket, store)
-      }
-      return this.rateIn(store, subject, limit)
-    }
-    if (DEVICE_RATE_BUCKETS.has(bucket)) {
-      return this.rateIn(this.deviceRates, `${bucket}:${subject}`, limit)
-    }
-    return this.rateIn(this.rates, `${bucket}:${subject}`, limit)
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -374,7 +361,7 @@ export class Gateway {
       (url.pathname === '/rc/app-download' || url.pathname.startsWith(ANDROID_APP_DOWNLOAD_PREFIX))
     ) {
       // Never expose the LAN relay through a public tunnel, relay, public domain, or forwarded hop.
-      if (publicRequest || this.publicDomainRequest(req) || hasForwardingHeaders(req)) {
+      if (!this.isLanDirectRequest(req, publicRequest)) {
         json(res, 404, { error: 'not found' })
         return
       }
@@ -457,7 +444,8 @@ export class Gateway {
       await this.previews.serve(preview, req, res)
       return
     }
-    const authorization = this.auth.authenticate(req, true, { allowLanScoped: this.isLanDirectRequest(req) })
+    const lanDirect = this.isLanDirectRequest(req, publicRequest)
+    const authorization = this.auth.authenticate(req, true, { allowLanScoped: lanDirect })
     if (!authorization) {
       this.localRoutes.deny(req, res, url)
       return
@@ -507,16 +495,17 @@ export class Gateway {
         this.rate('direct-signal', device.id, 120),
       )
     }
-    const immutableStaticRequest =
-      (req.method === 'GET' || req.method === 'HEAD') && immutableAssetCacheControl(req.url) !== undefined
+    const immutable = req.method === 'GET' || req.method === 'HEAD' ? immutableAssetCacheControl(url) : undefined
     const cookieSecure = !!this.lanTls || publicRequest
     // Renew the browser expiry along with the durable 30-day idle authorization; a temporary entry
     // renews only its 24-hour cookie, because the authorization itself dies with this process.
     // Never emit Set-Cookie on public immutable static assets, and let manage decide between renew
     // and cookie clearing (e.g. unpairSelf).
-    if (source === 'cookie' && !immutableStaticRequest && pathname !== MANAGE_PATH) {
-      res.setHeader('set-cookie', deviceCookieHeader(authorization.credential, cookieSecure, device.ephemeral))
-    }
+    const renew =
+      source === 'cookie' && !immutable
+        ? deviceCookieHeader(authorization.credential, cookieSecure, device.ephemeral, authorization.scope === 'lan')
+        : undefined
+    if (renew && pathname !== MANAGE_PATH) res.setHeader('set-cookie', renew)
     const untrack = this.track(device.id, () => {
       req.destroy()
       res.destroy()
@@ -528,10 +517,8 @@ export class Gateway {
         return
       }
       // Only a paired browser cookie arriving directly over the LAN may use LAN relay downloads.
-      const lanDirect =
-        source === 'cookie' && !publicRequest && !this.publicDomainRequest(req) && !hasForwardingHeaders(req)
-      const context: ManageRequestContext = { lanDirect }
-      if (lanDirect) {
+      const context: ManageRequestContext = { lanDirect: source === 'cookie' && lanDirect }
+      if (context.lanDirect) {
         const origin = this.lanTls?.origin ?? (req.headers.host ? `http://${req.headers.host}` : undefined)
         if (origin) context.origin = origin
       }
@@ -540,10 +527,10 @@ export class Gateway {
         res,
         device.id,
         context,
-        source === 'cookie'
+        source === 'cookie' && renew
           ? {
-              renew: deviceCookieHeader(authorization.credential, cookieSecure, device.ephemeral),
-              clear: clearDeviceCookieHeader(cookieSecure, device.ephemeral),
+              renew,
+              clear: clearDeviceCookieHeader(cookieSecure, device.ephemeral && authorization.scope === 'primary'),
             }
           : undefined,
       )
@@ -570,18 +557,43 @@ export class Gateway {
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const channel = /\bDshCarry\//.test(req.headers['user-agent'] ?? '') ? 'app' : 'browser'
       res.once('finish', () => {
-        if (res.statusCode === 200) this.options.onUsage?.(channel)
+        if (res.statusCode === 200 || res.statusCode === 304) this.options.onUsage?.(channel)
       })
       return this.localRoutes.index(req, res, url, publicRequest)
     }
-    this.proxy.http(req, res, device.id)
+    this.proxy.http(req, res, device.id, immutable)
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    const device = this.auth.authenticate(req, false, { allowLanScoped: this.isLanDirectRequest(req) })?.device
-    if (!device || !this.validHost(req) || !this.sameOrigin(req) || !safePath(req.url ?? '/')) {
+    const authorization = this.auth.authenticate(req)
+    if (!authorization || !this.validHost(req) || !this.sameOrigin(req) || !safePath(req.url ?? '/')) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
+    }
+    const { device, source } = authorization
+    const monitor = (ws: WebSocket) => {
+      let missed = 0
+      let sentAt = Date.now()
+      ws.on('pong', () => {
+        missed = 0
+        // Only a browser connection measures the phone's RTT. Bridge sockets end on loopback.
+        if (source === 'cookie' && sentAt) this.recordLatency(device.id, Math.max(1, Date.now() - sentAt))
+        sentAt = 0
+      })
+      ws.ping()
+      const heartbeat = setInterval(() => {
+        if (ws.readyState !== ws.OPEN) return
+        try {
+          if (missed >= 3 || !this.auth.authenticate(req)) return ws.terminate()
+          missed++
+          sentAt = Date.now()
+          ws.ping()
+        } catch {
+          ws.terminate()
+        }
+      }, 30_000)
+      heartbeat.unref()
+      ws.once('close', () => clearInterval(heartbeat))
     }
     const url = new URL(req.url ?? '/', 'http://gateway.invalid')
     if (url.pathname === '/rc/sse') {
@@ -590,13 +602,15 @@ export class Gateway {
         socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
         return
       }
-      this.wss.handleUpgrade(req, socket, head, (ws) =>
-        this.proxy.sse(req, ws, target, url.searchParams.get('lastEventId') ?? '', device.id),
-      )
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.proxy.sse(req, ws, target, url.searchParams.get('lastEventId') ?? '', device.id)
+        monitor(ws)
+      })
       return
     }
-    const route = this.auth.directDevice(req) ? 'direct' : this.publicRequest(req) ? 'public' : 'lan'
+    const route = source === 'direct' ? 'direct' : source === 'relay' || this.publicRequest(req) ? 'public' : 'lan'
     this.proxy.websocket(req, socket, head, url, device.id, { ws: this.ws, wss: this.wss, route }, (ws) => {
+      monitor(ws)
       if (url.pathname === '/api/remote.mux') {
         let sessions = this.routes.get(device.id)
         if (!sessions) {

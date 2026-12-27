@@ -11,10 +11,16 @@ type DeviceAuthorization =
   | { device: Device; source: 'direct' | 'relay' }
   | { device: Device; source: 'cookie'; credential: string; scope: 'primary' | 'lan' }
 
-export function deviceCookieHeader(credential: string, secure: boolean, ephemeral = false): string {
+export function deviceCookieMaxAge(ephemeral = false): number {
+  return ephemeral ? EPHEMERAL_COOKIE_MAX_AGE : COOKIE_MAX_AGE
+}
+
+export function deviceCookieHeader(credential: string, secure: boolean, ephemeral = false, lanScoped = false): string {
   // A paired browser can arrive from a QR scanner or chat. Requests from other origins are checked separately.
-  const maxAge = ephemeral ? EPHEMERAL_COOKIE_MAX_AGE : COOKIE_MAX_AGE
-  return `dsh_rc=${credential}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure || ephemeral ? '; Secure' : ''}`
+  const maxAge = deviceCookieMaxAge(ephemeral)
+  // A temporary gateway's primary cookie stays Secure even if claimed through HTTP.
+  // Only the independent, LAN-only credential can be used over plain local HTTP.
+  return `dsh_rc=${credential}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure || (ephemeral && !lanScoped) ? '; Secure' : ''}`
 }
 
 export class GatewayAuth {
