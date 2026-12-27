@@ -1,4 +1,3 @@
-import type { PublicUrlFailure } from '../public-access.js'
 import type { PublicNodeRecord } from '../public-node-config.js'
 import type { ServiceNodeStatus } from '../service-node.js'
 import type { PublicChannelId, Status } from '../shared/manage-contract.js'
@@ -8,55 +7,39 @@ import type { LaunchPlan, Mode } from './types.js'
 type PairingTicket = { token: string; expiresAt: number }
 type RelayTicket = { url: string; expiresAt: number }
 
-export function isConfirmedPublicFailure(failure: PublicUrlFailure | null | undefined): boolean {
-  return failure === 'identity' || failure === 'tls' || failure === 'incompatible'
-}
-
-export type PublicEntry =
-  | { kind: 'gateway' | 'quick'; base: string; reachable: boolean; confirmedFailure?: boolean }
-  | { kind: 'service'; base: string; connected?: boolean; ticket?: RelayTicket }
+export type PublicEntry = { base: string; ticket?: RelayTicket }
 
 export function pairingEntryStatus(
   local: boolean,
   qr: PairingTicket | undefined,
-  lanUrls: () => string[],
+  lan: string[],
   publicEntry?: PublicEntry,
-  options: { preferLan?: boolean; holdEntry?: Mode; hasPendingPairing?: boolean } = {},
+  options: { fingerprint?: string; hints?: string[]; holdEntry?: Mode; hasPendingPairing?: boolean } = {},
 ) {
-  const service = publicEntry?.kind === 'service' ? publicEntry : undefined
-  const ticket =
-    service?.connected && service.ticket && service.ticket.expiresAt > Date.now() ? service.ticket : undefined
-  // A fixed public gateway keeps its QR through temporary unreachable/timeout probes, but a confirmed
-  // failure (identity mismatch, TLS verification failure, incompatible node) withdraws it immediately.
-  // Quick tunnels only stay public while their provider reports ready and reachable (or tolerated).
-  const gateway =
-    publicEntry &&
-    publicEntry.kind !== 'service' &&
-    !publicEntry.confirmedFailure &&
-    (publicEntry.kind === 'gateway' || publicEntry.reachable)
-      ? publicEntry
-      : undefined
-  const naturalPublic = Boolean(ticket || gateway)
-  // Never overwrite a user's manually chosen LAN QR, and never swap a still-valid LAN QR mid-pairing
-  // when a public entry recovers in the background.
-  const usePublic = naturalPublic && !options.preferLan && !(options.hasPendingPairing && options.holdEntry === 'lan')
-  const entry: Mode = usePublic ? 'public' : 'lan'
+  // Keep the LAN code visible until the current approval finishes.
+  const selected = options.hasPendingPairing && options.holdEntry === 'lan' ? undefined : publicEntry
+  const entry: Mode = selected ? 'public' : 'lan'
   if (!local) return { entry, expiresAt: undefined, links: [] }
 
-  const lan = lanUrls()
-  const lanHint = lan[0] ? `&lan=${encodeURIComponent(lan[0])}` : ''
-  const pairingUrl = (base: string, hint = false) =>
-    qr ? `${base}/pair#pair=${qr.token}${hint ? lanHint : ''}` : undefined
-  const publicUrl = usePublic
-    ? ticket?.url
-      ? `${ticket.url}${lanHint}`
-      : gateway && pairingUrl(gateway.base, true)
-    : undefined
-  const links =
-    usePublic && publicEntry && publicUrl
-      ? [{ base: publicEntry.base, url: publicUrl }]
-      : lan.map((base) => ({ base, url: pairingUrl(base) }))
-  return { entry, expiresAt: usePublic ? (ticket?.expiresAt ?? qr?.expiresAt) : qr?.expiresAt, links }
+  // Preserve the original `lan` field for older apps. Keep relay tickets on the relay.
+  const hints = [...new Set(options.hints ?? lan)].slice(0, 3)
+  const suffix = (base: string, relay = false) => {
+    const candidates = hints.filter((origin) => origin !== base)
+    if (!candidates.length) return ''
+    const fields = candidates.map((origin, index) => {
+      const number = index + (selected ? 1 : 2)
+      return `&lan${number === 1 ? '' : number}=${encodeURIComponent(origin)}`
+    })
+    if (!relay && options.fingerprint) fields.push(`&fp=${options.fingerprint}`)
+    return fields.join('')
+  }
+  const pairingUrl = (base: string) => (qr ? `${base}/pair#pair=${qr.token}${suffix(base)}` : undefined)
+  if (selected) {
+    const { base, ticket } = selected
+    const url = ticket ? ticket.url + suffix(base, true) : pairingUrl(base)
+    if (url) return { entry, expiresAt: ticket?.expiresAt ?? qr?.expiresAt, links: [{ base, url }] }
+  }
+  return { entry, expiresAt: qr?.expiresAt, links: lan.map((base) => ({ base, url: pairingUrl(base) })) }
 }
 
 export function serviceNodeStatus(
@@ -84,54 +67,6 @@ export function serviceNodeStatus(
         pendingPairings: [],
       }
     : null
-}
-
-export function resolvePublicEntry(params: {
-  identityBlocked: boolean
-  plan: LaunchPlan | undefined
-  activeNode: PublicNodeRecord | undefined
-  tunnel: ServiceNodeStatus | undefined
-  ticket: RelayTicket | undefined
-  gatewayPlan: Extract<LaunchPlan, { kind: 'gateway' | 'quick' }> | undefined
-  quick: QuickPublicState
-  lastCheckReachable: boolean
-  lastCheckFailure?: PublicUrlFailure | null
-  toleratedMiss: boolean
-}): PublicEntry | undefined {
-  const {
-    identityBlocked,
-    plan,
-    activeNode,
-    tunnel,
-    ticket,
-    gatewayPlan,
-    quick,
-    lastCheckReachable,
-    lastCheckFailure,
-    toleratedMiss,
-  } = params
-  if (identityBlocked) return undefined
-  if (plan?.kind === 'service' && activeNode) {
-    return {
-      kind: 'service',
-      base: plan.origin,
-      connected: tunnel?.connected,
-      ticket,
-    }
-  }
-  if (gatewayPlan) {
-    const confirmedFailure = isConfirmedPublicFailure(lastCheckFailure)
-    return {
-      kind: gatewayPlan.kind,
-      base: gatewayPlan.origin,
-      confirmedFailure,
-      reachable:
-        !confirmedFailure &&
-        (gatewayPlan.kind === 'gateway' || quick.phase === 'ready') &&
-        (lastCheckReachable || toleratedMiss),
-    }
-  }
-  return undefined
 }
 
 export function resolveStatusPhase(params: {
@@ -181,14 +116,7 @@ export function projectStatusDevices(
   routeOf: (id: string) => Status['devices'][number]['route'],
   latencyOf: (id: string) => number | undefined,
 ): Status['devices'] {
-  let domainHost: string | undefined
-  if (domain) {
-    try {
-      domainHost = new URL(domain).host.toLowerCase()
-    } catch {
-      domainHost = undefined
-    }
-  }
+  const domainHost = domain ? URL.parse(domain)?.host.toLowerCase() : undefined
   return devices
     .map(({ host, via: pairedVia, ...device }) => {
       const online = activeIds.has(device.id)

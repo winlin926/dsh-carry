@@ -265,8 +265,6 @@ export interface Status {
   local: boolean
   /** True on the local panel when at least one LAN address is currently usable for QR pairing. */
   lanAvailable?: boolean
-  /** True on the local panel when the user manually switched a public entry's QR to LAN. */
-  manualLanQr?: boolean
   expiresAt?: number
   qr?: string
   links: Array<{ base: string; url?: string }>

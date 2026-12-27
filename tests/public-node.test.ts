@@ -48,7 +48,7 @@ function nodeIdentity(): PublicNodeIdentity {
 const NODE_IDENTITY = nodeIdentity()
 const OTHER_IDENTITY = nodeIdentity()
 
-const V1_NODE: PublicNodeDiscovery = {
+const V1_NODE = {
   protocol: PUBLIC_NODE_PROTOCOL_V1,
   kind: 'gateway',
   name: 'DeepSeek Harness',
@@ -57,8 +57,8 @@ const V1_NODE: PublicNodeDiscovery = {
   node: null,
   hostId: HOST_ID,
   fingerprint: FINGERPRINT,
-}
-const V2_NODE: PublicNodeDiscovery = {
+} satisfies PublicNodeDiscovery
+const V2_NODE = {
   protocol: PUBLIC_NODE_PROTOCOL_V2,
   kind: 'gateway',
   name: 'DeepSeek Harness',
@@ -67,7 +67,7 @@ const V2_NODE: PublicNodeDiscovery = {
   node: NODE_IDENTITY,
   hostId: null,
   fingerprint: null,
-}
+} satisfies PublicNodeDiscovery
 /** What the gateway actually puts on the wire: the `node` identity plus the flat aliases ≤0.5.0 reads. */
 const V2_WIRE: Record<string, unknown> = {
   ...V2_NODE,
@@ -162,19 +162,8 @@ describe('host identity', () => {
 describe('node identity self-check', () => {
   it('accepts an identity whose public key derives both id and fingerprint', () => {
     expect(parsePublicNodeIdentity(NODE_IDENTITY)).toEqual(NODE_IDENTITY)
-    expect(nodeIdentityOf({ node: NODE_IDENTITY })).toEqual({
-      id: NODE_IDENTITY.id,
-      fingerprint: NODE_IDENTITY.fingerprint,
-    })
-    expect(nodeIdentityOf({ hostId: HOST_ID, fingerprint: FINGERPRINT })).toEqual({
-      id: HOST_ID,
-      fingerprint: FINGERPRINT,
-    })
-    // The protocol-2 `node` object wins over any flat alias in the same document.
-    expect(nodeIdentityOf({ node: NODE_IDENTITY, hostId: HOST_ID, fingerprint: FINGERPRINT })).toEqual({
-      id: NODE_IDENTITY.id,
-      fingerprint: NODE_IDENTITY.fingerprint,
-    })
+    expect(nodeIdentityOf(V1_NODE)).toEqual({ id: HOST_ID, fingerprint: FINGERPRINT })
+    expect(nodeIdentityOf({ node: NODE_IDENTITY, hostId: HOST_ID, fingerprint: FINGERPRINT })).toEqual(NODE_IDENTITY)
   })
   it('rejects a copied id, a foreign fingerprint and non-Ed25519 keys', () => {
     expect(parsePublicNodeIdentity({ ...NODE_IDENTITY, id: HOST_ID })).toBeNull()
@@ -198,8 +187,6 @@ describe('node identity self-check', () => {
     expect(parsePublicNodeIdentity(null)).toBeNull()
     expect(parsePublicNodeIdentity('identity')).toBeNull()
     expect(parsePublicNodeIdentity({ id: HOST_ID, fingerprint: FINGERPRINT })).toBeNull()
-    expect(nodeIdentityOf(null)).toBeNull()
-    expect(nodeIdentityOf({ node: { id: 'short', fingerprint: FINGERPRINT } })).toBeNull()
   })
 })
 
@@ -459,20 +446,7 @@ describe('public node config', () => {
     expect(config.current).toBeNull()
     expect(config.list()).toEqual([])
     expect(existsSync(file)).toBe(false)
-    const record = config.add({ url: 'https://node.example.com/' })
-    expect(record).toMatchObject({
-      url: 'https://node.example.com',
-      kind: null,
-      protocol: null,
-      node: null,
-      hostId: null,
-      fingerprint: null,
-      identityChange: null,
-      pending: true,
-      lastCheckAt: null,
-      lastCheckOk: false,
-      lastCheckError: null,
-    })
+    config.add({ ...V2_NODE, url: 'https://node.example.com' })
     expect(existsSync(file)).toBe(true)
     expect(readFile(file).version).toBe(PUBLIC_NODES_VERSION)
     expect(readdirSync(dirname(file)).filter((name) => name.endsWith('.tmp'))).toEqual([])
@@ -480,15 +454,7 @@ describe('public node config', () => {
   it('persists a probed protocol-2 node without copying the identity into the flat fields', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    const record = config.add({
-      url: 'https://node.example.com',
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing', 'cache'],
-      node: NODE_IDENTITY,
-    })
+    const record = config.add({ ...V2_NODE, url: 'https://node.example.com' })
     expect(record.pending).toBe(false)
     expect(record.lastCheckOk).toBe(true)
     expect(record.lastCheckAt).toBe(NOW)
@@ -503,16 +469,7 @@ describe('public node config', () => {
   it('persists a probed protocol-1 node with its flat identity', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    const record = config.add({
-      url: 'https://node.example.com',
-      kind: 'service',
-      name: 'Studio',
-      version: '0.5.1',
-      protocol: 1,
-      capabilities: ['pairing', 'cache'],
-      hostId: HOST_ID,
-      fingerprint: FINGERPRINT,
-    })
+    const record = config.add({ ...V1_NODE, kind: 'service', url: 'https://node.example.com' })
     expect(record.node).toBeNull()
     expect(record.hostId).toBe(HOST_ID)
     expect(store(file).list()).toEqual([record])
@@ -547,156 +504,32 @@ describe('public node config', () => {
     expect(upgraded.version).toBe(PUBLIC_NODES_VERSION)
     expect(upgraded.nodes[0]).toMatchObject({ node: null, identityChange: null, protocol: 1 })
   })
-  it('adopts the first node identity silently and never replaces an existing one', () => {
+  it('persists the original and proposed identities until confirmation', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    const candidate = config.add({ url: 'https://node.example.com' })
-    // A candidate with no identity at all is the only state that accepts an adoption, and only a proof passes.
-    expect(() => config.adoptIdentity(candidate.id, { ...NODE_IDENTITY, id: HOST_ID })).toThrow(/身份无效/)
-    const adopted = config.adoptIdentity(candidate.id, NODE_IDENTITY)
-    expect(adopted).toMatchObject({
-      protocol: 2,
-      node: NODE_IDENTITY,
-      hostId: null,
-      fingerprint: null,
-      identityChange: null,
-    })
-    // A later probe does not replace an identity that is already recorded.
-    expect(config.adoptIdentity(candidate.id, OTHER_IDENTITY)).toEqual(adopted)
-    expect(store(file).list()[0]!.node).toEqual(NODE_IDENTITY)
-    expect(() => config.adoptIdentity('missing', NODE_IDENTITY)).toThrow(/不存在/)
-  })
-  it('records an identity change, blocks the node, then adopts it on confirmation', () => {
-    const file = join(folder(), PUBLIC_NODES_FILE)
-    const config = store(file)
-    const record = config.add({
-      url: 'https://node.example.com',
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing'],
-      node: NODE_IDENTITY,
-    })
-    expect(config.blocked(record.id)).toBe(false)
-    const changed = config.markIdentityChange(record.id, OTHER_IDENTITY)
-    expect(changed.node).toEqual(NODE_IDENTITY)
-    expect(changed.identityChange).toMatchObject({ from: NODE_IDENTITY, to: OTHER_IDENTITY, detectedAt: NOW })
-    expect(config.blocked(record.id)).toBe(true)
-    expect(store(file).list()[0]!.identityChange).toMatchObject({ from: NODE_IDENTITY, to: OTHER_IDENTITY })
-    const confirmed = config.confirmIdentity(record.id)
-    expect(confirmed.node).toEqual(OTHER_IDENTITY)
-    expect(confirmed.identityChange).toBeNull()
-    expect(config.blocked(record.id)).toBe(false)
-    expect(store(file).list()[0]!.node).toEqual(OTHER_IDENTITY)
-  })
-  it('records, blocks, persists and confirms a changed protocol-1 flat identity', () => {
-    const file = join(folder(), PUBLIC_NODES_FILE)
-    const config = store(file)
-    const record = config.add({
-      url: 'https://old.example.com',
-      kind: 'gateway',
-      name: 'Old',
-      version: '0.5.1',
-      protocol: 1,
-      capabilities: ['pairing'],
-      hostId: HOST_ID,
-      fingerprint: FINGERPRINT,
-    })
-    expect(config.blocked(record.id)).toBe(false)
-    expect(() => config.markIdentityChange(record.id, { id: HOST_ID, fingerprint: FINGERPRINT })).toThrow(/没有变化/)
-    const next = { id: 'B'.repeat(43), fingerprint: 'b'.repeat(32) }
-    const changed = config.markIdentityChange(record.id, next)
-    expect(changed).toMatchObject({ hostId: HOST_ID, fingerprint: FINGERPRINT })
-    expect(changed.identityChange).toMatchObject({
-      from: { id: HOST_ID, fingerprint: FINGERPRINT },
-      to: next,
-      detectedAt: NOW,
-    })
-    expect(config.blocked(record.id)).toBe(true)
+    const url = 'https://node.example.com'
+    const record = config.add({ ...V1_NODE, url })
+    expect(() => config.confirmIdentity(record.id)).toThrow(/没有待确认/)
+    config.recordProbe(record.id, { ok: true, node: { ...V2_NODE, url } })
     const reopened = store(file)
-    expect(reopened.list()[0]).toMatchObject({
+    expect(reopened.get(record.id)).toMatchObject({
       protocol: 1,
       hostId: HOST_ID,
       fingerprint: FINGERPRINT,
-      identityChange: { from: { id: HOST_ID, fingerprint: FINGERPRINT }, to: next },
+      lastCheckOk: false,
+      identityChange: { from: { id: HOST_ID, fingerprint: FINGERPRINT }, to: NODE_IDENTITY, detectedAt: NOW },
     })
-    expect(reopened.blocked(record.id)).toBe(true)
-    const confirmed = reopened.confirmIdentity(record.id)
-    expect(confirmed).toMatchObject({
-      protocol: 1,
-      node: null,
-      hostId: next.id,
-      fingerprint: next.fingerprint,
+    reopened.confirmIdentity(record.id)
+    expect(store(file).get(record.id)).toMatchObject({
+      ...V2_NODE,
+      capabilities: V1_NODE.capabilities,
       identityChange: null,
     })
-    expect(reopened.blocked(record.id)).toBe(false)
-    expect(store(file).list()[0]).toMatchObject({
-      hostId: next.id,
-      fingerprint: next.fingerprint,
-      identityChange: null,
-    })
-  })
-  it('marks protocol-1 to protocol-2 identity changes for explicit confirmation', () => {
-    const file = join(folder(), PUBLIC_NODES_FILE)
-    const config = store(file)
-    const v1 = config.add({
-      url: 'https://old.example.com',
-      kind: 'gateway',
-      name: 'Old',
-      version: '0.5.1',
-      protocol: 1,
-      capabilities: ['pairing'],
-      hostId: HOST_ID,
-      fingerprint: FINGERPRINT,
-    })
-    expect(() => config.markIdentityChange(v1.id, { ...NODE_IDENTITY, id: HOST_ID })).toThrow(/身份无效/)
-    expect(() => config.confirmIdentity(v1.id)).toThrow(/没有待确认/)
-    expect(() => config.adoptIdentity(v1.id, NODE_IDENTITY)).toThrow(/需要用户确认/)
-    const blocked = config.markIdentityChange(v1.id, NODE_IDENTITY)
-    expect(blocked).toMatchObject({
-      protocol: 1,
-      node: null,
-      hostId: HOST_ID,
-      fingerprint: FINGERPRINT,
-      identityChange: { from: { id: HOST_ID, fingerprint: FINGERPRINT }, to: NODE_IDENTITY },
-    })
-    expect(config.blocked(v1.id)).toBe(true)
-    const reopened = store(file)
-    expect(reopened.blocked(v1.id)).toBe(true)
-    expect(reopened.confirmIdentity(v1.id)).toMatchObject({
-      protocol: 2,
-      node: NODE_IDENTITY,
-      hostId: null,
-      fingerprint: null,
-      identityChange: null,
-    })
-    expect(reopened.blocked(v1.id)).toBe(false)
-    const v2 = config.add({
-      url: 'https://node.example.com',
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing'],
-      node: NODE_IDENTITY,
-    })
-    expect(() => config.markIdentityChange(v2.id, NODE_IDENTITY)).toThrow(/没有变化/)
-    expect(() => config.markIdentityChange(v2.id, { ...OTHER_IDENTITY, id: HOST_ID })).toThrow(/身份无效/)
-    expect(() => config.markIdentityChange('missing', OTHER_IDENTITY)).toThrow(/不存在/)
   })
   it('requires exactly one identity encoding per record', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    config.add({
-      url: 'https://node.example.com',
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing'],
-      node: NODE_IDENTITY,
-    })
+    config.add({ ...V2_NODE, url: 'https://node.example.com' })
     const flatCopy = readFile(file)
     flatCopy.nodes[0]!.hostId = NODE_IDENTITY.id
     writeFileSync(file, JSON.stringify(flatCopy))
@@ -707,96 +540,15 @@ describe('public node config', () => {
     writeFileSync(file, JSON.stringify(broken))
     expect(() => store(file)).toThrow(/已损坏/)
   })
-  it('keeps an unprobed candidate pending until a probe fills its protocol fields', () => {
+  it('removes the selected node and returns its cache identity', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    // A protocol cannot be recorded without the identity that protocol requires: an unprobed node carries all null.
-    const candidate = config.add({ url: 'https://node.example.com' })
-    expect(candidate.pending).toBe(true)
-    const adopted = config.adoptIdentity(candidate.id, NODE_IDENTITY)
-    expect(adopted).toMatchObject({ protocol: 2, pending: true, lastCheckAt: null })
-    const probed = config.update(candidate.id, { lastCheckAt: NOW, lastCheckOk: true, pending: false })
-    expect(probed).toMatchObject({
-      protocol: 2,
-      node: NODE_IDENTITY,
-      pending: false,
-      lastCheckAt: NOW,
-      lastCheckOk: true,
-    })
-  })
-  it('updates probe fields, selects a current node and removes it with its cache identity', () => {
-    const file = join(folder(), PUBLIC_NODES_FILE)
-    const config = store(file)
-    const candidate = config.add({ url: 'https://node.example.com' })
-    config.adoptIdentity(candidate.id, NODE_IDENTITY)
-    const probed = config.update(candidate.id, {
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing', 'official-ui'],
-      pending: false,
-      lastCheckAt: NOW,
-      lastCheckOk: true,
-      lastCheckError: null,
-    })
-    expect(probed.pending).toBe(false)
-    expect(probed.node).toEqual(NODE_IDENTITY)
-    config.setCurrent(candidate.id)
-    expect(config.current).toBe(candidate.id)
-    const removed = config.remove(candidate.id)
-    expect(removed).toEqual({ origin: 'https://node.example.com', hostId: null })
+    const url = 'https://node.example.com'
+    const { id } = config.add({ ...V1_NODE, url })
+    config.setCurrent(id)
+    expect(config.remove(id)).toEqual({ origin: url, hostId: HOST_ID })
     expect(config.current).toBeNull()
-    expect(config.list()).toEqual([])
     expect(store(file).list()).toEqual([])
-  })
-  it('rejects invalid mutations without touching the stored list', () => {
-    const file = join(folder(), PUBLIC_NODES_FILE)
-    const config = store(file)
-    expect(() => config.add({ url: 'http://node.example.com' })).toThrow(/无效/)
-    expect(() =>
-      config.add({
-        url: 'https://node.example.com',
-        kind: 'gateway',
-        name: 'DeepSeek Harness',
-        version: '0.6.0',
-        protocol: 2,
-        capabilities: ['pairing'],
-        hostId: HOST_ID,
-        fingerprint: FINGERPRINT,
-      }),
-    ).toThrow(/无效/)
-    expect(() =>
-      config.add({
-        url: 'https://node.example.com',
-        kind: 'gateway',
-        name: 'DeepSeek Harness',
-        version: '0.6.0',
-        protocol: 1,
-        capabilities: ['cache'],
-        hostId: HOST_ID,
-        fingerprint: FINGERPRINT,
-      }),
-    ).toThrow(/无效/)
-    expect(config.list()).toEqual([])
-    expect(() => config.update('missing', { pending: true })).toThrow(/不存在/)
-    expect(() => config.setCurrent('missing')).toThrow(/不存在/)
-    expect(config.remove('missing')).toBeNull()
-  })
-  it('rejects a v2 update that would add a flat identity copy', () => {
-    const file = join(folder(), PUBLIC_NODES_FILE)
-    const config = store(file)
-    const record = config.add({
-      url: 'https://node.example.com',
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing'],
-      node: NODE_IDENTITY,
-    })
-    expect(() => config.update(record.id, { hostId: HOST_ID, fingerprint: FINGERPRINT })).toThrow(/无效/)
-    expect(store(file).list()[0]!.hostId).toBeNull()
   })
   it('reports a damaged file instead of dropping nodes', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
@@ -807,15 +559,7 @@ describe('public node config', () => {
   it('rejects damaged nodes and duplicate ids', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    config.add({
-      url: 'https://node.example.com',
-      kind: 'gateway',
-      name: 'DeepSeek Harness',
-      version: '0.6.0',
-      protocol: 2,
-      capabilities: ['pairing'],
-      node: NODE_IDENTITY,
-    })
+    config.add({ ...V2_NODE, url: 'https://node.example.com' })
     const value = readFile(file)
     value.nodes[0]!.kind = 'relay'
     writeFileSync(file, JSON.stringify(value))
@@ -828,8 +572,8 @@ describe('public node config', () => {
   it('normalizes a dangling current id to null instead of failing', () => {
     const file = join(folder(), PUBLIC_NODES_FILE)
     const config = store(file)
-    const first = config.add({ url: 'https://one.example.com' })
-    config.add({ url: 'https://two.example.com' })
+    const first = config.add({ ...V2_NODE, url: 'https://one.example.com' })
+    config.add({ ...V2_NODE, url: 'https://two.example.com' })
     config.setCurrent(first.id)
     const value = readFile(file)
     value.current = 'missing-id'
@@ -871,7 +615,7 @@ describe('public node config', () => {
       file = join(dir, PUBLIC_NODES_FILE),
       legacy = join(dir, 'public-url.json')
     const config = store(file)
-    config.add({ url: 'https://node.example.com' })
+    config.add({ ...V2_NODE, url: 'https://node.example.com' })
     await writePublicUrl(legacy, 'https://other.example.com')
     expect(store(file, legacy).list()).toHaveLength(1)
     const emptyDir = folder()

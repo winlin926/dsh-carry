@@ -5,20 +5,16 @@ import {
   type ManageRequestContext,
   type PushSubscriptionPayload,
 } from '../shared/manage-contract.js'
-import type { HostController } from './controller.js'
+import type { HostController, HostControllerOptions } from './controller.js'
 import { createHostDirectory, listHostDirectories } from './directory-browser.js'
 import {
   handleAddPublicNode,
   handleCheckPublicNode,
-  handleConfirmPublicNodeIdentity,
   handleRemovePublicNode,
   handleSetCurrentPublicNode,
 } from './public-node-actions.js'
 
-interface ManageActionSpec {
-  localOnly: boolean
-  localOnlyMessage?: LocalizedText
-  requireCallerDevice?: boolean
+type ManageActionSpec = ({ localOnly: LocalizedText } | { access: 'any' | 'device' | 'pairedOrLocal' }) & {
   run: (
     controller: HostController,
     input: Record<string, unknown>,
@@ -27,16 +23,6 @@ interface ManageActionSpec {
     afterResponse?: (fn: () => void) => void,
     context?: ManageRequestContext,
   ) => Promise<unknown> | unknown
-}
-
-function requirePairedCaller(local: boolean, callerDeviceId?: string): void {
-  if (local || callerDeviceId) return
-  throw new LocalizedManageError(
-    'CALLER_DEVICE_REQUIRED',
-    '该操作需要已配对的设备身份，请刷新页面后重试。',
-    'This action requires a paired device identity; reload the page and try again.',
-    403,
-  )
 }
 
 function parsePushSubscription(value: unknown): PushSubscriptionPayload {
@@ -73,27 +59,22 @@ function parsePushSubscription(value: unknown): PushSubscriptionPayload {
 
 const ACTIONS = {
   status: {
-    localOnly: false,
+    access: 'any',
     run: (controller, _input, local, callerDeviceId) => controller.status(local, callerDeviceId),
   },
   requests: {
-    localOnly: false,
+    access: 'any',
     run: (controller, _input, local) => controller.requestsStatus(local),
   },
   start: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '远程连接只能在本机面板开启。',
-      en: 'Remote control can only be started on the computer.',
-    },
+    localOnly: { zh: '远程连接只能在本机面板开启。', en: 'Remote control can only be started on the computer.' },
     run: async (controller, _input, local) => {
       if (!controller.isEnabled()) await controller.start()
       return controller.status(local)
     },
   },
   reloadLanCertificate: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '局域网证书只能在本机面板重载。',
       en: 'LAN HTTPS certificates can only be reloaded on the computer.',
     },
@@ -103,79 +84,53 @@ const ACTIONS = {
     },
   },
   selectLanAddress: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '局域网地址只能在本机面板选择。',
-      en: 'LAN addresses can only be selected on the computer.',
-    },
+    localOnly: { zh: '局域网地址只能在本机面板选择。', en: 'LAN addresses can only be selected on the computer.' },
     run: (controller, input, local) => {
       controller.selectLanAddress(input.base)
       return controller.status(local)
     },
   },
   switch: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '连接模式只能在本机面板切换。',
-      en: 'Connection mode can only be switched on the computer.',
-    },
+    localOnly: { zh: '连接模式只能在本机面板切换。', en: 'Connection mode can only be switched on the computer.' },
     run: (controller, _input, local) => controller.switchMode(local),
   },
   stop: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '远程连接只能在本机面板关闭。',
-      en: 'Remote control can only be stopped on the computer.',
-    },
+    localOnly: { zh: '远程连接只能在本机面板关闭。', en: 'Remote control can only be stopped on the computer.' },
     run: async (controller) => {
       await controller.stop()
       return { stopped: true }
     },
   },
   refresh: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '配对二维码只能在本机面板刷新。',
-      en: 'Pairing QR codes can only be refreshed on the computer.',
-    },
+    localOnly: { zh: '配对二维码只能在本机面板刷新。', en: 'Pairing QR codes can only be refreshed on the computer.' },
     run: async (controller, _input, local) => {
       await controller.refresh()
       return controller.status(local)
     },
   },
   approve: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '首次配对必须在本机确认。',
-      en: 'New device pairings must be approved on the computer.',
-    },
+    localOnly: { zh: '首次配对必须在本机确认。', en: 'New device pairings must be approved on the computer.' },
     run: (controller, input, local) => {
       controller.approvePairing(input)
       return controller.status(local)
     },
   },
   reject: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '配对请求由本机处理。',
-      en: 'Pairing requests must be handled on the computer.',
-    },
+    localOnly: { zh: '配对请求由本机处理。', en: 'Pairing requests must be handled on the computer.' },
     run: (controller, input, local) => {
       controller.rejectPairing(String(input.id))
       return controller.status(local)
     },
   },
   revoke: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '撤销其他设备授权只能在本机面板执行。',
       en: 'Revoking other devices is only allowed on the computer.',
     },
     run: (controller, input) => controller.revokeDevice(String(input.id)),
   },
   rename: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '修改其他设备名称只能在本机面板执行。',
       en: 'Renaming other devices is only allowed on the computer.',
     },
@@ -185,46 +140,37 @@ const ACTIONS = {
     },
   },
   revokeAll: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '撤销全部设备只能在本机面板执行。',
-      en: 'Revoking all devices is only allowed on the computer.',
-    },
+    localOnly: { zh: '撤销全部设备只能在本机面板执行。', en: 'Revoking all devices is only allowed on the computer.' },
     run: (controller) => controller.revokeAllDevices(),
   },
   unpairSelf: {
-    localOnly: false,
-    requireCallerDevice: true,
+    access: 'device',
     run: (controller, _input, _local, callerDeviceId, afterResponse) =>
       controller.scheduleRevoke(callerDeviceId!, afterResponse),
   },
   renameSelf: {
-    localOnly: false,
-    requireCallerDevice: true,
+    access: 'device',
     run: (controller, input, local, callerDeviceId) => {
       controller.renameDevice(callerDeviceId!, String(input.name ?? ''))
       return controller.status(local, callerDeviceId)
     },
   },
   pushSubscribe: {
-    localOnly: false,
-    requireCallerDevice: true,
+    access: 'device',
     run: (controller, input, local, callerDeviceId) => {
       controller.pushSubscribe(callerDeviceId!, parsePushSubscription(input.subscription))
       return controller.status(local, callerDeviceId)
     },
   },
   pushUnsubscribe: {
-    localOnly: false,
-    requireCallerDevice: true,
+    access: 'device',
     run: (controller, _input, local, callerDeviceId) => {
       controller.pushUnsubscribe(callerDeviceId!)
       return controller.status(local, callerDeviceId)
     },
   },
   pushPreferences: {
-    localOnly: false,
-    requireCallerDevice: true,
+    access: 'device',
     run: (controller, input, local, callerDeviceId) => {
       controller.pushPreferences(callerDeviceId!, {
         ...(typeof input.enabled === 'boolean' ? { enabled: input.enabled } : {}),
@@ -235,15 +181,14 @@ const ACTIONS = {
     },
   },
   pushHeartbeat: {
-    localOnly: false,
-    requireCallerDevice: true,
+    access: 'device',
     run: (controller, input, _local, callerDeviceId) => {
       const pendingAttention = controller.pushHeartbeat(callerDeviceId!, input.visible !== false)
       return pendingAttention && typeof pendingAttention === 'object' ? { ok: true, pendingAttention } : { ok: true }
     },
   },
   usage: {
-    localOnly: true,
+    localOnly: { zh: '该操作仅限本机面板执行。', en: 'This action is only allowed on the computer.' },
     run: (controller, input, local) => {
       if (typeof input.enabled !== 'boolean')
         throw new LocalizedManageError('INVALID_INPUT', '统计设置无效。', 'Invalid usage preference.', 400)
@@ -252,16 +197,8 @@ const ACTIONS = {
     },
   },
   keepAwake: {
-    localOnly: false,
+    access: 'pairedOrLocal',
     run: async (controller, input, local, callerDeviceId) => {
-      if (!local && !callerDeviceId) {
-        throw new LocalizedManageError(
-          'CALLER_DEVICE_REQUIRED',
-          '该操作需要已配对的设备身份，请刷新页面后重试。',
-          'This action requires a paired device identity; reload the page and try again.',
-          403,
-        )
-      }
       if (typeof input.enabled !== 'boolean') {
         throw new LocalizedManageError('INVALID_INPUT', '防休眠开关参数无效。', 'Invalid keep-awake flag.', 400)
       }
@@ -270,9 +207,8 @@ const ACTIONS = {
     },
   },
   androidAppInfo: {
-    localOnly: false,
-    run: (controller, _input, local, callerDeviceId, _afterResponse, context) => {
-      requirePairedCaller(local, callerDeviceId)
+    access: 'pairedOrLocal',
+    run: (controller, _input, local, _callerDeviceId, _afterResponse, context) => {
       // LAN relay availability is a property of this caller's transport, not of the Host's outbound
       // probe. Public/relay/forwarded callers must be offered the GitHub download instead of a LAN
       // button that the prepare action will refuse.
@@ -280,9 +216,8 @@ const ACTIONS = {
     },
   },
   androidAppPrepareLan: {
-    localOnly: false,
-    run: (controller, _input, local, callerDeviceId, _afterResponse, context) => {
-      requirePairedCaller(local, callerDeviceId)
+    access: 'pairedOrLocal',
+    run: (controller, _input, local, _callerDeviceId, _afterResponse, context) => {
       if (!local && context?.lanDirect !== true) {
         throw new LocalizedManageError(
           'LAN_ONLY',
@@ -295,9 +230,8 @@ const ACTIONS = {
     },
   },
   listHostDirectories: {
-    localOnly: false,
-    run: (_controller, input, local, callerDeviceId) => {
-      requirePairedCaller(local, callerDeviceId)
+    access: 'pairedOrLocal',
+    run: (_controller, input) => {
       if (input.path !== undefined && typeof input.path !== 'string') {
         throw new LocalizedManageError('INVALID_INPUT', '目录路径参数无效。', 'Invalid directory path.', 400)
       }
@@ -305,9 +239,8 @@ const ACTIONS = {
     },
   },
   createHostDirectory: {
-    localOnly: false,
-    run: (_controller, input, local, callerDeviceId) => {
-      requirePairedCaller(local, callerDeviceId)
+    access: 'pairedOrLocal',
+    run: (_controller, input) => {
       if (typeof input.path !== 'string' || typeof input.name !== 'string') {
         throw new LocalizedManageError(
           'INVALID_INPUT',
@@ -320,18 +253,14 @@ const ACTIONS = {
     },
   },
   preferences: {
-    localOnly: false,
+    access: 'any',
     run: async (controller, input, local, callerDeviceId) => {
       await controller.updatePreferences(input, local)
       return controller.status(local, callerDeviceId)
     },
   },
   checkPublicUrl: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '外网检测只能在本机面板执行。',
-      en: 'Public URL checks can only be run on the computer.',
-    },
+    localOnly: { zh: '外网检测只能在本机面板执行。', en: 'Public URL checks can only be run on the computer.' },
     run: async (controller, input, local) => {
       const checkedPublicUrl = await controller.checkPublicUrl(
         typeof input.publicUrl === 'string' ? input.publicUrl : undefined,
@@ -340,8 +269,7 @@ const ACTIONS = {
     },
   },
   quickPublicStart: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '一键开启外网只能在本机面板执行。',
       en: 'One-click public access can only be started on the computer.',
     },
@@ -360,8 +288,7 @@ const ACTIONS = {
     },
   },
   quickPublicStop: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '一键开启外网只能在本机面板执行。',
       en: 'One-click public access can only be stopped on the computer.',
     },
@@ -371,8 +298,7 @@ const ACTIONS = {
     },
   },
   addCustomDomain: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '添加自定义域名只能在本机面板执行。',
       en: 'Custom public domains can only be added on the computer.',
     },
@@ -382,8 +308,7 @@ const ACTIONS = {
     },
   },
   removeCustomDomain: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '删除自定义域名只能在本机面板执行。',
       en: 'Custom public domains can only be removed on the computer.',
     },
@@ -393,8 +318,7 @@ const ACTIONS = {
     },
   },
   activatePublicDomain: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '启用自定义域名只能在本机面板执行。',
       en: 'Custom public domains can only be enabled on the computer.',
     },
@@ -404,68 +328,43 @@ const ACTIONS = {
     },
   },
   disablePublicAccess: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '关闭外网访问只能在本机面板执行。',
-      en: 'Remote access can only be disabled on the computer.',
-    },
+    localOnly: { zh: '关闭外网访问只能在本机面板执行。', en: 'Remote access can only be disabled on the computer.' },
     run: async (controller, _input, local) => {
       await controller.disablePublicAccess()
       return controller.status(local)
     },
   },
   probeRoutes: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '外网线路测速只能在本机面板执行。',
-      en: 'Route latency checks can only be run on the computer.',
-    },
+    localOnly: { zh: '外网线路测速只能在本机面板执行。', en: 'Route latency checks can only be run on the computer.' },
     run: async (controller, _input, local) => {
       await controller.probeRoutes()
       return controller.status(local)
     },
   },
   certificate: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '证书只能在本机面板管理。',
-      en: 'Certificates can only be managed on the computer.',
-    },
+    localOnly: { zh: '证书只能在本机面板管理。', en: 'Certificates can only be managed on the computer.' },
     run: (controller, _input, local) => {
       controller.requestCertificate()
       return controller.status(local)
     },
   },
   addPublicNode: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '自建服务器只能在本机面板添加。',
-      en: 'Public nodes can only be added on the computer.',
-    },
+    localOnly: { zh: '自建服务器只能在本机面板添加。', en: 'Public nodes can only be added on the computer.' },
     run: (controller, input) => handleAddPublicNode(controller.publicNodeDeps(), input),
   },
   checkPublicNode: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '自建服务器只能在本机面板检测。',
-      en: 'Public nodes can only be checked on the computer.',
-    },
+    localOnly: { zh: '自建服务器只能在本机面板检测。', en: 'Public nodes can only be checked on the computer.' },
     run: (controller, input) => handleCheckPublicNode(controller.publicNodeDeps(), input),
   },
   confirmPublicNodeIdentity: {
-    localOnly: true,
-    localOnlyMessage: {
+    localOnly: {
       zh: '自建服务器身份必须在本机面板确认。',
       en: 'Public node identity changes must be confirmed on the computer.',
     },
-    run: (controller, input) => handleConfirmPublicNodeIdentity(controller.publicNodeDeps(), input),
+    run: (controller, input) => handleCheckPublicNode(controller.publicNodeDeps(), input, true),
   },
   setCurrentPublicNode: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '自建服务器只能在本机面板切换。',
-      en: 'Public nodes can only be switched on the computer.',
-    },
+    localOnly: { zh: '自建服务器只能在本机面板切换。', en: 'Public nodes can only be switched on the computer.' },
     run: async (controller, input, local) => {
       if (input.activate === true) {
         await controller.activatePublicNode(String(input.id ?? ''))
@@ -476,33 +375,21 @@ const ACTIONS = {
     },
   },
   removePublicNode: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '自建服务器只能在本机面板删除。',
-      en: 'Public nodes can only be removed on the computer.',
-    },
+    localOnly: { zh: '自建服务器只能在本机面板删除。', en: 'Public nodes can only be removed on the computer.' },
     run: async (controller, input, local) => {
       await handleRemovePublicNode(controller.publicNodeDeps(), input)
       return controller.status(local)
     },
   },
   approveServicePairing: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '首次配对必须在本机确认。',
-      en: 'New device pairings must be approved on the computer.',
-    },
+    localOnly: { zh: '首次配对必须在本机确认。', en: 'New device pairings must be approved on the computer.' },
     run: (controller, input, local) => {
       controller.approveServicePairing(String(input.id ?? ''))
       return controller.status(local)
     },
   },
   rejectServicePairing: {
-    localOnly: true,
-    localOnlyMessage: {
-      zh: '配对请求由本机处理。',
-      en: 'Pairing requests must be handled on the computer.',
-    },
+    localOnly: { zh: '配对请求由本机处理。', en: 'Pairing requests must be handled on the computer.' },
     run: (controller, input, local) => {
       controller.rejectServicePairing(String(input.id ?? ''))
       return controller.status(local)
@@ -510,22 +397,8 @@ const ACTIONS = {
   },
 } satisfies Record<ManageActionName, ManageActionSpec>
 
-export function createManageHandler(
-  getController: () => HostController,
-): (
-  input: Record<string, unknown>,
-  local: boolean,
-  callerDeviceId?: string,
-  afterResponse?: (fn: () => void) => void,
-  context?: ManageRequestContext,
-) => Promise<unknown> {
-  return async (
-    input: Record<string, unknown>,
-    local: boolean,
-    callerDeviceId?: string,
-    afterResponse?: (fn: () => void) => void,
-    context?: ManageRequestContext,
-  ): Promise<unknown> => {
+export function createManageHandler(getController: () => HostController): HostControllerOptions['onManage'] {
+  return async (input, local, callerDeviceId, afterResponse, context) => {
     const action = typeof input.action === 'string' ? input.action : ''
     const spec: ManageActionSpec | undefined = Object.hasOwn(ACTIONS, action)
       ? ACTIONS[action as ManageActionName]
@@ -533,14 +406,9 @@ export function createManageHandler(
     if (!spec) {
       throw new LocalizedManageError('UNKNOWN_ACTION', '未知的远程控制操作。', 'Unknown remote-control action.', 400)
     }
-    if (spec.localOnly && !local) {
-      const msg = spec.localOnlyMessage ?? {
-        zh: '该操作仅限本机面板执行。',
-        en: 'This action is only allowed on the computer.',
-      }
-      throw new LocalizedManageError('LOCAL_ONLY', msg.zh, msg.en, 403)
-    }
-    if (spec.requireCallerDevice && !callerDeviceId) {
+    if ('localOnly' in spec) {
+      if (!local) throw new LocalizedManageError('LOCAL_ONLY', spec.localOnly.zh, spec.localOnly.en, 403)
+    } else if (!callerDeviceId && (spec.access === 'device' || (spec.access === 'pairedOrLocal' && !local))) {
       throw new LocalizedManageError(
         'CALLER_DEVICE_REQUIRED',
         '该操作需要已配对的设备身份，请刷新页面后重试。',

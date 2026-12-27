@@ -5,11 +5,13 @@ import {
   HOST_ID_PATTERN,
   NODE_VERSION_PATTERN,
   isPublicNodeCapability,
-  isPublicNodeIdentity,
+  type DetectedPublicNode,
+  type PublicNodeDetection,
   isPublicNodeKind,
   isPublicNodeName,
   isPublicNodeProtocol,
   normalizeNodeOrigin,
+  nodeIdentityOf,
   parsePublicNodeIdentity,
   type PublicNodeCapability,
   type PublicNodeIdentity,
@@ -17,6 +19,7 @@ import {
   type PublicNodeKind,
   type PublicNodeProtocol,
 } from './public-node.js'
+import { DOWNGRADE_CHECK, IDENTITY_CHANGE_CHECK } from './host/types.js'
 import { readPublicUrl } from './public-url-settings.js'
 import { writeFileAtomicSync } from './shared/atomic-file.js'
 
@@ -78,49 +81,10 @@ export interface PublicNodeConfigOptions {
   now?: () => number
 }
 
-export interface PublicNodeInput {
-  url: string
-  kind?: PublicNodeKind | null
-  name?: string | null
-  version?: string | null
-  protocol?: PublicNodeProtocol | null
-  capabilities?: PublicNodeCapability[] | null
-  node?: PublicNodeIdentity | null
-  hostId?: string | null
-  fingerprint?: string | null
-  /** Defaults to true unless probe fields were supplied. */
-  pending?: boolean
-}
-
-/** All fields a probe result may fill in, plus the check outcome; `url` may be corrected for an existing node. */
-export interface PublicNodePatch {
-  url?: string
-  kind?: PublicNodeKind | null
-  name?: string | null
-  version?: string | null
-  protocol?: PublicNodeProtocol | null
-  capabilities?: PublicNodeCapability[] | null
-  hostId?: string | null
-  fingerprint?: string | null
-  lastCheckAt?: number | null
-  lastCheckOk?: boolean
-  lastCheckError?: string | null
-  pending?: boolean
-}
-
 /** What the caller must purge from its cache index after a removal; `hostId` is unknown for a never-probed node. */
 export interface RemovedPublicNode {
   origin: string
   hostId: string | null
-}
-
-const INVALID_RECORD = '自建服务器记录无效：请检查地址、类型、协议、能力或身份字段。'
-
-/** A stored identity must still prove itself; a file that pairs a key with a foreign digest is damage. */
-function storedIdentity(value: unknown): PublicNodeIdentity | null | undefined {
-  if (value === null || value === undefined) return null
-  if (!isPublicNodeIdentity(value)) return undefined
-  return parsePublicNodeIdentity(value) ?? undefined
 }
 
 function identityChangeOf(value: unknown): PublicNodeIdentityChange | null | undefined {
@@ -129,17 +93,16 @@ function identityChangeOf(value: unknown): PublicNodeIdentityChange | null | und
   const row = value as Record<string, unknown>
   const from = storedIdentityOf(row.from),
     to = storedIdentityOf(row.to)
-  if (from === undefined || to === undefined || from === null || to === null) return undefined
+  if (!from || !to) return undefined
   if (typeof row.detectedAt !== 'number' || !Number.isFinite(row.detectedAt)) return undefined
   return { from, to, detectedAt: row.detectedAt }
 }
 
 /** A protocol-2 identity must prove itself; a protocol-1 one is the two flat fields. */
 function storedIdentityOf(value: unknown): PublicNodeIdentity | PublicNodeIdentityFields | null | undefined {
-  if (value === null || value === undefined) return null
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const row = value as Record<string, unknown>
-  if ('publicKey' in row) return storedIdentity(value)
+  if ('publicKey' in row) return parsePublicNodeIdentity(value)
   if (typeof row.id !== 'string' || !HOST_ID_PATTERN.test(row.id)) return undefined
   if (typeof row.fingerprint !== 'string' || !FINGERPRINT_PATTERN.test(row.fingerprint)) return undefined
   return { id: row.id, fingerprint: row.fingerprint }
@@ -152,56 +115,28 @@ function recordOf(value: unknown): PublicNodeRecord | null {
   if (typeof row.id !== 'string' || row.id.length === 0 || row.id.length > 64) return null
   const url = typeof row.url === 'string' ? normalizeNodeOrigin(row.url) : null
   if (!url) return null
-  const kind: PublicNodeKind | null | undefined =
-    row.kind === null || row.kind === undefined ? null : isPublicNodeKind(row.kind) ? row.kind : undefined
-  const name: string | null | undefined =
-    row.name === null || row.name === undefined ? null : isPublicNodeName(row.name) ? row.name : undefined
-  const version: string | null | undefined =
-    row.version === null || row.version === undefined
-      ? null
-      : typeof row.version === 'string' && NODE_VERSION_PATTERN.test(row.version)
-        ? row.version
-        : undefined
-  const protocol: PublicNodeProtocol | null | undefined =
-    row.protocol === null || row.protocol === undefined
-      ? null
-      : isPublicNodeProtocol(row.protocol)
-        ? row.protocol
-        : undefined
-  const capabilities: PublicNodeCapability[] | null | undefined =
-    row.capabilities === null || row.capabilities === undefined
-      ? null
-      : Array.isArray(row.capabilities) && row.capabilities.every(isPublicNodeCapability)
-        ? [...row.capabilities]
-        : undefined
-  const node = storedIdentity(row.node)
-  const identityChange = identityChangeOf(row.identityChange)
-  const hostId: string | null | undefined =
-    row.hostId === null || row.hostId === undefined
-      ? null
-      : typeof row.hostId === 'string' && HOST_ID_PATTERN.test(row.hostId)
-        ? row.hostId
-        : undefined
-  const fingerprint: string | null | undefined =
-    row.fingerprint === null || row.fingerprint === undefined
-      ? null
-      : typeof row.fingerprint === 'string' && FINGERPRINT_PATTERN.test(row.fingerprint)
-        ? row.fingerprint
-        : undefined
+  const kind = row.kind ?? null,
+    name = row.name ?? null,
+    protocol = row.protocol ?? null
+  const version = row.version ?? null,
+    capabilities = row.capabilities ?? null
+  const hostId = row.hostId ?? null,
+    fingerprint = row.fingerprint ?? null
+  if (kind !== null && !isPublicNodeKind(kind)) return null
+  if (name !== null && !isPublicNodeName(name)) return null
+  if (version !== null && (typeof version !== 'string' || !NODE_VERSION_PATTERN.test(version))) return null
+  if (protocol !== null && !isPublicNodeProtocol(protocol)) return null
   if (
-    kind === undefined ||
-    name === undefined ||
-    version === undefined ||
-    protocol === undefined ||
-    capabilities === undefined ||
-    node === undefined ||
-    identityChange === undefined ||
-    hostId === undefined ||
-    fingerprint === undefined
+    capabilities !== null &&
+    (!Array.isArray(capabilities) || !capabilities.every(isPublicNodeCapability) || !capabilities.includes('pairing'))
   )
     return null
-  // A node that advertises capabilities must still be able to pair; only never-probed candidates carry null.
-  if (capabilities !== null && !capabilities.includes('pairing')) return null
+  if (hostId !== null && (typeof hostId !== 'string' || !HOST_ID_PATTERN.test(hostId))) return null
+  if (fingerprint !== null && (typeof fingerprint !== 'string' || !FINGERPRINT_PATTERN.test(fingerprint))) return null
+  const node = parsePublicNodeIdentity(row.node)
+  if (row.node != null && !node) return null
+  const identityChange = identityChangeOf(row.identityChange)
+  if (identityChange === undefined) return null
   // Exactly one identity encoding per record, decided by its protocol: this is what keeps a file
   // from holding two disagreeing copies of one node.
   if (protocol === null) {
@@ -223,22 +158,12 @@ function recordOf(value: unknown): PublicNodeRecord | null {
     }
   }
   if (typeof row.addedAt !== 'number' || !Number.isFinite(row.addedAt)) return null
-  const lastCheckAt: number | null | undefined =
-    row.lastCheckAt === null || row.lastCheckAt === undefined
-      ? null
-      : typeof row.lastCheckAt === 'number' && Number.isFinite(row.lastCheckAt)
-        ? row.lastCheckAt
-        : undefined
-  const lastCheckOk: boolean | undefined = typeof row.lastCheckOk === 'boolean' ? row.lastCheckOk : undefined
-  const lastCheckError: string | null | undefined =
-    row.lastCheckError === null || row.lastCheckError === undefined
-      ? null
-      : typeof row.lastCheckError === 'string'
-        ? row.lastCheckError
-        : undefined
-  const pending: boolean | undefined = typeof row.pending === 'boolean' ? row.pending : undefined
-  if (lastCheckAt === undefined || lastCheckOk === undefined || lastCheckError === undefined || pending === undefined)
-    return null
+  const lastCheckAt = row.lastCheckAt ?? null,
+    lastCheckError = row.lastCheckError ?? null
+  const { lastCheckOk, pending } = row
+  if (lastCheckAt !== null && (typeof lastCheckAt !== 'number' || !Number.isFinite(lastCheckAt))) return null
+  if (lastCheckError !== null && typeof lastCheckError !== 'string') return null
+  if (typeof lastCheckOk !== 'boolean' || typeof pending !== 'boolean') return null
   return {
     id: row.id,
     url,
@@ -278,6 +203,20 @@ function fileOf(value: unknown): PublicNodesFile | null {
   if (row.current !== null && row.current !== undefined && typeof row.current !== 'string') return null
   const current = typeof row.current === 'string' && ids.has(row.current) ? row.current : null
   return { version: PUBLIC_NODES_VERSION, current, nodes }
+}
+
+function probeFields({
+  url,
+  kind,
+  name,
+  version,
+  capabilities,
+  protocol,
+  node,
+  hostId,
+  fingerprint,
+}: DetectedPublicNode) {
+  return { url, kind, name, version, capabilities, protocol, node, hostId, fingerprint }
 }
 
 /** The durable multi-node list. Every mutation rewrites the whole file atomically; nothing is patched in place. */
@@ -360,191 +299,65 @@ export class PublicNodeConfig {
     return this.state.current
   }
   list(): PublicNodeRecord[] {
-    return this.state.nodes.map((node) => ({
-      ...node,
-      capabilities: node.capabilities ? [...node.capabilities] : null,
-      node: node.node ? { ...node.node } : null,
-      identityChange: node.identityChange
-        ? {
-            from: { ...node.identityChange.from },
-            to: { ...node.identityChange.to },
-            detectedAt: node.identityChange.detectedAt,
-          }
-        : null,
-    }))
+    return structuredClone(this.state.nodes)
   }
-  add(input: PublicNodeInput): PublicNodeRecord {
-    // A record is only non-pending when a probe supplied everything a probe fills for its protocol:
-    // protocol 2 needs a node identity, protocol 1 needs both flat identity fields.
-    const probed =
-      input.kind != null &&
-      input.name != null &&
-      input.version != null &&
-      input.capabilities != null &&
-      (input.protocol === 2
-        ? input.node != null
-        : input.protocol === 1
-          ? input.hostId != null && input.fingerprint != null
-          : false)
-    const pending = input.pending ?? !probed
+  get(id: string | null): PublicNodeRecord | undefined {
+    return this.state.nodes.find((node) => node.id === id)
+  }
+  add(input: DetectedPublicNode): PublicNodeRecord {
     const now = this.now()
-    const record = recordOf({
+    const record = {
+      ...probeFields(input),
       id: randomUUID(),
-      url: input.url,
-      kind: input.kind ?? null,
-      name: input.name ?? null,
-      version: input.version ?? null,
-      protocol: input.protocol ?? null,
-      capabilities: input.capabilities ?? null,
-      node: input.node ?? null,
-      hostId: input.hostId ?? null,
-      fingerprint: input.fingerprint ?? null,
       addedAt: now,
-      lastCheckAt: pending ? null : now,
-      lastCheckOk: !pending,
-      lastCheckError: null,
-      pending,
       identityChange: null,
-    })
-    if (!record) throw new Error(INVALID_RECORD)
+      lastCheckAt: now,
+      lastCheckOk: true,
+      lastCheckError: null,
+      pending: false,
+    }
     this.commit({ ...this.state, nodes: [...this.state.nodes, record] })
     return record
   }
-  update(id: string, patch: PublicNodePatch): PublicNodeRecord {
-    const index = this.state.nodes.findIndex((node) => node.id === id)
-    if (index < 0) throw new Error('自建服务器不存在。')
-    const merged = recordOf({ ...this.state.nodes[index], ...patch })
-    if (!merged) throw new Error(INVALID_RECORD)
-    const nodes = this.state.nodes.map((node, at) => (at === index ? merged : node))
+  private replace(record: PublicNodeRecord): PublicNodeRecord {
+    const nodes = this.state.nodes.map((node) => (node.id === record.id ? record : node))
     this.commit({ ...this.state, nodes })
-    return merged
+    return record
   }
-  /**
-   * First protocol-2 probe of a record that only had a protocol-1 (or no) identity: adopt the node
-   * identity silently, since there is nothing to compare it against. An existing identity is never
-   * replaced here; that is what {@link markIdentityChange} and {@link confirmIdentity} are for.
-   */
-  adoptIdentity(id: string, node: PublicNodeIdentity): PublicNodeRecord {
-    const index = this.state.nodes.findIndex((record) => record.id === id)
-    if (index < 0) throw new Error('自建服务器不存在。')
-    const previous = this.state.nodes[index]!
-    if (previous.node !== null) return previous
-    if (!parsePublicNodeIdentity(node)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
-    if (previous.protocol === 1 && (previous.hostId !== node.id || previous.fingerprint !== node.fingerprint))
-      throw new Error('节点身份与已保存的协议 1 身份不一致，需要用户确认。')
-    const merged = recordOf({ ...previous, protocol: 2, node, hostId: null, fingerprint: null, identityChange: null })
-    if (!merged) throw new Error(INVALID_RECORD)
-    this.commit({ ...this.state, nodes: this.state.nodes.map((record, at) => (at === index ? merged : record)) })
-    return merged
-  }
-  /** Records a different identity the node now presents while keeping the old one for comparison. */
-  markIdentityChange(id: string, to: PublicNodeIdentity | PublicNodeIdentityFields): PublicNodeRecord {
-    const index = this.state.nodes.findIndex((record) => record.id === id)
-    if (index < 0) throw new Error('自建服务器不存在。')
-    const record = this.state.nodes[index]!
-    if (record.protocol === 1) {
-      if (record.hostId === null || record.fingerprint === null)
-        throw new Error('该节点还没有节点身份，无法标记身份变化。')
-      if (!to || typeof to !== 'object' || Array.isArray(to))
-        throw new Error('节点身份无效：请检查 hostId 与 fingerprint。')
-      if ('publicKey' in to) {
-        const identity = storedIdentity(to)
-        if (!identity) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
-        if (record.hostId === identity.id && record.fingerprint === identity.fingerprint)
-          throw new Error('节点身份没有变化。')
-        const merged = recordOf({
-          ...record,
-          identityChange: {
-            from: { id: record.hostId, fingerprint: record.fingerprint },
-            to: identity,
-            detectedAt: this.now(),
-          },
-        })
-        if (!merged) throw new Error(INVALID_RECORD)
-        this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
-        return merged
-      }
-      if (
-        typeof to.id !== 'string' ||
-        !HOST_ID_PATTERN.test(to.id) ||
-        typeof to.fingerprint !== 'string' ||
-        !FINGERPRINT_PATTERN.test(to.fingerprint)
-      )
-        throw new Error('节点身份无效：请检查 hostId 与 fingerprint。')
-      if (record.hostId === to.id && record.fingerprint === to.fingerprint) throw new Error('节点身份没有变化。')
-      const merged = recordOf({
-        ...record,
-        identityChange: {
-          from: { id: record.hostId, fingerprint: record.fingerprint },
-          to: { id: to.id, fingerprint: to.fingerprint },
-          detectedAt: this.now(),
-        },
+  // Persist the probe and any identity change together. Only confirmation can replace a known identity.
+  recordProbe(id: string, result: PublicNodeDetection): PublicNodeRecord {
+    const record = this.get(id)
+    if (!record) throw new Error('自建服务器不存在。')
+    const checked = { ...record, lastCheckAt: this.now(), lastCheckOk: false }
+    if (!result.ok) return this.replace({ ...checked, lastCheckError: result.message })
+    const found = result.node
+    if (record.node && found.protocol === 1) return this.replace({ ...checked, lastCheckError: DOWNGRADE_CHECK })
+    if (record.identityChange) return this.replace({ ...checked, lastCheckError: IDENTITY_CHANGE_CHECK })
+    const from = nodeIdentityOf(record)
+    const to = found.node ?? { id: found.hostId, fingerprint: found.fingerprint }
+    if (from && (from.id !== to.id || from.fingerprint !== to.fingerprint)) {
+      return this.replace({
+        ...checked,
+        lastCheckError: IDENTITY_CHANGE_CHECK,
+        identityChange: { from, to, detectedAt: checked.lastCheckAt },
       })
-      if (!merged) throw new Error(INVALID_RECORD)
-      this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
-      return merged
     }
-    if (record.node === null) throw new Error('该节点还没有节点身份，无法标记身份变化。')
-    if (!('publicKey' in to)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
-    if (record.node.id === to.id) throw new Error('节点身份没有变化。')
-    if (!parsePublicNodeIdentity(to)) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
-    const merged = recordOf({ ...record, identityChange: { from: record.node, to, detectedAt: this.now() } })
-    if (!merged) throw new Error(INVALID_RECORD)
-    this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
-    return merged
+    return this.replace({ ...checked, ...probeFields(found), lastCheckOk: true, lastCheckError: null, pending: false })
   }
-  /** The user accepted the new identity: it replaces the old one and the change marker is cleared. */
   confirmIdentity(id: string): PublicNodeRecord {
-    const index = this.state.nodes.findIndex((record) => record.id === id)
-    if (index < 0) throw new Error('自建服务器不存在。')
-    const record = this.state.nodes[index]!
-    if (record.identityChange === null) throw new Error('该节点没有待确认的身份变化。')
-    const target = record.identityChange.to
-    if (record.protocol === 1) {
-      if ('publicKey' in target) {
-        const node = storedIdentity(target)
-        if (!node) throw new Error('节点身份无效：publicKey 与 id、fingerprint 不一致。')
-        const merged = recordOf({
-          ...record,
-          protocol: 2,
-          node,
-          hostId: null,
-          fingerprint: null,
-          identityChange: null,
-        })
-        if (!merged) throw new Error(INVALID_RECORD)
-        this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
-        return merged
-      }
-      const merged = recordOf({
-        ...record,
-        hostId: target.id,
-        fingerprint: target.fingerprint,
-        identityChange: null,
-      })
-      if (!merged) throw new Error(INVALID_RECORD)
-      this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
-      return merged
-    }
-    const merged = recordOf({
-      ...record,
-      protocol: 2,
-      node: target,
-      hostId: null,
-      fingerprint: null,
-      identityChange: null,
-    })
-    if (!merged) throw new Error(INVALID_RECORD)
-    this.commit({ ...this.state, nodes: this.state.nodes.map((node, at) => (at === index ? merged : node)) })
-    return merged
-  }
-  /** A node with an unconfirmed identity change cannot be current or be connected through. */
-  blocked(id: string): boolean {
-    return this.state.nodes.find((node) => node.id === id)?.identityChange != null
+    const record = this.get(id)
+    if (!record) throw new Error('自建服务器不存在。')
+    if (!record.identityChange) throw new Error('该节点没有待确认的身份变化。')
+    const { to } = record.identityChange
+    return this.replace(
+      'publicKey' in to
+        ? { ...record, protocol: 2, node: to, hostId: null, fingerprint: null, identityChange: null }
+        : { ...record, hostId: to.id, fingerprint: to.fingerprint, identityChange: null },
+    )
   }
   /** Returns the cache identity to purge; removing the current node leaves the list with no current node. */
   remove(id: string): RemovedPublicNode | null {
-    const node = this.state.nodes.find((row) => row.id === id)
+    const node = this.get(id)
     if (!node) return null
     this.commit({
       version: PUBLIC_NODES_VERSION,
@@ -554,7 +367,7 @@ export class PublicNodeConfig {
     return { origin: node.url, hostId: node.hostId }
   }
   setCurrent(id: string | null): void {
-    if (id !== null && !this.state.nodes.some((node) => node.id === id)) throw new Error('自建服务器不存在。')
+    if (id !== null && !this.get(id)) throw new Error('自建服务器不存在。')
     this.commit({ ...this.state, current: id })
   }
 }

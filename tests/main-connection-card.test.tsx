@@ -91,7 +91,7 @@ it('classifies and sorts standard LAN subnets ahead of virtual/proxy subnets', (
 })
 
 it.each(['zh', 'en'] as const)(
-  'retains QR on timeout, supports manual LAN and withdraws it on TLS failure (%s)',
+  'retains QR on timeout, keeps a single QR and withdraws it on TLS failure (%s)',
   (language) => {
     const options = props(language)
     const state: Status = {
@@ -102,7 +102,6 @@ it.each(['zh', 'en'] as const)(
       entry: 'public',
       publicUrl: 'https://home.example.com',
       lanAvailable: true,
-      manualLanQr: false,
       links: [{ base: 'https://home.example.com', url: 'https://home.example.com/pair#pair=test' }],
       qr: 'data:image/png;base64,pub',
     }
@@ -112,18 +111,8 @@ it.each(['zh', 'en'] as const)(
     )
     expect(screen.getByRole('img').getAttribute('src')).toBe(state.qr)
     expect(container.textContent).toMatch(/手机流量|mobile data/)
-    fireEvent.click(button(/使用局域网二维码|Use LAN QR/))
-    expect(options.act).toHaveBeenCalledWith('selectLanAddress')
-    rerender(
-      view({
-        entry: 'lan',
-        manualLanQr: true,
-        links: [{ base: 'http://192.168.1.5:43128', url: 'http://192.168.1.5:43128/pair#pair=test' }],
-      }),
-    )
-    expect(container.textContent).toMatch(/仅同一 Wi-Fi 可用|Same Wi-Fi only/)
-    fireEvent.click(button(/切回外网二维码|Use public QR/))
-    expect(options.act).toHaveBeenCalledWith('selectLanAddress', { base: null })
+    expect(container.textContent).toMatch(/自动选路|Automatic/)
+    expect(screen.queryByRole('button', { name: /使用局域网二维码|Use LAN QR/ })).toBeNull()
     rerender(
       view({
         entry: 'lan',
@@ -168,7 +157,6 @@ it.each(['zh', 'en'] as const)('follows the active public channel despite a stal
     quickPublic: { phase: 'ready', provider: 'cloudflared', url: quickUrl },
     publicUrl: quickUrl,
     lanAvailable: true,
-    manualLanQr: false,
     publicNodes: { current: staleServiceNode.id, list: [staleServiceNode], pendingReview: false },
   }
   const { rerender, container } = render(null)

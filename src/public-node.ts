@@ -116,9 +116,13 @@ export interface PublicNodeDiscovery {
 }
 
 /** A discovery document whose address was validated; `url` is the normalized origin. */
-export interface DetectedPublicNode extends PublicNodeDiscovery {
-  url: string
-}
+export type DetectedPublicNode = Pick<
+  PublicNodeDiscovery,
+  'kind' | 'name' | 'version' | 'capabilities' | 'appCompatibility'
+> & { url: string } & (
+    | { protocol: 1; node: null; hostId: string; fingerprint: string }
+    | { protocol: 2; node: PublicNodeIdentity; hostId: null; fingerprint: null }
+  )
 
 export type PublicNodeErrorCode =
   | 'not-https'
@@ -155,61 +159,24 @@ function failure(code: PublicNodeErrorCode, message: string): PublicNodeFailure 
   return { ok: false, code, message }
 }
 
-/** Structural pattern check only: it says the fields look like one identity, not that the key derives them. */
-export function isPublicNodeIdentity(value: unknown): value is PublicNodeIdentity {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const row = value as Record<string, unknown>
-  return (
-    typeof row.id === 'string' &&
-    HOST_ID_PATTERN.test(row.id) &&
-    typeof row.fingerprint === 'string' &&
-    FINGERPRINT_PATTERN.test(row.fingerprint) &&
-    typeof row.publicKey === 'string' &&
-    PUBLIC_KEY_PATTERN.test(row.publicKey)
-  )
-}
-
-/**
- * Decode a node identity and prove it: the Ed25519 SPKI DER must parse, and sha256 over that DER
- * must reproduce both `id` and `fingerprint`. A document that merely copies plausible strings is
- * not a node identity. Returns null on any mismatch.
- */
+/** Verify the public key once when decoding a discovery response or saved identity. */
 export function parsePublicNodeIdentity(value: unknown): PublicNodeIdentity | null {
-  if (!isPublicNodeIdentity(value)) return null
-  const der = decodeEd25519SpkiBase64Url(value.publicKey)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { id, fingerprint, publicKey } = value as Record<string, unknown>
+  if (typeof publicKey !== 'string' || !PUBLIC_KEY_PATTERN.test(publicKey)) return null
+  const der = decodeEd25519SpkiBase64Url(publicKey)
   if (!der) return null
   const derived = deriveIdentityFromSpki(der)
-  if (derived.hostId !== value.id || derived.fingerprint !== value.fingerprint) return null
-  return { id: derived.hostId, fingerprint: derived.fingerprint, publicKey: value.publicKey }
+  if (derived.hostId !== id || derived.fingerprint !== fingerprint) return null
+  return { id, fingerprint, publicKey }
 }
 
-/**
- * The identity a discovery document names: a protocol-2 `node` first, protocol-1 flat fields as
- * the fallback. Works on raw JSON as well as a parsed document, so callers comparing a live node
- * against an expected identity do not have to trust either shape.
- */
-export function nodeIdentityOf(document: unknown): PublicNodeIdentityFields | null {
-  if (!document || typeof document !== 'object' || Array.isArray(document)) return null
-  const row = document as Record<string, unknown>
-  const node = row.node
-  if (node && typeof node === 'object' && !Array.isArray(node)) {
-    const fields = node as Record<string, unknown>
-    if (
-      typeof fields.id === 'string' &&
-      HOST_ID_PATTERN.test(fields.id) &&
-      typeof fields.fingerprint === 'string' &&
-      FINGERPRINT_PATTERN.test(fields.fingerprint)
-    )
-      return { id: fields.id, fingerprint: fields.fingerprint }
-  }
-  if (
-    typeof row.hostId === 'string' &&
-    HOST_ID_PATTERN.test(row.hostId) &&
-    typeof row.fingerprint === 'string' &&
-    FINGERPRINT_PATTERN.test(row.fingerprint)
-  )
-    return { id: row.hostId, fingerprint: row.fingerprint }
-  return null
+export function nodeIdentityOf({
+  node,
+  hostId,
+  fingerprint,
+}: Pick<PublicNodeDiscovery, 'node' | 'hostId' | 'fingerprint'>) {
+  return node ?? (hostId && fingerprint ? { id: hostId, fingerprint } : null)
 }
 
 export function matchesPublicNode(
@@ -217,29 +184,17 @@ export function matchesPublicNode(
   kind: PublicNodeKind,
   expected: PublicNodeIdentityFields | null,
 ): boolean {
-  const identity = nodeIdentityOf(node)
-  return (
-    node.kind === kind &&
-    identity !== null &&
-    identity.id === expected?.id &&
-    identity.fingerprint === expected.fingerprint
-  )
+  const identity = node.node ?? { id: node.hostId, fingerprint: node.fingerprint }
+  return node.kind === kind && identity.id === expected?.id && identity.fingerprint === expected.fingerprint
 }
 
 type AddressResult = { ok: true; origin: string } | PublicNodeFailure
 /** The address is an origin and nothing else: a path, query, fragment or userinfo would name a different resource. */
 function parseAddress(input: string | URL): AddressResult {
-  let url: URL
-  if (input instanceof URL) url = new URL(input.href)
-  else {
-    const text = String(input ?? '').trim()
-    if (!text) return failure('bad-url', '自建服务器地址不能为空。')
-    try {
-      url = new URL(text)
-    } catch {
-      return failure('bad-url', '自建服务器地址格式无效，请填写完整的 https:// 地址。')
-    }
-  }
+  const text = typeof input === 'string' ? input.trim() : input
+  if (!text) return failure('bad-url', '自建服务器地址不能为空。')
+  const url = text instanceof URL ? text : URL.parse(text)
+  if (!url) return failure('bad-url', '自建服务器地址格式无效，请填写完整的 https:// 地址。')
   if (url.protocol !== 'https:') return failure('not-https', '自建服务器必须使用 https:// 地址。')
   if (url.username || url.password) return failure('bad-url', '自建服务器地址不能包含账号或密码。')
   if (url.pathname !== '/' || url.search || url.hash)
@@ -307,7 +262,6 @@ function validateDiscovery(origin: string, input: unknown): PublicNodeDetection 
   if (!capabilities.includes('pairing')) return failure('bad-capability', '节点能力列表缺少必需的 pairing。')
   const appCompatibility = parseAppCompatibility(body.appCompatibility)
   const shared = {
-    protocol: body.protocol,
     kind: body.kind,
     name: body.name,
     version: body.version,
@@ -321,20 +275,21 @@ function validateDiscovery(origin: string, input: unknown): PublicNodeDetection 
       return failure('bad-identity', '节点身份无效：fingerprint 必须是 32 位小写十六进制。')
     return {
       ok: true,
-      node: { ...shared, node: null, hostId: body.hostId, fingerprint: body.fingerprint, url: origin },
+      node: { ...shared, protocol: 1, node: null, hostId: body.hostId, fingerprint: body.fingerprint, url: origin },
     }
   }
   // Protocol 2: the flat fields are compatibility aliases for old clients and are deliberately
   // neither validated nor returned here; `node` is the one identity this plugin records.
-  if (!body.node || typeof body.node !== 'object' || Array.isArray(body.node))
-    return failure('bad-identity', '节点身份无效：协议 2 的发现文档缺少 node 身份对象。')
   const node = parsePublicNodeIdentity(body.node)
-  if (!node)
+  if (!node) {
+    if (!body.node || typeof body.node !== 'object' || Array.isArray(body.node))
+      return failure('bad-identity', '节点身份无效：协议 2 的发现文档缺少 node 身份对象。')
     return failure(
       'bad-identity',
       '节点身份无效：publicKey 必须是有效的 Ed25519 公钥，且其 sha256 必须同时等于 id 与 fingerprint。',
     )
-  return { ok: true, node: { ...shared, node, hostId: null, fingerprint: null, url: origin } }
+  }
+  return { ok: true, node: { ...shared, protocol: 2, node, hostId: null, fingerprint: null, url: origin } }
 }
 
 /**

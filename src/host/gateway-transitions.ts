@@ -11,7 +11,6 @@ export interface GatewaySession {
   lanTls?: LanTlsMaterial
   direct?: DirectHost
   qr?: ReturnType<PairingService['issue']>
-  manualLanQr: boolean
   lastShownEntry?: Mode
   monitor?: ReturnType<typeof setInterval>
   probing?: boolean

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { RTCDataChannel, RTCPeerConnection } from 'werift'
-import { lanRouteHints } from '../host/network.js'
+import { lanInterfaces } from '../host/network.js'
 import { DirectBridge, DIRECT_SEND_QUEUE_LIMIT, type DirectStats } from './bridge.js'
 import {
   DIRECT_PROTOCOL,
@@ -137,7 +137,7 @@ export class DirectHost {
       await waitForIceGathering(peer, 3_000)
       const local = peer.localDescription?.sdp
       if (!local || this.sessions.get(sessionId) !== session) throw new Error('WebRTC 未生成有效应答。')
-      const sdpOut = local.includes('a=candidate:') ? prioritizeAnswerCandidates(local, lanRouteHints()) : local
+      const sdpOut = local.includes('a=candidate:') ? prioritizeAnswerCandidates(local, lanInterfaces().hints) : local
       return { sessionId, sdp: sdpOut }
     } catch (failure) {
       this.drop(sessionId, 'offer-failed')

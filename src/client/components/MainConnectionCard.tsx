@@ -221,7 +221,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
       onClick={() => openPublic()}
     >
       <GlobeIcon />
-      <span>{text('外网入口', 'Public')}</span>
+      <span>{text('自动选路', 'Automatic')}</span>
     </button>
   ) : hasAltLinks && firstLink ? (
     <button
@@ -409,32 +409,15 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
             : text('外网验证失败，正在重试。', 'Public verification failed. Retrying…')}
           {!hasQr ? text('请检查外网配置。', ' Check remote access settings.') : null}
         </InlineNotice>
-      ) : isPublicActive && state.manualLanQr && state.entry === 'lan' ? (
-        <InlineNotice
-          tone="info"
-          action={{
-            label: text('切回外网二维码', 'Use public QR'),
-            onClick: () => void act('selectLanAddress', { base: null }),
-          }}
-        >
-          {tempDomainUnreachable
-            ? text('外网暂未验证。', 'Public address unverified.')
-            : text('当前使用局域网二维码。', 'Showing the LAN QR code.')}
-        </InlineNotice>
-      ) : isPublicActive && state.entry === 'public' && tempDomainUnreachable ? (
-        <InlineNotice
-          tone="warn"
-          action={
-            state.lanAvailable
-              ? { label: text('使用局域网二维码', 'Use LAN QR'), onClick: () => void act('selectLanAddress') }
-              : undefined
-          }
-        >
+      ) : isPublicActive && isPublic && tempDomainUnreachable ? (
+        <InlineNotice tone="warn">
           {text(
             '电脑暂时无法验证外网，可用手机流量试连。',
             'This computer cannot verify the public address. Try mobile data.',
           )}
-          {state.lanAvailable ? text('局域网码仅同一 Wi-Fi 可用。', ' LAN QR works on the same Wi-Fi only.') : null}
+          {state.lanAvailable
+            ? text('也可在同一 Wi-Fi 下用 App 扫此码。', ' You can also scan this code in the app on the same Wi-Fi.')
+            : null}
         </InlineNotice>
       ) : isPublicActive && state.entry === 'lan' ? (
         <InlineNotice tone="info">

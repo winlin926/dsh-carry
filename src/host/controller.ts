@@ -34,6 +34,7 @@ import {
   type HostUpstreamAuth,
   type HostUpstreamAuthentication,
   lanAddresses,
+  PRIVATE_IPV4,
 } from './network.js'
 import { preferenceChange, loadPreferences, resolveHostAlias, savePreferencesFile } from './preferences.js'
 import { handleSetCurrentPublicNode, type PublicNodeDeps } from './public-node-actions.js'
@@ -45,7 +46,7 @@ import {
   pairingEntryStatus,
   projectStatusDevices,
   resolveActivePublicChannel,
-  resolvePublicEntry,
+  type PublicEntry,
   resolveStatusPhase,
 } from './status.js'
 import {
@@ -261,11 +262,11 @@ export class HostController {
 
   /** On-demand lookup only: never called at startup or during status polling. */
   androidAppInfo(lanDirect = true): Promise<AndroidAppInfoResult> {
-    return getAndroidAppInfo(this.androidApk, this.enabled, () => this.lanURLs(), lanDirect)
+    return getAndroidAppInfo(this.androidApk, this.enabled, () => this.lanURLs().urls, lanDirect)
   }
 
   androidAppPrepareLan(preferredBase?: string): Promise<AndroidLanDownloadInfo> {
-    return prepareAndroidAppLan(this.androidApk, this.enabled, () => this.lanURLs(), preferredBase)
+    return prepareAndroidAppLan(this.androidApk, this.enabled, () => this.lanURLs().urls, preferredBase)
   }
 
   private persistConnectionState(enabled: boolean, quickProvider?: 'tailscale'): void {
@@ -377,14 +378,12 @@ export class HostController {
   private planNode(plan: LaunchPlan | undefined): PublicNodeRecord | undefined {
     if (plan?.kind !== 'gateway' && plan?.kind !== 'service') return undefined
     if (!plan.nodeId) return undefined
-    return this.publicNodes
-      ?.list()
-      .find((record) => record.id === plan.nodeId && record.kind === plan.kind && record.url === plan.origin)
+    const record = this.publicNodes?.get(plan.nodeId)
+    return record?.kind === plan.kind && record.url === plan.origin ? record : undefined
   }
 
   currentNode(): PublicNodeRecord | undefined {
-    const current = this.publicNodes?.current
-    return current ? this.publicNodes?.list().find((record) => record.id === current) : undefined
+    return this.publicNodes?.get(this.publicNodes.current)
   }
 
   private nodeStore(): PublicNodeConfig {
@@ -417,7 +416,7 @@ export class HostController {
     }
   }
 
-  private lanURLs(): string[] {
+  private lanURLs() {
     return lanOrigins(this.activePlan?.port, this.transitions.active?.lanTls?.origin, this.preferredLanBase)
   }
 
@@ -427,32 +426,15 @@ export class HostController {
   }
 
   selectLanAddress(base: unknown): void {
-    const active = this.transitions.active
-    if (base === null) {
-      if (active) active.manualLanQr = false
-      return
-    }
-    const urls = this.lanURLs()
-    if (base === undefined) {
-      if (!urls.length)
-        throw new LocalizedManageError(
-          'INVALID_INPUT',
-          '当前没有可用的局域网地址。',
-          'No LAN address is available. Check your network connection.',
-        )
-      if (!this.preferredLanBase || !urls.includes(this.preferredLanBase)) this.preferredLanBase = urls[0]
-    } else {
-      if (typeof base !== 'string' || !urls.includes(base))
-        throw new LocalizedManageError(
-          'INVALID_INPUT',
-          '该局域网地址已不可用，请选择当前可用的地址。',
-          'This LAN address is no longer available. Select another address.',
-        )
-      this.preferredLanBase = base
-    }
-    if (!active) return
-    active.manualLanQr = active.plan.kind !== 'lan'
-    if (!active.qr && !this.pairing.outstanding()) active.qr = this.pairing.issue()
+    // Older panels may still send a mode toggle. Only an explicit NIC changes the hint order.
+    if (base == null) return
+    if (typeof base !== 'string' || !this.lanURLs().urls.includes(base))
+      throw new LocalizedManageError(
+        'INVALID_INPUT',
+        '该局域网地址已不可用，请选择当前可用的地址。',
+        'This LAN address is no longer available. Select another address.',
+      )
+    this.preferredLanBase = base
   }
 
   private async systemProxy(fresh = false, signal?: AbortSignal): Promise<SystemProxy | null> {
@@ -699,7 +681,7 @@ export class HostController {
             boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
             discovery: () => this.discoveryDocument(),
             lanTls: tls,
-            addresses: lanAddresses,
+            addresses: (local) => (local && PRIVATE_IPV4.test(local) ? [local] : lanAddresses()),
             public: publicGateway
               ? () =>
                   session && this.transitions.active === session && !this.planNode(session.plan)?.identityChange
@@ -774,7 +756,7 @@ export class HostController {
           }
         }
 
-        session = { gateway: next, plan: { ...plan, port: next.port }, lanTls: tls, manualLanQr: false }
+        session = { gateway: next, plan: { ...plan, port: next.port }, lanTls: tls }
         this.transitions.activate(ticket, session)
         if (!tls) this.lanTlsError = undefined
         this.access.setRuntimeDomain(publicGateway ? plan.origin : null)
@@ -991,7 +973,7 @@ export class HostController {
     const active = this.transitions.active
     if (!active) throw new LocalizedManageError('INVALID_INPUT', '请先开启远程连接。', 'Turn on Remote Control first.')
     this.requireQuickIdle()
-    if (!active.manualLanQr && this.serviceCoordinator.isConnected) {
+    if (this.serviceCoordinator.isConnected) {
       await this.serviceCoordinator.issueServiceQr()
       const ticket = this.serviceCoordinator.ticket
       if (ticket && ticket.expiresAt > Date.now()) return
@@ -1280,21 +1262,22 @@ export class HostController {
     const gatewayPlan = this.publicGatewayPlan
     const domain = gatewayPlan?.origin ?? this.access.savedDomain
     const quick = this.quickCoordinator.state
-    const publicEntry = resolvePublicEntry({
-      identityBlocked,
-      plan,
-      activeNode,
-      tunnel,
-      ticket: this.serviceCoordinator.ticket,
-      gatewayPlan,
-      quick,
-      lastCheckReachable: this.access.lastCheck?.reachable === true,
-      lastCheckFailure: this.access.lastCheck?.failure,
-      toleratedMiss: this.toleratedMiss,
-    })
-    const lanUrls = local ? this.lanURLs() : []
-    const { entry, expiresAt, links } = pairingEntryStatus(local, session?.qr, () => lanUrls, publicEntry, {
-      preferLan: session?.manualLanQr,
+    let publicEntry: PublicEntry | undefined
+    if (!identityBlocked && plan?.kind === 'service' && activeNode && tunnel?.connected) {
+      const ticket = this.serviceCoordinator.ticket
+      if (ticket && ticket.expiresAt > Date.now()) publicEntry = { base: plan.origin, ticket }
+    } else if (!identityBlocked && gatewayPlan) {
+      // Fixed domains survive timeouts. Temporary tunnels also need a live provider.
+      const check = this.access.lastCheck
+      const blocked = check?.failure === 'identity' || check?.failure === 'tls' || check?.failure === 'incompatible'
+      const ready =
+        gatewayPlan.kind === 'gateway' || (quick.phase === 'ready' && (check?.reachable || this.toleratedMiss))
+      if (!blocked && ready) publicEntry = { base: gatewayPlan.origin }
+    }
+    const { urls: lanUrls, hints } = local ? this.lanURLs() : { urls: [], hints: [] }
+    const { entry, expiresAt, links } = pairingEntryStatus(local, session?.qr, lanUrls, publicEntry, {
+      fingerprint: this.options.hostIdentity.fingerprint,
+      hints,
       holdEntry: session?.lastShownEntry,
       hasPendingPairing: this.pairing.outstanding() > 0,
     })
@@ -1372,7 +1355,6 @@ export class HostController {
       gatewayPort: plan?.port ?? 0,
       local,
       lanAvailable: local ? lanUrls.length > 0 : undefined,
-      manualLanQr: local ? (session?.manualLanQr ?? false) : undefined,
       expiresAt,
       links,
       qr: local && links[0]?.url ? await this.qrImage(links[0].url) : undefined,

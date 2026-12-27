@@ -195,7 +195,7 @@ export class PluginUpdate {
     for (const listener of this.listeners) listener()
   }
   /** The resolver is user code: a lazy remote member can throw while the Host is still starting. */
-  private manager(): PluginManagerFace | null {
+  manager(): PluginManagerFace | null {
     try {
       return this.managerResolver()
     } catch {

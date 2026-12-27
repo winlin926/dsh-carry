@@ -182,7 +182,7 @@ it('keeps a waiting pairing request when the QR is refreshed', async () =>
       await fetch(base + '/rc/pair/request', {
         method: 'POST',
         headers: { origin: base, 'content-type': 'application/json' },
-        body: JSON.stringify({ token: new URL(state.links[0].url).hash.slice(6) }),
+        body: JSON.stringify({ token: new URLSearchParams(new URL(state.links[0].url).hash.slice(1)).get('pair')! }),
       })
     ).json()
     expect((await command('refresh')).status).toBe(400)
@@ -497,7 +497,11 @@ async function remoteClient(command: (action: string, fields?: Record<string, un
       headers: { origin: base, cookie, 'content-type': 'application/json' },
       body: JSON.stringify(data),
     })
-  const request = await (await post('/rc/pair/request', { token: new URL(state.links[0].url).hash.slice(6) })).json()
+  const request = await (
+    await post('/rc/pair/request', {
+      token: new URLSearchParams(new URL(state.links[0].url).hash.slice(1)).get('pair')!,
+    })
+  ).json()
   await approve(command, request.id)
   const claim = await post('/rc/pair/claim', { id: request.id, key: request.key })
   const cookie = claim.headers.get('set-cookie')!.split(';')[0]!
@@ -652,7 +656,9 @@ it('publishes a fixed HTTPS entry, secures pairing and reloads certificates only
             req.on('error', reject)
             req.end(data ? JSON.stringify(data) : undefined)
           })
-        const pending = await call('/rc/pair/request', { token: new URL(state.links[0].url).hash.slice(6) })
+        const pending = await call('/rc/pair/request', {
+          token: new URLSearchParams(new URL(state.links[0].url).hash.slice(1)).get('pair')!,
+        })
         await approve(command, pending.body.id)
         const claim = await call('/rc/pair/claim', { id: pending.body.id, key: pending.body.key })
         expect(claim.cookie).toContain('; Secure')
@@ -980,7 +986,7 @@ it('broadcasts only the HTTPS lanTls origin in discoveryDocument when lanTls is 
   )
 })
 
-it('keeps public QR through repeated timeouts, honors manual LAN QR, withdraws immediately on confirmed failure, and never swaps mid-pairing', () =>
+it('keeps public QR through repeated timeouts, ignores legacy QR toggles, withdraws immediately on confirmed failure, and never swaps mid-pairing', () =>
   withHost(async (command) => {
     const wifi = '192.168.3.11'
     const iface = (address: string) => ({
@@ -1004,7 +1010,6 @@ it('keeps public QR through repeated timeouts, honors manual LAN QR, withdraws i
       expect(started).toMatchObject({
         entry: 'public',
         lanAvailable: true,
-        manualLanQr: false,
         links: [{ base: 'https://fixed.example.com' }],
       })
       const initialToken = new URL(started.links[0].url).hash
@@ -1021,28 +1026,15 @@ it('keeps public QR through repeated timeouts, honors manual LAN QR, withdraws i
         expect(new URL(afterTimeout.links[0].url).hash).toBe(initialToken)
       }
 
-      // 2. User manually switches to LAN QR; healthy recovery must NOT overwrite their manual choice.
-      const manualLan = await command('selectLanAddress')
-      expect(manualLan).toMatchObject({
-        entry: 'lan',
-        manualLanQr: true,
-        links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
-      })
-      nextCheck = { at: Date.now(), reachable: true, status: 200, failure: null, error: null }
-      const recoveredWhileManual = await command('checkPublicUrl')
-      expect(recoveredWhileManual).toMatchObject({
-        entry: 'lan',
-        manualLanQr: true,
-        links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
-      })
-
-      // Switching back via base: null restores the public QR.
-      const backToPublic = await command('selectLanAddress', { base: null })
-      expect(backToPublic).toMatchObject({
-        entry: 'public',
-        manualLanQr: false,
-        links: [{ base: 'https://fixed.example.com' }],
-      })
+      // An older desktop panel cannot accidentally replace the unified QR during a timeout.
+      for (const fields of [{}, { base: null }]) {
+        const status = await command('selectLanAddress', fields)
+        expect(status.entry).toBe('public')
+        expect(status.links).toEqual(started.links)
+      }
+      const fragment = new URLSearchParams(initialToken.slice(1))
+      expect(fragment.get('fp')).toBe(started.node.fingerprint)
+      expect(fragment.get('lan')).toBe(`http://${wifi}:${started.gatewayPort}`)
 
       // 3. Confirmed TLS or identity failure immediately withdraws the public QR.
       for (const failure of ['identity', 'tls'] as const) {
@@ -1050,7 +1042,6 @@ it('keeps public QR through repeated timeouts, honors manual LAN QR, withdraws i
         const failed = await command('checkPublicUrl')
         expect(failed).toMatchObject({
           entry: 'lan',
-          manualLanQr: false,
           publicUrl: 'https://fixed.example.com',
           links: [{ base: `http://${wifi}:${started.gatewayPort}` }],
           publicUrlCheck: { reachable: false, failure },
@@ -1059,7 +1050,7 @@ it('keeps public QR through repeated timeouts, honors manual LAN QR, withdraws i
 
       // 4. If user starts pairing with the LAN QR while public recovers, never swap mid-pairing.
       const lanStatus = await command('status')
-      const lanToken = new URL(lanStatus.links[0].url).hash.slice(6)
+      const lanToken = new URLSearchParams(new URL(lanStatus.links[0].url).hash.slice(1)).get('pair')!
       const base = `http://127.0.0.1:${started.gatewayPort}`
       const pendingReq = await (
         await fetch(`${base}/rc/pair/request`, {
@@ -1262,7 +1253,7 @@ it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission
       await fetch(`${gatewayBase}/rc/pair/request`, {
         method: 'POST',
         headers: { origin: gatewayBase, 'content-type': 'application/json' },
-        body: JSON.stringify({ token: new URL(started.links[0].url).hash.slice(6) }),
+        body: JSON.stringify({ token: new URLSearchParams(new URL(started.links[0].url).hash.slice(1)).get('pair')! }),
       })
     ).json()
     const statusAfterReq = await localPost('status')

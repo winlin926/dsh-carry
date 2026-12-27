@@ -142,7 +142,7 @@ async function createTestHarness() {
       links: Array<{ url: string }>
       node: { fingerprint: string }
     }
-    const token = new URL(current.links[0]!.url).hash.slice(6)
+    const token = new URLSearchParams(new URL(current.links[0]!.url).hash.slice(1)).get('pair')!
     const reqRes = await fetch(`${base}/rc/pair/request`, {
       method: 'POST',
       headers: { origin: base, 'content-type': 'application/json', 'user-agent': ua },
