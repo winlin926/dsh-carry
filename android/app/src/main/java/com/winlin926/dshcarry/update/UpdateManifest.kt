@@ -131,6 +131,10 @@ data class UpdateManifest(
             if (root !is JsonValue.Obj) {
                 throw UpdateManifestException(UpdateManifestError.INVALID_JSON, "Manifest root must be a JSON object")
             }
+            return parse(root)
+        }
+
+        internal fun parse(root: JsonValue.Obj): UpdateManifest {
             val fields = root.fields
             val schemaRaw = (fields["schemaVersion"] as? JsonValue.Num)?.raw
                 ?: throw UpdateManifestException(UpdateManifestError.INVALID_JSON, "Missing or non-numeric field: schemaVersion")

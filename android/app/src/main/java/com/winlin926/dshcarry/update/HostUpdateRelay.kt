@@ -8,9 +8,7 @@ import com.winlin926.dshcarry.net.HttpProbeCall
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
@@ -65,8 +63,8 @@ object HostUpdateRelay {
         for (origin in candidateUpdateOrigins(appContext, preferredOrigin)) {
             val cookie = runCatching { GeckoRuntimeHolder.getCookieHeader(origin) }.getOrNull() ?: continue
             if (cookie.isBlank()) continue
-            val manifest = fetchManifestFromHost(origin, cookie)
-            if (manifest != null) return manifest
+            val body = postManage(origin, cookie, "{\"action\":\"androidAppInfo\"}", INFO_TIMEOUT_MS) ?: continue
+            parseHostAppInfoManifest(body)?.let { return it }
         }
         return null
     }
@@ -75,7 +73,7 @@ object HostUpdateRelay {
         appContext: Context,
         transfer: UpdateTransfer,
         onPreparing: () -> Unit,
-    ): Pair<String, String>? {
+    ): String? {
         for (origin in candidateUpdateOrigins(appContext, transfer.origin, transfer)) {
             if (transfer.cancelled) break
             val host = runCatching { URI(origin).host }.getOrNull() ?: continue
@@ -83,8 +81,9 @@ object HostUpdateRelay {
             val cookie = runCatching { GeckoRuntimeHolder.getCookieHeader(origin) }.getOrNull() ?: continue
             if (cookie.isBlank()) continue
             onPreparing()
-            val lanUrl = prepareLanApkUrl(origin, cookie, transfer.manifest, transfer)
-            if (lanUrl != null) return origin to lanUrl
+            val body = postManage(origin, cookie, "{\"action\":\"androidAppPrepareLan\"}", PREPARE_TIMEOUT_MS, transfer)
+                ?: continue
+            parseLanPrepareResponse(body, origin, transfer.manifest)?.let { return it }
         }
         return null
     }
@@ -149,9 +148,8 @@ object HostUpdateRelay {
         val status = (root.fields["status"] as? JsonValue.Str)?.value
         if (!ok || status != "available") return null
         val manifestObj = root.fields["manifest"] as? JsonValue.Obj ?: return null
-        val reserialized = serializeJsonValue(manifestObj)
         return try {
-            UpdateManifest.parse(reserialized)
+            UpdateManifest.parse(manifestObj)
         } catch (_: UpdateManifestException) {
             null
         }
@@ -183,39 +181,6 @@ object HostUpdateRelay {
         return validateLanDownloadUrl(rawUrl, expectedLanOrigin)
     }
 
-    /**
-     * Queries a paired host's `androidAppInfo` endpoint using its session cookie.
-     * Returns a validated [UpdateManifest], or null on any error/auth failure.
-     */
-    fun fetchManifestFromHost(rawOrigin: String, cookieHeader: String): UpdateManifest? {
-        val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
-        if (cookieHeader.isBlank()) return null
-        val body = postManage(origin, cookieHeader, "{\"action\":\"androidAppInfo\"}", INFO_TIMEOUT_MS) ?: return null
-        return parseHostAppInfoManifest(body)
-    }
-
-    /**
-     * Asks a paired LAN host to prepare and verify the release APK locally, returning its
-     * single-use same-origin LAN download URL or null when unavailable.
-     */
-    internal fun prepareLanApkUrl(
-        rawLanOrigin: String,
-        cookieHeader: String,
-        expected: UpdateManifest,
-        transfer: UpdateTransfer,
-    ): String? {
-        val origin = HostUrlPolicy.normalizeHostOrigin(rawLanOrigin) ?: return null
-        val host = try {
-            URI(origin).host
-        } catch (_: URISyntaxException) {
-            null
-        } ?: return null
-        if (!HostUrlPolicy.isPrivateOrLoopbackHost(host) || cookieHeader.isBlank()) return null
-        val body = postManage(origin, cookieHeader, "{\"action\":\"androidAppPrepareLan\"}", PREPARE_TIMEOUT_MS, transfer)
-            ?: return null
-        return parseLanPrepareResponse(body, origin, expected)
-    }
-
     private fun postManage(origin: String, cookieHeader: String, payload: String, readTimeoutMs: Int, transfer: UpdateTransfer? = null): String? {
         var connection: HttpURLConnection? = null
         return try {
@@ -237,10 +202,8 @@ object HostUpdateRelay {
             opened.setFixedLengthStreamingMode(bytes.size)
             opened.outputStream.use { it.write(bytes) }
             if (opened.responseCode !in 200..299) return null
-            readLimited(opened.inputStream, MAX_RESPONSE_BYTES)
+            opened.inputStream.use { readLimited(it, MAX_RESPONSE_BYTES).toString(Charsets.UTF_8) }
         } catch (_: IOException) {
-            null
-        } catch (_: SecurityException) {
             null
         } catch (_: RuntimeException) {
             null
@@ -250,55 +213,5 @@ object HostUpdateRelay {
         }
     }
 
-    private fun readLimited(input: InputStream, maxBytes: Int): String? {
-        input.use { stream ->
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(4096)
-            var total = 0
-            while (true) {
-                val count = stream.read(buffer)
-                if (count < 0) break
-                total += count
-                if (total > maxBytes) return null
-                out.write(buffer, 0, count)
-            }
-            return out.toString(StandardCharsets.UTF_8.name())
-        }
-    }
-
     private fun defaultPort(scheme: String): Int = if (scheme == "https") 443 else 80
-
-    private fun serializeJsonValue(value: JsonValue): String = when (value) {
-        is JsonValue.Obj -> value.fields.entries.joinToString(prefix = "{", postfix = "}") { (k, v) ->
-            "${quoteJson(k)}:${serializeJsonValue(v)}"
-        }
-        is JsonValue.Arr -> value.items.joinToString(prefix = "[", postfix = "]") { serializeJsonValue(it) }
-        is JsonValue.Str -> quoteJson(value.value)
-        is JsonValue.Num -> value.raw
-        is JsonValue.Bool -> if (value.value) "true" else "false"
-        JsonValue.Null -> "null"
-    }
-
-    private fun quoteJson(raw: String): String {
-        val sb = StringBuilder(raw.length + 2)
-        sb.append('"')
-        for (c in raw) {
-            when (c) {
-                '"' -> sb.append("\\\"")
-                '\\' -> sb.append("\\\\")
-                '\b' -> sb.append("\\b")
-                '\u000C' -> sb.append("\\f")
-                '\n' -> sb.append("\\n")
-                '\r' -> sb.append("\\r")
-                '\t' -> sb.append("\\t")
-                else -> if (c < ' ') {
-                    sb.append(String.format(Locale.ROOT, "\\u%04x", c.code))
-                } else {
-                    sb.append(c)
-                }
-            }
-        }
-        sb.append('"')
-        return sb.toString()
-    }
 }

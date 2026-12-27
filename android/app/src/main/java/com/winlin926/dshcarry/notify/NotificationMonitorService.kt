@@ -647,9 +647,6 @@ class NotificationMonitorService : Service() {
             runningInstance?.onAppVisibilityChanged(visible)
         }
 
-        @JvmStatic
-        fun isAppVisible(): Boolean = appVisible.get()
-
         /** True when Android 13+ notification runtime permission is granted and notifications are enabled. */
         @JvmStatic
         fun hasNotificationPermission(context: Context): Boolean {

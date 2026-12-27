@@ -138,7 +138,7 @@ class ApkUpdateInstaller(context: Context) {
     val providerAuthority: String = "${appContext.packageName}.fileprovider"
 
     fun canRequestPackageInstalls(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || appContext.packageManager.canRequestPackageInstalls()
+        appContext.packageManager.canRequestPackageInstalls()
 
     /** Settings screen where the user grants per-app unknown-sources install permission. */
     fun createInstallPermissionIntent(): Intent =
@@ -188,7 +188,7 @@ class ApkUpdateInstaller(context: Context) {
     @Synchronized
     internal fun prepareAndVerifyApk(
         transfer: UpdateTransfer,
-        lanDownloadProvider: (() -> Pair<String, String>?)? = null,
+        onPreparingOnHost: (Boolean) -> Unit,
         onProgressBytes: ((downloadedBytes: Long, totalBytes: Long, percent: Int) -> Unit)? = null,
         onVerifying: (() -> Unit)? = null,
     ): PreparedApkResult {
@@ -247,43 +247,25 @@ class ApkUpdateInstaller(context: Context) {
         if (cachedVerified) {
             reportBytes(manifest.size, manifest.size)
         } else {
-            var download: DownloadOutcome? = null
-            if (lanDownloadProvider != null && !transfer.cancelled) {
-                val lanTarget = try {
-                    lanDownloadProvider()
-                } catch (_: Throwable) {
-                    null
-                }
-                val validatedLanUrl = lanTarget?.let { (origin, url) ->
-                    HostUpdateRelay.validateLanDownloadUrl(url, origin)
-                }
-                if (validatedLanUrl != null) {
-                    val lanOutcome = try {
-                        downloadLanToPart(validatedLanUrl, manifest, partFile, transfer, reportBytes)
-                    } catch (_: Throwable) {
-                        DownloadOutcome.Failed(InstallError.NETWORK, "LAN download failed")
-                    }
-                    if (lanOutcome is DownloadOutcome.Done || lanOutcome is DownloadOutcome.Cancelled) {
-                        download = lanOutcome
-                    } else if (!transfer.cancelled) {
-                        // LAN relay is best-effort acceleration; keep valid partial bytes and fall back to GitHub HTTPS.
-                        lastPercent = -1
-                        lastReportedBytes = -1L
-                        reportBytes(partialDownloadBytes(manifest), manifest.size)
-                    }
-                }
-            }
             if (transfer.cancelled) return PreparedApkResult.Cancelled
-            if (download == null) {
-                download = try {
-                    downloadToPart(manifest, partFile, transfer, reportBytes)
-                } catch (e: IOException) {
-                    return PreparedApkResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-                } catch (e: SecurityException) {
-                    return PreparedApkResult.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-                } catch (e: RuntimeException) {
-                    return PreparedApkResult.Failed(InstallError.STORAGE, e.javaClass.simpleName)
+            val lanResult = try {
+                val lanUrl = try {
+                    HostUpdateRelay.prepareLanApkDownload(appContext, transfer) { onPreparingOnHost(true) }
+                } finally {
+                    onPreparingOnHost(false)
                 }
+                lanUrl?.let { downloadToPart(manifest, partFile, transfer, reportBytes, it) }
+            } catch (_: Exception) {
+                null
+            }
+            if (transfer.cancelled || lanResult == DownloadOutcome.Cancelled) return PreparedApkResult.Cancelled
+            val download = if (lanResult == DownloadOutcome.Done) lanResult else {
+                if (lanResult is DownloadOutcome.Failed) {
+                    lastPercent = -1
+                    lastReportedBytes = -1L
+                    reportBytes(partialDownloadBytes(manifest), manifest.size)
+                }
+                downloadToPart(manifest, partFile, transfer, reportBytes)
             }
             synchronized(transfer) {
                 if (transfer.cancelled) return PreparedApkResult.Cancelled
@@ -507,95 +489,30 @@ class ApkUpdateInstaller(context: Context) {
         }
     }
 
-    private fun downloadLanToPart(
-        lanUrl: String,
-        manifest: UpdateManifest,
-        partFile: File,
-        transfer: UpdateTransfer,
-        reportBytes: (Long, Long) -> Unit,
-    ): DownloadOutcome {
-        var retriedAfterRangeReset = false
-        while (true) {
-            if (transfer.cancelled) return DownloadOutcome.Cancelled
-            val existingOffset = if (partFile.isFile && partFile.length() in 1L until manifest.size) partFile.length() else 0L
-            val connection = try {
-                URL(lanUrl).openConnection() as? HttpURLConnection
-            } catch (e: IOException) {
-                return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-            } catch (e: RuntimeException) {
-                return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-            } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
-            try {
-                if (!transfer.attach(connection)) return DownloadOutcome.Cancelled
-                connection.instanceFollowRedirects = false
-                connection.connectTimeout = UpdateChecker.TIMEOUT_MS
-                connection.readTimeout = 30_000
-                connection.useCaches = false
-                connection.requestMethod = "GET"
-                connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
-                connection.setRequestProperty("Accept-Encoding", "identity")
-                connection.setRequestProperty("User-Agent", USER_AGENT)
-                if (existingOffset > 0L) {
-                    connection.setRequestProperty("Range", "bytes=$existingOffset-")
-                }
-                val status = try {
-                    connection.responseCode
-                } catch (e: SocketTimeoutException) {
-                    return DownloadOutcome.Failed(InstallError.TIMEOUT, e.javaClass.simpleName)
-                } catch (e: IOException) {
-                    return if (transfer.cancelled) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-                }
-                if (status == 416 && existingOffset > 0L && !retriedAfterRangeReset) {
-                    synchronized(transfer) {
-                        if (transfer.cancelled) return DownloadOutcome.Cancelled
-                        partFile.delete()
-                    }
-                    retriedAfterRangeReset = true
-                    continue
-                }
-                return streamHttpResponseToPart(
-                    connection = connection,
-                    status = status,
-                    requestedOffset = existingOffset,
-                    manifest = manifest,
-                    partFile = partFile,
-                    transfer = transfer,
-                    reportBytes = reportBytes,
-                )
-            } finally {
-                transfer.detach(connection)
-                connection.disconnect()
-            }
-        }
-    }
-
     private fun downloadToPart(
         manifest: UpdateManifest,
         partFile: File,
         transfer: UpdateTransfer,
         reportBytes: (Long, Long) -> Unit,
+        validatedLanUrl: String? = null,
     ): DownloadOutcome {
-        var current = manifest.apkUrl
+        // HostUpdateRelay binds the LAN token to its paired origin. Never follow redirects there.
+        var current = validatedLanUrl ?: manifest.apkUrl
         var redirects = 0
         var retriedAfterRangeReset = false
         while (true) {
             if (transfer.cancelled) return DownloadOutcome.Cancelled
-            if (!UpdateUrlPolicy.isAllowedHttpsUrl(current)) {
-                return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "APK URL is not an allowlisted HTTPS URL")
-            }
-            val existingOffset = if (partFile.isFile && partFile.length() in 1L until manifest.size) partFile.length() else 0L
+            val existingOffset = partFile.length().takeIf { it in 1L until manifest.size } ?: 0L
             val connection = try {
                 URL(current).openConnection() as? HttpURLConnection
-            } catch (e: IOException) {
-                return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
-            } catch (e: RuntimeException) {
+            } catch (e: Exception) {
                 return DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
             } ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Unsupported URL protocol")
             try {
                 if (!transfer.attach(connection)) return DownloadOutcome.Cancelled
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = UpdateChecker.TIMEOUT_MS
-                connection.readTimeout = 20_000
+                connection.readTimeout = if (validatedLanUrl == null) 20_000 else 30_000
                 connection.useCaches = false
                 connection.requestMethod = "GET"
                 connection.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
@@ -611,16 +528,13 @@ class ApkUpdateInstaller(context: Context) {
                 } catch (e: IOException) {
                     return if (transfer.cancelled) DownloadOutcome.Cancelled else DownloadOutcome.Failed(InstallError.NETWORK, e.javaClass.simpleName)
                 }
-                if (status in 300..399) {
+                if (validatedLanUrl == null && status in 300..399) {
                     val location = connection.getHeaderField("Location")
                     if (location.isNullOrBlank()) {
                         return DownloadOutcome.Failed(InstallError.HTTP, "HTTP $status without Location")
                     }
                     val next = UpdateUrlPolicy.resolveRedirect(current, location)
                         ?: return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Malformed redirect Location")
-                    if (!UpdateUrlPolicy.isAllowedHttpsUrl(next)) {
-                        return DownloadOutcome.Failed(InstallError.BLOCKED_URL, "Redirect target is not an allowlisted HTTPS URL")
-                    }
                     redirects++
                     if (redirects > UpdateChecker.MAX_REDIRECTS) {
                         return DownloadOutcome.Failed(InstallError.TOO_MANY_REDIRECTS, "More than ${UpdateChecker.MAX_REDIRECTS} redirects")

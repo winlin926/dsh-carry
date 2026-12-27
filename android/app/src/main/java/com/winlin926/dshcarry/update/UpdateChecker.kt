@@ -84,20 +84,20 @@ object UrlConnectionUpdateTransport : UpdateTransport {
             connection.disconnect()
         }
     }
+}
 
-    private fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        var total = 0
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            total += count
-            if (total > maxBytes) throw UpdateResponseTooLargeException("Response exceeds $maxBytes bytes")
-            out.write(buffer, 0, count)
-        }
-        return out.toByteArray()
+internal fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        total += count
+        if (total > maxBytes) throw UpdateResponseTooLargeException("Response exceeds $maxBytes bytes")
+        out.write(buffer, 0, count)
     }
+    return out.toByteArray()
 }
 
 /**
@@ -262,12 +262,12 @@ class UpdateChecker(
     }
 
     private fun fetchFollowingRedirects(initialUrl: String, maxBytes: Int, accept: String): HttpFetch {
+        if (!UpdateUrlPolicy.isAllowedHttpsUrl(initialUrl)) {
+            return HttpFetch.Failure(UpdateCheckError.BLOCKED_URL, "URL is not an allowlisted HTTPS URL")
+        }
         var current = initialUrl
         var redirects = 0
         while (true) {
-            if (!UpdateUrlPolicy.isAllowedHttpsUrl(current)) {
-                return HttpFetch.Failure(UpdateCheckError.BLOCKED_URL, "URL is not an allowlisted HTTPS URL")
-            }
             val response = try {
                 transport.get(current, maxBytes, mapOf("Accept" to accept, "User-Agent" to USER_AGENT))
             } catch (e: UpdateResponseTooLargeException) {
@@ -275,8 +275,6 @@ class UpdateChecker(
             } catch (e: SocketTimeoutException) {
                 return HttpFetch.Failure(UpdateCheckError.TIMEOUT, e.javaClass.simpleName)
             } catch (e: IOException) {
-                return HttpFetch.Failure(UpdateCheckError.NETWORK, e.javaClass.simpleName)
-            } catch (e: SecurityException) {
                 return HttpFetch.Failure(UpdateCheckError.NETWORK, e.javaClass.simpleName)
             } catch (e: RuntimeException) {
                 return HttpFetch.Failure(UpdateCheckError.NETWORK, e.javaClass.simpleName)
@@ -289,9 +287,6 @@ class UpdateChecker(
                 }
                 val next = UpdateUrlPolicy.resolveRedirect(current, location)
                     ?: return HttpFetch.Failure(UpdateCheckError.BLOCKED_URL, "Malformed redirect Location")
-                if (!UpdateUrlPolicy.isAllowedHttpsUrl(next)) {
-                    return HttpFetch.Failure(UpdateCheckError.BLOCKED_URL, "Redirect target is not an allowlisted HTTPS URL")
-                }
                 redirects++
                 if (redirects > MAX_REDIRECTS) {
                     return HttpFetch.Failure(UpdateCheckError.TOO_MANY_REDIRECTS, "More than $MAX_REDIRECTS redirects")
@@ -322,9 +317,6 @@ class UpdateChecker(
             if (name != MANIFEST_ASSET_NAME) continue
             val url = (obj.fields["browser_download_url"] as? JsonValue.Str)?.value
                 ?: return AssetLookup.Failed(UpdateCheckError.INVALID_MANIFEST, "Release asset has no browser_download_url")
-            if (!UpdateUrlPolicy.isAllowedHttpsUrl(url)) {
-                return AssetLookup.Failed(UpdateCheckError.BLOCKED_URL, "Release asset URL is not allowlisted HTTPS")
-            }
             return AssetLookup.Found(url)
         }
         return AssetLookup.Missing

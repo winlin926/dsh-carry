@@ -77,8 +77,6 @@ object AppCompatibilityPolicy {
         return lp.size.compareTo(rp.size)
     }
 
-    fun isValidVersion(raw: String?): Boolean = parse(raw) != null
-
     fun evaluate(
         installedVersion: String?,
         minAppVersion: String?,

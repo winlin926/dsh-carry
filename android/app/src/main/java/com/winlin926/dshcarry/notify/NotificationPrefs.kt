@@ -37,10 +37,6 @@ class NotificationPrefs(context: Context) {
         return true
     }
 
-    fun clearTarget() {
-        prefs.edit().remove(KEY_HOST_ORIGIN).remove(KEY_HOST_NAME).apply()
-    }
-
     /** Clears the switch and the target. */
     fun clear() {
         prefs.edit().remove(KEY_ENABLED).remove(KEY_HOST_ORIGIN).remove(KEY_HOST_NAME).apply()

@@ -407,15 +407,7 @@ object AppUpdateManager {
         val prepared = try {
             installer.prepareAndVerifyApk(
                 transfer = job,
-                lanDownloadProvider = {
-                    try {
-                        HostUpdateRelay.prepareLanApkDownload(appContext, job) {
-                            progress { it.copy(preparingOnHost = true) }
-                        }
-                    } finally {
-                        progress { it.copy(preparingOnHost = false) }
-                    }
-                },
+                onPreparingOnHost = { preparing -> progress { it.copy(preparingOnHost = preparing) } },
                 onProgressBytes = { downloaded, total, percent ->
                     progress { it.copy(downloadedBytes = downloaded, totalBytes = total, percent = percent) }
                 },
