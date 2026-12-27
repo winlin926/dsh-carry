@@ -89,7 +89,7 @@ sudo systemctl reload caddy
 1. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh.example.com` without a path.
 2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
 3. Click **Check** to confirm `GET https://dsh.example.com/.well-known/dsh-remote` returns your computer's fingerprint.
-4. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Public** above it. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
+4. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Automatic** above it. Use cellular data to verify access from another network. Match the **host fingerprint** on both devices, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 
 ## Security Boundary
 

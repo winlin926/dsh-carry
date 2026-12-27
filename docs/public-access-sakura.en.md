@@ -57,7 +57,7 @@ In your DNS provider, create a `CNAME` record for `dsh2.yourdomain.com` pointing
 ## Step 5: Verify From Your Phone
 
 1. Click **Check** again in DSH and verify the reachability check passes.
-2. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Public** above it. Use cellular data to verify access from another network.
+2. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Automatic** above it. Use cellular data to verify access from another network.
 3. Match the **host fingerprint** on both screens, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 4. When DSH reports that it has renewed the certificate, reload the HTTPS tunnel in the SakuraFrp launcher.
 
