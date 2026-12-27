@@ -16,10 +16,8 @@ import {
   parseNativeBackgroundNotifyState,
   readStorage,
   resolveSameOriginAndroidDownload,
-  subscribeBackgroundNotifyRefresh,
   triggerAndroidApkDownload,
   writeStorage,
-  type BackgroundNotifyRefreshTarget,
   type NativeBackgroundNotifyState,
   type NativeBackgroundNotifyUi,
 } from './mobile-control-helpers.js'
@@ -40,77 +38,60 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
     'Could not read background alert status. Please try again.',
   )
 
-  const readNativeBackgroundNotify = React.useCallback((): NativeBackgroundNotifyUi => {
-    if (!nativeBackgroundNotify) return { supported: false, enabled: false, permissionGranted: false, error: '' }
+  const readNativeBackgroundNotify = React.useCallback((): NativeBackgroundNotifyState | null => {
     try {
-      const parsed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
-      if (parsed) return { supported: true, ...parsed, error: '' }
+      return parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
     } catch {
-      /* fall through to the safe fallback below */
+      return null
     }
-    return { supported: true, enabled: false, permissionGranted: false, error: backgroundNotifyReadError }
-  }, [backgroundNotifyReadError, nativeBackgroundNotify, nativeBridge])
-
-  const [backgroundNotify, setBackgroundNotify] = React.useState<NativeBackgroundNotifyUi>(readNativeBackgroundNotify)
-  const [backgroundNotifyBusy, setBackgroundNotifyBusy] = React.useState(false)
-
-  const refreshBackgroundNotify = React.useCallback(() => {
-    if (!nativeBackgroundNotify) return
-    const current = readNativeBackgroundNotify()
-    setBackgroundNotify((previous) =>
-      current.error ? { ...previous, supported: true, error: current.error } : current,
-    )
-  }, [readNativeBackgroundNotify, nativeBackgroundNotify])
-
+  }, [nativeBridge])
+  const [backgroundNotify, setBackgroundNotify] = React.useState<NativeBackgroundNotifyUi>({
+    enabled: false,
+    permissionGranted: false,
+    error: '',
+  })
   React.useEffect(() => {
     if (!nativeBackgroundNotify) return
-    refreshBackgroundNotify()
-    return subscribeBackgroundNotifyRefresh(
-      globalThis.window as unknown as BackgroundNotifyRefreshTarget | undefined,
-      globalThis.document as unknown as BackgroundNotifyRefreshTarget | undefined,
-      refreshBackgroundNotify,
-    )
-  }, [nativeBackgroundNotify, refreshBackgroundNotify])
+    const refresh = () => {
+      const state = readNativeBackgroundNotify()
+      setBackgroundNotify((previous) =>
+        state ? { ...state, error: '' } : { ...previous, error: backgroundNotifyReadError },
+      )
+    }
+    const onVisibility = () => {
+      if (!document.hidden) refresh()
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [nativeBackgroundNotify, readNativeBackgroundNotify, backgroundNotifyReadError])
 
   const handleToggleBackgroundNotify = (nextEnabled: boolean) => {
-    const setter = nativeBridge?.setBackgroundNotifyEnabled
-    if (!nativeBackgroundNotify || typeof setter !== 'function') return
-    setBackgroundNotifyBusy(true)
     let accepted = false
     try {
-      accepted = setter.call(nativeBridge, nextEnabled) === true
+      accepted = nativeBridge?.setBackgroundNotifyEnabled?.(nextEnabled) === true
     } catch {
-      accepted = false
+      // Show the same error as a rejected request.
     }
-    let refreshed: NativeBackgroundNotifyState | null = null
-    try {
-      refreshed = parseNativeBackgroundNotifyState(nativeBridge?.getBackgroundNotifyState?.())
-    } catch {
-      refreshed = null
-    }
-    if (accepted) {
-      setBackgroundNotify((previous) => ({
-        supported: true,
-        enabled: refreshed ? refreshed.enabled : nextEnabled,
-        targetName: refreshed?.targetName ?? previous.targetName,
-        permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
-        error: refreshed ? '' : backgroundNotifyReadError,
-      }))
-    } else {
-      setBackgroundNotify((previous) => ({
-        supported: true,
-        enabled: nextEnabled ? false : previous.enabled,
-        targetName: refreshed?.targetName ?? previous.targetName,
-        permissionGranted: refreshed ? refreshed.permissionGranted : previous.permissionGranted,
-        error: nextEnabled
-          ? text(
-              '无法开启后台消息通知，请检查系统通知权限后重试。',
-              'Could not enable background alerts. Check notification permission and try again.',
-            )
-          : text('关闭后台消息通知失败，请重试。', 'Could not disable background alerts. Please try again.'),
-      }))
-    }
-    setBackgroundNotifyBusy(false)
+    const refreshed = readNativeBackgroundNotify()
+    let error = refreshed ? '' : backgroundNotifyReadError
+    if (!accepted)
+      error = nextEnabled
+        ? text(
+            '无法开启后台消息通知，请检查系统通知权限后重试。',
+            'Could not enable background alerts. Check notification permission and try again.',
+          )
+        : text('关闭后台消息通知失败，请重试。', 'Could not disable background alerts. Please try again.')
+    setBackgroundNotify((previous) => ({
+      enabled: accepted ? (refreshed?.enabled ?? nextEnabled) : !nextEnabled && previous.enabled,
+      targetName: refreshed?.targetName ?? previous.targetName,
+      permissionGranted: refreshed?.permissionGranted ?? previous.permissionGranted,
+      error,
+    }))
   }
 
   const userAgent = globalThis.navigator?.userAgent ?? ''
@@ -130,8 +111,8 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
   } | null>(null)
   const [androidAppFallback, setAndroidAppFallback] = React.useState(false)
   const androidDownloadSession = React.useRef(0)
-  const isNativeAndroid = nativeBridge?.getPlatform?.() === 'android'
-  const installedAppVersion = isNativeAndroid ? (nativeBridge?.getAppVersion?.()?.trim() ?? '') : ''
+  const isNativeAndroid = nativeBridge?.getPlatform() === 'android'
+  const installedAppVersion = isNativeAndroid ? nativeBridge.getAppVersion().trim() : ''
   const androidAppEligible = androidBrowser && !nativeBridge && !androidAppDismissed
   const androidUpdateEligible = isNativeAndroid && installedAppVersion.length > 0
   const shouldFetchAndroidAppInfo = androidAppEligible || androidUpdateEligible
@@ -269,8 +250,7 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
   }
 
   return {
-    backgroundNotify,
-    backgroundNotifyBusy,
+    backgroundNotify: { ...backgroundNotify, supported: nativeBackgroundNotify },
     handleToggleBackgroundNotify,
     androidAppInfo,
     androidAppUpdateAvailable: isNativeAndroid && androidAppInfo !== null,

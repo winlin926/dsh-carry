@@ -2,7 +2,7 @@
 import type { PushPendingAttention } from '../shared/manage-contract.js'
 import { getNativeBridge } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
-import { ASSET_CACHE_PREFIX, CACHE_CLEAR_QUERY } from '../pwa-paths.js'
+import { CACHE_CLEAR_QUERY, clearMobileAssetCaches } from '../pwa-paths.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installDirectoryPicker } from './directory-picker.js'
@@ -44,7 +44,7 @@ export function shouldLocalNotify(): boolean {
 export function shouldHeartbeat(): boolean {
   return (
     readStorageFlag(PUSH_STORAGE_KEY) ||
-    shouldLocalNotify() ||
+    readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) ||
     readStorageFlag(WAKELOCK_STORAGE_KEY) ||
     readStorageFlag(HTTP_ALERTS_STORAGE_KEY)
   )
@@ -146,21 +146,7 @@ export function runRemoteBoot(context: BootContext | null): void {
       /* The marker may stay if the address cannot be rewritten. */
     }
   }
-  if (clearAssetCache && !navigator.serviceWorker?.controller) {
-    try {
-      const store = (window as Window & { caches?: CacheStorage }).caches
-      if (store && typeof store.keys === 'function' && typeof store.delete === 'function') {
-        void store
-          .keys()
-          .then((names) =>
-            Promise.all(names.filter((name) => name.startsWith(ASSET_CACHE_PREFIX)).map((name) => store.delete(name))),
-          )
-          .catch(() => {})
-      }
-    } catch {
-      /* CacheStorage may be unavailable outside a secure context. */
-    }
-  }
+  if (clearAssetCache && !navigator.serviceWorker?.controller) void clearMobileAssetCaches().catch(() => {})
 
   const transport = globals.__DSH_TRANSPORT__ ?? {}
   globals.__DSH_TRANSPORT__ = transport

@@ -3,11 +3,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { expect, it, vi } from 'vitest'
 import {
   arrayBufferToBase64Url,
-  clearMobileAssetCaches,
   parseNativeBackgroundNotifyState,
   urlBase64ToUint8Array,
   waitForPushRegistration,
 } from '../src/client/components/mobile-control-helpers.js'
+import { clearMobileAssetCaches } from '../src/pwa-paths.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
 import { action, button, en, zh, transport } from './fixtures/panel.js'
 import { makeMobileStatus, panelStatus } from './fixtures/panel-status.js'

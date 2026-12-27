@@ -15,6 +15,14 @@ export const ASSET_CACHE_PREFIX = 'dsh-rc-assets'
 export const SHELL_CACHE = ASSET_CACHE_PREFIX + '-shell-v1'
 export const CACHE_CLEAR_QUERY = 'rc_clear_cache'
 
+export async function clearMobileAssetCaches(): Promise<number> {
+  const store = window.caches
+  if (!store) return 0
+  const names = (await store.keys()).filter((name) => name.startsWith(ASSET_CACHE_PREFIX))
+  const deleted = await Promise.all(names.map((name) => store.delete(name)))
+  return deleted.filter(Boolean).length
+}
+
 /**
  * Unified Service Worker script shared by `/rc/pwa-sw.js` and legacy `/rc/preview-worker.js`.
  * Combines direct workspace HTML preview proxying with Web Push notification display,

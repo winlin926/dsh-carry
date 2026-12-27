@@ -222,40 +222,22 @@ describe('unified service worker versioned asset cache', () => {
   it('returns the network response before the background cache write and cleanup finish', async () => {
     const storage = new MemoryCacheStorage()
     const bucket = await storage.open(ASSET_CACHE)
-    let release!: () => void
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const gate = Promise.withResolvers<void>()
     const originalPut = bucket.put.bind(bucket)
-    let puts = 0
-    bucket.put = async (request, response) => {
-      puts++
-      await gate
+    const put = vi.spyOn(bucket, 'put').mockImplementation(async (request, response) => {
+      await gate.promise
       await originalPut(request, response)
-    }
+    })
     const worker = createWorker({
       storage,
       fetchImpl: async (request) => new Response(`fresh:${new URL(request.url).search}`, { status: 200 }),
     })
-    let responded: Promise<Response> | undefined
-    const pending: Promise<unknown>[] = []
-    worker.listeners.get('fetch')!({
-      request: get('/app.js?rev=r1'),
-      clientId: '',
-      respondWith: (value: Promise<Response>) => {
-        responded = value
-      },
-      waitUntil: (value: Promise<unknown>) => {
-        pending.push(value)
-      },
-    })
-    const response = await responded!
-    expect(await response.text()).toBe('fresh:?rev=r1')
-    expect(puts).toBe(1)
-    expect(pending).toHaveLength(1)
+    const result = await worker.dispatchFetch(get('/app.js?rev=r1'), { awaitPending: false })
+    expect(await result.response!.text()).toBe('fresh:?rev=r1')
+    expect(put).toHaveBeenCalledOnce()
     expect(bucket.size).toBe(0)
-    release()
-    await Promise.all(pending)
+    gate.resolve()
+    await Promise.all(result.pending!)
     expect(bucket.urls()).toEqual([`${ORIGIN}/app.js?rev=r1`])
   })
 
@@ -266,18 +248,9 @@ describe('unified service worker versioned asset cache', () => {
       throw new Error('quota exceeded')
     }
     const worker = createWorker({ storage })
-    let responded: Promise<Response> | undefined
-    worker.listeners.get('fetch')!({
-      request: get('/app.js?rev=r1'),
-      clientId: '',
-      respondWith: (value: Promise<Response>) => {
-        responded = value
-      },
-    })
-    const response = await responded!
-    expect(response.status).toBe(200)
-    expect(await response.text()).toBe(`network:${ORIGIN}/app.js?rev=r1`)
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const { response } = await worker.dispatchFetch(get('/app.js?rev=r1'))
+    expect(response!.status).toBe(200)
+    expect(await response!.text()).toBe(`network:${ORIGIN}/app.js?rev=r1`)
     expect(bucket.size).toBe(0)
   })
 
@@ -355,47 +328,33 @@ describe('unified service worker versioned asset cache', () => {
     for (const path of rejected) expect(urls).not.toContain(ORIGIN + path)
   })
 
-  it('keeps distinct multi-batch combo URLs with different revs and only evicts older rev of the same slot', async () => {
-    const worker = createWorker({
-      fetchImpl: async (request) => new Response(`body:${new URL(request.url).search}`, { status: 200 }),
-    })
-    await worker.dispatchFetch(get('/other.js?rev=r9'))
-    await worker.dispatchFetch(get('/plugins/??@deepseek-ai/dsh-client-modules/client.js&rev=boot1'))
-    await worker.dispatchFetch(get('/plugins/??a/client.js,b/client.js&rev=app1'))
-    await worker.dispatchFetch(get('/plugins/??c/client.js&rev=app2'))
-    // Real DSH startup emits multiple combo batches sharing `/plugins/` with distinct revs; all must survive.
-    let bucket = worker.storage.buckets.get(ASSET_CACHE)!
-    expect(bucket.size).toBe(4)
-
-    // Repeat load hits cache for all three batches with zero network calls.
-    const beforeRepeat = worker.calls.length
-    for (const path of [
-      '/plugins/??@deepseek-ai/dsh-client-modules/client.js&rev=boot1',
-      '/plugins/??a/client.js,b/client.js&rev=app1',
-      '/plugins/??c/client.js&rev=app2',
-    ]) {
-      const hit = await worker.dispatchFetch(get(path))
-      expect(hit.intercepted).toBe(true)
+  it.each([false, true])('retains the last stored revision of each plugin batch (concurrent: %s)', async (parallel) => {
+    const worker = createWorker()
+    const bucket = await worker.storage.open(ASSET_CACHE)
+    const scans = vi.spyOn(bucket, 'keys')
+    const slots = [
+      '/other.js?',
+      '/plugins/??@deepseek-ai/dsh-client-modules/client.js&',
+      '/plugins/??a/client.js,b/client.js&',
+      '/plugins/??c/client.js&',
+    ]
+    const expected = new Map<string, string>()
+    const load = async (path: string) => {
+      const result = await worker.dispatchFetch(get(path))
+      expect(await result.response!.text()).toBe(`network:${ORIGIN}${path}`)
     }
-    expect(worker.calls.length).toBe(beforeRepeat)
-
-    // Updating one batch's rev evicts only that batch's old rev while keeping the other batches.
-    const next = await worker.dispatchFetch(get('/plugins/??a/client.js,b/client.js&rev=app1_next'))
-    expect(await next.response!.text()).toBe('body:??a/client.js,b/client.js&rev=app1_next')
-    bucket = worker.storage.buckets.get(ASSET_CACHE)!
-    expect(bucket.urls().sort()).toEqual(
-      [
-        `${ORIGIN}/other.js?rev=r9`,
-        `${ORIGIN}/plugins/??@deepseek-ai/dsh-client-modules/client.js&rev=boot1`,
-        `${ORIGIN}/plugins/??a/client.js,b/client.js&rev=app1_next`,
-        `${ORIGIN}/plugins/??c/client.js&rev=app2`,
-      ].sort(),
-    )
-
-    // Non-combo rev asset still evicts its previous rev on the same pathname.
-    await worker.dispatchFetch(get('/other.js?rev=r10'))
-    expect(bucket.urls()).toContain(`${ORIGIN}/other.js?rev=r10`)
-    expect(bucket.urls()).not.toContain(`${ORIGIN}/other.js?rev=r9`)
+    const writes = [0, 1, 2, 3, 2, 0, 2].map((slot, i) => {
+      const prefix = slots[slot]!
+      const path = `${prefix}rev=r${i}`
+      expected.set(prefix, path)
+      return path
+    })
+    if (parallel) await Promise.all(writes.map(load))
+    else for (const path of writes) await load(path)
+    expect(bucket.urls().sort()).toEqual([...expected.values()].map((path) => ORIGIN + path).sort())
+    if (parallel) expect(scans.mock.calls.length).toBeLessThan(writes.length)
+    await Promise.all([...expected.values()].map(load))
+    expect(worker.calls).toHaveLength(writes.length)
   })
 
   it('caches versioned /rc/boot.js?v= only when immutable and evicts older boot versions', async () => {
@@ -704,6 +663,20 @@ describe('unified service worker versioned asset cache', () => {
     await Promise.all(second.pending ?? [])
     expect(worker.posted).toEqual([{ type: 'dsh-shell-updated' }])
     expect(await (await storage.open(SHELL_CACHE)).match(ORIGIN + '/').then((r) => r!.text())).toBe(html)
+  })
+
+  it('reuses navigation preload for a warm shell and notices changed assets with the same boot version', async () => {
+    const storage = new MemoryCacheStorage()
+    const cache = await storage.open(SHELL_CACHE)
+    const old = shell('bootVersionOne1234', 'rev1')
+    await cache.put(ORIGIN + '/', shellResponse(old))
+    const updated = old.replace('/plugins/', '/updated/')
+    const worker = createWorker({ storage, clients: [{ id: 'page-1' }] })
+    const warm = await worker.dispatchFetch(nav('/'), { preloadResponse: Promise.resolve(shellResponse(updated)) })
+    expect(await warm.response!.text()).toBe(old)
+    expect(worker.calls).toEqual([])
+    expect(await (await cache.match(ORIGIN + '/'))!.text()).toBe(updated)
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-updated' }])
   })
 
   it('clears shell and asset caches and notifies pages on 403 during background shell revalidation', async () => {

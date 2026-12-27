@@ -9,6 +9,7 @@ import {
   type RemoteSnapshot,
   type Status,
 } from '../model.js'
+import { clearMobileAssetCaches } from '../../pwa-paths.js'
 import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
 import { getNativeBridge, getNativeRoutePreference } from '../../shared/native-bridge.js'
 import { AndroidAppOffer } from './AndroidAppOffer.js'
@@ -17,9 +18,7 @@ import {
   HAS_HOSTS_SESSION_KEY,
   HTTP_ALERTS_KEY,
   WAKELOCK_KEY,
-  canClearAssetCache,
   canOpenHostsPage,
-  clearMobileAssetCaches,
   isIosBrowser,
   isOlderAppVersion,
   isStandalonePwa,
@@ -41,24 +40,6 @@ import {
 } from './Primitives.js'
 import { useMobileAndroidApp } from './useMobileAndroidApp.js'
 import { useMobilePush } from './useMobilePush.js'
-
-export {
-  arrayBufferToBase64Url,
-  canClearAssetCache,
-  canOpenHostsPage,
-  clearMobileAssetCaches,
-  isAndroidBrowser,
-  isIosBrowser,
-  isStandalonePwa,
-  isWeChatBrowser,
-  parseNativeBackgroundNotifyState,
-  resolveSameOriginAndroidDownload,
-  subscribeBackgroundNotifyRefresh,
-  triggerAndroidApkDownload,
-  urlBase64ToUint8Array,
-  waitForPushRegistration,
-  type NativeBackgroundNotifyState,
-} from './mobile-control-helpers.js'
 
 export interface MobileControlCenterProps {
   state: Status
@@ -132,11 +113,11 @@ export function MobileControlCenter({
   const nativeBridge = getNativeBridge()
 
   const app = useMobileAndroidApp({ nativeBridge, entry: state.entry, locale, text })
-  const { backgroundNotify, backgroundNotifyBusy, handleToggleBackgroundNotify, installedAppVersion } = app
+  const { backgroundNotify, handleToggleBackgroundNotify, installedAppVersion } = app
   // Android < 1.3.4 native Settings only clears Gecko disk cache, not SW CacheStorage; keep web fallback available.
   const nativeMissingSwCacheClear =
     nativeBridge !== null && installedAppVersion.length > 0 && isOlderAppVersion(installedAppVersion, '1.3.4')
-  const showClearAssetCache = (!nativeBridge || nativeMissingSwCacheClear) && canClearAssetCache()
+  const showClearAssetCache = (!nativeBridge || nativeMissingSwCacheClear) && Boolean(globalThis.caches)
 
   const {
     pushBusy,
@@ -237,7 +218,7 @@ export function MobileControlCenter({
     if (disabled || line === currentLine) return
     const ok = await act('preferences', { line })
     if (ok) {
-      triggerRouteReprobe(line)
+      triggerRouteReprobe(line === 'public' ? 'public' : undefined)
     }
   }
 
@@ -297,7 +278,7 @@ export function MobileControlCenter({
     try {
       await clearMobileAssetCaches()
       setClearCacheOpen(false)
-      globalThis.window?.location?.reload?.()
+      window.location.reload()
     } catch {
       setClearCacheError(text('清理缓存失败，请稍后重试。', 'Failed to clear cached assets. Please try again.'))
     } finally {
@@ -472,7 +453,7 @@ export function MobileControlCenter({
                   disabled={disabled}
                   onClick={() => void handleSelectLine('lan')}
                 >
-                  {text('局域网优先', 'Prefer LAN')}
+                  {text('自动选路', 'Automatic')}
                 </button>
                 <button
                   type="button"
@@ -517,7 +498,7 @@ export function MobileControlCenter({
           {nativeBridge ? (
             backgroundNotify.supported ? (
               <>
-                <label className={backgroundNotifyBusy ? 'dsrc-m-row is-disabled' : 'dsrc-m-row'}>
+                <label className="dsrc-m-row">
                   <div className="dsrc-m-copy">
                     <strong>{text('后台消息通知', 'Background alerts')}</strong>
                     <span>
@@ -536,7 +517,6 @@ export function MobileControlCenter({
                       data-action="toggle-background-notify"
                       aria-checked={backgroundNotify.enabled}
                       checked={backgroundNotify.enabled}
-                      disabled={backgroundNotifyBusy}
                       onChange={(event) => handleToggleBackgroundNotify(event.currentTarget.checked)}
                     />
                     <span className="dsrc-m-switch-track" aria-hidden="true" />
