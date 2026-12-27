@@ -1,5 +1,6 @@
+import { STATUS_CODES } from 'node:http'
+import type { Duplex } from 'node:stream'
 import { ApiError } from '../errors.js'
-import type { SessionContext } from '../sessions.js'
 import type { TunnelHeaders } from '../../../src/remote/tunnel-protocol.js'
 
 export const HOST_OFFLINE_MESSAGE = '自建服务器已连接，但本机没有响应。请确认 DSH 正在运行。'
@@ -10,10 +11,8 @@ export const TUNNEL_ERROR_MESSAGE = '隧道返回错误，请稍后再试。'
 export const TOO_MANY_TUNNEL_REQUESTS_MESSAGE = '隧道请求过多，请稍后再试。'
 export const SESSION_REQUIRED_MESSAGE = '请先完成设备配对后再访问此节点。'
 
-/** Shared host lookup and concurrent-request accounting between HTTP and WebSocket proxies. */
+/** Shared concurrent-request accounting between HTTP and WebSocket proxies. */
 export interface TunnelCapacity {
-  selectHost(session: SessionContext): string
-  assertCapacity(deviceId: string, hostId: string): void
   acquire(deviceId: string, hostId: string): void
   release(deviceId: string, hostId: string): void
 }
@@ -47,4 +46,20 @@ export function stripSessionCookie(headers: TunnelHeaders): TunnelHeaders {
     return rest
   }
   return { ...headers, cookie: parts.join('; ') }
+}
+
+export function rejectUpgrade(socket: Duplex, status: number, body: unknown): void {
+  const payload = JSON.stringify(body)
+  socket.once('error', () => socket.destroy())
+  socket.end(
+    [
+      `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? 'Error'}`,
+      'content-type: application/json; charset=utf-8',
+      `content-length: ${Buffer.byteLength(payload)}`,
+      'connection: close',
+      '',
+      payload,
+    ].join('\r\n'),
+    () => socket.destroy(),
+  )
 }

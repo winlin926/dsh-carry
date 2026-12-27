@@ -1,4 +1,3 @@
-import type { RawData } from 'ws'
 import { RELAY_MARK } from '../direct/protocol.js'
 import type { TunnelFrame, TunnelHeaders, TunnelRelayDevice } from '../remote/tunnel-protocol.js'
 import { upstreamRequestHeaders, loopbackOrigin } from '../upstream-http.js'
@@ -42,10 +41,4 @@ export function resolveForwardTarget(
       { upstreamOrigin: options.upstreamOrigin, cookie: options.upstreamCookie() },
     ),
   }
-}
-
-export function bytesOf(data: RawData): Uint8Array {
-  if (typeof data === 'string') return Buffer.from(data)
-  if (Array.isArray(data)) return Buffer.concat(data)
-  return data instanceof ArrayBuffer ? new Uint8Array(data) : data
 }

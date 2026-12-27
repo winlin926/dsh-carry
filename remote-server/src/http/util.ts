@@ -27,7 +27,7 @@ async function readBody(req: IncomingMessage, limit: number, timeoutMs: number):
       req.destroy()
       reject(error)
     }, timeoutMs)
-    timer.unref?.()
+    timer.unref()
   })
   const reading = (async () => {
     const chunks: Buffer[] = []
@@ -45,7 +45,7 @@ async function readBody(req: IncomingMessage, limit: number, timeoutMs: number):
   try {
     return await Promise.race([reading, timeout])
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
+    clearTimeout(timer)
   }
 }
 
@@ -75,45 +75,36 @@ export interface ResponseOptions {
 }
 
 export function sendJson(res: ServerResponse, status: number, body: unknown, options: ResponseOptions = {}): void {
-  const payload = JSON.stringify(body)
-  res.writeHead(status, {
-    ...baseHeaders(),
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': options.cacheControl ?? 'no-store',
-    'content-length': String(Buffer.byteLength(payload)),
-    ...options.headers,
-  })
-  res.end(options.head ? undefined : payload)
+  sendBuffer(res, status, JSON.stringify(body), { ...options, contentType: 'application/json; charset=utf-8' })
 }
 
 export function sendBuffer(
   res: ServerResponse,
   status: number,
-  body: Uint8Array,
+  body: string | Uint8Array,
   options: ResponseOptions & { contentType: string },
 ): void {
   const headers: Record<string, string> = {
     ...baseHeaders(),
     'content-type': options.contentType,
     'cache-control': options.cacheControl ?? 'no-store',
-    'content-length': String(body.byteLength),
+    'content-length': String(Buffer.byteLength(body)),
     ...options.headers,
   }
   res.writeHead(status, headers)
-  res.end(options.head ? undefined : Buffer.from(body))
+  res.end(options.head ? undefined : body)
 }
 
 export function sendHtml(res: ServerResponse, status: number, html: string, options: ResponseOptions = {}): void {
-  res.writeHead(status, {
-    ...baseHeaders(),
-    'content-type': 'text/html; charset=utf-8',
-    'cache-control': options.cacheControl ?? 'no-store',
-    'content-length': String(Buffer.byteLength(html)),
-    'content-security-policy':
-      "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'",
-    ...options.headers,
+  sendBuffer(res, status, html, {
+    ...options,
+    contentType: 'text/html; charset=utf-8',
+    headers: {
+      'content-security-policy':
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; manifest-src 'self'",
+      ...options.headers,
+    },
   })
-  res.end(options.head ? undefined : html)
 }
 
 export function sendError(res: ServerResponse, error: unknown, head = false): void {

@@ -15,7 +15,7 @@ import {
 import { errorBody } from '../errors.js'
 import { sendJson } from '../http/util.js'
 import type { Logger } from '../logger.js'
-import type { SessionContext } from '../sessions.js'
+import type { DeviceRow } from '../repositories.js'
 import type { TunnelHub } from './hub.js'
 import {
   TUNNEL_CANCELLED_MESSAGE,
@@ -80,10 +80,8 @@ export class HttpTunnelProxy {
 
   constructor(private readonly deps: HttpProxyDeps) {}
 
-  async handleRequest(req: IncomingMessage, res: ServerResponse, url: URL, session: SessionContext): Promise<void> {
-    const deviceId = session.device.device_id
-    const hostId = this.deps.capacity.selectHost(session)
-    this.deps.capacity.assertCapacity(deviceId, hostId)
+  handleRequest(req: IncomingMessage, res: ServerResponse, hostId: string, device: DeviceRow): void {
+    const deviceId = device.device_id
     const id = randomUUID()
     const exchange: HttpExchange = {
       id,
@@ -104,8 +102,8 @@ export class HttpTunnelProxy {
         this.deps.hub.sendHostFrame(exchange.hostId, { t: 'http.response.resume', id: exchange.id })
       },
     }
-    this.exchanges.set(id, exchange)
     this.deps.capacity.acquire(deviceId, hostId)
+    this.exchanges.set(id, exchange)
     this.armRequestTimer(exchange)
     this.watchClient(exchange)
 
@@ -113,9 +111,9 @@ export class HttpTunnelProxy {
       t: 'http.request',
       id,
       method: req.method ?? 'GET',
-      path: req.url ?? url.pathname,
+      path: req.url ?? '/',
       headers: stripSessionCookie(toTunnelHeaders(req.headers)),
-      ...(this.deps.hub.supportsDirect(hostId) ? { relayDevice: { id: deviceId, name: session.device.name } } : {}),
+      ...(this.deps.hub.supportsDirect(hostId) ? { relayDevice: { id: deviceId, name: device.name } } : {}),
     }
     if (!this.deps.hub.sendHostFrame(hostId, frame)) {
       this.settle(exchange)

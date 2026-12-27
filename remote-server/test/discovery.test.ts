@@ -6,7 +6,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { nodeDescriptorSchema, nodeIdentitySchema } from '#dist/remote-server/src/contract.js'
+import { nodeIdentitySchema } from '#dist/remote-server/src/contract.js'
 import { api, hostIdentityFromKey, randomIdentityKey, registerHost, startNode, type TestNode } from './helpers.ts'
 
 const PACKAGE_VERSION = String(JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version)
@@ -32,9 +32,6 @@ test('well-known descriptor is a strict v2 service document with a persisted nod
     assert.equal(result.headers.get('content-type'), 'application/json; charset=utf-8')
     assert.equal(result.headers.get('cache-control'), 'no-store')
     assert.equal(result.headers.get('x-content-type-options'), 'nosniff')
-
-    const parsed = nodeDescriptorSchema.safeParse(result.json)
-    assert.equal(parsed.success, true, 'well-known body must satisfy the strict v2 node descriptor schema')
 
     assert.equal(result.json.protocol, 2)
     assert.equal(result.json.kind, 'service')
@@ -241,54 +238,6 @@ test('pairing key is persisted once, survives restart, and corruption fails fast
     if (second) await second.app.close().catch(() => {})
     await rm(dataDir, { recursive: true, force: true })
   }
-})
-
-test('node schema rejects a wrong protocol, flat Host fields or a malformed node block', () => {
-  const valid = {
-    protocol: 2,
-    kind: 'service',
-    name: '我的自建服务器',
-    version: '0.6.0',
-    capabilities: ['pairing', 'cache'],
-    node: { id: 'A'.repeat(43), fingerprint: '0'.repeat(32), publicKey: randomIdentityKey() },
-  }
-  assert.equal(nodeDescriptorSchema.safeParse(valid).success, true)
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, protocol: 1 }).success, false)
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, protocol: 3 }).success, false)
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, protocol: '2' }).success, false)
-  assert.equal(
-    nodeDescriptorSchema.safeParse({ ...valid, kind: 'gateway' }).success,
-    true,
-    'gateway is a valid contract kind',
-  )
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, kind: 'peer' }).success, false)
-  assert.equal(
-    nodeDescriptorSchema.safeParse({ ...valid, capabilities: ['cache'] }).success,
-    false,
-    'pairing is required',
-  )
-  assert.equal(
-    nodeDescriptorSchema.safeParse({ ...valid, capabilities: ['pairing', 'cache', 'telepathy'] }).success,
-    false,
-  )
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, capabilities: ['pairing', 'pairing'] }).success, false)
-  assert.equal(
-    nodeDescriptorSchema.safeParse({ ...valid, hostId: 'A'.repeat(43) }).success,
-    false,
-    'service descriptors carry no flat Host id',
-  )
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, fingerprint: '0'.repeat(32) }).success, false)
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, node: undefined }).success, false)
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, node: { ...valid.node, id: 'short' } }).success, false)
-  assert.equal(
-    nodeDescriptorSchema.safeParse({ ...valid, node: { ...valid.node, fingerprint: 'A'.repeat(32) } }).success,
-    false,
-  )
-  assert.equal(
-    nodeDescriptorSchema.safeParse({ ...valid, node: { ...valid.node, hostId: 'A'.repeat(43) } }).success,
-    false,
-  )
-  assert.equal(nodeDescriptorSchema.safeParse({ ...valid, extra: true }).success, false, 'descriptor is strict')
 })
 
 test('node identity schema rejects a wrong algorithm, malformed key or non-ISO timestamp', () => {

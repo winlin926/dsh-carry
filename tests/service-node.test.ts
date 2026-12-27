@@ -1,7 +1,8 @@
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { resolveForwardTarget } from '../src/service-node/forward-shared.js'
 import { ServiceHttpForwarder } from '../src/service-node/http-forwarder.js'
-import { ServiceWsForwarder, closeReason } from '../src/service-node/ws-forwarder.js'
+import { closeReason } from '../src/remote/tunnel-protocol.js'
+import { ServiceWsForwarder } from '../src/service-node/ws-forwarder.js'
 import { handleRemovePublicNode } from '../src/host/public-node-actions.js'
 import { HostController } from '../src/host/controller.js'
 import { ServiceNodeCoordinator } from '../src/host/service-node-coordinator.js'
@@ -1822,6 +1823,7 @@ describe('ws-forwarder invalid close code and host controller service-node fixes
     const deps = controller.publicNodeDeps()
     const record = deps.nodeStore().add({
       url: origin,
+      node: null,
       kind: 'service',
       name: 'Relay',
       version: '1.0.0',

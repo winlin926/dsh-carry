@@ -5,6 +5,7 @@ import WebSocket, { WebSocketServer } from 'ws'
 import type { RawData } from 'ws'
 import type { AuthService } from '../auth.js'
 import type { Config } from '../config.js'
+import { rejectUpgrade } from './shared.js'
 import { ApiError, errorBody } from '../errors.js'
 import type { Logger } from '../logger.js'
 import type { PairingService } from '../pairing.js'
@@ -20,9 +21,9 @@ import {
   TUNNEL_HEARTBEAT_TIMEOUT_MS,
   TUNNEL_HELLO_TIMEOUT_MS,
   TUNNEL_MESSAGE_MAX,
-  TUNNEL_PATH,
   TUNNEL_PROTOCOL_VERSION,
   TunnelFrameError,
+  bytesOf,
   decodeTunnelFrame,
   encodeTunnelFrame,
   shouldCompressTunnelFrame,
@@ -55,24 +56,8 @@ interface HostConnection {
   helloDeadline: NodeJS.Timeout | null
 }
 
-const STATUS_TEXT: Record<number, string> = {
-  400: 'Bad Request',
-  401: 'Unauthorized',
-  403: 'Forbidden',
-  404: 'Not Found',
-  405: 'Method Not Allowed',
-  429: 'Too Many Requests',
-  500: 'Internal Server Error',
-}
-
 const DRAIN_TIMEOUT_MS = 30_000
 const DRAIN_POLL_MS = 10
-
-function toBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data
-  if (Array.isArray(data)) return Buffer.concat(data)
-  return Buffer.from(data)
-}
 
 /**
  * One reverse-tunnel endpoint per connected Host. `/v1/tunnel` carries framed
@@ -99,17 +84,12 @@ export class TunnelHub {
   }
 
   /** Accept the `/v1/tunnel` upgrade. Never throws; rejected sockets are closed. */
-  async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     if (this.closed) {
       socket.destroy()
       return
     }
     try {
-      const url = new URL(req.url ?? '/', 'http://localhost')
-      if (url.pathname !== TUNNEL_PATH) {
-        this.rejectSocket(socket, 404)
-        return
-      }
       if (req.method !== 'GET') {
         this.rejectSocket(socket, 405)
         return
@@ -294,7 +274,7 @@ export class TunnelHub {
     let frame: TunnelFrame
     let payload: Uint8Array
     try {
-      const decoded = decodeTunnelFrame(toBuffer(data))
+      const decoded = decodeTunnelFrame(bytesOf(data))
       frame = decoded.frame
       payload = decoded.payload
     } catch (error) {
@@ -544,30 +524,12 @@ export class TunnelHub {
     try {
       connection.ws.close(code, reason)
     } catch {
-      try {
-        connection.ws.terminate()
-      } catch {
-        // The socket is already gone.
-      }
+      connection.ws.terminate()
     }
   }
 
   private rejectSocket(socket: Duplex, status: number, code?: string): void {
     const errorCode = code ?? (status === 401 ? 'AUTH_REQUIRED' : status === 429 ? 'RATE_LIMITED' : 'UPGRADE_REJECTED')
-    const body = JSON.stringify(errorBody(errorCode, 'The tunnel upgrade was rejected.'))
-    const head = [
-      `HTTP/1.1 ${status} ${STATUS_TEXT[status] ?? 'Error'}`,
-      'content-type: application/json; charset=utf-8',
-      `content-length: ${Buffer.byteLength(body)}`,
-      'connection: close',
-      '',
-      body,
-    ].join('\r\n')
-    try {
-      socket.write(head)
-    } catch {
-      // The peer may already be gone.
-    }
-    socket.destroy()
+    rejectUpgrade(socket, status, errorBody(errorCode, 'The tunnel upgrade was rejected.'))
   }
 }

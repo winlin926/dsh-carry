@@ -3,7 +3,6 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import type WebSocket from 'ws'
-import type { RawData } from 'ws'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_BACKPRESSURE_LOW_WATER,
@@ -12,6 +11,9 @@ import {
   TUNNEL_WS_COMPRESS_THRESHOLD,
   TUNNEL_WS_MESSAGE_MAX,
   assembleTunnelWsFrame,
+  bytesOf,
+  closeCode,
+  closeReason,
   splitTunnelWsPayload,
   toTunnelHeaders,
   type TunnelWsAckFrame,
@@ -27,30 +29,21 @@ import type { Logger } from '../logger.js'
 import type { RateLimiter } from '../rate-limit.js'
 import { clientIp, originAllowed } from '../security.js'
 import type { TunnelHub } from './hub.js'
-import { isNodeOwnedPath } from './paths.js'
-import { HOST_OFFLINE_MESSAGE, SESSION_REQUIRED_MESSAGE, stripSessionCookie, type TunnelCapacity } from './shared.js'
+import {
+  HOST_OFFLINE_MESSAGE,
+  SESSION_REQUIRED_MESSAGE,
+  hostOfflineError,
+  rejectUpgrade,
+  stripSessionCookie,
+  type TunnelCapacity,
+} from './shared.js'
 
 const INBOUND_QUEUE_LIMIT = TUNNEL_WS_MESSAGE_MAX + TUNNEL_BACKPRESSURE_HIGH_WATER
 /** Hard cap on unsent bytes queued toward a browser client before closing the stalled socket. */
 export const CLIENT_SEND_HARD_LIMIT = 32 * 1024 * 1024
-/** WebSocket close reasons are capped at 123 bytes of UTF-8 per RFC 6455. */
-const CLOSE_REASON_MAX_BYTES = 123
 const MIN_QUEUED_MESSAGE_BYTES = 1024
 const CLIENT_PING_INTERVAL_MS = 30_000
 const CLIENT_FLOW_POLL_MS = 20
-
-const STATUS_TEXT: Record<number, string> = {
-  400: 'Bad Request',
-  401: 'Unauthorized',
-  403: 'Forbidden',
-  404: 'Not Found',
-  405: 'Method Not Allowed',
-  429: 'Too Many Requests',
-  500: 'Internal Server Error',
-  502: 'Bad Gateway',
-  503: 'Service Unavailable',
-  504: 'Gateway Timeout',
-}
 
 export interface WsProxyDeps {
   config: Config
@@ -83,41 +76,6 @@ interface WsExchange {
   abort: AbortController
 }
 
-function toBuffer(data: RawData): Buffer {
-  if (Buffer.isBuffer(data)) return data
-  if (Array.isArray(data)) return Buffer.concat(data)
-  return Buffer.from(data)
-}
-
-/** A close code we are allowed to put on the wire (RFC 6455 excludes 1004/1005/1006). */
-function sendableCloseCode(code: number | undefined, fallback = 1000): number {
-  if (code === undefined) return fallback
-  if (code >= 3000 && code <= 4999) return code
-  if (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) return code
-  return fallback
-}
-
-/** Truncate a WebSocket close reason to at most 123 UTF-8 bytes without splitting multi-byte code points. */
-export function truncateCloseReason(reason: unknown): string | undefined {
-  const text =
-    typeof reason === 'string'
-      ? reason.trim()
-      : reason instanceof Uint8Array
-        ? Buffer.from(reason).toString('utf8').trim()
-        : ''
-  if (!text) return undefined
-  if (Buffer.byteLength(text, 'utf8') <= CLOSE_REASON_MAX_BYTES) return text
-  let out = ''
-  let bytes = 0
-  for (const char of text) {
-    const size = Buffer.byteLength(char, 'utf8')
-    if (bytes + size > CLOSE_REASON_MAX_BYTES) break
-    out += char
-    bytes += size
-  }
-  return out || undefined
-}
-
 function readProtocols(raw: string | string[] | undefined): string[] {
   const value = Array.isArray(raw) ? raw.join(',') : (raw ?? '')
   return value
@@ -136,11 +94,7 @@ function closeEndpoint(client: WebSocket | null, socket: Duplex, code: number, r
     }
     return
   }
-  try {
-    socket.destroy()
-  } catch {
-    // The socket is already gone.
-  }
+  socket.destroy()
 }
 
 /** Proxies paired-device WebSocket upgrades and binary/text frames over the Host reverse tunnel. */
@@ -170,21 +124,14 @@ export class WsTunnelProxy {
     }
   }
 
-  async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     let exchange: WsExchange | null = null
-    let listenersAttached = true
     const detach = (): void => {
-      if (!listenersAttached) return
-      listenersAttached = false
       socket.off('error', onSocketError)
       socket.off('close', onSocketClose)
     }
     const onSocketError = (): void => {
-      try {
-        socket.destroy()
-      } catch {
-        // The socket is already gone.
-      }
+      socket.destroy()
       if (exchange && !exchange.client && !exchange.done) {
         this.closeExchange(exchange, 1000, 'client disconnected')
       }
@@ -198,13 +145,8 @@ export class WsTunnelProxy {
     socket.on('error', onSocketError)
     socket.on('close', onSocketClose)
     try {
-      const url = new URL(req.url ?? '/', 'http://localhost')
-      if (isNodeOwnedPath(url.pathname)) {
-        this.rejectSocket(socket, 404, errorBody('NOT_FOUND', 'The requested resource does not exist.'))
-        return
-      }
       if (req.method !== 'GET') {
-        this.rejectSocket(socket, 405, errorBody('METHOD_NOT_ALLOWED', 'Method not allowed.'))
+        rejectUpgrade(socket, 405, errorBody('METHOD_NOT_ALLOWED', 'Method not allowed.'))
         return
       }
       // Count every upgrade attempt before authentication so invalid cookies cannot bypass the limiter.
@@ -214,23 +156,23 @@ export class WsTunnelProxy {
         this.deps.config.limits.upgrade,
       )
       if (!decision.allowed) {
-        this.rejectSocket(socket, 429, errorBody('RATE_LIMITED', 'Too many upgrade attempts; retry later.', true))
+        rejectUpgrade(socket, 429, errorBody('RATE_LIMITED', 'Too many upgrade attempts; retry later.', true))
         return
       }
       if (!originAllowed(req, this.deps.config)) {
-        this.rejectSocket(socket, 403, errorBody('CROSS_ORIGIN_REJECTED', 'Cross-origin upgrades are not allowed.'))
+        rejectUpgrade(socket, 403, errorBody('CROSS_ORIGIN_REJECTED', 'Cross-origin upgrades are not allowed.'))
         return
       }
-      const session = this.deps.auth.sessionFromRequest(req)
+      const session = this.deps.auth.pairedDevice(req)
       if (!session) {
-        this.rejectSocket(socket, 401, errorBody('AUTH_REQUIRED', SESSION_REQUIRED_MESSAGE))
+        rejectUpgrade(socket, 401, errorBody('AUTH_REQUIRED', SESSION_REQUIRED_MESSAGE))
         return
       }
       const deviceId = session.device.device_id
-      const hostId = this.deps.capacity.selectHost(session)
-      this.deps.capacity.assertCapacity(deviceId, hostId)
-
+      const { hostId } = session
+      if (!hostId || !this.deps.hub.isHostOnline(hostId)) throw hostOfflineError()
       const id = randomUUID()
+      this.deps.capacity.acquire(deviceId, hostId)
       exchange = {
         id,
         hostId,
@@ -253,7 +195,6 @@ export class WsTunnelProxy {
       }
       const current = exchange
       this.exchanges.set(id, current)
-      this.deps.capacity.acquire(deviceId, hostId)
       current.timer = setTimeout(() => this.onTimeout(current), TUNNEL_IDLE_TIMEOUT_MS)
       current.timer.unref()
 
@@ -261,30 +202,26 @@ export class WsTunnelProxy {
       const frame: TunnelWsOpenFrame = {
         t: 'ws.open',
         id,
-        path: req.url ?? url.pathname,
+        path: req.url ?? '/',
         headers: stripSessionCookie(toTunnelHeaders(req.headers)),
         ...(this.deps.hub.supportsDirect(hostId) ? { relayDevice: { id: deviceId, name: session.device.name } } : {}),
       }
       if (protocols.length > 0) frame.protocols = protocols
       if (!this.deps.hub.sendHostFrame(hostId, frame)) {
         this.settle(current)
-        this.rejectSocket(socket, 503, errorBody('HOST_OFFLINE', HOST_OFFLINE_MESSAGE))
+        rejectUpgrade(socket, 503, errorBody('HOST_OFFLINE', HOST_OFFLINE_MESSAGE))
       }
     } catch (error) {
       if (exchange && !exchange.done) this.settle(exchange)
       if (error instanceof ApiError) {
-        this.rejectSocket(
+        rejectUpgrade(
           socket,
           error.status,
           errorBody(error.code, error.message, error.retryAfterMs !== undefined ? true : undefined),
         )
       } else {
         this.deps.logger.warn({ event: 'tunnel.ws.upgrade.failed', error })
-        try {
-          socket.destroy()
-        } catch {
-          // The socket is already gone.
-        }
+        socket.destroy()
       }
     }
   }
@@ -299,7 +236,7 @@ export class WsTunnelProxy {
     if (exchange.acked) {
       this.deps.logger.debug({ event: 'tunnel.ws.ack.duplicate', hostId, id: frame.id })
       if (!frame.ok) {
-        this.closeExchange(exchange, 1011, truncateCloseReason(frame.message) ?? 'upstream websocket failed')
+        this.closeExchange(exchange, 1011, frame.message?.trim() || 'upstream websocket failed')
       }
       return
     }
@@ -311,7 +248,7 @@ export class WsTunnelProxy {
           ? frame.status
           : 502
       this.settle(exchange)
-      this.rejectSocket(exchange.socket, status, errorBody('TUNNEL_UPGRADE_FAILED', '上游 WebSocket 拒绝连接。'))
+      rejectUpgrade(exchange.socket, status, errorBody('TUNNEL_UPGRADE_FAILED', '上游 WebSocket 拒绝连接。'))
       return
     }
     if (typeof frame.protocol === 'string' && frame.protocol.length > 0) {
@@ -382,7 +319,7 @@ export class WsTunnelProxy {
     if (!exchange || exchange.hostId !== hostId || exchange.done) return
     const client = exchange.client
     this.settle(exchange)
-    closeEndpoint(client, exchange.socket, sendableCloseCode(frame.code, 1000), truncateCloseReason(frame.reason))
+    closeEndpoint(client, exchange.socket, closeCode(frame.code ?? 1000, 1000), closeReason(frame.reason))
   }
 
   /** Host paused reading the browser's messages (its upload buffer is full). */
@@ -445,10 +382,9 @@ export class WsTunnelProxy {
       }
     }, CLIENT_PING_INTERVAL_MS)
     exchange.pingTimer.unref()
-    client.on('message', (data, isBinary) => this.queueClientMessage(exchange, client, toBuffer(data), isBinary))
+    client.on('message', (data, isBinary) => this.queueClientMessage(exchange, client, bytesOf(data), isBinary))
     client.on('close', (code, reason) => {
-      const safeReason = truncateCloseReason(reason) ?? ''
-      const close = () => this.closeExchange(exchange, sendableCloseCode(code, 1000), safeReason)
+      const close = () => this.closeExchange(exchange, code, reason)
       if (code !== 1006 && exchange.queuedBytes) void exchange.sendQueue.then(close)
       else close()
     })
@@ -456,12 +392,11 @@ export class WsTunnelProxy {
       // Tear down post-open socket errors cleanly rather than leaving the exchange open.
       if (!exchange.done) this.closeExchange(exchange, 1011, 'client socket error')
     })
-    client.on('pong', () => {
+    const onHeartbeat = () => {
       if (!exchange.hostPaused && client.bufferedAmount <= TUNNEL_BACKPRESSURE_HIGH_WATER) this.touch(exchange)
-    })
-    client.on('ping', () => {
-      if (!exchange.hostPaused && client.bufferedAmount <= TUNNEL_BACKPRESSURE_HIGH_WATER) this.touch(exchange)
-    })
+    }
+    client.on('ping', onHeartbeat)
+    client.on('pong', onHeartbeat)
   }
 
   private queueClientMessage(exchange: WsExchange, client: WebSocket, data: Buffer, binary: boolean): void {
@@ -546,10 +481,10 @@ export class WsTunnelProxy {
     this.closeExchange(exchange, 1001, 'idle timeout')
   }
 
-  private closeExchange(exchange: WsExchange, code: number, reason: string): void {
+  private closeExchange(exchange: WsExchange, code: number, reason: string | Buffer): void {
     if (exchange.done) return
-    const safeCode = sendableCloseCode(code, 1000)
-    const safeReason = truncateCloseReason(reason) ?? ''
+    const safeCode = closeCode(code, 1000)
+    const safeReason = closeReason(reason) ?? ''
     this.settle(exchange)
     this.deps.hub.sendHostFrame(exchange.hostId, { t: 'ws.close', id: exchange.id, code: safeCode, reason: safeReason })
     closeEndpoint(exchange.client, exchange.socket, safeCode, safeReason || undefined)
@@ -573,23 +508,5 @@ export class WsTunnelProxy {
     this.clearFlowTimer(exchange)
     this.exchanges.delete(exchange.id)
     this.deps.capacity.release(exchange.deviceId, exchange.hostId)
-  }
-
-  private rejectSocket(socket: Duplex, status: number, body: unknown): void {
-    const payload = JSON.stringify(body)
-    const lines = [
-      `HTTP/1.1 ${status} ${STATUS_TEXT[status] ?? 'Error'}`,
-      'content-type: application/json; charset=utf-8',
-      `content-length: ${Buffer.byteLength(payload)}`,
-      'connection: close',
-      '',
-      payload,
-    ]
-    try {
-      socket.write(lines.join('\r\n'))
-    } catch {
-      // The peer may already be gone.
-    }
-    socket.destroy()
   }
 }

@@ -38,10 +38,24 @@ export class AuthService {
         allowRenew,
       },
     )
-    if (context?.refreshedCookie && res && !res.headersSent) {
+    if (context?.refreshedCookie && res) {
       res.setHeader('set-cookie', context.refreshedCookie)
     }
     return context
+  }
+
+  pairedDevice(req: Parameters<typeof bearerToken>[0], res?: ServerResponse) {
+    const context = this.sessionFromRequest(req, res)
+    if (!context) return null
+    const { device, session } = context
+    const hosts = this.repos.listRelationshipsForDevice(device.device_id)
+    if (!hosts.length) return null
+    let hostId = hosts.find((row) => row.host_id === session.bound_host_id)?.host_id
+    if (!hostId && hosts.length === 1 && (res || !session.bound_host_id)) {
+      hostId = hosts[0]!.host_id
+      if (res) this.repos.updateSessionHost(session.credential_hash, hostId)
+    }
+    return { device, hostId }
   }
 
   requireSession(req: Parameters<typeof bearerToken>[0], res?: ServerResponse): SessionContext {

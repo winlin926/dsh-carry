@@ -1,22 +1,23 @@
 import { upstreamWebSocket } from '../upstream-http.js'
 import type { RawData, WebSocket as TunnelSocket } from 'ws'
-import { closeCode, safePath } from '../gateway.js'
+import { safePath } from '../gateway.js'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_IDLE_TIMEOUT_MS,
   TUNNEL_MAX_REQUESTS_PER_HOST,
   TUNNEL_WS_MESSAGE_MAX,
   assembleTunnelWsFrame,
+  bytesOf,
+  closeCode,
+  closeReason,
   splitTunnelWsPayload,
   type TunnelHeaders,
   type TunnelRelayDevice,
   type TunnelWsMessageAssembly,
 } from '../remote/tunnel-protocol.js'
-import { bytesOf, type ServiceTunnelIo } from './forward-shared.js'
+import type { ServiceTunnelIo } from './forward-shared.js'
 
 const HANDSHAKE_TIMEOUT_MS = 15_000
-/** WebSocket close reasons are capped at 123 bytes of UTF-8. */
-const CLOSE_REASON_MAX = 123
 /** Pause the node when the local socket's send queue grows past this. */
 const WS_SEND_HIGH_WATER = 1024 * 1024
 /** Resume the node once the send queue drains below this. */
@@ -39,26 +40,6 @@ interface WsCall {
   pausedByNode: boolean
   flowPaused: boolean
   flowTimer?: ReturnType<typeof setInterval>
-}
-
-export function closeReason(reason: unknown): string | undefined {
-  const text =
-    typeof reason === 'string'
-      ? reason.trim()
-      : reason instanceof Uint8Array
-        ? Buffer.from(reason).toString('utf8').trim()
-        : ''
-  if (!text) return undefined
-  if (Buffer.byteLength(text, 'utf8') <= CLOSE_REASON_MAX) return text
-  let out = ''
-  let bytes = 0
-  for (const char of text) {
-    const size = Buffer.byteLength(char, 'utf8')
-    if (bytes + size > CLOSE_REASON_MAX) break
-    out += char
-    bytes += size
-  }
-  return out || undefined
 }
 
 /** Forwards tunneled WebSocket upgrades and binary/text messages to loopback DSH. */

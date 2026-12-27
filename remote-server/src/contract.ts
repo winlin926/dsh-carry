@@ -1,72 +1,10 @@
 import { z } from 'zod'
 
-import {
-  FINGERPRINT_PATTERN,
-  HOST_ID_PATTERN,
-  NODE_CAPABILITIES,
-  NODE_KINDS,
-  NODE_VERSION_PATTERN,
-  PUBLIC_KEY_PATTERN,
-  type NodeCapability,
-} from '../../src/remote/node-api.js'
-
-export { FINGERPRINT_PATTERN, HOST_ID_PATTERN, NODE_KINDS }
-
-/** The complete capability whitelist of the node contract. */
-export const CAPABILITY_VALUES = NODE_CAPABILITIES
-
-export type Capability = NodeCapability
-
-const capabilitySchema = z.enum(CAPABILITY_VALUES)
-
-/** Base64URL alphabet and length only; the DER structure is validated by identity.ts. */
-export const IDENTITY_KEY_PATTERN = PUBLIC_KEY_PATTERN
+import { HOST_ID_PATTERN, PUBLIC_KEY_PATTERN } from '../../src/remote/node-api.js'
 
 const identityKeySchema = z
   .string()
-  .regex(IDENTITY_KEY_PATTERN, 'Identity key must be a Base64URL-encoded SPKI DER public key.')
-
-/**
- * The identity every v2 node publishes: a stable Ed25519 public key plus the
- * digest-derived id and fingerprint. One node has exactly one identity, no
- * matter how many Hosts register on it.
- */
-export const nodePublicIdentitySchema = z
-  .object({
-    id: z.string().regex(HOST_ID_PATTERN),
-    fingerprint: z.string().regex(FINGERPRINT_PATTERN),
-    publicKey: identityKeySchema,
-  })
-  .strict()
-
-/**
- * The unified v2 node descriptor returned by `/.well-known/dsh-remote`.
- * `kind` is fixed to `service` for this deployment, but the schema accepts both
- * kinds so tests can prove that a wrong `kind`/`protocol` is rejected. Service
- * descriptors carry no flat `hostId`/`fingerprint`: those belong to a Host, and
- * one service node may host many of them.
- */
-export const nodeDescriptorSchema = z
-  .object({
-    protocol: z.literal(2),
-    kind: z.enum(NODE_KINDS),
-    name: z.string().min(1).max(64),
-    version: z.string().regex(NODE_VERSION_PATTERN),
-    capabilities: z
-      .array(capabilitySchema)
-      .min(1)
-      .max(CAPABILITY_VALUES.length)
-      .refine((values) => new Set(values).size === values.length, 'Capabilities must be unique.')
-      .refine((values) => values.includes('pairing'), 'The "pairing" capability is required.'),
-    node: nodePublicIdentitySchema,
-  })
-  .strict()
-
-export type NodeDescriptor = z.infer<typeof nodeDescriptorSchema>
-
-export function parseNodeDescriptor(value: unknown): NodeDescriptor {
-  return nodeDescriptorSchema.parse(value)
-}
+  .regex(PUBLIC_KEY_PATTERN, 'Identity key must be a Base64URL-encoded SPKI DER public key.')
 
 /**
  * Persisted `node-identity.json`. The private key never leaves memory: this
@@ -97,10 +35,9 @@ const hostDeviceIdSchema = z
     (value) => DEVICE_ID_PATTERN.test(value) || HOST_ID_PATTERN.test(value),
     'Device ID must be a ULID, a UUID, or the 43-character Base64URL Host id.',
   )
-const utf8Length = (value: string): number => new TextEncoder().encode(value).byteLength
 const deviceNameSchema = z.string().refine((value) => {
   if (value.trim().length === 0) return false
-  return [...value].length <= 64 && utf8Length(value) <= 256
+  return [...value].length <= 64
 }, 'Device name must be 1-64 characters of visible text.')
 const platformSchema = z
   .string()
@@ -108,7 +45,7 @@ const platformSchema = z
   .max(64)
   .regex(/^[a-z0-9][a-z0-9._-]*$/u)
 const clientVersionSchema = z.string().refine((value) => {
-  const length = utf8Length(value)
+  const length = Buffer.byteLength(value)
   return length >= 1 && length <= 64
 }, 'Client version must be 1-64 UTF-8 bytes.')
 

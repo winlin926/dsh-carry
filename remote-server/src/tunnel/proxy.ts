@@ -1,5 +1,3 @@
-import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { Duplex } from 'node:stream'
 import {
   TUNNEL_MAX_REQUESTS_PER_DEVICE,
   TUNNEL_MAX_REQUESTS_PER_HOST,
@@ -9,18 +7,15 @@ import type { AuthService } from '../auth.js'
 import type { Config } from '../config.js'
 import type { Logger } from '../logger.js'
 import type { RateLimiter } from '../rate-limit.js'
-import type { Repositories } from '../repositories.js'
-import type { SessionContext } from '../sessions.js'
 import type { TunnelFrameHandler, TunnelHub } from './hub.js'
 import { HttpTunnelProxy } from './http-proxy.js'
-import { type TunnelCapacity, hostOfflineError, tooManyTunnelRequestsError } from './shared.js'
+import { type TunnelCapacity, tooManyTunnelRequestsError } from './shared.js'
 import { WsTunnelProxy } from './ws-proxy.js'
 
 export interface TunnelProxyDeps {
   config: Config
   logger: Logger
   auth: AuthService
-  repos: Repositories
   limiter: RateLimiter
   hub: TunnelHub
 }
@@ -32,44 +27,21 @@ export interface TunnelProxyDeps {
  * It is a {@link TunnelFrameHandler}: every Host → node frame for a request or
  * socket this class created is consumed here.
  */
-export class TunnelProxy implements TunnelFrameHandler {
+export class TunnelProxy implements TunnelFrameHandler, TunnelCapacity {
   private readonly deviceRequests = new Map<string, number>()
   private readonly hostRequests = new Map<string, number>()
-  private readonly http: HttpTunnelProxy
-  private readonly ws: WsTunnelProxy
+  readonly http: HttpTunnelProxy
+  readonly ws: WsTunnelProxy
   private closed = false
 
-  constructor(private readonly deps: TunnelProxyDeps) {
-    const capacity: TunnelCapacity = {
-      selectHost: (session) => this.selectHost(session),
-      assertCapacity: (deviceId, hostId) => this.assertCapacity(deviceId, hostId),
-      acquire: (deviceId, hostId) => this.acquire(deviceId, hostId),
-      release: (deviceId, hostId) => this.release(deviceId, hostId),
-    }
-    this.http = new HttpTunnelProxy({ logger: deps.logger, hub: deps.hub, capacity })
-    this.ws = new WsTunnelProxy({
-      config: deps.config,
-      logger: deps.logger,
-      auth: deps.auth,
-      limiter: deps.limiter,
-      hub: deps.hub,
-      capacity,
-    })
+  constructor(deps: TunnelProxyDeps) {
+    this.http = new HttpTunnelProxy({ logger: deps.logger, hub: deps.hub, capacity: this })
+    this.ws = new WsTunnelProxy({ ...deps, capacity: this })
   }
 
   closeDeviceOnHost(hostId: string, deviceId: string): void {
     this.http.closeDeviceOnHost(hostId, deviceId)
     this.ws.closeDeviceOnHost(hostId, deviceId)
-  }
-
-  /** Proxy one HTTP request for an already-authenticated paired device. */
-  async handleRequest(req: IncomingMessage, res: ServerResponse, url: URL, session: SessionContext): Promise<void> {
-    await this.http.handleRequest(req, res, url, session)
-  }
-
-  /** Proxy one WebSocket upgrade request for an already-authenticated paired device. */
-  async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
-    await this.ws.handleUpgrade(req, socket, head)
   }
 
   onFrame(hostId: string, frame: TunnelFrame, payload: Uint8Array): boolean {
@@ -133,25 +105,16 @@ export class TunnelProxy implements TunnelFrameHandler {
     this.ws.shutdown()
   }
 
-  private selectHost({ session, device }: SessionContext): string {
-    const relationships = this.deps.repos.listRelationshipsForDevice(device.device_id)
-    const hostId = session.bound_host_id ?? (relationships.length === 1 ? relationships[0]?.host_id : undefined)
-    if (!hostId || !relationships.some((row) => row.host_id === hostId) || !this.deps.hub.isHostOnline(hostId))
-      throw hostOfflineError()
-    return hostId
+  acquire(deviceId: string, hostId: string): void {
+    const devices = this.deviceRequests.get(deviceId) ?? 0
+    const hosts = this.hostRequests.get(hostId) ?? 0
+    if (devices >= TUNNEL_MAX_REQUESTS_PER_DEVICE || hosts >= TUNNEL_MAX_REQUESTS_PER_HOST)
+      throw tooManyTunnelRequestsError()
+    this.deviceRequests.set(deviceId, devices + 1)
+    this.hostRequests.set(hostId, hosts + 1)
   }
 
-  private assertCapacity(deviceId: string, hostId: string): void {
-    if ((this.deviceRequests.get(deviceId) ?? 0) >= TUNNEL_MAX_REQUESTS_PER_DEVICE) throw tooManyTunnelRequestsError()
-    if ((this.hostRequests.get(hostId) ?? 0) >= TUNNEL_MAX_REQUESTS_PER_HOST) throw tooManyTunnelRequestsError()
-  }
-
-  private acquire(deviceId: string, hostId: string): void {
-    this.deviceRequests.set(deviceId, (this.deviceRequests.get(deviceId) ?? 0) + 1)
-    this.hostRequests.set(hostId, (this.hostRequests.get(hostId) ?? 0) + 1)
-  }
-
-  private release(deviceId: string, hostId: string): void {
+  release(deviceId: string, hostId: string): void {
     const devices = (this.deviceRequests.get(deviceId) ?? 1) - 1
     if (devices <= 0) this.deviceRequests.delete(deviceId)
     else this.deviceRequests.set(deviceId, devices)

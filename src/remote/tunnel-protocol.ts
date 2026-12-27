@@ -577,3 +577,26 @@ export function asTunnelHeaders(value: unknown): TunnelHeaders {
   }
   return output
 }
+
+export function bytesOf(data: Buffer | Buffer[] | ArrayBuffer): Buffer {
+  if (Buffer.isBuffer(data)) return data
+  return Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)
+}
+
+/** A received WebSocket status such as 1005 or 1006 cannot be sent back on the wire. */
+export function closeCode(code: number, fallback = 1011): number {
+  return (code >= 1000 && code <= 1014 && code !== 1004 && code !== 1005 && code !== 1006) ||
+    (code >= 3000 && code <= 4999)
+    ? code
+    : fallback
+}
+
+export function closeReason(reason?: string | Uint8Array): string | undefined {
+  const text = (typeof reason === 'string' ? reason : reason && Buffer.from(reason).toString('utf8'))?.trim()
+  if (!text) return undefined
+  if (Buffer.byteLength(text) <= 123) return text
+  // Buffer.write stops before a partial UTF-8 character.
+  const bytes = Buffer.alloc(123)
+  const length = bytes.write(text)
+  return bytes.toString('utf8', 0, length)
+}

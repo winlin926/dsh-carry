@@ -1,5 +1,6 @@
 import { NODE_API, type HostRegistrationResult } from '../../../../src/remote/node-api.js'
-import { HOST_ID_PATTERN, hostRegistrationSchema } from '../../contract.js'
+import { HOST_ID_PATTERN } from '../../../../src/remote/node-api.js'
+import { hostRegistrationSchema } from '../../contract.js'
 import { ApiError, rateLimited } from '../../errors.js'
 import { createToken, deriveHostIdentity, hashToken, verifyHostRegistrationProof } from '../../identity.js'
 import type { AppServices } from '../../services.js'

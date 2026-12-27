@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { CAPABILITY_VALUES, type Capability } from './contract.js'
+import { NODE_CAPABILITIES, NODE_VERSION_PATTERN, type NodeCapability } from '../../src/remote/node-api.js'
 import type { LogLevel } from './logger.js'
 
 export class ConfigError extends Error {
@@ -31,7 +31,7 @@ export interface Config {
   trustProxy: boolean
   nodeName: string
   nodeVersion: string
-  capabilities: Capability[]
+  capabilities: NodeCapability[]
   pairingTicketTtlMs: number
   sessionTtlMs: number
   logLevel: LogLevel
@@ -115,21 +115,21 @@ function readAllowedOrigins(env: NodeJS.ProcessEnv): string[] {
   return origins
 }
 
-const ADVERTISED_CAPABILITIES: readonly Capability[] = ['pairing', 'official-ui']
+const ADVERTISED_CAPABILITIES: readonly NodeCapability[] = ['pairing', 'official-ui']
 
-function readCapabilities(env: NodeJS.ProcessEnv): Capability[] {
+function readCapabilities(env: NodeJS.ProcessEnv): NodeCapability[] {
   const raw = readString(env, 'CAPABILITIES')
   if (raw === null) return [...ADVERTISED_CAPABILITIES]
-  const values: Capability[] = []
+  const values: NodeCapability[] = []
   for (const entry of raw.split(',')) {
     const trimmed = entry.trim()
     if (trimmed.length === 0) continue
     // Legacy .env files may still list the retired asset cache; ignore it instead of refusing to boot.
     if (trimmed === 'cache') continue
-    if (!(CAPABILITY_VALUES as readonly string[]).includes(trimmed)) {
-      throw new ConfigError(`CAPABILITIES entry "${trimmed}" is not one of ${CAPABILITY_VALUES.join(', ')}.`)
+    if (!(NODE_CAPABILITIES as readonly string[]).includes(trimmed)) {
+      throw new ConfigError(`CAPABILITIES entry "${trimmed}" is not one of ${NODE_CAPABILITIES.join(', ')}.`)
     }
-    const capability = trimmed as Capability
+    const capability = trimmed as NodeCapability
     if (!values.includes(capability)) values.push(capability)
   }
   if (!values.includes('pairing')) throw new ConfigError('CAPABILITIES must include "pairing".')
@@ -160,7 +160,7 @@ function defaultPackageVersion(): string {
 
 function readVersion(env: NodeJS.ProcessEnv): string {
   const raw = readString(env, 'NODE_VERSION') ?? defaultPackageVersion()
-  if (!/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$/u.test(raw)) {
+  if (!NODE_VERSION_PATTERN.test(raw)) {
     throw new ConfigError('NODE_VERSION must match ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$.')
   }
   return raw

@@ -20,6 +20,8 @@ import {
   TUNNEL_PATH,
   TUNNEL_PROTOCOL_VERSION,
   TunnelFrameError,
+  bytesOf,
+  closeReason,
   decodeTunnelFrame,
   encodeTunnelFrame,
   shouldCompressTunnelFrame,
@@ -45,9 +47,9 @@ import {
   updateNodes,
   updatePendingRevocations,
 } from './service-node/credentials.js'
-import { bytesOf, resolveForwardTarget, type ServiceTunnelIo } from './service-node/forward-shared.js'
+import { resolveForwardTarget, type ServiceTunnelIo } from './service-node/forward-shared.js'
 import { ServiceHttpForwarder } from './service-node/http-forwarder.js'
-import { ServiceWsForwarder, closeReason } from './service-node/ws-forwarder.js'
+import { ServiceWsForwarder } from './service-node/ws-forwarder.js'
 
 export { SERVICE_NODES_FILE, forgetServiceNode, unregisterServiceNode, type ServiceNodeIdentity }
 
@@ -153,7 +155,6 @@ export class ServiceNode {
   private attempts = 0
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private heartbeatTimer?: ReturnType<typeof setInterval>
-  private heartbeatWatchdog?: ReturnType<typeof setInterval>
   private lastFrameAt = 0
   private drainTimer?: ReturnType<typeof setTimeout>
   private readonly pairings = new Map<string, { deviceName: string; expiresAt: number }>()
@@ -218,75 +219,37 @@ export class ServiceNode {
     await attempt
   }
 
-  /** Close the tunnel and every timer; no automatic reconnect happens afterwards. */
-  async stop(): Promise<void> {
-    this.generation += 1
-    this.active = false
+  private disconnect(): void {
+    this.generation++
     this.connected = false
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = undefined
-    }
-    if (this.drainTimer) {
-      clearTimeout(this.drainTimer)
-      this.drainTimer = undefined
-    }
+    clearTimeout(this.reconnectTimer)
+    clearTimeout(this.drainTimer)
+    this.reconnectTimer = undefined
+    this.drainTimer = undefined
     this.stopHeartbeat()
-    if (this.proxyAgent) {
-      this.proxyAgent.agent.destroy()
-      this.proxyAgent = undefined
-    }
+    this.proxyAgent?.agent.destroy()
+    this.proxyAgent = undefined
     const socket = this.socket
     this.socket = undefined
-    if (socket) {
-      try {
-        socket.terminate()
-      } catch {
-        /* already gone */
-      }
-    }
+    socket?.terminate()
     this.failAll()
+    this.handshakeAccept = undefined
+  }
+
+  async stop(): Promise<void> {
+    this.active = false
+    this.disconnect()
     this.pairings.clear()
     this.pendingDecisions.clear()
     this.decidedRequests.clear()
-    this.handshakeAccept = undefined
-    if (this.pendingRevocationsWrite) {
-      await this.pendingRevocationsWrite.catch(() => undefined)
-    }
+    await this.pendingRevocationsWrite?.catch(() => undefined)
   }
 
-  /** Force reconnect using current outbound proxy settings when active. */
   reconnect(): void {
     if (!this.active) return
-    this.generation += 1
-    const generation = this.generation
-    this.connected = false
+    this.disconnect()
     this.attempts = 0
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = undefined
-    }
-    if (this.drainTimer) {
-      clearTimeout(this.drainTimer)
-      this.drainTimer = undefined
-    }
-    this.stopHeartbeat()
-    if (this.proxyAgent) {
-      this.proxyAgent.agent.destroy()
-      this.proxyAgent = undefined
-    }
-    const socket = this.socket
-    this.socket = undefined
-    if (socket) {
-      try {
-        socket.terminate()
-      } catch {
-        /* already gone */
-      }
-    }
-    this.failAll()
-    this.handshakeAccept = undefined
-    void this.connectAndSchedule(generation)
+    void this.connectAndSchedule(this.generation)
   }
 
   status(): ServiceNodeStatus {
@@ -306,21 +269,12 @@ export class ServiceNode {
     }
   }
 
-  /** Answer the node's pairing request; a request that already expired is silently ignored. */
   approvePairing(requestId: string): void {
-    const pairing = this.takePairing(requestId)
-    if (!pairing) return
-    this.decidedRequests.set(requestId, pairing.expiresAt)
-    this.pendingDecisions.set(requestId, { decision: 'approve', expiresAt: pairing.expiresAt })
-    this.flushControlFrames()
+    this.decidePairing(requestId, 'approve')
   }
 
   rejectPairing(requestId: string): void {
-    const pairing = this.takePairing(requestId)
-    if (!pairing) return
-    this.decidedRequests.set(requestId, pairing.expiresAt)
-    this.pendingDecisions.set(requestId, { decision: 'reject', expiresAt: pairing.expiresAt })
-    this.flushControlFrames()
+    this.decidePairing(requestId, 'reject')
   }
 
   /** Inform the service node that a paired client device (or `'*'` for all) was revoked on this Host. */
@@ -395,12 +349,14 @@ export class ServiceNode {
     await deleteHostRegistration(this.origin, stored.hostId, stored.credential, this.options.resolveProxy)
   }
 
-  private takePairing(requestId: string): { deviceName: string; expiresAt: number } | undefined {
+  private decidePairing(requestId: string, decision: 'approve' | 'reject'): void {
     this.prunePairings()
     const pairing = this.pairings.get(requestId)
-    if (!pairing) return undefined
+    if (!pairing) return
     this.pairings.delete(requestId)
-    return pairing
+    this.decidedRequests.set(requestId, pairing.expiresAt)
+    this.pendingDecisions.set(requestId, { decision, expiresAt: pairing.expiresAt })
+    this.flushControlFrames()
   }
 
   private prunePairings(): void {
@@ -508,14 +464,7 @@ export class ServiceNode {
       const accept = (): void => settle()
       this.handshakeAccept = accept
       socket.on('open', () => {
-        if (!current() || this.socket !== socket) {
-          try {
-            socket.terminate()
-          } catch {
-            /* already gone */
-          }
-          return
-        }
+        if (!current() || this.socket !== socket) return socket.terminate()
         this.connected = false
         this.lastFrameAt = this.now()
         this.startHeartbeat()
@@ -550,10 +499,7 @@ export class ServiceNode {
         const finalize = (): void => {
           if (finished) return
           finished = true
-          if (bodyTimer) {
-            clearTimeout(bodyTimer)
-            bodyTimer = undefined
-          }
+          clearTimeout(bodyTimer)
           const bodyText = Buffer.concat(chunks).toString('utf8')
           const authFailure = isConfirmedNodeAuthRejection(status, bodyText)
           if (authFailure && current()) {
@@ -624,35 +570,24 @@ export class ServiceNode {
   private startHeartbeat(): void {
     this.stopHeartbeat()
     this.heartbeatTimer = setInterval(() => {
-      this.send({ t: 'ping', at: this.now() })
-    }, TUNNEL_HEARTBEAT_INTERVAL_MS)
-    this.heartbeatTimer.unref?.()
-    this.heartbeatWatchdog = setInterval(() => {
-      if (!this.socket) return
-      if (this.now() - this.lastFrameAt < TUNNEL_HEARTBEAT_TIMEOUT_MS) return
+      const now = this.now()
+      if (now - this.lastFrameAt < TUNNEL_HEARTBEAT_TIMEOUT_MS) {
+        this.send({ t: 'ping', at: now })
+        return
+      }
       this.lastError = new ServiceNodeError(
         '长时间没有收到节点的数据，正在重新连接。',
         'The relay timed out. Reconnecting…',
       )
       this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: this.lastError.message })
-      try {
-        this.socket?.terminate()
-      } catch {
-        /* close handler reconnects */
-      }
+      this.socket?.terminate()
     }, TUNNEL_HEARTBEAT_INTERVAL_MS)
-    this.heartbeatWatchdog.unref?.()
+    this.heartbeatTimer.unref?.()
   }
 
   private stopHeartbeat(): void {
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer)
-      this.heartbeatTimer = undefined
-    }
-    if (this.heartbeatWatchdog) {
-      clearInterval(this.heartbeatWatchdog)
-      this.heartbeatWatchdog = undefined
-    }
+    clearInterval(this.heartbeatTimer)
+    this.heartbeatTimer = undefined
   }
 
   private async ensureCredential(generation: number): Promise<string> {
@@ -746,19 +681,8 @@ export class ServiceNode {
   private send(frame: TunnelFrame, payload?: Uint8Array): boolean {
     const socket = this.socket
     if (!socket || socket.readyState !== socket.OPEN) return false
-    let data: Buffer
     try {
-      data = encodeTunnelFrame(frame, payload)
-    } catch (failure) {
-      // An oversized frame is a programming error: log the reason, never the payload.
-      this.log('service-node-error', {
-        origin: this.origin,
-        hostId: this.hostId,
-        message: failure instanceof Error ? failure.message : '发送隧道帧失败。',
-      })
-      return false
-    }
-    try {
+      const data = encodeTunnelFrame(frame, payload)
       socket.send(data, { binary: true, compress: shouldCompressTunnelFrame(frame, payload) }, (failure) => {
         if (!failure) return
         this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message: '向节点发送数据失败。' })
@@ -790,7 +714,7 @@ export class ServiceNode {
       return
     }
     try {
-      if (!this.connected && this.active) this.becomeConnected()
+      if (!this.connected) this.becomeConnected()
       this.handle(decoded.frame, decoded.payload)
     } catch (failure) {
       this.discardFrame(failure instanceof Error ? failure.message : '无法处理节点的隧道帧。')
@@ -834,11 +758,7 @@ export class ServiceNode {
       'The relay sent an invalid frame. Reconnecting…',
     )
     this.log('service-node-error', { origin: this.origin, hostId: this.hostId, message })
-    try {
-      socket.terminate()
-    } catch {
-      /* the close handler reconnects */
-    }
+    socket.terminate()
   }
 
   private handle(frame: TunnelFrame, payload: Uint8Array): void {
