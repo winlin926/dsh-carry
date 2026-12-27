@@ -38,7 +38,9 @@
   }
 
   function isValidCredential(value) {
-    return typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{16,128}$/.test(value)
+    return (
+      typeof value === 'string' && /^(?:relay-[a-f0-9]{64}|[A-Za-z0-9_-]{1,64})\.[A-Za-z0-9_-]{16,128}$/.test(value)
+    )
   }
 
   function domainMatches(cookieDomain, hostname) {
@@ -88,67 +90,6 @@
     })
   }
 
-  async function mirrorDeviceCookie(fromOrigin, toOrigin, id) {
-    let ok = false
-    let count = 0
-    let skipped = 0
-    try {
-      const [fromList, toList] = await Promise.all([
-        browser.cookies.getAll({ url: fromOrigin + '/' }),
-        browser.cookies.getAll({ url: toOrigin + '/' }),
-      ])
-      for (const item of fromList) {
-        if (item?.name !== 'dsh_rc' || typeof item.value !== 'string') continue
-        const path = typeof item.path === 'string' && item.path.startsWith('/') ? item.path : '/'
-        // Only a secure public credential may seed an HTTPS LAN mirror. A previous mirror value is
-        // stale after re-pairing and is overwritten below; plain HTTP LAN never reaches this code.
-        if (!item.secure) continue
-        const expectedHttpOnly = Boolean(item.httpOnly)
-        const matched =
-          Array.isArray(toList) &&
-          toList.some(
-            (existing) =>
-              existing?.name === 'dsh_rc' &&
-              existing.value === item.value &&
-              (existing.path || '/') === path &&
-              existing.secure === true &&
-              Boolean(existing.httpOnly) === expectedHttpOnly,
-          )
-        if (matched) {
-          count += 1
-          skipped += 1
-          ok = true
-          continue
-        }
-        const details = {
-          url: toOrigin + path,
-          name: item.name,
-          value: item.value,
-          path,
-          secure: true,
-          httpOnly: expectedHttpOnly,
-        }
-        if (item.sameSite) details.sameSite = item.sameSite
-        try {
-          await browser.cookies.set(details)
-          count += 1
-          ok = true
-        } catch (_err) {
-          // Try the next applicable path; failure leaves the public fallback intact.
-        }
-      }
-    } catch (_err) {
-      ok = false
-    }
-    safePost({
-      type: 'cookieMirrorResult',
-      id: id || null,
-      ok,
-      count,
-      skipped: skipped > 0 && skipped === count,
-    })
-  }
-
   async function setOriginCookie(origin, credential, id, maxAge) {
     let ok = false
     if (!isCanonicalHttpOrigin(origin) || !isValidCredential(credential)) {
@@ -191,13 +132,6 @@
       if (message.type === 'getCookies') {
         trackedOrigins.add(origin)
         void pushCookies(origin, typeof message.id === 'string' ? message.id : null)
-      } else if (message.type === 'mirrorCookie') {
-        const toOrigin = typeof message.toOrigin === 'string' ? message.toOrigin : ''
-        if (!isSecureOrigin(origin) || !isSecureOrigin(toOrigin) || origin === toOrigin) {
-          safePost({ type: 'cookieMirrorResult', id: message.id || null, ok: false, count: 0 })
-          return
-        }
-        void mirrorDeviceCookie(origin, toOrigin, typeof message.id === 'string' ? message.id : null)
       } else if (message.type === 'setOriginCookie') {
         void setOriginCookie(
           origin,

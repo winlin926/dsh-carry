@@ -1,7 +1,7 @@
 import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto'
 import { closeSync, ftruncateSync, mkdirSync, openSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
@@ -1548,6 +1548,44 @@ describe('dual independent LAN and public credentials', () => {
       expect(denied.status).toBe(403)
       expect(denied.headers.get('x-dsh-access')).toBe('revoked')
     }
+  })
+
+  it('prepares one grant over an authenticated relay, proves LAN possession and stops on revocation', async () => {
+    const f = await fixture({
+      discovery: TEST_DISCOVERY,
+      addresses: ['127.0.0.1'],
+      relayDevice: (mark) => (mark === 'relay-mark' ? f.pairing.list()[0]?.id : undefined),
+    })
+    const prepare = (known?: string) =>
+      fetch(`${f.base}/rc/connection`, {
+        method: 'POST',
+        headers: { origin: f.base, [RELAY_MARK]: 'relay-mark' },
+        body: JSON.stringify({ version: 1, known }),
+      })
+    expect((await f.post('/rc/connection', { version: 1 }, f.cookie)).status).toBe(403)
+    const issued = await prepare()
+    expect(issued.headers.get('set-cookie')).toBeNull()
+    const { credential, deviceId, fingerprint, lanOrigins } = await issued.json()
+    expect(fingerprint).toBe(TEST_FINGERPRINT)
+    expect(lanOrigins).toEqual([f.base])
+    const key = createHash('sha256').update(credential.split('.')[1]).digest()
+    const known = createHash('sha256').update(key.toString('hex')).digest('base64url')
+    expect((await (await prepare(known)).json()).credential).toBeUndefined()
+    const nonce = 'a'.repeat(32)
+    const proof = (headers = {}) =>
+      fetch(`${f.base}/rc/lan-proof`, {
+        headers: {
+          'x-dsh-device': deviceId,
+          'x-dsh-challenge': nonce,
+          ...headers,
+        },
+      })
+    expect((await proof({ 'x-forwarded-for': '192.0.2.1' })).status).toBe(403)
+    expect((await (await proof()).json()).proof).toBe(
+      createHmac('sha256', key).update(`dsh-lan-v1\n${deviceId}\n${f.base}\n${nonce}`).digest('base64url'),
+    )
+    f.pairing.revoke(deviceId)
+    expect((await proof()).status).toBe(403)
   })
 
   it('issues LAN credentials only to primary cookies or relay sessions, with its own rate limit', async () => {

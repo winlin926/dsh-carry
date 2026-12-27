@@ -1,6 +1,7 @@
 import { GatewayTransitions, type GatewaySession } from './gateway-transitions.js'
 import { Usage } from './usage.js'
 import { join } from 'node:path'
+import { sign } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { bootScript } from '../boot.js'
 import { DirectHost } from '../direct/peer.js'
@@ -680,6 +681,8 @@ export class HostController {
             index: () => this.renderIndex(),
             boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
             discovery: () => this.discoveryDocument(),
+            signConnection: (statement) =>
+              sign(null, Buffer.from(statement), this.options.hostIdentity.privateKey).toString('base64url'),
             lanTls: tls,
             addresses: (local) => (local && PRIVATE_IPV4.test(local) ? [local] : lanAddresses()),
             public: publicGateway

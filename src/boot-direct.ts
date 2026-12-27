@@ -33,6 +33,7 @@ export interface RemoteDirectOptions extends DirectStreamOptions {
   signalPath: string
   visible?: () => boolean
   preference: () => RoutePreference
+  allowDirect?: () => boolean
   localPreference?: () => RoutePreference | undefined
   network?: () => NetworkHint
   routeMemory?: RouteMemoryAccess
@@ -111,6 +112,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
     if (options.routeMemory?.read(fp)?.line === 'upstream') options.routeMemory.clear?.(fp)
   }
   const policyDecision = (hint: NetworkHint, now = Date.now()) => {
+    if (options.allowDirect?.() === false) return { allowed: false, reason: 'restricted' }
     const remembered = options.routeMemory?.read(networkFingerprint(hint))
     const allowed = directAttemptAllowed(hint, remembered, selector.upstreamFailures, now)
     if (allowed) return { allowed: true }
@@ -133,7 +135,15 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
   const newId = (): string => 'r' + (++sequence).toString(36)
 
-  const streams = createDirectStreams(options, () => (selector.ready ? channel : undefined), newId, send)
+  const streams = createDirectStreams(
+    options,
+    () => (selector.ready ? channel : undefined),
+    newId,
+    send,
+    (ms, bytes) => {
+      if (bytes >= 65536) selector.traffic.direct.record(ms, false, bytes)
+    },
+  )
   function selectLine(reason?: string): void {
     const { changed } = selector.select(Date.now())
     if (changed) {
@@ -200,6 +210,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
   }
 
   function probeUpstream(): Promise<void> {
+    if (options.allowDirect?.() === false) return Promise.resolve()
     if (publicProbe || closed) return publicProbe ?? Promise.resolve()
     const generation = probeGeneration
     const started = Date.now()
@@ -520,7 +531,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
 
   async function start(force = false): Promise<void> {
     const hint = currentHint()
-    if (!force) {
+    if (!force || options.allowDirect?.() === false) {
       const policy = policyDecision(hint)
       if (!policy.allowed) {
         pauseIce('跳过自动直连探测：' + policy.reason, 'skipped-' + policy.reason)
@@ -685,10 +696,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
         remembered: recallLine() ?? null,
       }
     },
+    sample(line: DirectRouteLine, ms: number, failed: boolean, bytes?: number) {
+      selector.traffic[line].record(ms, failed, bytes)
+    },
     probe: probeUpstream,
     invalidateUpstream,
     resetIceBackoff,
     reprobe(nextPreference?: RoutePreference) {
+      if (options.allowDirect?.() === false) return
       resetIceBackoff(nextPreference !== 'public')
       const manual = nextPreference === 'lan' || nextPreference === 'public'
       if (manual) {
@@ -725,7 +740,10 @@ export function remoteDirect(options: RemoteDirectOptions) {
           options.clearTimeout(retry)
           retry = undefined
         }
-        if (peer && channel?.readyState !== 'open') {
+        if (options.allowDirect?.() === false) {
+          invalidateUpstream()
+          if (peer) releasePeer('直连已停用。')
+        } else if (peer && channel?.readyState !== 'open') {
           tearDownStalePeer('原生网络状态就绪，取消无效直连协商。')
         }
         pauseIce('跳过自动直连探测：' + policy.reason, 'skipped-' + policy.reason)
@@ -758,9 +776,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
       return false
     },
     checkLines(networkChanged = false) {
+      if (options.allowDirect?.() === false) return
       resetUpstreamBackoff()
       const hint = currentHint()
       const fp = networkFingerprint(hint)
+      if (networkChanged) {
+        selector.traffic.direct.reset()
+        selector.traffic.upstream.reset()
+      }
       const fpChanged = lastKnownFingerprint !== '' && fp !== lastKnownFingerprint
       lastKnownFingerprint = fp
       if (peer && channel?.readyState === 'open') {
@@ -775,7 +798,6 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const canAttempt = !icePaused || maybeResumeIce()
       if (!peer && canAttempt) void start()
     },
-    reconnectSockets: streams.reconnectSockets,
     start,
     stop,
     fetch: streams.fetch,

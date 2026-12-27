@@ -2,6 +2,21 @@ package com.winlin926.dshcarry.model
 
 import com.winlin926.dshcarry.net.HostUrlPolicy
 
+enum class ConnectionMode(val wire: String) {
+    AUTO("auto"), LAN_ONLY("lan-only"), PUBLIC_ONLY("public-only");
+
+    fun allows(type: HostRouteType) = when (this) {
+        AUTO -> true
+        LAN_ONLY -> type == HostRouteType.LAN
+        PUBLIC_ONLY -> type != HostRouteType.LAN
+    }
+
+    companion object {
+        // Old origin pins allowed failover. Never turn one into an exclusive restriction.
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value } ?: AUTO
+    }
+}
+
 enum class HostRouteType(val wire: String) {
     LAN("lan"),
     PUBLIC("public"),
@@ -65,11 +80,13 @@ fun HostRecord.effectiveRoutes(): List<HostRoute> {
     return listOf(HostRoute(HostRouteType.forHost(kind, origin), origin)) + declared
 }
 
+fun HostRecord.allowedRoutes() = effectiveRoutes().filter { mode.allows(it.type) }
+
 fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
-    val states = effectiveRoutes().map { route ->
+    val states = allowedRoutes().map { route ->
         val probe = probes[route.origin] ?: RouteProbe()
         val mismatch = probe.fingerprint != null &&
-            (fingerprint != null || route.origin != origin) && probe.fingerprint != fingerprint
+            (fingerprint != null || route.origin != origin) && probe.fingerprint != fingerprintFor(route.origin)
         if (mismatch) HostRouteState(route, RouteHealth.OFFLINE, null)
         else HostRouteState(route, probe.health, probe.latencyMs)
     }
@@ -87,15 +104,7 @@ fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
         states.any { it.health == RouteHealth.UNKNOWN } -> RouteHealth.UNKNOWN
         else -> RouteHealth.OFFLINE
     }
-    val preferred = preferredRouteOrigin?.let { pref ->
-        states.firstOrNull { it.route.origin == pref }
-    }
-    val activeOrigin = when {
-        preferred != null && preferred.health == RouteHealth.ONLINE -> preferred.route.origin
-        fastest != null -> fastest.route.origin
-        preferred != null && preferred.health != RouteHealth.OFFLINE -> preferred.route.origin
-        else -> origin
-    }
+    val activeOrigin = fastest?.route?.origin ?: states.firstOrNull()?.route?.origin.orEmpty()
     return HostRouteView(
         routes = ordered,
         fastest = fastest,

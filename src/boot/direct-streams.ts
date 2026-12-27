@@ -35,6 +35,7 @@ export function createDirectStreams(
   activeChannel: () => RTCDataChannel | undefined,
   newId: () => string,
   send: (type: DirectFrameType, id: string, data: Uint8Array) => void,
+  onDownload?: (ms: number, bytes: number) => void,
 ) {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
@@ -43,6 +44,8 @@ export function createDirectStreams(
     reject: (error: unknown) => void
     head: boolean
     openSent: boolean
+    firstByte?: number
+    downloaded?: number
     progressed: number
     timer?: ReturnType<typeof options.setTimeout>
     cleanup?: () => void
@@ -194,6 +197,7 @@ export function createDirectStreams(
       }
       call.controller = controller
       call.progressed = Date.now()
+      if (status === 200 && call.timer !== undefined) call.firstByte = call.progressed
       if (
         headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'text/event-stream' &&
         call.timer !== undefined
@@ -216,6 +220,7 @@ export function createDirectStreams(
       if (call?.controller && frame.payload.length) {
         try {
           call.controller.enqueue(frame.payload.slice())
+          call.downloaded = (call.downloaded ?? 0) + frame.payload.length
           call.progressed = Date.now()
           if (call.controller.desiredSize !== null && call.controller.desiredSize <= 0 && !call.flowPaused) {
             call.flowPaused = true
@@ -239,6 +244,8 @@ export function createDirectStreams(
         } catch {
           /* already closed */
         }
+        if (call.firstByte && call.downloaded && !call.flowPaused)
+          onDownload?.(Date.now() - call.firstByte, call.downloaded)
         settle(frame.id)
       }
       return
@@ -265,9 +272,6 @@ export function createDirectStreams(
       const previousSockets = [...sockets.values()]
       sockets.clear()
       for (const { socket } of previousSockets) socket.emitClose(1006, reason, false)
-    },
-    reconnectSockets() {
-      for (const { socket } of sockets.values()) socket.close()
     },
     async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
       const base = options.baseUrl()

@@ -42,9 +42,9 @@ class LaunchRouterPolicyTest {
         val record = HostRecord("h1", "desktop", public, HostRecord.KIND_GATEWAY,
             routes = listOf(HostRoute(HostRouteType.LAN, lan)))
         val wifi = NetworkState("wifi", false)
-        assertEquals(listOf(lan), LanEntryPolicy.selectCandidates(record, public, wifi))
-        assertTrue(LanEntryPolicy.selectCandidates(record, lan, wifi).isEmpty())
-        assertTrue(LanEntryPolicy.selectCandidates(record, "https://other.example", wifi).isEmpty())
+        assertEquals(listOf(lan), ConnectionPolicy.selectCandidates(record, public, wifi))
+        assertTrue(ConnectionPolicy.selectCandidates(record, lan, wifi).isEmpty())
+        assertTrue(ConnectionPolicy.selectCandidates(record, "https://other.example", wifi).isEmpty())
     }
 
     @Test
@@ -58,14 +58,14 @@ class LaunchRouterPolicyTest {
                 ProbeResult(online = true, latencyMs = 12L)
             },
         )
-        prefetcher.start("https://dsh.example", "http://192.168.8.176:43128", 1_000L)
-        val handle = prefetcher.consume("https://dsh.example/", "http://192.168.8.176:43128/")
+        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
+        val handle = prefetcher.consumeCandidates("https://dsh.example/", listOf("http://192.168.8.176:43128/"))
         assertNotNull(handle)
-        val snapshot = handle!!.await()
+        val snapshot = handle!!.awaitFirstMatch(null)!!
         assertTrue(snapshot.result.online)
         assertEquals(12L, snapshot.result.latencyMs)
         assertEquals(25L, snapshot.elapsedMs)
-        assertNull(prefetcher.consume("https://dsh.example", "http://192.168.8.176:43128"))
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128")))
     }
 
     @Test
@@ -79,9 +79,9 @@ class LaunchRouterPolicyTest {
                 ProbeResult(online = true, latencyMs = 10L)
             },
         )
-        prefetcher.start("https://dsh.example", "http://192.168.8.176:43128", 1_000L)
+        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
         clock.set(4_051L)
-        assertNull(prefetcher.consume("https://dsh.example", "http://192.168.8.176:43128", maxAgeMs = 3_000L))
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), maxAgeMs = 3_000L))
     }
 
     @Test
@@ -100,14 +100,14 @@ class LaunchRouterPolicyTest {
                 }
             },
         )
-        prefetcher.start("https://dsh.example", "http://192.168.8.176:43128", 1_000L)
-        assertNull(prefetcher.consume("https://other.example", "http://192.168.8.176:43128"))
-        assertNull(prefetcher.consume("https://dsh.example", "http://192.168.8.176:43128"))
+        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
+        assertNull(prefetcher.consumeCandidates("https://other.example", listOf("http://192.168.8.176:43128")))
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128")))
 
-        prefetcher.start("https://dsh.example", "http://192.168.8.176:43128", 1_000L)
-        assertNull(prefetcher.consume("https://dsh.example", "http://192.168.8.99:43128"))
+        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.99:43128")))
         gate.complete(Unit)
-        assertTrue(cancelled.get() || prefetcher.consume("https://dsh.example", "http://192.168.8.176:43128") == null)
+        assertTrue(cancelled.get() || prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128")) == null)
     }
 
     @Test
@@ -128,17 +128,17 @@ class LaunchRouterPolicyTest {
                 }
             },
         )
-        prefetcher.start("https://dsh.example", "http://192.168.8.176:43128", 1_000L)
-        val handle = prefetcher.consume("https://dsh.example", "http://192.168.8.176:43128")
+        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
+        val handle = prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"))
         assertNotNull(handle)
-        val snapshot = handle!!.await()
+        val snapshot = handle!!.awaitFirstMatch(null)!!
         assertEquals(listOf(666L, 850L), budgets)
         assertEquals(ProbeOutcome.ONLINE, snapshot.result.outcome)
         assertEquals(180L, snapshot.elapsedMs)
     }
 
     @Test
-    fun selectCandidatesOrdersHttpsAndPreferredFirstAndSupportsCellularVpn() {
+    fun selectCandidatesOrdersHttpsFirstAndSupportsCellularVpn() {
         val pub = "https://dsh.example"
         val lanHttp1 = "http://192.168.137.1:43128"
         val lanHttp2 = "http://192.168.1.50:43128"
@@ -158,23 +158,15 @@ class LaunchRouterPolicyTest {
         )
         assertEquals(
             listOf(lanHttps, lanHttp1, lanHttp2),
-            LanEntryPolicy.selectCandidates(record, pub, NetworkState("wifi", false)),
+            ConnectionPolicy.selectCandidates(record, pub, NetworkState("wifi", false)),
         )
         assertEquals(
             listOf(lanHttps, lanHttp1, lanHttp2),
-            LanEntryPolicy.selectCandidates(record, pub, NetworkState("cellular", true)),
+            ConnectionPolicy.selectCandidates(record, pub, NetworkState("cellular", true)),
         )
         assertEquals(
             emptyList<String>(),
-            LanEntryPolicy.selectCandidates(record, pub, NetworkState("cellular", false)),
-        )
-        assertEquals(
-            listOf(lanHttp2, lanHttps, lanHttp1),
-            LanEntryPolicy.selectCandidates(
-                record.copy(preferredRouteOrigin = lanHttp2),
-                pub,
-                NetworkState("ethernet", false),
-            ),
+            ConnectionPolicy.selectCandidates(record, pub, NetworkState("cellular", false)),
         )
     }
 
@@ -223,98 +215,6 @@ class LaunchRouterPolicyTest {
     }
 
     @Test
-    fun manualPublicPreferencePrefersPublicButKeepsLanAsTemporaryFallback() {
-        val pub = "https://dsh.example"
-        val relay = "https://relay.example"
-        val lan = "http://192.168.1.50:43128"
-        val lanHttps = "https://lan.example"
-        val record = HostRecord(
-            id = "h1",
-            name = "desktop",
-            origin = pub,
-            kind = HostRecord.KIND_GATEWAY,
-            fingerprint = "fp-1",
-            routes = listOf(
-                HostRoute(HostRouteType.PUBLIC, pub),
-                HostRoute(HostRouteType.LAN, lan),
-                HostRoute(HostRouteType.LAN, lanHttps),
-            ),
-            preferredRouteOrigin = pub,
-        )
-        // The canonical public route is tried first; LAN stays armed as the temporary fallback.
-        assertTrue(LanEntryPolicy.prefersUpstreamEntry(record, pub, null))
-        assertTrue(!LanEntryPolicy.prefersUpstreamEntry(record, pub, requestedEntryOrigin = lanHttps))
-        assertEquals(listOf(lanHttps, lan), LanEntryPolicy.selectCandidates(record, pub, NetworkState("wifi", false)))
-        // A preference for another live public route is ordered ahead of LAN and never rewritten.
-        val preferredRelay = record.copy(
-            routes = record.routes + HostRoute(HostRouteType.PUBLIC, relay),
-            preferredRouteOrigin = relay,
-        )
-        assertTrue(!LanEntryPolicy.prefersUpstreamEntry(preferredRelay, pub, null))
-        assertEquals(
-            listOf(relay, lanHttps, lan),
-            LanEntryPolicy.alternateEntries(preferredRelay, pub, NetworkState("wifi", false), null, null, { false }, { null }),
-        )
-        // While probing, the manual public preference wins over LAN; LAN stays the deferred fallback.
-        val prefer = LanEntryPolicy.probePreference(preferredRelay, listOf(relay, lanHttps, lan))
-        assertTrue(prefer(relay))
-        assertTrue(!prefer(lanHttps))
-        assertTrue(!prefer(lan))
-        assertEquals(relay, preferredRelay.preferredRouteOrigin)
-    }
-
-    @Test
-    fun stalePreferenceIsIgnoredAndLanStillFallsBack() {
-        val pub = "https://dsh.example"
-        val lan = "http://192.168.1.50:43128"
-        val record = HostRecord(
-            id = "h1",
-            name = "desktop",
-            origin = pub,
-            kind = HostRecord.KIND_GATEWAY,
-            fingerprint = "fp-1",
-            routes = listOf(HostRoute(HostRouteType.PUBLIC, pub), HostRoute(HostRouteType.LAN, lan)),
-            preferredRouteOrigin = "https://gone.example",
-        )
-        assertNull(LanEntryPolicy.livePreference(record))
-        assertTrue(!LanEntryPolicy.prefersUpstreamEntry(record, pub, null))
-        assertEquals(listOf(lan), LanEntryPolicy.selectCandidates(record, pub, NetworkState("wifi", false)))
-        val pairedLan = record.copy(origin = lan, routes = emptyList())
-        assertEquals(
-            listOf(lan),
-            LanEntryPolicy.alternateEntries(record, pub, NetworkState("wifi", false), null, null, { false }) {
-                if (it == lan) pairedLan else null
-            },
-        )
-        assertEquals(pub, LanEntryPolicy.publicFallbackOrigin(record, lan))
-        assertEquals("https://gone.example", record.preferredRouteOrigin)
-    }
-
-    @Test
-    fun preferredLanStillFallsBackToPublicUpstreamWhenLanCannotBeUsed() = runBlocking {
-        val pub = "https://dsh.example"
-        val lan = "https://lan.dsh.example"
-        val record = HostRecord(
-            id = "h1",
-            name = "desktop",
-            origin = pub,
-            kind = HostRecord.KIND_GATEWAY,
-            fingerprint = "fp-1",
-            routes = listOf(HostRoute(HostRouteType.PUBLIC, pub), HostRoute(HostRouteType.LAN, lan)),
-            preferredRouteOrigin = lan,
-        )
-        assertTrue(!LanEntryPolicy.prefersUpstreamEntry(record, pub, null))
-        val candidates = LanEntryPolicy.alternateEntries(record, pub, NetworkState("wifi", false), null, null, { false }, { null })
-        assertEquals(listOf(lan), candidates)
-        // An offline or unauthorized LAN candidate yields no winner; the session then loads the public canonical.
-        val offline = LanFastProbe.probeParallel(candidates, record.fingerprint, budgetMs = 200L, probeFn = { _, _ -> ProbeResult.OFFLINE })
-        assertNull(offline)
-        val unauthorized = LanFastProbe.probeParallel(candidates, record.fingerprint, budgetMs = 200L, probeFn = { _, _ -> ProbeResult(true, 5L, fingerprint = "fp-1") }) { false }
-        assertNull(unauthorized)
-        assertEquals(lan, record.preferredRouteOrigin)
-    }
-
-    @Test
     fun lanPairedHostKeepsPublicRoutesAsFallbackOnLocalWifi() {
         val lan = "http://192.168.1.10:43128"
         val otherLan = "https://lan.example"
@@ -334,17 +234,8 @@ class LaunchRouterPolicyTest {
         val wifi = NetworkState("wifi", false)
         assertEquals(
             listOf(otherLan, pub),
-            LanEntryPolicy.alternateEntries(record, lan, wifi, null, null, { false }, { null }),
+            ConnectionPolicy.alternateEntries(record, lan, wifi, null, null, { false }, { null }),
         )
-        // No manual pin: concurrent LAN and PUBLIC probes race by real latency, arrival order wins.
-        val fastest = LanEntryPolicy.probePreference(record, listOf(otherLan, pub))
-        assertTrue(fastest(otherLan))
-        assertTrue(fastest(pub))
-        val pinnedLan = LanEntryPolicy.probePreference(record.copy(preferredRouteOrigin = otherLan), listOf(otherLan, pub))
-        assertTrue(pinnedLan(otherLan))
-        assertTrue(!pinnedLan(pub))
-        val cellular = LanEntryPolicy.probePreference(record.copy(preferredRouteOrigin = otherLan), listOf(pub))
-        assertTrue(cellular(pub))
     }
 
     @Test
@@ -352,46 +243,20 @@ class LaunchRouterPolicyTest {
         val lan = "http://192.168.1.10:43128"
         val pub = "https://dsh.example"
         val relay = "https://relay.example"
-        assertTrue(LanEntryPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.UNAUTHORIZED))
-        assertTrue(LanEntryPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.REVOKED))
-        assertTrue(!LanEntryPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.TRANSIENT_ERROR))
-        assertTrue(!LanEntryPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.AUTHORIZED))
+        assertTrue(ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.UNAUTHORIZED))
+        assertTrue(ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.REVOKED))
+        assertTrue(!ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.TRANSIENT_ERROR))
+        assertTrue(!ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.AUTHORIZED))
         // Probe failures and transient auth errors never enter the rejected list, so they stay on upstream.
-        assertNull(LanEntryPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = emptyList(), requestedEntryOrigin = pub))
+        assertNull(ConnectionPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = emptyList(), requestedEntryOrigin = pub))
         // A reachable public entry rejected by the server is kept for a LAN canonical...
-        assertEquals(pub, LanEntryPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = listOf(pub), requestedEntryOrigin = null))
+        assertEquals(pub, ConnectionPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = listOf(pub), requestedEntryOrigin = null))
         // ...and an explicit entry the user picked is preferred when several were rejected.
-        assertEquals(relay, LanEntryPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = listOf(pub, relay), requestedEntryOrigin = relay))
+        assertEquals(relay, ConnectionPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = listOf(pub, relay), requestedEntryOrigin = relay))
         // A public canonical stays authoritative and is never replaced by a rejected LAN entry.
-        assertNull(LanEntryPolicy.unauthorizedFallback(canonicalIsLan = false, rejected = listOf(lan, pub), requestedEntryOrigin = lan))
-        assertTrue(!LanEntryPolicy.isLanOrigin(HostRecord("h", "PC", pub, HostRecord.KIND_GATEWAY, "fp"), pub))
-        assertTrue(LanEntryPolicy.isLanOrigin(HostRecord("h", "PC", lan, HostRecord.KIND_LAN, "fp"), lan))
-    }
-
-    @Test
-    fun publicFallbackAnsweringFirstWaitsForLocalLanCandidateAndWinsWhenLanIsRejected() = runBlocking {
-        val lan = "http://192.168.1.10:43128"
-        val pub = "https://dsh.example"
-        fun prefetcher() = LanPrefetcher(
-            dispatcher = Dispatchers.Default,
-            probeFn = { origin, _ ->
-                if (origin == pub) ProbeResult(online = true, latencyMs = 5L, fingerprint = "fp-1")
-                else {
-                    delay(80L)
-                    ProbeResult(online = true, latencyMs = 60L, fingerprint = "fp-1")
-                }
-            },
-        )
-        val first = prefetcher()
-        first.startCandidates(pub, listOf(lan, pub), 1_000L)
-        val lanHandle = first.consumeCandidates(pub, listOf(lan, pub))!!
-        assertEquals(lan, lanHandle.awaitFirstMatch(expectedFingerprint = "fp-1", prefer = { it == lan })?.origin)
-
-        val second = prefetcher()
-        second.startCandidates(pub, listOf(lan, pub), 1_000L)
-        val pubHandle = second.consumeCandidates(pub, listOf(lan, pub))!!
-        val winner = pubHandle.awaitFirstMatch(expectedFingerprint = "fp-1", prefer = { it == lan }) { it == pub }
-        assertEquals(pub, winner?.origin)
+        assertNull(ConnectionPolicy.unauthorizedFallback(canonicalIsLan = false, rejected = listOf(lan, pub), requestedEntryOrigin = lan))
+        assertTrue(!ConnectionPolicy.isLanOrigin(HostRecord("h", "PC", pub, HostRecord.KIND_GATEWAY, "fp"), pub))
+        assertTrue(ConnectionPolicy.isLanOrigin(HostRecord("h", "PC", lan, HostRecord.KIND_LAN, "fp"), lan))
     }
 
     @Test
@@ -427,7 +292,7 @@ class LaunchRouterPolicyTest {
         val lan = "http://192.168.2.2"
         val host = HostRecord("id", "Home", public, "gateway", "known",
             routes = listOf(HostRoute(HostRouteType.LAN, lan)))
-        val candidates = LanEntryPolicy.launchCandidates(host, public, NetworkState("wifi", false), null, null, { false }, { null })
+        val candidates = ConnectionPolicy.launchCandidates(host, public, NetworkState("wifi", false), null, null, { false }, { null })
         assertEquals(listOf(lan, public), candidates)
         val checkingLan = CompletableDeferred<Unit>()
         val winner = withTimeoutOrNull(1500L) {

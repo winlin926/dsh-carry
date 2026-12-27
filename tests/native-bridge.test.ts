@@ -227,18 +227,6 @@ it.each([
   expect(bg.cookies.set).not.toHaveBeenCalled()
 })
 
-it('keeps mirrorCookie strictly HTTPS-to-HTTPS', async () => {
-  const bg = loadBackground()
-  bg.receive({ type: 'mirrorCookie', origin: 'https://dsh.example.com', toOrigin: 'http://192.168.1.10', id: 'm-1' })
-  await vi.waitFor(() =>
-    expect(bg.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'cookieMirrorResult', id: 'm-1', ok: false }),
-    ),
-  )
-  expect(bg.cookies.getAll).not.toHaveBeenCalled()
-  expect(bg.cookies.set).not.toHaveBeenCalled()
-})
-
 it('persists the redeemed HTTPS cookie for the lifetime supplied by the gateway', async () => {
   const bg = loadBackground()
   const before = Math.floor(Date.now() / 1000)

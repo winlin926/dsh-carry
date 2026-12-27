@@ -1,4 +1,5 @@
-import { HASHED_ASSET_PATH, PACKAGE_HASHED_ASSET_PATH, ASSET_REV } from '../shared/asset-patterns.js'
+import { ASSET_REV } from '../shared/asset-patterns.js'
+import versionedAsset from '../shared/versioned-asset.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline, type Duplex } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
@@ -14,7 +15,6 @@ const OPEN = 1
 /** Bound the upstream WebSocket handshake so a stalled Host cannot pin both sockets forever. */
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 12_000
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable'
-const STATIC_ASSET_EXT = /\.(?:js|mjs|css|woff2?|svg|png|webp)$/i
 const NO_STORE_DIRECTIVE = /(?:^|,)\s*no-store\s*(?:,|$)/i
 const S_MAXAGE_DIRECTIVE = /(?:^|,)\s*s-maxage\s*=\s*[^,\s]+(?=\s*(?:,|$))/gi
 const MAX_CACHE_ENTRY_BYTES = 4 * 1024 * 1024
@@ -41,16 +41,7 @@ interface CacheEntry {
 
 /** Versioned static assets can bypass revalidation even over plain HTTP on the LAN. */
 export function immutableAssetCacheControl(url: URL): string | undefined {
-  if (HASHED_ASSET_PATH.test(url.pathname) || PACKAGE_HASHED_ASSET_PATH.test(url.pathname))
-    return IMMUTABLE_CACHE_CONTROL
-  const rev = url.searchParams.get('rev')
-  if (rev !== null && ASSET_REV.test(rev)) {
-    if (url.pathname === '/plugins/' && url.search.startsWith('??')) return IMMUTABLE_CACHE_CONTROL
-    if (STATIC_ASSET_EXT.test(url.pathname) && !/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/i.test(url.pathname)) {
-      return IMMUTABLE_CACHE_CONTROL
-    }
-  }
-  return undefined
+  return versionedAsset(url, ASSET_REV) ? IMMUTABLE_CACHE_CONTROL : undefined
 }
 
 export class GatewayProxy {

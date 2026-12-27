@@ -3,6 +3,8 @@ package com.winlin926.dshcarry.data
 import android.content.Context
 import android.net.Uri
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
+import com.winlin926.dshcarry.engine.ParkedSession
+import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
@@ -18,12 +20,11 @@ import java.util.UUID
 
 /**
  * SharedPreferences + JSON store for non-secret host metadata only.
- * Cookies stay in WebView CookieManager and are expired on delete; they are never serialized here.
+ * Authentication material is never serialized here.
  */
 class HostStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val lock = Any()
 
     fun getAll(): List<HostRecord> = synchronized(lock) {
         load().sortedWith(compareByDescending<HostRecord> { it.lastUsedAt }.thenBy { it.name.lowercase() })
@@ -59,7 +60,17 @@ class HostStore(context: Context) {
 
     fun setRevoked(origin: String, revoked: Boolean) {
         val key = "revoked:$origin"
-        if (revoked) prefs.edit().putBoolean(key, true).apply() else prefs.edit().remove(key).apply()
+        if (!revoked) {
+            prefs.edit().remove(key).apply()
+            return
+        }
+        val host = findByOriginOrRoute(origin)
+        val edit = prefs.edit().putBoolean(key, true)
+        if (host != null) {
+            host.effectiveRoutes().forEach { edit.putBoolean("revoked:${it.origin}", true) }
+            clearPrivateData(host.id)
+        }
+        edit.apply()
     }
 
     /**
@@ -69,7 +80,9 @@ class HostStore(context: Context) {
      */
     fun clearRevokedForHost(rawOrigin: String) {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
-        for (item in revokedOriginsToClear(origin, findByOriginOrRoute(origin))) setRevoked(item, false)
+        val edit = prefs.edit()
+        for (item in revokedOriginsToClear(origin, findByOriginOrRoute(origin))) edit.remove("revoked:$item")
+        edit.apply()
     }
 
     fun autoConnectHost(): HostRecord? {
@@ -114,7 +127,7 @@ class HostStore(context: Context) {
                 val kind = normalizeKind(defaultKind)
                     ?: if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
                 HostRecord(
-                    id = stableId(origin),
+                    id = UUID.randomUUID().toString(),
                     name = cleanName(defaultName) ?: host,
                     origin = origin,
                     kind = kind,
@@ -137,7 +150,6 @@ class HostStore(context: Context) {
         routes: List<HostRoute>? = null,
         minAppVersion: String? = null,
         recommendedAppVersion: String? = null,
-        now: Long = System.currentTimeMillis(),
     ): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
         val cleanName = cleanName(name)
@@ -155,31 +167,18 @@ class HostStore(context: Context) {
             val records = load().toMutableList()
             val index = records.indexOfFirst { it.origin == origin }
             val existing = records.getOrNull(index)
-            val host = Uri.parse(origin).host ?: origin
-            val record = if (existing != null) {
-                existing.copy(
-                    // Follow the computer's advertised alias until this phone explicitly renames it.
-                    name = if (existing.customName) existing.name else cleanName ?: existing.name,
-                    kind = cleanKind ?: existing.kind,
-                    fingerprint = cleanFingerprint ?: existing.fingerprint,
-                    routes = cleanRoutes ?: existing.routes,
-                    minAppVersion = cleanMinApp ?: existing.minAppVersion,
-                    recommendedAppVersion = cleanRecApp ?: existing.recommendedAppVersion,
-                )
-            } else {
-                HostRecord(
-                    id = stableId(origin),
-                    name = cleanName ?: host,
-                    origin = origin,
-                    kind = cleanKind ?: if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY,
-                    fingerprint = cleanFingerprint,
-                    lastUsedAt = now,
-                    routes = cleanRoutes ?: emptyList(),
-                    minAppVersion = cleanMinApp,
-                    recommendedAppVersion = cleanRecApp,
-                )
-            }
-            if (index >= 0) records[index] = record else records.add(record)
+            if (existing == null || (existing.fingerprint != null && existing.fingerprint != cleanFingerprint)) return@synchronized null
+            val record = existing.copy(
+                name = if (existing.customName) existing.name else cleanName ?: existing.name,
+                kind = cleanKind ?: existing.kind,
+                fingerprint = cleanFingerprint ?: existing.fingerprint,
+                routes = if (cleanRoutes != null && existing.computerFingerprint != null) {
+                    sanitizeRoutes(cleanRoutes + existing.routes.filter { it.type == HostRouteType.PUBLIC })
+                } else cleanRoutes ?: existing.routes,
+                minAppVersion = cleanMinApp ?: existing.minAppVersion,
+                recommendedAppVersion = cleanRecApp ?: existing.recommendedAppVersion,
+            )
+            records[index] = record
             save(records)
             record
         }
@@ -197,17 +196,43 @@ class HostStore(context: Context) {
         }
     }
 
-    /** Saves a manual route preference for a host, or clears it back to automatic routing when null. */
-    fun setPreferredRouteOrigin(id: String, rawOrigin: String?): Boolean {
-        val normalized = if (rawOrigin.isNullOrBlank()) null else HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return false
-        return synchronized(lock) {
-            val records = load().toMutableList()
-            val index = records.indexOfFirst { it.id == id }
-            if (index < 0) return@synchronized false
-            records[index] = records[index].copy(preferredRouteOrigin = normalized)
-            save(records)
-            true
+    fun setConnectionMode(id: String, mode: ConnectionMode): Boolean = synchronized(lock) {
+        val records = load().toMutableList()
+        val index = records.indexOfFirst { it.id == id }
+        if (index < 0) return@synchronized false
+        if (records[index].mode == mode) return@synchronized true
+        ParkedSession.invalidate(id)
+        RouteReachabilityCache.shared.invalidateHost(records[index].origin)
+        records[index] = records[index].copy(mode = mode)
+        save(records)
+        true
+    }
+
+    /** Accept computer identity and LAN membership only from a paired HTTPS response. */
+    internal fun bindComputer(host: HostRecord, fingerprint: String, lan: List<HostRoute>, signed: Boolean): HostRecord? = synchronized(lock) {
+        val records = load().toMutableList()
+        val index = records.indexOfFirst { it.id == host.id && it.origin == host.origin && it.fingerprint == host.fingerprint }
+        val current = records.getOrNull(index) ?: return@synchronized null
+        if (current.mode != ConnectionMode.AUTO || isRevoked(current.origin)) return@synchronized null
+        if (current.kind != HostRecord.KIND_SERVICE && current.fingerprint != fingerprint) return@synchronized null
+        val previous = records.firstOrNull {
+            signed && it.id != host.id && it.computerFingerprint == fingerprint &&
+                it.kind != HostRecord.KIND_SERVICE && current.kind != HostRecord.KIND_SERVICE
         }
+        val routes = current.effectiveRoutes().filter { it.type != HostRouteType.LAN } + lan +
+            previous?.effectiveRoutes().orEmpty().filter { it.type == HostRouteType.PUBLIC }
+        val bound = current.copy(
+            id = previous?.id ?: current.id,
+            mode = previous?.mode ?: current.mode,
+            name = if (previous?.customName == true) previous.name else current.name,
+            customName = previous?.customName == true || current.customName,
+            computerFingerprint = fingerprint,
+            routes = sanitizeRoutes(routes),
+        )
+        records[index] = bound
+        if (previous != null) records.remove(previous)
+        save(records)
+        bound
     }
 
     /**
@@ -223,7 +248,9 @@ class HostStore(context: Context) {
             save(records)
             originsToCleanupOnDelete(removed, records)
         } ?: return false
+        clearPrivateData(id)
         for (origin in cleanupOrigins) {
+            com.winlin926.dshcarry.net.BootstrapKeyStore.clear(origin)
             setRevoked(origin, false)
             clearCookiesForOrigin(origin)
             RouteReachabilityCache.shared.invalidateHost(origin)
@@ -234,6 +261,14 @@ class HostStore(context: Context) {
             notifyPrefs.clear()
         }
         return true
+    }
+
+    fun clearPrivateData(id: String) {
+        ParkedSession.invalidate(id)
+        ProtectedStorage(appContext).apply {
+            remove("lan:$id")
+            remove("page:$id")
+        }
     }
 
     private fun clearCookiesForOrigin(origin: String) {
@@ -271,11 +306,6 @@ class HostStore(context: Context) {
                 }
                 val minAppVersion = if (obj.isNull("minAppVersion")) null else cleanVersion(obj.optString("minAppVersion", ""))
                 val recommendedAppVersion = if (obj.isNull("recommendedAppVersion")) null else cleanVersion(obj.optString("recommendedAppVersion", ""))
-                val preferredRouteOrigin = if (obj.isNull("preferredRouteOrigin")) {
-                    null
-                } else {
-                    HostUrlPolicy.normalizeHostOrigin(obj.optString("preferredRouteOrigin", ""))
-                }
                 out.add(
                     HostRecord(
                         id = id,
@@ -288,7 +318,8 @@ class HostStore(context: Context) {
                         customName = customName,
                         minAppVersion = minAppVersion,
                         recommendedAppVersion = recommendedAppVersion,
-                        preferredRouteOrigin = preferredRouteOrigin,
+                        mode = ConnectionMode.fromWire(obj.optString("connectionMode")),
+                        computerFingerprint = obj.optString("computerFingerprint", "").takeIf { it.isNotBlank() },
                     ),
                 )
             }
@@ -310,7 +341,8 @@ class HostStore(context: Context) {
             if (record.fingerprint != null) obj.put("fingerprint", record.fingerprint)
             if (record.minAppVersion != null) obj.put("minAppVersion", record.minAppVersion)
             if (record.recommendedAppVersion != null) obj.put("recommendedAppVersion", record.recommendedAppVersion)
-            if (record.preferredRouteOrigin != null) obj.put("preferredRouteOrigin", record.preferredRouteOrigin)
+            obj.put("connectionMode", record.mode.wire)
+            record.computerFingerprint?.let { obj.put("computerFingerprint", it) }
             obj.put("lastUsedAt", record.lastUsedAt)
             val routes = JSONArray()
             for (route in sanitizeRoutes(record.routes)) {
@@ -331,10 +363,8 @@ class HostStore(context: Context) {
     private fun normalizeKind(raw: String?): String? =
         raw?.trim()?.lowercase()?.takeIf { it in HostRecord.KINDS }
 
-    private fun stableId(origin: String): String =
-        UUID.nameUUIDFromBytes(("dsh-carry:" + origin).toByteArray(Charsets.UTF_8)).toString()
-
     companion object {
+        private val lock = Any()
         private const val PREFS_NAME = "dsh_carry_hosts"
         private const val KEY_HOSTS = "hosts_v1"
         private const val KEY_AUTO_CONNECT_LAST_HOST = "auto_connect_last_host"
@@ -354,9 +384,6 @@ class HostStore(context: Context) {
             HostUrlPolicy.normalizeHostOrigin(removed.origin)?.let { removedOrigins.add(it) }
             for (route in removed.effectiveRoutes()) {
                 HostUrlPolicy.normalizeHostOrigin(route.origin)?.let { removedOrigins.add(it) }
-            }
-            removed.preferredRouteOrigin?.let { pref ->
-                HostUrlPolicy.normalizeHostOrigin(pref)?.let { removedOrigins.add(it) }
             }
             if (remaining.isEmpty()) return removedOrigins
             val retained = HashSet<String>()
@@ -389,7 +416,6 @@ class HostStore(context: Context) {
             for (route in record.effectiveRoutes()) {
                 HostUrlPolicy.normalizeHostOrigin(route.origin)?.let { origins.add(it) }
             }
-            record.preferredRouteOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it)?.let(origins::add) }
             return origins
         }
     }

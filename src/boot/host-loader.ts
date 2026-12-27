@@ -38,33 +38,54 @@ interface LoaderFacade {
 // Count the parser queue before the host drains it, then watch its live sink. Instrumentation is optional.
 export function createLoaderObserver(
   adopt: (graph: Graph | null) => void,
-  observe: (entry: unknown) => void,
+  count: (id: string) => void,
   mode: (value: 'absent' | 'watching') => void,
 ) {
-  let wrapped = false
-  return (facade: LoaderFacade | undefined) => {
-    if (wrapped || !facade || typeof facade !== 'object') return
-    wrapped = true
+  let attached = false
+  let release: (() => void) | undefined
+  const disconnect = () => {
+    release?.()
+    release = undefined
+  }
+  const observe = (entry: unknown) => {
+    const value = entry as { id?: unknown; chunk?: unknown }
+    if (typeof value?.id === 'string' && value.chunk === undefined) count(value.id)
+  }
+  const watch = (facade: LoaderFacade | undefined) => {
+    if (attached || !facade || typeof facade !== 'object') return
+    attached = true
     const create = facade.create
     if (typeof create !== 'function' || facade.mode !== 'queue') {
       mode('absent')
       return
     }
     const wrapper = function (this: LoaderFacade, ...options: unknown[]) {
+      disconnect()
       adopt(readGraph((options[0] as { boot?: unknown } | undefined)?.boot))
       const pending = Array.isArray(this.pendingQueue) ? this.pendingQueue.slice() : []
       const system = create.apply(this, options)
       for (const entry of pending) observe(entry)
       const load = this.load
-      const attached =
-        typeof load === 'function' &&
-        Reflect.set(this, 'load', function (this: unknown, registration: unknown, ...args: unknown[]) {
-          observe(registration)
-          return load.call(this, registration, ...args)
-        })
-      mode(attached ? 'watching' : 'absent')
+      if (typeof load !== 'function') {
+        mode('absent')
+        return system
+      }
+      const tracked = function (this: unknown, registration: unknown, ...args: unknown[]) {
+        observe(registration)
+        return load.call(this, registration, ...args)
+      }
+      if (Reflect.set(this, 'load', tracked)) {
+        release = () => {
+          if (this.load === tracked) Reflect.set(this, 'load', load)
+        }
+        mode('watching')
+      } else mode('absent')
       return system
     }
-    if (!Reflect.set(facade, 'create', wrapper)) mode('absent')
+    if (!Reflect.set(facade, 'create', wrapper)) return mode('absent')
+    release = () => {
+      if (facade.create === wrapper) Reflect.set(facade, 'create', create)
+    }
   }
+  return { watch, disconnect }
 }

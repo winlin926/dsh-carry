@@ -47,7 +47,6 @@ class HostStoreAutoConnectTest {
                 HostRoute(HostRouteType.LAN, lan1),
                 HostRoute(HostRouteType.LAN, lan2),
             ),
-            preferredRouteOrigin = lan2,
         )
         val other = HostRecord(
             id = "h2",

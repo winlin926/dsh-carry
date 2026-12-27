@@ -30,15 +30,15 @@
 
     <!-- 全屏设置页 -->
     <string name="settings_hosts_summary">共 %1$d 台 · %2$d 台在线</string>
-    <string name="settings_connection_route">连接线路</string>
+    <string name="settings_connection_route">连接方式</string>
     <string name="settings_route_auto">自动选路</string>
-    <string name="settings_route_auto_with_detail">自动 · %1$s</string>
-    <string name="settings_route_auto_desc">其他线路持续更快时自动切换</string>
-    <string name="settings_route_recommended">推荐</string>
-    <string name="settings_route_reprobe">重新测速</string>
-    <string name="settings_route_sheet_hint">首选线路不可用时，会临时使用其他可用连接，保留你的选择。</string>
-    <string name="settings_route_saved_auto">已恢复自动选路</string>
-    <string name="settings_route_saved_manual">已更新首选线路</string>
+    <string name="connection_lan_only">仅使用局域网</string>
+    <string name="connection_public_only">仅使用公网</string>
+    <string name="connection_active">当前线路 · %1$s</string>
+    <string name="connection_unavailable">当前连接方式不可用。请检查网络或返回电脑列表更改连接方式。</string>
+    <string name="connection_unchanged">所选连接方式不可用，已保留原设置和会话。</string>
+    <string name="settings_route_reprobe">重新检测</string>
+    <string name="settings_route_sheet_hint">仅对这台电脑生效。限定连接方式后，不会自动使用其他线路。</string>
     <string name="settings_section_connection_alerts">连接与提醒</string>
     <string name="settings_footer_connection_alerts">允许后台运行后，锁屏也能稳定收到审批与任务提醒。</string>
     <string name="settings_auto_connect">启动时自动连接</string>
@@ -110,9 +110,10 @@
     <string name="host_detail_label_fingerprint">指纹</string>
     <string name="host_detail_saved_toast">已保存名称</string>
     <string name="host_detail_copied_toast">已复制地址</string>
-    <string name="host_detail_route_preference">首选线路</string>
-    <string name="host_detail_route_preference_hint">可用时优先使用；不可达时自动临时换路，不会覆盖已保存偏好。</string>
-    <string name="host_detail_copy_address">复制地址</string>
+    <string name="session_reconnecting">正在恢复连接…</string>
+    <string name="session_resume_conversation">正在恢复上次对话…</string>
+    <string name="session_resume_reading">正在恢复阅读位置…</string>
+    <string name="session_saved_draft">已保存的草稿</string>
     <string name="session_switch_public_button">改用公网</string>
     <string name="session_unauthorized_route_title">该入口尚未配对授权</string>
     <string name="session_unauthorized_public_note">公网入口缺少有效授权，已保留当前页面。</string>

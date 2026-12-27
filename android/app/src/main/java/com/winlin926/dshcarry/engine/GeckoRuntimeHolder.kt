@@ -24,61 +24,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Pure-JVM RAM memo of mirrored `dsh_rc` credentials between canonical and LAN origins.
- * Never persisted to disk or logged.
- */
-internal class CookieMirrorMemo {
-    private val memo = ConcurrentHashMap<String, String>()
-
-    fun canSkip(fromOrigin: String, toOrigin: String, fromHeader: String?, toHeader: String?): Boolean {
-        if (fromOrigin == toOrigin) return true
-        val fromVal = extractDshRc(fromHeader) ?: return false
-        val toVal = extractDshRc(toHeader)
-        if (toVal != null && toVal == fromVal) return true
-        return memo[key(fromOrigin, toOrigin)] == fromVal
-    }
-
-    fun recordMirrored(fromOrigin: String, toOrigin: String, fromHeader: String?) {
-        val fromVal = extractDshRc(fromHeader) ?: return
-        memo[key(fromOrigin, toOrigin)] = fromVal
-    }
-
-    fun invalidateOrigin(origin: String) {
-        val prefix = "$origin\u0000"
-        val suffix = "\u0000$origin"
-        val it = memo.entries.iterator()
-        while (it.hasNext()) {
-            val k = it.next().key
-            if (k.startsWith(prefix) || k.endsWith(suffix)) {
-                it.remove()
-            }
-        }
-    }
-
-    fun clear() {
-        memo.clear()
-    }
-
-    companion object {
-        private fun key(fromOrigin: String, toOrigin: String): String = "$fromOrigin\u0000$toOrigin"
-
-        fun extractDshRc(cookieHeader: String?): String? {
-            if (cookieHeader.isNullOrBlank()) return null
-            for (segment in cookieHeader.split(';')) {
-                val eq = segment.indexOf('=')
-                if (eq <= 0) continue
-                val name = segment.substring(0, eq).trim()
-                if (name == "dsh_rc") {
-                    val value = segment.substring(eq + 1).trim()
-                    return value.takeIf { it.isNotEmpty() }
-                }
-            }
-            return null
-        }
-    }
-}
-
-/**
  * Process-wide GeckoRuntime owner plus the built-in WebExtension cookie port.
  * Cookie headers live strictly in RAM and are never persisted to disk or logged.
  */
@@ -88,7 +33,6 @@ internal object GeckoRuntimeHolder {
     private const val EXTENSION_ID = "dsh-carry-bridge@winlin926.local"
     private const val COOKIE_NATIVE_APP = "dshCarryCookies"
     private const val COOKIE_FETCH_TIMEOUT_MS = 3_500L
-    private val CREDENTIAL_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}\\.[A-Za-z0-9_-]{16,128}$")
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
@@ -111,13 +55,10 @@ internal object GeckoRuntimeHolder {
 
     private val extensionWaiters = mutableListOf<(WebExtension?) -> Unit>()
     private val cookieCache = ConcurrentHashMap<String, String>()
-    private val cookieMirrorMemo = CookieMirrorMemo()
     private val pendingCookieWaiters = ConcurrentHashMap<String, CountDownLatch>()
     private val pendingCookieResults = ConcurrentHashMap<String, String>()
     private val cookieCommandLock = Any()
     private val pendingCookieCommands = ArrayDeque<JSONObject>()
-    private val pendingMirrorWaiters = ConcurrentHashMap<String, CountDownLatch>()
-    private val pendingMirrorResults = ConcurrentHashMap<String, Boolean>()
     private val pendingSetOriginWaiters = ConcurrentHashMap<String, CountDownLatch>()
     private val pendingSetOriginResults = ConcurrentHashMap<String, Boolean>()
     private val trackedOrigins = ConcurrentHashMap.newKeySet<String>()
@@ -141,15 +82,6 @@ internal object GeckoRuntimeHolder {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
             val json = message as? JSONObject ?: return
             val type = json.optString("type")
-            if (type == "cookieMirrorResult") {
-                val id = json.optString("id", "")
-                pendingMirrorWaiters[id]?.let { waiter ->
-                    pendingMirrorResults[id] = json.optBoolean("ok", false)
-                    if (pendingMirrorWaiters.remove(id, waiter)) waiter.countDown()
-                    else pendingMirrorResults.remove(id)
-                }
-                return
-            }
             if (type == "setOriginCookieResult") {
                 val id = json.optString("id", "")
                 pendingSetOriginWaiters[id]?.let { waiter ->
@@ -163,14 +95,10 @@ internal object GeckoRuntimeHolder {
             val rawOrigin = json.optString("origin", "")
             val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
             val cookie = json.optString("cookie", "")
-            val previous = cookieCache[origin]
             if (cookie.isNotEmpty()) {
                 cookieCache[origin] = cookie
             } else {
                 cookieCache.remove(origin)
-            }
-            if (cookie.isEmpty() || CookieMirrorMemo.extractDshRc(previous) != CookieMirrorMemo.extractDshRc(cookie)) {
-                cookieMirrorMemo.invalidateOrigin(origin)
             }
             val requestId = json.optString("id", "").takeIf { it.isNotEmpty() && it != "null" }
             if (requestId != null) pendingCookieWaiters[requestId]?.let { waiter ->
@@ -372,7 +300,6 @@ internal object GeckoRuntimeHolder {
     fun clearDataForOrigin(origin: String) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
         cookieCache.remove(normalized)
-        cookieMirrorMemo.invalidateOrigin(normalized)
         trackedOrigins.remove(normalized)
         val host = Uri.parse(normalized).host ?: return
         val ctx = appContext ?: return
@@ -402,47 +329,10 @@ internal object GeckoRuntimeHolder {
         }
     }
 
-    /** Copies the paired gateway credential to a verified LAN origin for fast cold-start entry. */
-    fun mirrorCookie(fromRaw: String, toRaw: String, timeoutMs: Long = 450L): Boolean {
-        val from = HostUrlPolicy.normalizeHostOrigin(fromRaw) ?: return false
-        val to = HostUrlPolicy.normalizeHostOrigin(toRaw) ?: return false
-        if (!from.startsWith("https://") || !to.startsWith("https://")) return false
-        if (from == to) return true
-        if (cookieMirrorMemo.canSkip(from, to, cookieCache[from], cookieCache[to])) {
-            LaunchTiming.mark("cookie_mirror_memo_hit", mapOf("skipped" to true))
-            return true
-        }
-        val id = UUID.randomUUID().toString()
-        val latch = CountDownLatch(1)
-        pendingMirrorWaiters[id] = latch
-        val message = JSONObject()
-            .put("type", "mirrorCookie")
-            .put("origin", from)
-            .put("toOrigin", to)
-            .put("id", id)
-        if (!postCookieMessage(message)) {
-            pendingMirrorWaiters.remove(id)
-            return false
-        }
-        return try {
-            latch.await(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
-            val ok = pendingMirrorResults[id] == true
-            if (ok) cookieMirrorMemo.recordMirrored(from, to, cookieCache[from])
-            ok
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        } finally {
-            pendingMirrorWaiters.remove(id)
-            pendingMirrorResults.remove(id)
-            synchronized(cookieCommandLock) { pendingCookieCommands.remove(message) }
-        }
-    }
-
     /** Writes an independent scoped credential to one exact origin; never logs the credential. */
     fun setOriginCookie(originRaw: String, credential: String, maxAge: Int, timeoutMs: Long = 1800L): Boolean {
         val origin = HostUrlPolicy.normalizeHostOrigin(originRaw) ?: return false
-        if (!CREDENTIAL_PATTERN.matches(credential)) return false
+        if (!com.winlin926.dshcarry.net.RouteAccess.validCredential(credential)) return false
         val id = UUID.randomUUID().toString()
         val latch = CountDownLatch(1)
         pendingSetOriginWaiters[id] = latch
@@ -559,6 +449,7 @@ internal object GeckoRuntimeHolder {
      */
     fun clearWebCaches(context: Context, onComplete: (Boolean) -> Unit) {
         val ctx = context.applicationContext ?: context
+        ParkedSession.clear()
         AppCacheState.bumpClearEpoch(ctx)
         val clearDiskCaches = {
             Thread({

@@ -469,6 +469,28 @@ describe('remote panel', () => {
     expect(connection.reconnect).not.toHaveBeenCalled()
   })
 
+  it('restores only a listed session and leaves an already retained main view alone', () => {
+    const page = Object.assign(new EventTarget(), { __DSH_REMOTE_CONTROL__: true, __DSH_RC_CONNECTION__: {} })
+    vi.stubGlobal('window', page)
+    const openSession = vi.fn()
+    const row = { id: 'chat', retainedBy: { mainView: 0 } }
+    const sessions = { list: { getSnapshot: () => ({ phase: 'ready', byId: { chat: row } }) } }
+    const effect = vi.fn<Parameters<typeof apply>[0]['effect']>()
+    const get = (name: string) =>
+      name === 'sessions' ? sessions : name === 'uiWorkspace' ? { openSession } : undefined
+    apply({ effect, get, slots: { inject: vi.fn(), register: vi.fn() } })
+    const dispose = effect.mock.calls.find(([, label]) => label === 'remote-control session restore')![0]()
+    const request = (detail: string) =>
+      page.dispatchEvent(new CustomEvent('dsh-rc-restore-session', { detail, cancelable: true }))
+    expect(request('deleted')).toBe(true)
+    expect(request('chat')).toBe(false)
+    row.retainedBy.mainView = 1
+    expect(request('chat')).toBe(false)
+    expect(openSession).toHaveBeenCalledExactlyOnceWith('chat')
+    dispose?.()
+    expect(request('chat')).toBe(true)
+  })
+
   it('copies only valid diagnostic data and keeps entry distinct from active route', () => {
     const safe = { version: '0.7.0', entry: 'public', route: 'direct', phase: 'connected', durationMs: 40 } as const
     const extra = { url: 'https://private.example', fingerprint: FINGERPRINT, ticket: 'pair-1', cookie: 'session' }

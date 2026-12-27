@@ -28,7 +28,9 @@ function read(events) {
   return {
     loadMs: event('load_uri')?.atMs,
     reactMs: event('web_react_first_frame')?.atMs,
-    visibleMs: event('launch_overlay_hidden')?.atMs,
+    visibleMs: event('launch_overlay_hidden')?.atMs ?? event('session_reused')?.atMs,
+    editableMs: event('web_composer_editable')?.atMs,
+    connectedComposerMs: event('web_composer_connected')?.atMs,
     connectedMs: event('web_ws_connected')?.atMs,
     route: event('web_ws_connected')?.route,
   }

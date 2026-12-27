@@ -255,8 +255,10 @@ class NotificationMonitorService : Service() {
     private fun startRequest() {
         if (destroyed || !monitoring || requestInFlight) return
         val origin = activeOrigin ?: return
-        if (HostStore(applicationContext).findByOriginOrRoute(origin) == null) {
-            prefs.clear()
+        val store = HostStore(applicationContext)
+        val record = store.findByOriginOrRoute(origin)
+        if (record == null || store.isRevoked(origin) || !record.allows(origin)) {
+            if (record == null || store.isRevoked(origin)) prefs.clear()
             stopMonitoringAndSelf(clearPausedNotice = true)
             return
         }

@@ -56,7 +56,11 @@ Android 8.0+ (`arm64-v8a`) supports saved computers, automatic reconnection, and
 
 Click **Get the App** on the computer and scan the download code with your camera, or get the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases). Scan the pairing code inside the app and approve it separately. Existing browser pairings stay active.
 
-Press Back twice within two seconds on the main chat screen to switch computers. Save drafts and let uploads finish before switching routes.
+Press Back twice within two seconds on the main chat screen to return to the computer list. Reopen the same computer within two minutes to reuse the page when available. If it needs to reload, the app can preview a saved plain-text draft after verifying the computer and try to restore your conversation and reading position. Let uploads finish before leaving.
+
+Open **Connection mode** on your phone to check the active route and latency or run another check. Each computer defaults to **Automatic**. **LAN only** and **Public only** restrict the app to that type of connection. Older preferences migrate to Automatic. If a mode is unavailable, change it in the computer’s details in the list.
+
+After public HTTPS pairing, compatible computers issue the app separate LAN access. Once prepared, the app can try the LAN even if the public entry goes offline. Use plain HTTP only on trusted networks. Browsers manage the current entry and save settings locally.
 
 ## Remote access
 

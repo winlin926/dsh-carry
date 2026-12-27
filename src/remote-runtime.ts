@@ -29,7 +29,10 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   if (version && !/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$/.test(version)) version = undefined
   let connection: ConnectionFace | undefined
   let release: (() => void) | undefined
-  let mux: { open: boolean; route: RemoteSnapshot['route']; lastActivityAt: number } | undefined
+  type Carrier = Pick<WebSocket, 'addEventListener' | 'close'>
+  let mux:
+    | { socket: Carrier; open: boolean; moving: boolean; route: RemoteSnapshot['route']; lastActivityAt: number }
+    | undefined
   let seenMux = false
   let reason: RemoteSnapshot['reason']
   let directLatencyMs: number | undefined
@@ -115,8 +118,8 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
     upstreamLatencyMs = nextUpstream
     refresh()
   }
-  const observeMux = (socket: Pick<WebSocket, 'addEventListener'>, route: RemoteSnapshot['route']) => {
-    const candidate = { open: false, route, lastActivityAt: performance.now() }
+  const observeMux = (socket: Carrier, route: RemoteSnapshot['route'], onLost: () => void) => {
+    const candidate = { socket, open: false, moving: false, route, lastActivityAt: performance.now() }
     mux = candidate
     seenMux = true
     socket.addEventListener('open', () => {
@@ -135,9 +138,24 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
       if (mux === candidate) {
         mux = undefined
         refresh()
+        if (!candidate.moving) onLost()
       }
     })
     refresh()
+  }
+  // Let DSH replace its own stream generation. During bootstrap the mux may
+  // already exist before the connection controller has started.
+  let move: ReturnType<typeof setTimeout> | undefined
+  const moveCarrier = (direct: boolean) => {
+    clearTimeout(move)
+    const active = mux
+    if (!active || active.moving || (active.route === 'direct') === direct) return
+    move = setTimeout(() => {
+      if (mux !== active || snapshot.phase === 'blocked') return
+      active.moving = true
+      if (connection && snapshot.phase === 'connected') connection.reconnect()
+      else active.socket.close()
+    }, 0)
   }
   const retry = (): 'offline' | 'reload' | 'reconnect' | undefined => {
     if (snapshot.phase === 'blocked' || snapshot.phase === 'connected') return
@@ -232,5 +250,5 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) wakeForeground()
   })
-  return { api, observeMux, report, reportLatency, retry, wakeCarrier }
+  return { api, observeMux, moveCarrier, report, reportLatency, retry, wakeCarrier }
 }

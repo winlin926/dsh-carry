@@ -56,8 +56,7 @@ class LaunchRouterActivity : ComponentActivity() {
             if (origin != null) {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session"))
                 val networkState = LaunchTiming.detectNetworkState(applicationContext)
-                val eligibleCandidates = if (LanEntryPolicy.prefersUpstreamEntry(recent, origin, null)) emptyList() else
-                    LanEntryPolicy.launchCandidates(recent, origin, networkState, null,
+                val eligibleCandidates = ConnectionPolicy.launchCandidates(recent, origin, networkState, null,
                         RouteReachabilityCache.shared.get(origin, networkState), store::isRevoked, store::findByOrigin)
                 if (eligibleCandidates.isNotEmpty()) {
                     val budget = if (networkState.needsVpnLanProbe()) {

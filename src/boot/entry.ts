@@ -465,7 +465,7 @@ export function runRemoteBoot(context: BootContext | null): void {
   installFileLinkInterceptor({ link, language, say })
   installMobileGestures()
   installMobileComposer(say)
-  installBootProgress({ globals, transport, originalFetch, language, say, timing })
+  installBootProgress({ globals, transport, connection: runtime.api, originalFetch, language, say, timing })
 
   if (navigator.serviceWorker?.addEventListener) {
     navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
@@ -474,7 +474,10 @@ export function runRemoteBoot(context: BootContext | null): void {
         location.reload()
         return
       }
-      if (type !== 'dsh-shell-updated' || runtime.api.getSnapshot().phase === 'connected') return
+      // The worker already saved the next shell. A reconnect must keep the live
+      // plugin tree and DSH's current history window, even with an empty composer.
+      if (type !== 'dsh-shell-updated' || runtime.api.getSnapshot().phase !== 'starting') return
+      if (document.documentElement?.hasAttribute?.('data-dsh-rc-writing')) return
       try {
         for (const field of document.querySelectorAll('textarea, input')) {
           if ((field as HTMLInputElement).value) return

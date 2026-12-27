@@ -15,6 +15,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppCacheState
+import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.ui.SessionWebViewActivity
 import com.winlin926.dshcarry.ui.PageStateSnapshot
@@ -43,6 +45,7 @@ import java.util.concurrent.Executors
 internal class GeckoSessionEngine(
     private val host: SessionWebViewActivity,
     backgroundColor: Int,
+    retained: ParkedSession? = null,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val runtime = GeckoRuntimeHolder.getOrCreate(host)
@@ -51,8 +54,9 @@ internal class GeckoSessionEngine(
     private val blobDownloads = BlobDownloads(host)
     private var pageColor = backgroundColor
     private val session: GeckoSession
-    private var canNavigateBack = false
-    private var currentUrl: String? = null
+    private var canNavigateBack = retained?.canGoBack ?: false
+    private var keepScreenOn = retained?.keepScreenOn ?: false
+    private var currentUrl: String? = retained?.url
     private var initialNavigation: InitialNavigation? = null
     private var destroyed = false
     private var attachedExtension: WebExtension? = null
@@ -123,7 +127,7 @@ internal class GeckoSessionEngine(
 
     private val bridgePortDelegate = object : WebExtension.PortDelegate {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
-            if (destroyed) return
+            if (destroyed || port !== activeBridgePort) return
             val senderUrl = port.sender.url
             if (!HostUrlPolicy.sameOrigin(senderUrl, host.expectedOrigin)) {
                 port.disconnect()
@@ -132,7 +136,8 @@ internal class GeckoSessionEngine(
             val payload = message as? JSONObject ?: return
             when (payload.optString("type")) {
                 "setKeepScreenOn" -> {
-                    host.applyKeepScreenOn(payload.optBoolean("enabled", false))
+                    keepScreenOn = payload.optBoolean("enabled", false)
+                    host.applyKeepScreenOn(keepScreenOn)
                 }
                 "openPreview" -> {
                     val raw = payload.optString("url", "").trim()
@@ -239,8 +244,7 @@ internal class GeckoSessionEngine(
                 .put("expectedOrigin", host.expectedOrigin)
                 .put("bridgeVersion", 1)
                 .put("canReturnToPublic", host.canReturnToPublic)
-                .put("lanEntry", host.canReturnToPublic ||
-                    HostUrlPolicy.isPrivateOrLoopbackHost(Uri.parse(host.expectedOrigin).host.orEmpty()))
+                .put("lanEntry", host.isLanEntry)
                 .put("platform", "android")
                 .put("appVersion", host.appVersion)
                 .put("deviceName", deviceName)
@@ -264,14 +268,22 @@ internal class GeckoSessionEngine(
 
     init {
         geckoView.setBackgroundColor(backgroundColor)
-        geckoView.coverUntilFirstPaint(backgroundColor)
-
-        LaunchTiming.mark("session_create_start")
-        session = GeckoSession(newSessionSettings())
+        if (retained == null) geckoView.coverUntilFirstPaint(backgroundColor)
+        session = retained?.session ?: GeckoSession(newSessionSettings())
         configureDelegates(session)
-        LaunchTiming.mark("session_open_start")
-        session.open(runtime)
-        LaunchTiming.mark("session_open")
+        if (retained == null) {
+            LaunchTiming.mark("session_open_start")
+            session.open(runtime)
+            LaunchTiming.mark("session_open")
+        } else {
+            attachedExtension = retained.extension
+            session.webExtensionController.setMessageDelegate(retained.extension, bridgeMessageDelegate, BRIDGE_NAME)
+            activeBridgePort = retained.port
+            retained.port.setDelegate(bridgePortDelegate)
+            host.applyKeepScreenOn(keepScreenOn)
+            suspended = true
+            LaunchTiming.mark("session_reused")
+        }
         geckoView.setSession(session)
         GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
         networkMonitor.start()
@@ -577,29 +589,21 @@ internal class GeckoSessionEngine(
         popupView?.setBackgroundColor(color)
     }
 
-    fun loadInitial() {
-        if (destroyed || initialNavigation != null) return
+    fun loadInitial(retry: Boolean = false) {
+        if (destroyed || (!retry && initialNavigation != null)) return
         LaunchTiming.mark("load_initial")
         // Discovery, cookie lookup and bridge installation overlap. Only the chosen
         // page is loaded, once both the extension and the route decision are ready.
         val navigation = InitialNavigation { selected ->
-            if (selected != null && selected != host.expectedOrigin) host.useAlternateEntry(selected)
-            val target = if (host.canReturnToPublic) "lan" else "upstream"
+            if (!host.selectEntry(selected)) return@InitialNavigation
+            val target = if (host.isLanEntry) "lan" else "upstream"
             LaunchTiming.mark("load_uri", mapOf("target" to target))
             loadSessionUri(host.initialUrl)
         }
         initialNavigation = navigation
-        if (host.hasAlternateEntryProbe) {
-            Thread({
-                val selected = host.awaitAuthorizedAlternateEntry(1200L)
-                mainHandler.post {
-                    if (destroyed || navigation !== initialNavigation) return@post
-                    val fallback = if (selected == null) host.consumeUnauthorizedAlternateEntry() else null
-                    if (fallback != null) host.onAlternateEntryUnauthorized(fallback)
-                    navigation.routeReady(selected ?: fallback)
-                }
-            }, "dsh-entry-race").apply { isDaemon = true }.start()
-        } else navigation.routeReady(null)
+        host.resolveEntry { selected ->
+            if (!destroyed && navigation === initialNavigation) navigation.routeReady(selected)
+        }
         GeckoRuntimeHolder.ensureBridgeExtension(host) { extension ->
             if (destroyed || navigation !== initialNavigation) return@ensureBridgeExtension
             if (extension == null) {
@@ -869,6 +873,15 @@ internal class GeckoSessionEngine(
         atBottom = payload.optBoolean("atBottom", true),
     )
 
+    fun restoreCheckpoint(snapshot: PageStateSnapshot): Boolean {
+        val port = activeBridgePort ?: return false
+        if (!destroyed && pendingRestoreId == null && HostUrlPolicy.sameOrigin(port.sender.url, host.expectedOrigin)) {
+            pushRestorePageState(port, PendingPageStateRestore("checkpoint", snapshot))
+            return pendingRestoreId != null
+        }
+        return false
+    }
+
     private fun pushRestorePageState(port: WebExtension.Port, restore: PendingPageStateRestore) {
         clearPendingRestore()
         val snapshot = restore.snapshot
@@ -987,7 +1000,15 @@ internal class GeckoSessionEngine(
         mainHandler.postDelayed(suspendSessionRunnable, SUSPEND_DELAY_MS)
     }
 
-    fun destroy() {
+    fun destroy(keep: HostRecord? = null) {
+        val url = currentUrl
+        val extension = attachedExtension
+        val port = activeBridgePort
+        val parked = if (keep != null && url != null && extension != null && port != null &&
+            pendingFilePrompt == null && popupSession == null && pendingRestoreId == null &&
+            SessionPagePolicy.isWorkspaceHome(url, host.expectedOrigin) && session.isOpen) {
+            ParkedSession(HostStore(host.applicationContext), keep, host.expectedOrigin, url, session, extension, port, canNavigateBack, keepScreenOn)
+        } else null
         destroyed = true
         blobDownloads.close()
         filePromptGeneration++
@@ -1002,13 +1023,17 @@ internal class GeckoSessionEngine(
         clearPendingPageState()
         clearPendingRestore()
         dismissPopup()
-        activeBridgePort?.let { runCatching { it.disconnect() } }
+        if (parked == null) activeBridgePort?.let { runCatching { it.disconnect() } }
         activeBridgePort = null
         attachedExtension?.let { ext ->
             runCatching { session.webExtensionController.setMessageDelegate(ext, null, BRIDGE_NAME) }
         }
         attachedExtension = null
         runCatching { geckoView.releaseSession() }
+        if (parked != null) {
+            if (runCatching { parked.park() }.isSuccess) return
+            ParkedSession.clear()
+        }
         runCatching {
             session.stop()
             session.close()

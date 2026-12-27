@@ -5,8 +5,7 @@ export default function installWorker(
   CACHE_CLEAR_QUERY: string,
   ASSET_REV: RegExp,
   BOOT_VERSION: RegExp,
-  ASSET_HASHED_NAME: RegExp,
-  PACKAGE_HASHED_ASSET: RegExp,
+  versionedAsset: (url: URL, rev: RegExp, boot: RegExp) => boolean,
   SHELL_CACHE: string,
 ) {
   const ASSET_CACHE_LIMIT = 400
@@ -20,26 +19,16 @@ export default function installWorker(
     const v = url.searchParams.get('v')
     return v && BOOT_VERSION.test(v) ? v : null
   }
-  function isCacheableAsset(url: URL) {
-    let pathname = url.pathname
-    for (let i = 0; i < 3; i++) {
-      let next: string
-      try {
-        next = decodeURIComponent(pathname)
-      } catch {
-        return false
-      }
-      if (next === pathname) break
-      pathname = next
-    }
-    if (/[\\\x00-\x1f]/.test(pathname) || pathname.startsWith('//')) return false
-    if (pathname.split('/').some((part) => part === '.' || part === '..')) return false
-    const lower = pathname.toLowerCase()
-    if (lower === '/rc/boot.js') return bootVer(url) !== null
-    if (lower === '/' || lower === '/index.html' || lower.endsWith('/index.html')) return false
-    if (/^\/(?:api|rc|v1|\.well-known)(?:\/|$)/.test(lower)) return false
-    if (assetRev(url) !== null) return true
-    return ASSET_HASHED_NAME.test(pathname) || PACKAGE_HASHED_ASSET.test(pathname)
+  const isCacheableAsset = (url: URL) => versionedAsset(url, ASSET_REV, BOOT_VERSION)
+  const loading = new Map<string, Promise<Response>>()
+  function reusable(response: Response, url: URL) {
+    const control = response.headers.get('cache-control') ?? ''
+    return (
+      response.status === 200 &&
+      !response.redirected &&
+      !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(control) &&
+      (!bootVer(url) || /(?:^|,)\s*immutable\s*(?:,|$)/i.test(control))
+    )
   }
   async function notifyClients(type: 'dsh-shell-revoked' | 'dsh-shell-updated') {
     for (const page of await self.clients.matchAll({ type: 'window' })) page.postMessage({ type })
@@ -268,17 +257,30 @@ export default function installWorker(
       event.respondWith(navigationResponse(event))
       return
     }
-    if (!isCacheableAsset(url)) return
+    if (!isCacheableAsset(url) || request.headers.has('range') || request.headers.has('authorization')) return
     event.respondWith(
       (async () => {
         const cache = await store.open(ASSET_CACHE).catch(() => undefined)
         const hit = await cache?.match(request, { ignoreVary: true }).catch(() => undefined)
         if (hit) return hit
-        const response = await raceAssetFetch(event, request, url)
-        const control = response.headers.get('cache-control') ?? ''
-        const noStore = /(?:^|,)\s*no-store\s*(?:,|$)/i.test(control)
-        const immutable = /(?:^|,)\s*immutable\s*(?:,|$)/i.test(control)
-        if (cache && response.status === 200 && !noStore && (!bootVer(url) || immutable)) {
+        // A preload and a module import can miss concurrently. Share only immutable, same-origin reads.
+        const key = request.url
+        const prior = loading.get(key)
+        if (prior) {
+          const shared = await prior.catch(() => null)
+          if (shared && !shared.bodyUsed && reusable(shared, url)) {
+            return shared.clone()
+          }
+        }
+        const pending = raceAssetFetch(event, request, url)
+        loading.set(key, pending)
+        let response: Response
+        try {
+          response = await pending
+        } finally {
+          if (loading.get(key) === pending) loading.delete(key)
+        }
+        if (cache && reusable(response, url)) {
           event.waitUntil(
             cache
               .put(request, response.clone())

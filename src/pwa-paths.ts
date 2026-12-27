@@ -1,10 +1,6 @@
 import worker from './browser/worker.ts?carry-inline'
-import {
-  ASSET_REV,
-  BOOT_VERSION_PATTERN,
-  HASHED_ASSET_PATH,
-  PACKAGE_HASHED_ASSET_PATH,
-} from './shared/asset-patterns.js'
+import { ASSET_REV, BOOT_VERSION_PATTERN } from './shared/asset-patterns.js'
+import versionedAsset from './shared/versioned-asset.ts?carry-inline'
 export const PWA_MANIFEST_PATH = '/rc/manifest.webmanifest'
 export const PWA_ICON_PATH = '/rc/icon-512.png'
 export const PWA_BADGE_PATH = '/rc/notification-badge.png'
@@ -29,6 +25,5 @@ export async function clearMobileAssetCaches(): Promise<number> {
  * remote dismissal, notification click window focusing, and versioned asset caching.
  */
 export function unifiedWorkerScript(): string {
-  const patterns = [ASSET_REV, BOOT_VERSION_PATTERN, HASHED_ASSET_PATH, PACKAGE_HASHED_ASSET_PATH]
-  return `;(${worker})(self,${JSON.stringify(ASSET_CACHE_PREFIX + '-v1')},${JSON.stringify(ASSET_CACHE_PREFIX)},${JSON.stringify(CACHE_CLEAR_QUERY)},${patterns.join(',')},${JSON.stringify(SHELL_CACHE)})`
+  return `;(${worker})(self,${JSON.stringify(ASSET_CACHE_PREFIX + '-v1')},${JSON.stringify(ASSET_CACHE_PREFIX)},${JSON.stringify(CACHE_CLEAR_QUERY)},${ASSET_REV},${BOOT_VERSION_PATTERN},${versionedAsset},${JSON.stringify(SHELL_CACHE)})`
 }

@@ -525,6 +525,18 @@ it('inspects and restores composer draft, attachments, uploads, and scroll posit
   })
   expect(input.value).toBe('already typing')
 
+  // A hidden sidebar has no row to click. Accept DSH's selection request but
+  // wait for the matching composer before filling any text.
+  input.value = ''
+  content.pageWindow.addEventListener('dsh-rc-restore-session', (event: FakeEvent) => {
+    expect(event.detail).toBe('hidden')
+    event.preventDefault()
+  })
+  content.message({ type: 'restorePageState', id: 'hidden', state: { sessionId: 'hidden', draftText: 'private' } })
+  expect(content.events.at(-1)).toBe('dsh-rc-restore-session')
+  expect(input.value).toBe('')
+  content.message({ type: 'cancelPageStateRestore', id: 'hidden' })
+
   // Origin drift blocks inspection without posting any page data.
   const postedBeforeDrift = content.posted.length
   content.window.location.origin = 'https://evil.example'

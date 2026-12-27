@@ -75,7 +75,7 @@ import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteView
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.effectiveRoutes
+import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
@@ -240,17 +240,9 @@ class HostListActivity : ComponentActivity() {
                         if (ok) refresh()
                         ok
                     },
-                    onSelectPreferredRoute = { id, origin ->
-                        val ok = store.setPreferredRouteOrigin(id, origin)
-                        if (ok) {
-                            reloadHosts()
-                            val toastText = if (origin == null) {
-                                getString(R.string.settings_route_saved_auto)
-                            } else {
-                                getString(R.string.settings_route_saved_manual)
-                            }
-                            Toast.makeText(this@HostListActivity, toastText, Toast.LENGTH_SHORT).show()
-                        }
+                    onSelectMode = { id, mode ->
+                        val ok = store.setConnectionMode(id, mode)
+                        if (ok) refresh()
                         ok
                     },
                     onDelete = { id ->
@@ -462,7 +454,7 @@ class HostListActivity : ComponentActivity() {
         val generation = ++probeGeneration
         activeBatch?.cancel()
         activeBatch = null
-        val origins = hosts.flatMap { host -> host.effectiveRoutes().map { it.origin } }.distinct()
+        val origins = hosts.flatMap { host -> host.allowedRoutes().map { it.origin } }.distinct()
         if (origins.isEmpty()) {
             probeStates = emptyMap()
             isRefreshing = false
@@ -507,10 +499,11 @@ class HostListActivity : ComponentActivity() {
 
     private fun openOrigin(origin: String, entryOrigin: String? = null) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
-        val isNewHost = store.findByOrigin(normalized) == null
+        val saved = store.findByOriginOrRoute(normalized)
+        val isNewHost = saved == null
         val host = Uri.parse(normalized).host ?: normalized
         val defaultKind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
-        store.upsertOrigin(normalized, defaultName = host, defaultKind = defaultKind)
+        if (isNewHost) store.upsertOrigin(normalized, defaultName = host, defaultKind = defaultKind)
         reloadHosts()
         val intent = Intent(this, SessionWebViewActivity::class.java)
             .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized)

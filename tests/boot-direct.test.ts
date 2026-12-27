@@ -1677,7 +1677,23 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     }
   })
 
-  it('starts direct negotiation immediately and aborts doomed blind negotiation on cellular when native-ready arrives', async () => {
+  it('a hard restriction blocks manual probes, failures, and network changes from starting ICE', async () => {
+    const { peers } = fakePeer()
+    const fetch = vi.fn(signalAnswer('restricted'))
+    const link = testLink({ allowDirect: () => false, fetch })
+    try {
+      await link.start(true)
+      link.reprobe('lan')
+      link.invalidateUpstream()
+      link.checkLines(true)
+      expect(peers).toHaveLength(0)
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      link.stop()
+    }
+  })
+
+  it('never starts ICE before Android supplies policy, including on cellular', async () => {
     vi.useFakeTimers()
     const { page } = stubPage({ userAgent: 'Mozilla/5.0 DshCarry/1.3' })
     const { peers } = fakePeer()
@@ -1703,12 +1719,8 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     // Before the first timer tick, waiting for native bridge: no peer started yet.
     expect(peers).toHaveLength(0)
 
-    // The fallback starts blind negotiation on the next tick with network=unknown.
-    await vi.advanceTimersByTimeAsync(0)
-    expect(peers).toHaveLength(1)
-    expect(offerSignal?.aborted).toBe(false)
-
-    // At 500ms native bridge arrives reporting cellular without VPN -> aborts doomed negotiation & pauses ICE!
+    await vi.advanceTimersByTimeAsync(500)
+    expect(peers).toHaveLength(0)
     Object.assign(page, {
       dshCarryNative: {
         getBridgeVersion: () => 1,
@@ -1720,7 +1732,7 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     })
     page.dispatchEvent(new Event('dsh-rc-native-ready'))
     await vi.advanceTimersByTimeAsync(0)
-    expect(offerSignal?.aborted).toBe(true)
+    expect(offerSignal).toBeUndefined()
     expect(control.link!.state().icePaused).toBe(true)
     control.link!.stop()
   })
@@ -1749,6 +1761,45 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
       expect(samples).toEqual([1, 8])
     } finally {
       link!.stop()
+    }
+  })
+
+  it('hands a faster line to DSH without closing plugin sockets or probing a planned disconnect', async () => {
+    vi.useFakeTimers()
+    stubPage()
+    const peer = fakePeer()
+    const globals: Record<string, any> = { EventSource: class {} }
+    const runtime = createRemoteRuntime('public')
+    const onMuxLost = vi.fn()
+    const { link } = createDirectControl({
+      globals,
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      originalFetch: signalAnswer('route'),
+      runtime,
+      onMuxLost,
+    })
+    const aux = new globals.WebSocket('/plugin') as WebSocket
+    const close = vi.spyOn(aux, 'close')
+    const mux = new globals.WebSocket('/api/remote.mux') as WebSocket
+    mux.dispatchEvent(new Event('open'))
+    const reconnect = vi.fn(() => mux.dispatchEvent(new Event('close')))
+    const subscribe = () => () => {}
+    runtime.api.bindConnection({
+      state: { getSnapshot: () => 'connected', subscribe },
+      generation: { getSnapshot: () => ({}), subscribe },
+      reconnect,
+    })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      peer.open()
+      peer.answerPing()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(link?.line).toBe('direct')
+      expect(reconnect).toHaveBeenCalledOnce()
+      expect(close).not.toHaveBeenCalled()
+      expect(onMuxLost).not.toHaveBeenCalled()
+    } finally {
+      link?.stop()
     }
   })
 
@@ -1795,7 +1846,6 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
       ready: false,
       fetch: vi.fn(async () => new Response('direct', { status: 200 })),
       state: () => ({ ready: false, line: 'upstream' }),
-      reconnectSockets: () => {},
       invalidateUpstream: () => {},
       checkLines: () => {},
     }

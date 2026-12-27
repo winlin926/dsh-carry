@@ -37,6 +37,7 @@ type SessionRoute = 'lan' | 'public' | 'direct'
 export interface GatewayOptions {
   onUsage?: (channel: 'browser' | 'app') => void
   pairing: PairingService
+  signConnection?: (statement: string) => string
   upstreamOrigin: URL
   upstreamCookie: () => string
   manage: (
@@ -356,6 +357,15 @@ export class Gateway {
       return
     }
     const publicRequest = this.publicRequest(req)
+    if (url.pathname === '/rc/lan-proof') {
+      if (
+        req.method !== 'GET' ||
+        !this.isLanDirectRequest(req, publicRequest) ||
+        !this.rate('lan-proof', req.socket.remoteAddress ?? 'unknown', 120)
+      )
+        return json(res, 403, { error: 'unavailable' })
+      return this.localRoutes.lanProof(req, res)
+    }
     if (
       this.options.androidApkDownload &&
       (url.pathname === '/rc/app-download' || url.pathname.startsWith(ANDROID_APP_DOWNLOAD_PREFIX))
@@ -471,7 +481,7 @@ export class Gateway {
         Array.isArray(reported) ? reported[0] : reported,
       )
     }
-    if (url.pathname === '/rc/lan-credential') {
+    if (url.pathname === '/rc/lan-credential' || url.pathname === '/rc/connection') {
       if (
         req.method !== 'POST' ||
         !((source === 'cookie' && authorization.scope === 'primary') || source === 'relay')
@@ -483,9 +493,15 @@ export class Gateway {
         json(res, 429, { error: '请求过于频繁，请稍后再试。' })
         return
       }
+      if (url.pathname === '/rc/connection') {
+        if (!publicRequest) return json(res, 403, { error: 'public entry required' })
+        return this.localRoutes.connection(req, res, device)
+      }
       return this.localRoutes.issueLanCredential(req, res, device.id)
     }
     if (url.pathname === '/rc/ping' && req.method === 'GET') {
+      const fingerprint = this.localRoutes.hostIdentity()?.fingerprint
+      if (fingerprint) res.setHeader('x-dsh-computer', fingerprint)
       res.writeHead(204, { 'cache-control': 'no-store' })
       res.end()
       return

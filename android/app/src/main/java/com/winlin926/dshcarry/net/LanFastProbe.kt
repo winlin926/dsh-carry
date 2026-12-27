@@ -2,7 +2,6 @@ package com.winlin926.dshcarry.net
 
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -41,8 +40,6 @@ internal object LanFastProbe {
     /**
      * Probes all [candidates] in parallel and returns the first candidate that matches
      * [expectedFingerprint] and passes [verify]. Cancels remaining probes immediately on win.
-     * A verified candidate that [prefer] rejects is only returned after every preferred candidate
-     * settled without winning, so a LAN entry is not displaced by a public fallback that answered first.
      */
     suspend fun probeParallel(
         candidates: List<String>,
@@ -50,13 +47,12 @@ internal object LanFastProbe {
         budgetMs: Long = 1_000L,
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         probeFn: suspend (String, Long) -> ProbeResult = LanFastProbe::probe,
-        prefer: (String) -> Boolean = { true },
         verify: suspend (String) -> Boolean = { true },
     ): ParallelProbeMatch? {
         val normalized = candidates.mapNotNull { HostUrlPolicy.normalizeHostOrigin(it) }.distinct()
         if (normalized.isEmpty()) return null
         val probes = LanPrefetcher(nowMs = nowMs, probeFn = probeFn)
-        return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, prefer, verify)
+        return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, verify = verify)
     }
 
     /**
@@ -121,25 +117,6 @@ internal data class PairingRaceWinner(
     val fingerprint: String?,
 )
 
-/** Result of an early LAN liveness prefetch started during launch routing. */
-internal data class PrefetchSnapshot(
-    val hostOrigin: String,
-    val lanTarget: String,
-    val result: ProbeResult,
-    val elapsedMs: Long,
-)
-
-/** Single-owner handle to an in-flight or recently completed single-target LAN prefetch. */
-internal class PrefetchHandle internal constructor(
-    private val slot: LanPrefetcher.Slot,
-) {
-    suspend fun await(): PrefetchSnapshot = slot.deferred.await()
-
-    fun cancel() {
-        slot.cancel()
-    }
-}
-
 /** Single-owner handle to an in-flight or recently completed parallel multi-candidate LAN prefetch. */
 internal class ParallelPrefetchHandle internal constructor(
     private val slot: LanPrefetcher.Slot,
@@ -151,7 +128,7 @@ internal class ParallelPrefetchHandle internal constructor(
      */
     suspend fun awaitFirstMatch(
         expectedFingerprint: String?,
-        prefer: (String) -> Boolean = { true },
+        fingerprintFor: (String) -> String? = { expectedFingerprint },
         verify: suspend (String) -> Boolean = { true },
     ): ParallelProbeMatch? {
         // A fast discovery can still have a slow cookie lookup or authenticated ping.
@@ -160,7 +137,8 @@ internal class ParallelPrefetchHandle internal constructor(
         val verified = Channel<ParallelProbeMatch>(slot.candidates.size)
         val producer = checks.launch {
             for (item in slot.results) {
-                if (expectedFingerprint != null && !item.result.matches(expectedFingerprint)) continue
+                val expected = fingerprintFor(item.origin)
+                if (expected != null && !item.result.matches(expected)) continue
                 if (!item.result.online) continue
                 launch {
                     try {
@@ -174,13 +152,8 @@ internal class ParallelPrefetchHandle internal constructor(
             }
         }
         producer.invokeOnCompletion { verified.close() }
-        var deferred: ParallelProbeMatch? = null
         return try {
-            for (item in verified) {
-                if (prefer(item.origin)) return item
-                if (deferred == null) deferred = item
-            }
-            deferred
+            verified.receiveCatching().getOrNull()
         } finally {
             checks.cancel()
             slot.cancel()
@@ -204,7 +177,6 @@ internal class LanPrefetcher(
     internal class Slot(
         val hostOrigin: String,
         val candidates: List<String>,
-        val deferred: CompletableDeferred<PrefetchSnapshot>,
         val results: Channel<ParallelProbeMatch>,
     ) {
         @Volatile
@@ -215,7 +187,6 @@ internal class LanPrefetcher(
 
         fun cancel() {
             if (::job.isInitialized) job.cancel()
-            deferred.cancel()
             results.close()
         }
     }
@@ -225,10 +196,6 @@ internal class LanPrefetcher(
     private var activeSlot: Slot? = null
 
     private fun normalize(raw: String): String = HostUrlPolicy.normalizeHostOrigin(raw) ?: raw.trim()
-
-    fun start(hostOrigin: String, lanTarget: String, budgetMs: Long = 1_000L) {
-        startCandidates(hostOrigin, listOf(lanTarget), budgetMs = budgetMs)
-    }
 
     fun startCandidates(hostOrigin: String, lanTargets: List<String>, budgetMs: Long = 1_000L) {
         val normHost = normalize(hostOrigin)
@@ -252,11 +219,10 @@ internal class LanPrefetcher(
     private fun createSlot(normHost: String, normalized: List<String>, budgetMs: Long): Slot {
         val budget = budgetMs.coerceAtLeast(1L)
         val channel = Channel<ParallelProbeMatch>(capacity = normalized.size)
-        val slot = Slot(normHost, normalized, CompletableDeferred(), channel)
+        val slot = Slot(normHost, normalized, channel)
         slot.job = scope.launch(start = CoroutineStart.LAZY) {
             val started = nowMs()
             val remaining = AtomicInteger(normalized.size)
-            val firstWinner = AtomicInteger(0)
             for (candidate in normalized) {
                 launch {
                     try {
@@ -269,58 +235,21 @@ internal class LanPrefetcher(
                         )
                         val elapsed = (nowMs() - started).coerceAtLeast(0L)
                         channel.trySend(ParallelProbeMatch(candidate, result, elapsed))
-                        if (normalized.size == 1) {
-                            slot.completedAtMs = nowMs()
-                            slot.deferred.complete(PrefetchSnapshot(normHost, candidate, result, elapsed))
-                        } else if (result.online && firstWinner.compareAndSet(0, 1)) {
-                            slot.deferred.complete(PrefetchSnapshot(normHost, candidate, result, elapsed))
-                        }
                     } catch (ce: CancellationException) {
-                        if (normalized.size == 1) slot.deferred.cancel(ce)
                         throw ce
                     } catch (_: Throwable) {
                         val elapsed = (nowMs() - started).coerceAtLeast(0L)
                         channel.trySend(ParallelProbeMatch(candidate, ProbeResult.UNKNOWN, elapsed))
-                        if (normalized.size == 1) {
-                            slot.completedAtMs = nowMs()
-                            slot.deferred.complete(PrefetchSnapshot(normHost, candidate, ProbeResult.UNKNOWN, elapsed))
-                        }
                     } finally {
                         if (remaining.decrementAndGet() == 0) {
                             slot.completedAtMs = nowMs()
                             channel.close()
-                            if (!slot.deferred.isCompleted) {
-                                val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                                slot.deferred.complete(
-                                    PrefetchSnapshot(normHost, normalized.first(), ProbeResult.OFFLINE, elapsed),
-                                )
-                            }
                         }
                     }
                 }
             }
         }
         return slot
-    }
-
-    fun consume(hostOrigin: String, lanTarget: String, maxAgeMs: Long = 3_000L): PrefetchHandle? {
-        val normHost = normalize(hostOrigin)
-        val normLan = normalize(lanTarget)
-        synchronized(slotLock) {
-            val slot = activeSlot ?: return null
-            if (slot.hostOrigin != normHost || slot.candidates != listOf(normLan)) {
-                activeSlot = null
-                slot.cancel()
-                return null
-            }
-            val doneAt = slot.completedAtMs
-            if (doneAt != null && (nowMs() - doneAt) > maxAgeMs) {
-                activeSlot = null
-                return null
-            }
-            activeSlot = null
-            return PrefetchHandle(slot)
-        }
     }
 
     fun consumeCandidates(
@@ -359,16 +288,11 @@ internal class LanPrefetcher(
 internal object LanPrefetch {
     private val delegate = LanPrefetcher(probeFn = LanFastProbe::probe)
 
-    fun start(hostOrigin: String, lanTarget: String, budgetMs: Long = 1_000L) {
-        delegate.start(hostOrigin, lanTarget, budgetMs)
-    }
+    fun probeNow(candidates: List<String>, budgetMs: Long) = delegate.probeNow(candidates, budgetMs)
 
     fun startCandidates(hostOrigin: String, lanTargets: List<String>, budgetMs: Long = 1_000L) {
         delegate.startCandidates(hostOrigin, lanTargets, budgetMs)
     }
-
-    fun consume(hostOrigin: String, lanTarget: String, maxAgeMs: Long = 3_000L): PrefetchHandle? =
-        delegate.consume(hostOrigin, lanTarget, maxAgeMs)
 
     fun consumeCandidates(
         hostOrigin: String,

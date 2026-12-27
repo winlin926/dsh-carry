@@ -635,6 +635,8 @@ try {
     for (const theme of ['light', 'dark']) {
       await phone.emulateMedia({ colorScheme: theme })
       await layout(phone, `phone-${width}-${theme}`, width)
+      const routePicker = phone.locator('.dsrc-mobile-center [data-action="choose-browser-route"]')
+      if ((await routePicker.getAttribute('aria-expanded')) === 'false') await routePicker.click()
       const targets = await phone
         .locator('.dsrc-mobile-center [data-line]')
         .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().height))

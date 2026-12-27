@@ -12,7 +12,7 @@ import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
 import type { AndroidApkDownloadFile } from '../host/android-apk.js'
 import { body, cookie, gzipFor, isLoopback, json } from '../http.js'
-import { DEVICE_MODEL_HEADER, PairingError } from '../pairing.js'
+import { DEVICE_MODEL_HEADER, type Device, PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
@@ -138,7 +138,7 @@ export class GatewayRoutes {
     res.end(req.method === 'HEAD' ? undefined : payload)
   }
   /** This computer's own identity as the discovery document names it: protocol-2 `node`, protocol-1 flat fields. */
-  private hostIdentity(): PublicNodeIdentityFields | undefined {
+  hostIdentity(): PublicNodeIdentityFields | undefined {
     const discovery = this.discoveryDocument()
     if (!discovery) return undefined
     if (discovery.protocol === PUBLIC_NODE_PROTOCOL_V2) {
@@ -170,6 +170,7 @@ export class GatewayRoutes {
         : undefined
     return {
       entry: publicRequest ? 'public' : 'lan',
+      fingerprint: this.hostIdentity()?.fingerprint,
       ...(direct ? { direct } : {}),
     }
   }
@@ -267,6 +268,55 @@ export class GatewayRoutes {
         ...(error instanceof PairingError ? { code: error.code } : {}),
       })
     }
+  }
+
+  /** Authenticated capability discovery. One grant covers this computer's NICs, never its public entry. */
+  async connection(req: IncomingMessage, res: ServerResponse, device: Device): Promise<void> {
+    const fingerprint = this.hostIdentity()?.fingerprint
+    const lanOrigins = this.lanOrigins()
+    if (!fingerprint || !lanOrigins.length) return json(res, 404, { error: 'unavailable' })
+    const input = await body(req, 512).catch(() => null)
+    if (input?.version !== 1 || (input.fingerprint && input.fingerprint !== fingerprint))
+      return json(res, 409, { error: 'identity mismatch' })
+    // Bind a new HTTPS alias to the actual host key. Public discovery alone cannot merge records.
+    const domain = this.options.public?.()?.domain
+    const origin = domain && URL.parse(domain)?.origin
+    const publicKey = this.discoveryDocument()?.node?.publicKey
+    const signature =
+      origin && publicKey && typeof input.nonce === 'string' && /^[a-f0-9]{32}$/.test(input.nonce)
+        ? this.options.signConnection?.(`dsh-connection-v1\n${origin}\n${fingerprint}\n${device.id}\n${input.nonce}`)
+        : undefined
+    const info = {
+      fingerprint,
+      lanOrigins,
+      deviceId: device.id,
+      maxAge: deviceCookieMaxAge(device.ephemeral),
+      ...(signature ? { publicKey, signature } : {}),
+    }
+    // An HTTPS refresh can update addresses without rotating a working LAN cookie.
+    if (device.lanHash && input.known === this.digest(device.lanHash)) return json(res, 200, info)
+    const credential = this.options.pairing.issueLanCredential(device.id)
+    if (!credential) return json(res, 403, { error: 'unavailable' })
+    json(res, 200, { ...info, credential })
+  }
+
+  lanProof(req: IncomingMessage, res: ServerResponse): void {
+    const id = req.headers['x-dsh-device']
+    const nonce = req.headers['x-dsh-challenge']
+    const origin = URL.parse(`${this.hasLanTls() ? 'https' : 'http'}://${req.headers.host}`)?.origin
+    if (
+      typeof id !== 'string' ||
+      typeof nonce !== 'string' ||
+      !/^[a-f0-9]{32}$/.test(nonce) ||
+      !origin ||
+      !this.lanOrigins().some((raw) => URL.parse(raw)?.origin === origin)
+    ) {
+      json(res, 403, { error: 'unavailable' })
+      return
+    }
+    const proof = this.options.pairing.lanProof(id, nonce, origin)
+    if (proof) json(res, 200, { proof })
+    else json(res, 403, { error: 'unavailable' })
   }
 
   /** Issues an independent LAN-scoped credential; the caller must not attach a Set-Cookie header. */

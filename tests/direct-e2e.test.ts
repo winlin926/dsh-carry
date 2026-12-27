@@ -1,6 +1,6 @@
 import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { createRoutedFetch } from '../src/boot/direct-transport.js'
-import { mirror } from './fixtures/cookie-bridge.js'
+import { installScopedCookie } from './fixtures/cookie-bridge.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
@@ -145,7 +145,7 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener, public
     host,
     gateway,
     seen,
-    credential,
+    issueLan: () => pairing.issueLanCredential(credential.split('.')[0]!)!,
     reportedLatencies,
     network,
     useCookie: (value: string) => {
@@ -169,7 +169,7 @@ describe('direct line end to end', () => {
     // Give the public probe a distinct RTT. Exercise normal automatic failback including the recovery debounce.
     const s = await scene(undefined, undefined, 250)
     // The simulated WebExtension cookie jar represents two HTTPS origins in front of the same local gateway.
-    const handoff = await mirror('https://lan.example', false, s.credential)
+    const handoff = await installScopedCookie('https://lan.example', s.issueLan())
     expect(handoff.ok).toBe(true)
     const [cookie] = handoff.set.mock.calls[0]!
     expect(cookie.name).toBe('dsh_rc')

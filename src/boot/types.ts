@@ -5,6 +5,7 @@ export interface BootDirect {
 }
 
 export interface BootContext {
+  fingerprint?: string
   direct?: BootDirect
   entry?: 'lan' | 'public'
   version?: string

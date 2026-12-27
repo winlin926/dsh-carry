@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -62,12 +63,12 @@ import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeMode
+import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteState
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.routeView
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
@@ -85,6 +86,7 @@ internal fun SettingsScreen(
     hosts: List<HostRecord>,
     currentHost: HostRecord?,
     activeOrigin: String?,
+    directMs: Long?,
     probeStates: Map<String, RouteProbe>,
     probingRoutes: Boolean,
     autoConnectLastHost: Boolean,
@@ -99,7 +101,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
     onSwitchHost: () -> Unit,
     onReprobeRoutes: () -> Unit,
-    onSelectRoute: (String?) -> Unit,
+    onSelectRoute: (ConnectionMode) -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
     onBackgroundKeepAliveChange: (Boolean) -> Unit,
     onBatteryOptimizationClick: () -> Unit,
@@ -137,7 +139,7 @@ internal fun SettingsScreen(
     val currentRoutes = remember(currentHost, probeStates) {
         currentHost?.routeView(probeStates)?.routes.orEmpty()
     }
-    val hasMultiRoutes = (fromSession || hosts.size == 1) && currentHost != null && currentHost.effectiveRoutes().size >= 2
+    val showConnectionMode = (fromSession || hosts.size == 1) && currentHost != null
     val onlineHostCount = remember(hosts, probeStates) {
         hosts.count { it.routeView(probeStates).overall == RouteHealth.ONLINE }
     }
@@ -167,7 +169,7 @@ internal fun SettingsScreen(
                         currentHost = currentHost,
                         activeOrigin = activeOrigin,
                         routes = currentRoutes,
-                        hasMultiRoutes = hasMultiRoutes,
+                        showConnectionMode = showConnectionMode,
                         onSwitchHost = onSwitchHost,
                         onOpenRoutes = { activeSheet = ActiveSettingsSheet.ROUTES },
                     )
@@ -317,7 +319,9 @@ internal fun SettingsScreen(
             when (activeSheet) {
                 ActiveSettingsSheet.ROUTES -> {
                     RoutePickerSheet(
-                        preferredOrigin = currentHost?.preferredRouteOrigin,
+                        mode = currentHost?.mode ?: ConnectionMode.AUTO,
+                        activeOrigin = activeOrigin,
+                        directMs = directMs,
                         routes = currentRoutes,
                         probing = probingRoutes,
                         onReprobe = onReprobeRoutes,
@@ -453,7 +457,7 @@ private fun SettingsHostCard(
     currentHost: HostRecord?,
     activeOrigin: String?,
     routes: List<HostRouteState>,
-    hasMultiRoutes: Boolean,
+    showConnectionMode: Boolean,
     onSwitchHost: () -> Unit,
     onOpenRoutes: () -> Unit,
 ) {
@@ -576,27 +580,13 @@ private fun SettingsHostCard(
                 }
             }
 
-            if (hasMultiRoutes && currentHost != null) {
+            if (showConnectionMode && currentHost != null) {
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     thickness = 1.dp,
                     color = MaterialTheme.colorScheme.outlineVariant,
                 )
-                val preferred = currentHost.preferredRouteOrigin
-                val activeLabel = activeState?.let { settingsRouteLabel(it.route.type) } ?: ""
-                val routeSummary = if (preferred == null) {
-                    val detail = activeState?.latencyMs?.let { "$activeLabel ${it} ms" } ?: activeLabel
-                    if (detail.isNotBlank()) {
-                        stringResource(R.string.settings_route_auto_with_detail, detail)
-                    } else {
-                        stringResource(R.string.settings_route_auto)
-                    }
-                } else {
-                    val matched = routes.firstOrNull { it.route.origin == preferred }
-                    val label = matched?.let { settingsRouteLabel(it.route.type) } ?: activeLabel
-                    val latency = matched?.latencyMs
-                    if (latency != null) "$label · ${latency} ms" else label
-                }
+                val routeSummary = connectionModeLabel(currentHost.mode)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -830,11 +820,13 @@ private fun SettingsSheetContainer(
 
 @Composable
 private fun RoutePickerSheet(
-    preferredOrigin: String?,
+    mode: ConnectionMode,
+    activeOrigin: String?,
+    directMs: Long?,
     routes: List<HostRouteState>,
     probing: Boolean,
     onReprobe: () -> Unit,
-    onPick: (String?) -> Unit,
+    onPick: (ConnectionMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SettingsSheetContainer(modifier = modifier) {
@@ -873,37 +865,30 @@ private fun RoutePickerSheet(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                val autoName = stringResource(R.string.settings_route_auto)
-                RouteSheetOption(
-                    title = autoName,
-                    subtitle = stringResource(R.string.settings_route_auto_desc),
-                    badgeText = stringResource(R.string.settings_route_recommended),
-                    rightText = null,
-                    selected = preferredOrigin == null,
-                    onClick = { onPick(null) },
-                )
-                routes.forEach { state ->
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                    )
-                    val label = settingsRouteLabel(state.route.type)
-                    val latency = when (state.health) {
-                        RouteHealth.ONLINE -> "${state.latencyMs ?: 0L} ms"
-                        RouteHealth.CHECKING -> stringResource(R.string.hostlist_status_checking)
-                        RouteHealth.OFFLINE -> stringResource(R.string.hostlist_status_offline)
-                        RouteHealth.UNKNOWN -> stringResource(R.string.hostlist_status_unknown)
-                    }
-                    RouteSheetOption(
-                        title = label,
-                        subtitle = displayCompactAddress(state.route.origin),
-                        badgeText = null,
-                        rightText = latency,
-                        rightPositive = state.health == RouteHealth.ONLINE,
-                        selected = preferredOrigin == state.route.origin,
-                        onClick = { onPick(state.route.origin) },
-                    )
+                ConnectionOptions(mode, onPick)
+            }
+        }
+        val active = routes.firstOrNull { it.route.origin == activeOrigin }
+        if (directMs != null || active != null) {
+            val label = if (directMs != null) "WebRTC" else settingsRouteLabel(active!!.route.type)
+            val latency = directMs ?: active?.latencyMs
+            Text(stringResource(R.string.connection_active, label) + (latency?.let { " · $it ms" } ?: ""),
+                fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 14.dp))
+        }
+        if (routes.isEmpty()) Text(stringResource(R.string.connection_unavailable), Modifier.padding(top = 10.dp))
+        Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
+            routes.forEach { state ->
+                val latency = when (state.health) {
+                    RouteHealth.ONLINE -> "${state.latencyMs ?: 0L} ms"
+                    RouteHealth.CHECKING -> stringResource(R.string.hostlist_status_checking)
+                    RouteHealth.OFFLINE -> stringResource(R.string.hostlist_status_offline)
+                    RouteHealth.UNKNOWN -> stringResource(R.string.hostlist_status_unknown)
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(settingsRouteLabel(state.route.type), fontSize = 13.sp)
+                    Text(displayCompactAddress(state.route.origin), Modifier.weight(1f), fontSize = 13.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(latency, fontSize = 13.sp)
                 }
             }
         }
@@ -919,74 +904,24 @@ private fun RoutePickerSheet(
 }
 
 @Composable
-private fun RouteSheetOption(
-    title: String,
-    subtitle: String,
-    badgeText: String?,
-    rightText: String?,
-    rightPositive: Boolean = false,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    title,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                if (badgeText != null) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        tonalElevation = 0.dp,
-                    ) {
-                        Text(
-                            badgeText,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-            Text(
-                subtitle,
-                fontSize = 12.sp,
-                fontFamily = if (badgeText == null) FontFamily.Monospace else FontFamily.Default,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (rightText != null) {
-            Text(
-                rightText,
-                fontSize = 12.5.sp,
-                fontFamily = FontFamily.Monospace,
-                color = if (rightPositive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-            if (selected) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+private fun connectionModeLabel(mode: ConnectionMode) = stringResource(when (mode) {
+    ConnectionMode.AUTO -> R.string.settings_route_auto
+    ConnectionMode.LAN_ONLY -> R.string.connection_lan_only
+    ConnectionMode.PUBLIC_ONLY -> R.string.connection_public_only
+})
+
+@Composable
+internal fun ConnectionOptions(selected: ConnectionMode, onPick: (ConnectionMode) -> Unit) {
+    ConnectionMode.entries.forEach { mode ->
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                .selectable(selected == mode, role = Role.RadioButton) { onPick(mode) }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(connectionModeLabel(mode), Modifier.weight(1f), fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+            if (selected == mode) Icon(painterResource(R.drawable.ic_check), null,
+                tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
         }
     }
 }

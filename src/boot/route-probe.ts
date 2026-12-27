@@ -15,6 +15,7 @@ export function installRouteProbe(
   routedFetch: typeof fetch,
   runtime: ReturnType<typeof createRemoteRuntime>,
   timing?: LaunchTimingMark,
+  allowDirect: () => boolean = () => true,
 ) {
   const unavailable = () => {
     if (navigator.onLine === false) return true
@@ -37,7 +38,7 @@ export function installRouteProbe(
     options?: { checkZombie?: boolean },
   ): Promise<number | undefined> => {
     if (unavailable()) return
-    if (link) {
+    if (link && allowDirect()) {
       if (typeof link.reprobe === 'function') link.reprobe(nextLine)
       else {
         link.invalidateUpstream()
@@ -58,7 +59,7 @@ export function installRouteProbe(
       })
       if (controller.signal.aborted || response.status !== 204) return
       const ms = Math.max(1, Math.round(performance.now() - started))
-      if (!link) runtime.reportLatency({ upstreamLatencyMs: ms })
+      if (!link || !allowDirect()) runtime.reportLatency({ upstreamLatencyMs: ms })
       const phase = runtime.api.getSnapshot().phase
       if (phase === 'reconnecting' && !document.hidden) {
         timing?.('network_reachable', { ms })
@@ -82,11 +83,12 @@ export function installRouteProbe(
     }
   }
 
-  // A page without a WebRTC controller wakes the DSH carrier as soon as the entry answers.
-  if (!link) {
+  // A page without an allowed WebRTC controller wakes the DSH carrier as soon as the entry answers.
+  {
     let generation = 0
     let wakeTimer: ReturnType<typeof setTimeout> | undefined
     const wake = (event: Event) => {
+      if (link && allowDirect()) return
       const id = ++generation
       clearTimeout(wakeTimer)
       cancelHandshake?.()
@@ -96,7 +98,7 @@ export function installRouteProbe(
       if (document.hidden || event.type === 'offline' || unavailable()) return
       const networkTransition = event.type === 'dsh-rc-network-changed' || event.type === 'online'
       const check = async (retries: number) => {
-        if (id !== generation || document.hidden || unavailable()) return
+        if (id !== generation || document.hidden || unavailable() || (link && allowDirect())) return
         const phase = runtime.api.getSnapshot().phase
         const checkZombie = networkTransition && phase === 'connected'
         if (phase !== 'reconnecting' && !checkZombie) return

@@ -8,13 +8,48 @@ const RECOVERY_DEBOUNCE_MS = 10_000
 const UPSTREAM_FRESH_MS = 5_000
 const FAST_DIRECT_RTT_MS = 150
 
-// Same margin as Android's LanEntryPolicy. Ignore timer noise and small relative changes.
+// Same margin as Android's ConnectionPolicy. Ignore timer noise and small relative changes.
 function faster(current: number, candidate: number): boolean {
   return current - candidate >= Math.max(3, current / 10)
 }
 
+/** A bounded penalty, in milliseconds, for the cost of a typical 64 KiB read.
+ * Ignore stale samples and never turn a slow application response into an outage. */
+class Traffic {
+  at = 0
+  samples = 0
+  latency = 0
+  jitter = 0
+  transfer = 0
+  failures = 0
+
+  record(ms: number, failed: boolean, bytes = 0, now = Date.now()) {
+    if (now - this.at > 30_000) this.reset()
+    this.at = now
+    if (bytes) {
+      if (ms > 0 && bytes >= 64 * 1024) this.transfer = Math.min(250, (ms * 65536) / bytes)
+      return
+    }
+    this.failures = this.failures * 0.75 + (failed ? 0.25 : 0)
+    if (failed || ms <= 0 || ms > 5000) return
+    this.jitter = this.samples ? this.jitter * 0.75 + Math.abs(this.latency - ms) * 0.25 : 0
+    this.latency = this.samples++ ? this.latency * 0.75 + ms * 0.25 : ms
+  }
+
+  cost(rtt: number, now: number) {
+    if (now - this.at > 30_000) return rtt
+    const extra = this.samples >= 3 ? Math.max(0, this.latency - rtt) * 0.25 + this.jitter * 0.5 : 0
+    return rtt + Math.min(500, extra + this.transfer + this.failures * 500)
+  }
+
+  reset() {
+    this.samples = this.latency = this.jitter = this.transfer = this.failures = this.at = 0
+  }
+}
+
 /** Compare the in-page WebRTC channel with its HTTP/WS entry without flapping on RTT noise. */
 export class LineSelector {
+  readonly traffic = { upstream: new Traffic(), direct: new Traffic() }
   line: DirectRouteLine = 'upstream'
   preference: RoutePreference
   preferenceSwitchPending = false
@@ -64,8 +99,10 @@ export class LineSelector {
     // The HTTP response and direct pong may arrive in either order. A newer
     // measurement can invalidate a streak, but must not count the same pong twice.
     if (this.directLatencyMs !== undefined) {
-      if (!faster(this.upstreamLatencyMs, this.directLatencyMs)) this.directHealthySince = 0
-      if (!faster(this.directLatencyMs, this.upstreamLatencyMs)) this.directWorse = 0
+      const entry = this.traffic.upstream.cost(this.upstreamLatencyMs, now)
+      const direct = this.traffic.direct.cost(this.directLatencyMs, now)
+      if (!faster(entry, direct)) this.directHealthySince = 0
+      if (!faster(direct, entry)) this.directWorse = 0
     }
     // A completed response is healthy even when the public link is slow. Latency is useful for
     // preferring an already-working direct line, but it must never masquerade as an outage.
@@ -91,9 +128,15 @@ export class LineSelector {
     const direct = Math.max(1, Math.round(now - probeStarted))
     this.directLatencyMs = direct
     const upstream = this.upstreamLatencyMs
-    this.directWorse = upstream !== undefined && faster(direct, upstream) ? this.directWorse + 1 : 0
+    const directCost = this.traffic.direct.cost(direct, now)
+    const upstreamCost = upstream === undefined ? undefined : this.traffic.upstream.cost(upstream, now)
+    this.directWorse = upstreamCost !== undefined && faster(directCost, upstreamCost) ? this.directWorse + 1 : 0
     const preferred =
-      upstream === undefined ? !this.directSlow : this.hasConnected ? faster(upstream, direct) : direct <= upstream
+      upstreamCost === undefined
+        ? !this.directSlow
+        : this.hasConnected
+          ? faster(upstreamCost, directCost)
+          : directCost <= upstreamCost
     if (!preferred) this.directHealthySince = 0
     else if (!this.directHealthySince) this.directHealthySince = probeStarted
   }
@@ -104,6 +147,7 @@ export class LineSelector {
 
   resetDirect(): void {
     this.directHealthySince = 0
+    this.traffic.direct.reset()
     this.directLatencyMs = undefined
     this.directWorse = 0
   }
@@ -126,7 +170,10 @@ export class LineSelector {
       if (this.upstreamFailures >= (this.preference === 'public' ? UPSTREAM_FAILURES_TO_FALLBACK : 1)) {
         this.line = 'direct'
       } else if (this.preference === 'lan') {
-        const preferred = upstream === undefined ? direct < FAST_DIRECT_RTT_MS : direct <= upstream
+        const preferred =
+          upstream === undefined
+            ? direct < FAST_DIRECT_RTT_MS
+            : this.traffic.direct.cost(direct, now) <= this.traffic.upstream.cost(upstream, now)
         const stable =
           this.directHealthySince > 0 && (!this.hasConnected || now - this.directHealthySince >= RECOVERY_DEBOUNCE_MS)
         if (preferred && (this.preferenceSwitchPending || stable)) this.line = 'direct'

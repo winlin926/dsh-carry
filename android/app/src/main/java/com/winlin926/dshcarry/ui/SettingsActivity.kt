@@ -23,11 +23,11 @@ import com.winlin926.dshcarry.data.AppThemeMode
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
+import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.effectiveRoutes
-import com.winlin926.dshcarry.model.routeView
+import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
@@ -124,6 +124,7 @@ class SettingsActivity : ComponentActivity() {
                     hosts = hosts,
                     currentHost = currentHost,
                     activeOrigin = activeOrigin,
+                    directMs = intent.getLongExtra(EXTRA_DIRECT_MS, -1L).takeIf { it >= 0L },
                     probeStates = probeStates,
                     probingRoutes = probingRoutes,
                     autoConnectLastHost = autoConnectLastHost,
@@ -143,7 +144,7 @@ class SettingsActivity : ComponentActivity() {
                         finish()
                     },
                     onReprobeRoutes = { startRouteProbes() },
-                    onSelectRoute = { chosenOrigin -> handleSelectRoute(chosenOrigin) },
+                    onSelectRoute = ::handleSelectRoute,
                     onAutoConnectChange = { enabled ->
                         store.setAutoConnectLastHost(enabled)
                         if (enabled) store.setStayOnHostList(false)
@@ -222,7 +223,7 @@ class SettingsActivity : ComponentActivity() {
     private fun resolveCurrentHost(): HostRecord? {
         val target = hostOrigin ?: activeOrigin
         if (target != null) {
-            hosts.firstOrNull { it.origin == target || it.effectiveRoutes().any { r -> r.origin == target } }
+            hosts.firstOrNull { it.origin == target || it.allowedRoutes().any { r -> r.origin == target } }
                 ?.let { return it }
         }
         return hosts.firstOrNull()
@@ -234,9 +235,9 @@ class SettingsActivity : ComponentActivity() {
         activeBatch = null
         val targetHost = if (fromSession) resolveCurrentHost() else null
         val origins = if (targetHost != null) {
-            targetHost.effectiveRoutes().map { it.origin }.distinct()
+            targetHost.allowedRoutes().map { it.origin }.distinct()
         } else {
-            hosts.flatMap { it.effectiveRoutes().map { r -> r.origin } }.distinct()
+            hosts.flatMap { it.allowedRoutes().map { r -> r.origin } }.distinct()
         }
         if (origins.isEmpty()) {
             probeStates = emptyMap()
@@ -265,28 +266,16 @@ class SettingsActivity : ComponentActivity() {
         }, "dsh-settings-probe-wait").apply { isDaemon = true }.start()
     }
 
-    private fun handleSelectRoute(chosenOrigin: String?) {
+    private fun handleSelectRoute(mode: ConnectionMode) {
         val current = resolveCurrentHost() ?: return
-        store.setPreferredRouteOrigin(current.id, chosenOrigin)
-        hosts = store.getAll()
-        // Returning to Auto should never reload an active conversation just to improve latency.
-        if (fromSession && chosenOrigin != null && activeOrigin != null && chosenOrigin != activeOrigin) {
-            setResult(
-                RESULT_OK,
-                Intent()
-                    .putExtra(EXTRA_RESULT_ACTION, ACTION_SWITCH_ROUTE)
-                    .putExtra(EXTRA_RESULT_ROUTE_ORIGIN, chosenOrigin),
-            )
+        if (fromSession) {
+            // The running page owns the handover, including any upload/draft warning.
+            setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_SWITCH_ROUTE)
+                .putExtra(EXTRA_CONNECTION_MODE, mode.wire))
             finish()
-        } else if (intent.getBooleanExtra(EXTRA_OPEN_ROUTES, false)) {
-            finish()
-        } else {
-            val toastText = if (chosenOrigin == null) {
-                getString(R.string.settings_route_saved_auto)
-            } else {
-                getString(R.string.settings_route_saved_manual)
-            }
-            Toast.makeText(this, toastText, Toast.LENGTH_SHORT).show()
+        } else if (store.setConnectionMode(current.id, mode)) {
+            reloadState()
+            startRouteProbes()
         }
     }
 
@@ -363,7 +352,8 @@ class SettingsActivity : ComponentActivity() {
             return
         }
         val name = target.name.trim().takeIf { it.isNotEmpty() } ?: Uri.parse(target.origin).host ?: target.origin
-        val enabled = NotificationMonitorService.enable(applicationContext, target.origin, name)
+        val origin = activeOrigin?.takeIf { target.allows(it) } ?: target.allowedRoutes().firstOrNull()?.origin
+        val enabled = origin != null && NotificationMonitorService.enable(applicationContext, origin, name)
         if (enabled) notificationTarget = name
         backgroundKeepAlive = enabled
         if (!enabled) {
@@ -410,7 +400,8 @@ class SettingsActivity : ComponentActivity() {
         const val EXTRA_HOST_ORIGIN = "host_origin"
         const val EXTRA_ACTIVE_ORIGIN = "active_origin"
         const val EXTRA_RESULT_ACTION = "result_action"
-        const val EXTRA_RESULT_ROUTE_ORIGIN = "result_route_origin"
+        const val EXTRA_CONNECTION_MODE = "connection_mode"
+        const val EXTRA_DIRECT_MS = "direct_ms"
         const val ACTION_OPEN_HOST_LIST = "open_host_list"
         const val ACTION_SWITCH_ROUTE = "switch_route"
     }

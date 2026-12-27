@@ -11,6 +11,7 @@ import {
 } from '../model.js'
 import { clearMobileAssetCaches } from '../../pwa-paths.js'
 import { DEVICE_NAME_MAX_LENGTH } from '../../shared/manage-contract.js'
+import { browserMode, saveBrowserMode, type ConnectionMode } from '../../shared/connection-mode.js'
 import { getNativeBridge, getNativeRoutePreference } from '../../shared/native-bridge.js'
 import { AndroidAppOffer } from './AndroidAppOffer.js'
 import { handleEditKey, useInlineEdit } from './InlineEdit.js'
@@ -104,10 +105,12 @@ export function MobileControlCenter({
     const onReady = () => setBridgeRevision((previous) => previous + 1)
     globalThis.window?.addEventListener?.('dsh-rc-native-ready', onReady)
     globalThis.window?.addEventListener?.('dsh-rc-route-preference', onReady)
+    globalThis.window?.addEventListener?.('storage', onReady)
     if (getNativeBridge()) onReady()
     return () => {
       globalThis.window?.removeEventListener?.('dsh-rc-native-ready', onReady)
       globalThis.window?.removeEventListener?.('dsh-rc-route-preference', onReady)
+      globalThis.window?.removeEventListener?.('storage', onReady)
     }
   }, [])
   const nativeBridge = getNativeBridge()
@@ -190,7 +193,17 @@ export function MobileControlCenter({
   React.useEffect(() => () => clearTimeout(reprobeTimer.current), [])
 
   const hostName = state.hostAlias?.trim() || state.node.name
-  const currentLine: 'lan' | 'public' = state.line === 'public' ? 'public' : 'lan'
+  const [routeDetails, setRouteDetails] = React.useState(false)
+  const mode = nativePreference ?? browserMode(state.node.fingerprint)
+  const entryMode: ConnectionMode = (remote?.entry ?? state.entry) === 'lan' ? 'lan-only' : 'public-only'
+  const modeLabel = (value: typeof mode) =>
+    ({
+      auto: text('自动选路', 'Automatic'),
+      'lan-only': text('仅使用局域网', 'LAN only'),
+      'public-only': text('仅使用公网', 'Public only'),
+      lan: text('局域网优先', 'Prefer LAN'),
+      public: text('公网优先', 'Prefer public'),
+    })[value]
   const activeRoute = remote?.route ?? selfDevice?.route ?? state.entry
   const activeLatencyMs =
     activeRoute === 'direct'
@@ -201,7 +214,7 @@ export function MobileControlCenter({
 
   const routeBadgeLabel =
     activeRoute === 'direct'
-      ? text('局域网高速直连', 'Direct LAN')
+      ? text('WebRTC 直连', 'WebRTC direct')
       : activeRoute === 'lan'
         ? text('局域网直连', 'Local network')
         : activeRoute === 'public'
@@ -214,12 +227,13 @@ export function MobileControlCenter({
       ? remoteAdvice[remote.reason]
       : remoteAdvice['host-unavailable']
 
-  const handleSelectLine = async (line: 'lan' | 'public') => {
-    if (disabled || line === currentLine) return
-    const ok = await act('preferences', { line })
-    if (ok) {
-      triggerRouteReprobe(line === 'public' ? 'public' : undefined)
+  const handleSelectMode = (next: ConnectionMode) => {
+    if (disabled || mode === next) return
+    if (next !== 'auto' && document.documentElement.hasAttribute('data-dsh-rc-writing')) {
+      setReprobeNote(text('请等待传输结束', 'Wait for transfer'))
+      return
     }
+    if (!saveBrowserMode(state.node.fingerprint, next)) setReprobeNote(text('无法保存设置', 'Could not save'))
   }
 
   const handleReprobe = async () => {
@@ -265,6 +279,7 @@ export function MobileControlCenter({
     setDismissedError('')
     const ok = await act('unpairSelf')
     if (ok) {
+      nativeBridge?.reportAccessRevoked?.()
       setUnpairOpen(false)
       setDismissedError('')
       onClearError?.()
@@ -412,73 +427,60 @@ export function MobileControlCenter({
             </span>
           </label>
 
-          <div className="dsrc-m-route-block">
-            <div className="dsrc-m-route-top">
-              <span className="dsrc-m-route-label">{text('线路偏好', 'Route preference')}</span>
-              <button
-                type="button"
-                disabled={checkingRoute}
-                className={checkingRoute ? 'dsrc-m-reprobe is-checking' : 'dsrc-m-reprobe'}
-                data-action="reprobe-route"
-                onClick={handleReprobe}
-              >
-                <RefreshIcon />
-                <span>
-                  {checkingRoute ? text('检测中…', 'Checking…') : reprobeNote || text('重新测速', 'Re-check')}
+          <button
+            type="button"
+            className="dsrc-m-row dsrc-m-row-clickable"
+            data-action={nativePreference && canOpenAppSettings ? 'choose-native-route' : 'choose-browser-route'}
+            aria-expanded={nativePreference && canOpenAppSettings ? undefined : routeDetails}
+            onClick={() =>
+              nativePreference && canOpenAppSettings
+                ? nativeBridge?.openAppSettings?.('routes')
+                : setRouteDetails(!routeDetails)
+            }
+          >
+            <strong>{text('连接方式', 'Connection mode')}</strong>
+            <span>{modeLabel(mode)} ›</span>
+          </button>
+          {routeDetails && !nativePreference ? (
+            <div className="dsrc-m-route-block">
+              <div className="dsrc-m-route-top">
+                <span className="dsrc-m-route-label">
+                  {routeBadgeLabel}
+                  {activeLatencyMs != null && ` · ${activeLatencyMs} ms`}
                 </span>
-              </button>
-            </div>
-            {nativePreference && canOpenAppSettings ? (
-              <button
-                type="button"
-                className="dsrc-m-row dsrc-m-row-clickable"
-                data-action="choose-native-route"
-                onClick={() => nativeBridge?.openAppSettings?.('routes')}
-              >
-                <span>
-                  {nativePreference === 'auto'
-                    ? text('自动选路', 'Automatic')
-                    : nativePreference === 'lan'
-                      ? text('局域网优先', 'Prefer LAN')
-                      : text('公网优先', 'Prefer public')}
-                </span>
-                <span>{text('更改', 'Change')} ›</span>
-              </button>
-            ) : (
-              <fieldset className="dsrc-m-seg" aria-label={text('线路偏好选择', 'Route preference')}>
                 <button
                   type="button"
-                  data-line="lan"
-                  aria-pressed={currentLine === 'lan'}
-                  disabled={disabled}
-                  onClick={() => void handleSelectLine('lan')}
+                  disabled={checkingRoute}
+                  className={checkingRoute ? 'dsrc-m-reprobe is-checking' : 'dsrc-m-reprobe'}
+                  data-action="reprobe-route"
+                  onClick={handleReprobe}
                 >
-                  {text('自动选路', 'Automatic')}
+                  <RefreshIcon />
+                  {checkingRoute ? text('检测中…', 'Checking…') : reprobeNote || text('重新检测', 'Check again')}
                 </button>
-                <button
-                  type="button"
-                  data-line="public"
-                  aria-pressed={currentLine === 'public'}
-                  disabled={disabled}
-                  onClick={() => void handleSelectLine('public')}
-                >
-                  {text('公网优先', 'Prefer Public')}
-                </button>
-              </fieldset>
-            )}
-            {!nativePreference &&
-            nativeBridge &&
-            canOpenAppSettings &&
-            activeRoute === 'public' &&
-            currentLine === 'lan' ? (
-              <div className="dsrc-m-note-row" data-banner="native-route-settings-hint">
-                {text(
-                  '同 Wi-Fi 下仍走公网？可在右上角「App 设置 → 连接线路」中切换为自动或局域网。',
-                  'Still on Public over the same Wi-Fi? Switch Connection Route to Auto or LAN in App Settings above.',
-                )}
               </div>
-            ) : null}
-          </div>
+              <fieldset className="dsrc-m-seg" aria-label={text('连接方式', 'Connection mode')}>
+                {(['auto', entryMode] as const).map((value) => (
+                  <button
+                    type="button"
+                    key={value}
+                    data-line={value}
+                    aria-pressed={mode === value}
+                    disabled={disabled}
+                    onClick={() => handleSelectMode(value)}
+                  >
+                    {modeLabel(value)}
+                  </button>
+                ))}
+              </fieldset>
+              <span className="dsrc-m-note-row">
+                {text(
+                  '仅对当前浏览器和电脑生效。要更换入口，请打开对应地址。',
+                  'Applies to this browser and computer. Open another address to change entries.',
+                )}
+              </span>
+            </div>
+          ) : null}
         </div>
       </section>
 

@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto'
+import { createHash, createHmac, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFileAtomicSync } from './shared/atomic-file.js'
 import { DEVICE_NAME_MAX_LENGTH } from './shared/manage-contract.js'
@@ -626,6 +626,19 @@ export class PairingService {
       return { device: active, scope: primary ? 'primary' : 'lan' }
     }
     return undefined
+  }
+  /** Prove knowledge of the scoped verifier before a phone sends its cookie to a reused LAN address.
+   * An unauthenticated challenge must never refresh device activity. */
+  lanProof(deviceId: string, nonce: string, origin: string): string | undefined {
+    const device = this.devices.get(deviceId)
+    if (!device || device.requiresRepair || this.now() - device.lastSeenAt >= this.idleMs) return
+    // A LAN-only scan already has a cookie for this exact authority. Never expose a public verifier.
+    const verifier =
+      device.lanHash ?? (device.via === 'lan' && device.host === new URL(origin).host ? device.hash : undefined)
+    if (!verifier) return
+    return createHmac('sha256', Buffer.from(verifier, 'hex'))
+      .update(`dsh-lan-v1\n${deviceId}\n${origin}\n${nonce}`)
+      .digest('base64url')
   }
   /** Issues an independent LAN-only credential for an existing device. */
   issueLanCredential(deviceId: string): string | undefined {

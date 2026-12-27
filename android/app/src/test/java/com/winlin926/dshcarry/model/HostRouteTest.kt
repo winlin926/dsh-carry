@@ -1,7 +1,7 @@
 package com.winlin926.dshcarry.model
 
 import com.winlin926.dshcarry.engine.NetworkState
-import com.winlin926.dshcarry.ui.LanEntryPolicy
+import com.winlin926.dshcarry.ui.ConnectionPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -11,7 +11,6 @@ class HostRouteTest {
         origin: String,
         kind: String,
         routes: List<HostRoute> = emptyList(),
-        preferredRouteOrigin: String? = null,
     ) = HostRecord(
         id = "h",
         name = "PC",
@@ -20,7 +19,6 @@ class HostRouteTest {
         fingerprint = "fp",
         lastUsedAt = 1L,
         routes = routes,
-        preferredRouteOrigin = preferredRouteOrigin,
     )
 
     @Test
@@ -33,7 +31,7 @@ class HostRouteTest {
     fun aFastUnrelatedAddressCannotWinTheRouteList() {
         val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
         val pub = HostRoute(HostRouteType.PUBLIC, "https://pc.example.org")
-        val record = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), lan.origin)
+        val record = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan))
         val view = record.routeView(mapOf(
             lan.origin to RouteProbe(RouteHealth.ONLINE, 1L, "other"),
             pub.origin to RouteProbe(RouteHealth.ONLINE, 120L, "fp"),
@@ -60,32 +58,21 @@ class HostRouteTest {
     }
 
     @Test
-    fun honorsPreferredRouteOriginWhenReachableAndFallsBackWhenOffline() {
+    fun legacyPreferencesRemainRecoverableAndNewRestrictionsFilterBeforeProbing() {
         val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
-        val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.winlin.dev")
-        val preferredPublic = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = pub.origin)
-
-        val bothOnline = preferredPublic.routeView(
-            mapOf(
-                pub.origin to RouteProbe(RouteHealth.ONLINE, 42L),
-                lan.origin to RouteProbe(RouteHealth.ONLINE, 11L),
-            ),
-        )
-        assertEquals(pub.origin, bothOnline.activeOrigin)
-        // A manual public preference keeps LAN available as the temporary fallback candidate.
-        assertEquals(listOf(lan.origin), LanEntryPolicy.selectCandidates(preferredPublic, pub.origin, NetworkState("wifi", false)))
-        assertEquals(pub.origin, preferredPublic.preferredRouteOrigin)
-
-        val preferredOffline = preferredPublic.routeView(
-            mapOf(
-                pub.origin to RouteProbe(RouteHealth.OFFLINE),
-                lan.origin to RouteProbe(RouteHealth.ONLINE, 11L),
-            ),
-        )
-        assertEquals(lan.origin, preferredOffline.activeOrigin)
-
-        val preferredLan = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = lan.origin)
-        assertEquals(listOf(lan.origin), LanEntryPolicy.selectCandidates(preferredLan, pub.origin, NetworkState("wifi", false)))
+        val pub = HostRoute(HostRouteType.PUBLIC, "https://pc.example.org")
+        val pc = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan))
+        for (old in listOf(null, "lan", "public", lan.origin, pub.origin)) {
+            assertEquals(ConnectionMode.AUTO, ConnectionMode.fromWire(old))
+        }
+        for ((mode, allowed) in listOf(ConnectionMode.LAN_ONLY to lan, ConnectionMode.PUBLIC_ONLY to pub)) {
+            val record = pc.copy(mode = mode)
+            assertEquals(listOf(allowed), record.allowedRoutes())
+            assertEquals(allowed.origin, record.routeView(emptyMap()).activeOrigin)
+            assertNull(ConnectionPolicy.publicFallbackOrigin(record.copy(mode = ConnectionMode.LAN_ONLY), lan.origin))
+            assertEquals(listOf(allowed.origin).filter { it != pub.origin },
+                ConnectionPolicy.launchCandidates(record, pub.origin, NetworkState("wifi", false), lan.origin, null, { false }, { null }))
+        }
     }
 
     @Test
@@ -108,46 +95,17 @@ class HostRouteTest {
     }
 
     @Test
-    fun preferredRouteFallsBackTemporarilyWhenUnknownOrCheckingWithoutOverwritingPreference() {
-        val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
-        val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.example.com")
-        val record = host(pub.origin, HostRecord.KIND_GATEWAY, listOf(pub, lan), preferredRouteOrigin = lan.origin)
-
-        val unknownPreferred = record.routeView(
-            mapOf(
-                lan.origin to RouteProbe(RouteHealth.UNKNOWN),
-                pub.origin to RouteProbe(RouteHealth.ONLINE, 35L, "fp"),
-            ),
-        )
-        assertEquals(pub.origin, unknownPreferred.activeOrigin)
-        assertEquals(lan.origin, record.preferredRouteOrigin)
-
-        val checkingPreferred = record.routeView(
-            mapOf(
-                lan.origin to RouteProbe(RouteHealth.CHECKING),
-                pub.origin to RouteProbe(RouteHealth.ONLINE, 35L, "fp"),
-            ),
-        )
-        assertEquals(pub.origin, checkingPreferred.activeOrigin)
-        assertEquals(lan.origin, record.preferredRouteOrigin)
-    }
-
-    @Test
     fun publicFallbackOriginWorksEvenWhenOriginallyPairedOverLan() {
         val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.10:43128")
         val pub = HostRoute(HostRouteType.PUBLIC, "https://home-pc.example.com")
         val relay = HostRoute(HostRouteType.SELF_HOSTED, "https://relay.example.com")
         val lanPaired = host(lan.origin, HostRecord.KIND_LAN, listOf(lan, pub, relay))
 
-        assertEquals(pub.origin, LanEntryPolicy.publicFallbackOrigin(lanPaired, lan.origin))
-        assertNull(LanEntryPolicy.publicFallbackOrigin(lanPaired, pub.origin))
+        assertEquals(pub.origin, ConnectionPolicy.publicFallbackOrigin(lanPaired, lan.origin))
+        assertNull(ConnectionPolicy.publicFallbackOrigin(lanPaired, pub.origin))
         assertEquals(
             relay.origin,
-            LanEntryPolicy.publicFallbackOrigin(lanPaired, lan.origin, isRevoked = { it == pub.origin }),
-        )
-        assertEquals(
-            relay.origin,
-            LanEntryPolicy.publicFallbackOrigin(lanPaired.copy(preferredRouteOrigin = relay.origin), lan.origin),
+            ConnectionPolicy.publicFallbackOrigin(lanPaired, lan.origin, isRevoked = { it == pub.origin }),
         )
     }
 }

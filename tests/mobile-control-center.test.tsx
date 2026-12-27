@@ -93,17 +93,17 @@ it('renames only this phone and keeps a failed unpair open for retry', async () 
   expect(clear).toHaveBeenCalled()
 })
 
-it('reprobes only after a successful route change and exposes diagnostics for degraded connections', async () => {
+it('stores a browser restriction locally and exposes diagnostics for degraded connections', async () => {
   const reprobe = vi.fn(async () => 23)
   vi.stubGlobal('__DSH_RC_CONNECTION__', { reprobe })
   const { command, update } = mobile()
   const diagnostic = () => screen.queryByRole('region', { name: 'Connection diagnostics' })
   expect(diagnostic()).toBeNull()
-  fireEvent.click(screen.getByRole('button', { pressed: true }))
+  fireEvent.click(action('choose-browser-route'))
+  fireEvent.click(button('Public only'))
+  expect(button('Public only').getAttribute('aria-pressed')).toBe('true')
   expect(command).not.toHaveBeenCalled()
-  fireEvent.click(button('Prefer Public'))
-  await waitFor(() => expect(reprobe).toHaveBeenCalledWith('public'))
-  expect(command).toHaveBeenCalledWith('preferences', { line: 'public' })
+  fireEvent.click(button('Automatic'))
   fireEvent.click(action('reprobe-route'))
   await screen.findByText('23 ms')
   for (const phase of ['reconnecting', 'blocked'] as const) {

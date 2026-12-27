@@ -1,49 +1,19 @@
 import { expect, it, vi } from 'vitest'
-import { mirror, source } from './fixtures/cookie-bridge.js'
-it('refuses plaintext mirroring before reading any credential', async () => {
-  const result = await mirror('http://192.168.1.10')
-  expect(result.ok).toBe(false)
-  expect(result.getAll).not.toHaveBeenCalled()
-  expect(result.set).not.toHaveBeenCalled()
-})
-
-it('mirrors HTTPS cookies securely without copying relay access and refreshes a stale mirror value', async () => {
-  const result = await mirror('https://lan.example')
+import { installScopedCookie, source } from './fixtures/cookie-bridge.js'
+it('installs a scoped relay-device credential without reading any other origin', async () => {
+  const credential = `relay-${'a'.repeat(64)}.${'b'.repeat(43)}`
+  const result = await installScopedCookie('http://192.168.1.10', credential)
   expect(result.ok).toBe(true)
+  expect(result.getAll).not.toHaveBeenCalled()
   expect(result.set).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       name: 'dsh_rc',
-      value: 'fixture',
-      url: 'https://lan.example/',
-      secure: true,
+      value: credential,
+      secure: false,
       httpOnly: true,
     }),
   )
-  // A re-paired gateway rotates dsh_rc; the old LAN mirror value must be replaced by the fresh one.
-  const refreshed = await mirror('https://lan.example', true)
-  expect(refreshed.ok).toBe(true)
-  expect(refreshed.set).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({
-      name: 'dsh_rc',
-      value: 'fixture',
-      url: 'https://lan.example/',
-      secure: true,
-      httpOnly: true,
-    }),
-  )
-  const unavailable = await mirror('https://lan.example', 'unavailable')
-  expect(unavailable.ok).toBe(false)
-  expect(unavailable.set).not.toHaveBeenCalled()
 })
-
-it.each(['https://other.example/path', 'https://user@other.example', 'https://gateway.example'])(
-  'rejects a non-canonical or same-origin target %s before reading cookies',
-  async (target) => {
-    const result = await mirror(target)
-    expect(result.ok).toBe(false)
-    expect(result.getAll).not.toHaveBeenCalled()
-  },
-)
 
 it('batches updates from different hosts without forgetting revocation or reviving a removed host', async () => {
   vi.useFakeTimers()

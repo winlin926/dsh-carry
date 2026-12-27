@@ -16,6 +16,7 @@ internal object TimingFields {
     )
     private val webEvents = setOf(
         "boot_start", "graph_ready", "react_first_frame", "ws_connected", "ws_reconnected", "ready", "failed",
+        "composer_editable", "composer_connected", "route_degraded",
         "direct_state", "first_write_route", "network_reachable", "lan_dial", "lan_open", "lan_close",
         "aux_dial", "aux_open", "lan_deferred", "aux_deferred", "carrier_wake",
     )

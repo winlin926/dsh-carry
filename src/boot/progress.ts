@@ -1,6 +1,8 @@
 import { createLoaderObserver, readGraph, type Graph } from './host-loader.js'
 import { createBootScreen } from '../boot-screen.js'
+import { hostDom } from '../shared/host-dom.js'
 import { getNativeBridge } from '../shared/native-bridge.js'
+import type { RemoteRuntime } from '../remote-runtime.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import type { SayFn } from './types.js'
 
@@ -9,12 +11,13 @@ type NativeBootStage = 'connecting' | 'downloading' | 'updating' | 'opening' | '
 export function installBootProgress(options: {
   globals: Record<string, any>
   transport: Record<string, any>
+  connection: RemoteRuntime
   originalFetch: typeof fetch
   language: 'zh' | 'en'
   say: SayFn
   timing?: LaunchTimingMark
 }): void {
-  const { globals, transport, originalFetch, language, say, timing } = options
+  const { globals, transport, connection, originalFetch, language, say, timing } = options
   const started = performance.now()
   // The native shell owns its own launch screen; only ordinary browsers mount the Web boot DOM.
   const isNativeShell = getNativeBridge() !== null || /\bDshCarry\//.test(navigator.userAgent ?? '')
@@ -29,7 +32,6 @@ export function installBootProgress(options: {
   let phase: 'checking' | 'loading' | 'initializing' | 'ready' | 'failed' = 'checking'
   let result: 'unknown' | 'pending' | 'ready' | 'failed' = 'unknown'
   let observedBoot = false
-  let loading = 0
   let completedResources = 0
   const errors: string[] = []
   let failureSummary = ''
@@ -112,10 +114,9 @@ export function installBootProgress(options: {
     }
   }
   const rowAt = new Map<string, number>()
-  const batchAt = new Map<string, number[]>()
-  const singleAt = new Map<string, number>()
+  const modulesByUrl = new Map<string, number[]>()
   const registered = new Set<number>()
-  const early: unknown[] = []
+  const early: string[] = []
   const inFlight: string[] = []
   const timers: Record<string, ReturnType<typeof setTimeout> | undefined> = {}
   let screen: ReturnType<typeof createBootScreen> | null = isNativeShell ? null : createBootScreen(language)
@@ -174,7 +175,6 @@ export function installBootProgress(options: {
   let newest = -1
   let shownCheck = ''
   let holdingVerdict = false
-  let reactFirstFrameReported = false
 
   const node = (tag: string, cls: string, parent?: HTMLElement): HTMLElement => {
     const made = document.createElement(tag) as HTMLElement
@@ -183,7 +183,6 @@ export function installBootProgress(options: {
     return made
   }
 
-  /** This navigation's graph, or null unless the Host published one this page can count against. */
   /** Only a Host that took the page over leaves a baseline, so a broken boot is retried as broken. */
   const previousRevision = (() => {
     try {
@@ -202,17 +201,15 @@ export function installBootProgress(options: {
     }
   }
 
-  const observe = (registration: unknown): void => {
+  const countEntry = (id: string): void => {
     if (!graph) {
-      if (early.length < 1000) early.push(registration)
+      if (early.length < 1000) early.push(id)
       return
     }
-    const value = registration as { id?: unknown; chunk?: unknown }
-    if (typeof value?.id !== 'string' || value.chunk !== undefined) return
-    const at = rowAt.get(bare(value.id))
+    const at = rowAt.get(bare(id))
     if (at === undefined || registered.has(at)) return
     registered.add(at)
-    recent.push(at)
+    if (screen) recent.push(at)
     scheduleProgress()
   }
 
@@ -231,7 +228,7 @@ export function installBootProgress(options: {
   const inFlightName = (): string => {
     if (!graph) return ''
     for (const url of inFlight)
-      for (const at of batchAt.get(url) ?? (singleAt.has(url) ? [singleAt.get(url)!] : []))
+      for (const at of modulesByUrl.get(url) ?? [])
         if (!registered.has(at)) return say('正在准备：', 'Preparing: ') + moduleName(graph.entries[at]!.id)
     return newest < 0 ? '' : say('刚完成：', 'Loaded: ') + moduleName(graph.entries[newest]!.id)
   }
@@ -240,16 +237,19 @@ export function installBootProgress(options: {
     if (!snapshot || graph) return
     graph = snapshot
     graphReadyAt = performance.now()
-    for (const [index, row] of snapshot.entries.entries()) rowAt.set(bare(row.id), index)
-    for (const batch of snapshot.batches) {
-      const positions = batch.entries
-        .map((id) => rowAt.get(bare(id)))
-        .filter((index): index is number => index !== undefined)
-      if (positions.length) batchAt.set(addr(batch.url), positions)
+    for (const [index, row] of snapshot.entries.entries()) {
+      rowAt.set(bare(row.id), index)
+      // Only the web progress screen displays a module name. Android needs counts alone.
+      if (screen) modulesByUrl.set(addr(row.url), [index])
     }
-    // A batch that already executed without one row is retried once as that row's own bundle.
-    for (const row of snapshot.entries)
-      if (!singleAt.has(addr(row.url))) singleAt.set(addr(row.url), rowAt.get(bare(row.id))!)
+    if (screen) {
+      for (const batch of snapshot.batches) {
+        const positions = batch.entries
+          .map((id) => rowAt.get(bare(id)))
+          .filter((index): index is number => index !== undefined)
+        if (positions.length) modulesByUrl.set(addr(batch.url), positions)
+      }
+    }
     check =
       previousRevision === false
         ? 'unavailable'
@@ -259,7 +259,7 @@ export function installBootProgress(options: {
             ? 'same'
             : 'changed'
     timing?.('graph_ready', { rev: snapshot.rev.slice(0, 64), total: snapshot.entries.length, check })
-    for (const registration of early.splice(0)) observe(registration)
+    for (const id of early.splice(0)) countEntry(id)
     paint()
   }
 
@@ -267,6 +267,9 @@ export function installBootProgress(options: {
     for (const name in timers) clearTimeout(timers[name])
     screen?.remove()
     screen = null
+    graph = null
+    registered.clear()
+    recent.length = 0
   }
 
   const paintNative = (): void => {
@@ -275,15 +278,10 @@ export function installBootProgress(options: {
     const done = registered.size
     const ratio = counted ? Math.max(0, Math.min(1, done / total)) : null
     const showCounts = counted && (done >= 3 || (graphReadyAt >= 0 && performance.now() - graphReadyAt >= 150))
-    const ready = completed || result === 'ready'
     let stage: NativeBootStage = 'connecting'
     let label = say('正在连接电脑…', 'Connecting to computer…')
     let progress: number | null = null
-    if (ready) {
-      stage = 'ready'
-      label = say('已就绪', 'Ready')
-      progress = 1
-    } else if (phase === 'failed' || result === 'failed') {
+    if (phase === 'failed') {
       stage = 'failed'
       label = failureSummary || say('插件加载失败，请重试', 'Plugins failed to load. Try again.')
     } else if (!graph) {
@@ -397,7 +395,7 @@ export function installBootProgress(options: {
     timers.progress = setTimeout(paint, 80)
   }
 
-  const watchLoader = createLoaderObserver(adopt, observe, (mode) => {
+  const loader = createLoaderObserver(adopt, countEntry, (mode) => {
     counting = mode
     scheduleProgress()
   })
@@ -417,26 +415,18 @@ export function installBootProgress(options: {
     if (result === 'ready') return
     phase = 'ready'
     result = 'ready'
-    const connection = (
-      globals.__DSH_RC_CONNECTION__ as { getSnapshot?: () => Record<string, unknown> } | undefined
-    )?.getSnapshot?.()
+    const { route, durationMs } = connection.getSnapshot()
     timing?.('ready', {
       check,
-      ...(typeof connection?.route === 'string' ? { route: connection.route } : {}),
-      ...(typeof connection?.durationMs === 'number' ? { connectionMs: connection.durationMs } : {}),
+      ...(route && { route }),
+      ...(durationMs !== undefined && { connectionMs: durationMs }),
     })
-    observer.disconnect()
-    scheduleReport(100)
     remember()
+    finishTracking()
     if (isNativeShell) {
-      completed = true
-      clearTimeout(timers.progress)
-      timers.progress = undefined
-      clearTimeout(timers.check)
-      timers.check = undefined
-      clearTimeout(timers.verdict)
-      timers.verdict = undefined
-      paint()
+      removeScreen()
+      emitNative('ready', 1, say('已就绪', 'Ready'))
+      observeComposer()
       return
     }
     if (previousRevision || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
@@ -457,8 +447,7 @@ export function installBootProgress(options: {
     result = 'failed'
     timing?.('failed', { reason: 'official-startup-failure' })
     recordError('official-startup-failure')
-    observer.disconnect()
-    scheduleReport(100)
+    finishTracking()
     if (isNativeShell) {
       // Only display the short reason on this device. The diagnostic report keeps the category alone.
       const reason = (boot.textContent ?? '')
@@ -494,19 +483,16 @@ export function installBootProgress(options: {
   }
 
   const updateBoot = (): void => {
-    screen?.mount()
-    watchLoader(globals.__ModuleLoader__)
-    if (!graph) adopt(readGraph(globals.__DSH_BOOT__))
     if (result === 'ready' || result === 'failed') return
+    screen?.mount()
+    loader.watch(globals.__ModuleLoader__)
+    if (!graph) adopt(readGraph(globals.__DSH_BOOT__))
     const root = document.getElementById('root')
     const boot = root?.querySelector<HTMLElement>(':scope > [data-dsh-boot]')
     if (!boot) {
       // The renderer replaces its boot DOM after the first React layout effect.
       if (observedBoot && root?.childElementCount) {
-        if (!reactFirstFrameReported) {
-          reactFirstFrameReported = true
-          timing?.('react_first_frame')
-        }
+        timing?.('react_first_frame')
         finishReady()
       } else scheduleProgress()
       return
@@ -522,7 +508,7 @@ export function installBootProgress(options: {
     }
     // Real registrations outrank transport counts: 'initializing' means every graph row arrived.
     const total = graph?.entries.length ?? 0
-    phase = loading
+    phase = inFlight.length
       ? 'loading'
       : counting === 'watching' && total
         ? registered.size >= total
@@ -545,20 +531,9 @@ export function installBootProgress(options: {
   const observer = new MutationObserver(updateBoot)
   observer.observe(document.documentElement, { childList: true, subtree: true })
 
-  const previousLoad =
-    typeof transport.loadBundle === 'function'
-      ? (transport.loadBundle.bind(transport) as (url: string) => Promise<void>)
-      : undefined
-  transport.loadBundle = (url: string): Promise<void> => {
-    const began = performance.now()
-    loading++
-    inFlight.push(addr(url))
-    updateBoot()
-    const request = new Promise<void>((resolve, reject) => {
-      if (previousLoad) {
-        resolve(previousLoad(url))
-        return
-      }
+  const previousLoad = transport.loadBundle
+  const loadScript = (url: string) =>
+    new Promise<void>((resolve, reject) => {
       const script = document.createElement('script')
       script.async = true
       script.src = url
@@ -580,29 +555,47 @@ export function installBootProgress(options: {
       )
       document.head.append(script)
     })
-    const record = (outcome: 'loaded' | 'error'): void => {
-      const arrived = inFlight.indexOf(addr(url))
+  const load: (url: string) => Promise<void> =
+    typeof previousLoad === 'function' ? previousLoad.bind(transport) : loadScript
+  const trackBundle = async (url: string): Promise<void> => {
+    // DSH can hold this function for the entire lifetime of its script realm.
+    if (result === 'ready' || result === 'failed') return load(url)
+    const began = performance.now()
+    const key = screen ? addr(url) : url
+    inFlight.push(key)
+    updateBoot()
+    let outcome: 'loaded' | 'error' = 'error'
+    try {
+      await load(url)
+      outcome = 'loaded'
+      completedResources++
+    } finally {
+      const arrived = inFlight.indexOf(key)
       if (arrived >= 0) inFlight.splice(arrived, 1)
-      if (outcome === 'loaded') completedResources++
       resources.push({
         ...resourceAddress(url),
         result: outcome,
         durationMs: Math.max(0, Math.round(performance.now() - began)),
       })
       if (resources.length > 8) resources.shift()
-      loading--
       updateBoot()
     }
-    // The module loader owns retries and fallback; observing a request must not replay it.
-    return request.then(
-      () => {
-        record('loaded')
-      },
-      (failure) => {
-        record('error')
-        throw failure
-      },
-    )
+  }
+  transport.loadBundle = trackBundle
+
+  const tracking = new AbortController()
+  function finishTracking() {
+    observer.disconnect()
+    loader.disconnect()
+    tracking.abort()
+    if (transport.loadBundle === trackBundle) {
+      if (previousLoad === undefined) delete transport.loadBundle
+      else transport.loadBundle = previousLoad
+    }
+    rowAt.clear()
+    modulesByUrl.clear()
+    early.length = 0
+    scheduleReport(100)
   }
 
   window.addEventListener(
@@ -623,20 +616,16 @@ export function installBootProgress(options: {
       } else if (failure.message)
         recordError(`javascript-error:${resourceAddress(failure.filename || '').path}:${failure.lineno || 0}`)
     },
-    true,
+    { capture: true, signal: tracking.signal },
   )
-  window.addEventListener('unhandledrejection', () => {
-    recordError('unhandled-rejection')
-  })
+  window.addEventListener('unhandledrejection', () => recordError('unhandled-rejection'), { signal: tracking.signal })
 
   let wsConnectedReported = false
   let wasConnected = false
+  let checkComposer: (() => void) | undefined
   const reportConnection = (): void => {
-    const connection = globals.__DSH_RC_CONNECTION__ as
-      | { getSnapshot?: () => { phase?: string; route?: string; durationMs?: number } }
-      | undefined
-    const snapshot = connection?.getSnapshot?.()
-    if (snapshot?.phase !== 'connected') {
+    const snapshot = connection.getSnapshot()
+    if (snapshot.phase !== 'connected') {
       wasConnected = false
       return
     }
@@ -647,14 +636,39 @@ export function installBootProgress(options: {
       ...(typeof snapshot.durationMs === 'number' ? { connectionMs: snapshot.durationMs } : {}),
     })
     wsConnectedReported = true
+    checkComposer?.()
   }
-  try {
-    const connection = globals.__DSH_RC_CONNECTION__ as { subscribe?: (listener: () => void) => () => void } | undefined
-    connection?.subscribe?.(reportConnection)
-  } catch {
-    /* connection diagnostics are optional */
-  }
+  connection.subscribe(reportConnection)
   reportConnection()
+
+  // Before the first React frame there is no usable editor. Keep this observer
+  // out of the parser and plugin loading path.
+  function observeComposer() {
+    let editable = false
+    checkComposer = () => {
+      const input = document.querySelector<HTMLElement>(hostDom.seatedInput)
+      if (!input || input.matches(hostDom.disabled) || !input.getClientRects().length) return
+      if (!editable) timing?.('composer_editable')
+      editable = true
+      if (!wasConnected) return
+      timing?.('composer_connected')
+      stop()
+    }
+    const observer = new MutationObserver(checkComposer)
+    const stop = () => {
+      observer.disconnect()
+      checkComposer = undefined
+      clearTimeout(timer)
+    }
+    const timer = setTimeout(stop, 60_000)
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['disabled', 'aria-disabled', 'contenteditable'],
+    })
+    checkComposer()
+  }
 
   const refreshNativeStage = (): void => updateBoot()
   if (isNativeShell) {

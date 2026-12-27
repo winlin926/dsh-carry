@@ -21,9 +21,11 @@
 
 ## 线路与文件
 
-- [Android 自动选路](../android/app/src/main/java/com/winlin926/dshcarry/ui/LanEntryPolicy.kt)在启动时并行检查同一主机的可用地址，先用通过指纹与授权检查的入口。跳过已撤销地址，公网 Cookie 不复制到 HTTP。
-- 进入局域网或回到前台时，App 重新比较可用的局域网、公网和自建中继入口，之后每 30 秒复查。当前页面已走 WebRTC 时也考虑直连延迟。跨地址切换要连续两次快至少 3 毫秒且降幅至少 10%，并通过授权检查。正在上传、草稿或附件无法恢复、页面状态不明时，保留当前页面。手动指定的入口可用时优先保留。
-- [公网连接](../src/boot/line-selector.ts)可切为 WebRTC 直连。[传输层](../src/boot/direct-transport.ts)切换后只重试未取消的 GET 和 HEAD，避免重复写入。
+- [连接策略](../android/app/src/main/java/com/winlin926/dshcarry/ui/ConnectionPolicy.kt)先按每台电脑的设置筛选地址。自动模式允许局域网、公网、中继和 WebRTC。两种限定模式只使用对应入口，均不协商 WebRTC。浏览器只能限定已打开的入口，设置按站点和电脑指纹保存。
+- [连接管理](../android/app/src/main/java/com/winlin926/dshcarry/ui/HostConnection.kt)并行验证候选入口，与 Gecko 和本地状态初始化重叠。已认证的 HTTPS 入口通过 `POST /rc/connection` 提供电脑指纹、地址和设备独立的局域网凭据。多个网卡共用一次授权。局域网地址须通过新鲜随机挑战，再写入专用 Cookie。旧版宿主可沿用独立配对，App 不再复制公网 Cookie。中继节点和目标电脑分别校验。合并公网地址还要求验证电脑对新域名的 Ed25519 签名，不支持验证时保留独立记录。
+- 前台每 30 秒复查，切网、恢复前台或请求连续变慢时提前检查。跨入口通常须连续两次快至少 3 毫秒且改善至少 10%。从 500 毫秒以上降至 50 毫秒以内可跳过第二轮。[页面内选路](../src/boot/line-selector.ts)参考实际请求延迟、失败、抖动和传输速度。只有确定未发出的写入才允许换路重试。
+- 同一页面切换公网与 WebRTC 时，[连接管理](../src/remote-runtime.ts)只迁移 DSH 的主连接，其他插件自行管理连接。DSH 负责跟随会话事件和重连后补齐历史。启动结束后，Carry 解除对[插件加载器](../src/boot/host-loader.ts)的观察。重连期间收到的首页更新留到下次打开。跨地址仍会重新导航，上传中或状态不确定时保留原页面。
+- 返回列表最多保留一个停用的 Gecko 主会话两分钟，换电脑、删除、撤销和内存压力会释放它。App 暂停时用 Android Keystore 加密保存会话标识、可恢复纯文本草稿和阅读位置，最长一天。[本地恢复](../android/app/src/main/java/com/winlin926/dshcarry/ui/SessionCheckpoint.kt)与选路并行。验证电脑后可预览草稿，工作区就绪后优先用 DSH 的 `uiWorkspace.openSession` 打开已列出的会话，旧版可通过侧栏恢复。只向匹配会话的空输入框回填。手机不另存聊天历史。
 - [自建服务器](self-host.md)通过电脑主动建立的 [WSS 隧道](../src/service-node.ts)转发请求。节点身份与主机身份的区别见[节点协议](public-node.md)。
 - [文件预览](../src/workspace-preview.ts)校验真实路径、文件句柄和 48 MiB 上限。HTML 在沙箱中加载配套资源，额外文件由用户逐次批准，敏感路径始终禁止。
 
@@ -34,6 +36,6 @@
 | 电脑端 `DSH_HOME/dsh-remote-connect/<profile>/` | `host-identity.json`、`preferences.json`、`devices.json`、`public-nodes.json`、`service-nodes.json` | 未设 `DSH_HOME` 时以 `~/.dsh` 为根。不同配置名彼此独立，切错配置可能看起来像丢失配对 |
 | 同一配置目录 | `vapid.json`、`push-subscriptions.json`、`boot-reports.jsonl` | 启动报告按大小裁剪。分享前仍要检查路径和地址，勿提交凭据、二维码或预览链接 |
 | 自建服务器 `DATA_DIR` | `remote-server.sqlite`、`node-identity.json`、`pairing-key.json` | 一并保留身份、配对密钥和数据库，按部署指南做一致性备份 |
-| 手机 | 浏览器或 GeckoView 的站点数据、客户端主机记录、线路缓存 | 清除站点数据可能需要重新配对。重置线路偏好不能代替撤销授权 |
+| 手机 | 浏览器或 GeckoView 的站点数据、客户端主机记录、线路缓存 | 清除站点数据可能需要重新配对。切换连接方式不能代替撤销授权 |
 
 [构建配置](../tsdown.config.ts) · [Android 回归手册](android-regression.md) · [发布工作流](../.github/workflows/publish.yml)

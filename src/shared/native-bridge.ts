@@ -36,10 +36,11 @@ export interface DshCarryNativeBridge {
   replyBack?(requestId: string, consumed: boolean): void
 }
 
-export function getNativeRoutePreference(): 'auto' | 'lan' | 'public' | undefined {
+export function getNativeRoutePreference(): 'auto' | 'lan-only' | 'public-only' | 'lan' | 'public' | undefined {
   try {
     const pref = getNativeBridge()?.getRoutePreference?.()
-    if (pref === 'auto' || pref === 'lan' || pref === 'public') return pref
+    if (pref === 'auto' || pref === 'lan-only' || pref === 'public-only' || pref === 'lan' || pref === 'public')
+      return pref
   } catch {
     /* Older bridges use the web controls. */
   }

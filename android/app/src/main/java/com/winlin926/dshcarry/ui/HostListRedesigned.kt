@@ -83,13 +83,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
-import com.winlin926.dshcarry.model.HostRouteState
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.HostRouteView
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.routeView
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
@@ -117,7 +116,7 @@ internal fun HostListRedesigned(
     onScan: () -> Unit,
     onOpenHost: (HostRecord, HostRouteView) -> Unit,
     onRename: (String, String) -> Boolean,
-    onSelectPreferredRoute: (String, String?) -> Boolean = { _, _ -> false },
+    onSelectMode: (String, ConnectionMode) -> Boolean = { _, _ -> false },
     onDelete: (String) -> Boolean,
     onOpenOrigin: (String) -> Unit,
     onOpenPairing: (String) -> Unit,
@@ -259,9 +258,8 @@ internal fun HostListRedesigned(
             HostDetailSheet(
                 host = host,
                 view = view,
-                probes = probeStates,
                 onRename = { renameTarget = host },
-                onSelectPreferredRoute = { origin -> onSelectPreferredRoute(host.id, origin) },
+                onSelectMode = { origin -> onSelectMode(host.id, origin) },
                 onDelete = { deleteTarget = host },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -753,23 +751,15 @@ private fun DrawerCard(content: @Composable () -> Unit) {
 private fun HostDetailSheet(
     host: HostRecord,
     view: HostRouteView,
-    probes: Map<String, RouteProbe>,
     onRename: () -> Unit,
-    onSelectPreferredRoute: (String?) -> Boolean,
+    onSelectMode: (ConnectionMode) -> Boolean,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
     val fingerprint = host.fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.take(8)?.uppercase(Locale.ROOT)
-    val states = host.effectiveRoutes().map { route ->
-        val probe = probes[route.origin] ?: RouteProbe()
-        val mismatch = probe.fingerprint != null &&
-            (host.fingerprint != null || route.origin != host.origin) && probe.fingerprint != host.fingerprint
-        if (mismatch) HostRouteState(route, RouteHealth.OFFLINE, null)
-        else HostRouteState(route, probe.health, probe.latencyMs)
-    }
-    val hasMultiRoutes = states.size >= 2
+    val states = view.routes
     val fastest = view.fastest
     Column(
         modifier = modifier
@@ -836,66 +826,13 @@ private fun HostDetailSheet(
                 }
             }
         }
-        if (hasMultiRoutes) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    stringResource(R.string.host_detail_route_preference),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    stringResource(R.string.host_detail_route_preference_hint),
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
-                )
-            }
-        }
+        Text(stringResource(R.string.settings_connection_route), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        DrawerCard { ConnectionOptions(host.mode) { onSelectMode(it) } }
         DrawerCard {
-            if (hasMultiRoutes) {
-                val autoSelected = host.preferredRouteOrigin == null
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clickable(role = Role.RadioButton) { onSelectPreferredRoute(null) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            stringResource(R.string.settings_route_auto),
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            stringResource(R.string.settings_route_auto_desc),
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                        if (autoSelected) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_check),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-            }
+            if (states.isEmpty()) Text(stringResource(R.string.connection_unavailable), Modifier.padding(16.dp))
             states.forEachIndexed { index, state ->
-                if (hasMultiRoutes || index > 0) DetailDivider()
+                if (index > 0) DetailDivider()
                 val isFastest = fastest != null && state.route.origin == fastest.route.origin
-                val isSelected = hasMultiRoutes && host.preferredRouteOrigin == state.route.origin
                 val label = routeLabel(state.route.type)
                 val latencyText = when {
                     state.health == RouteHealth.ONLINE && state.latencyMs != null -> "${state.latencyMs} ms"
@@ -906,13 +843,9 @@ private fun HostDetailSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(role = if (hasMultiRoutes) Role.RadioButton else Role.Button) {
-                            if (hasMultiRoutes) {
-                                onSelectPreferredRoute(state.route.origin)
-                            } else {
-                                copyToClipboard(context, state.route.origin)
-                                Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
-                            }
+                        .clickable(role = Role.Button) {
+                            copyToClipboard(context, state.route.origin)
+                            Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -954,33 +887,6 @@ private fun HostDetailSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (hasMultiRoutes) {
-                                Text(
-                                    stringResource(R.string.host_detail_copy_address),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable(role = Role.Button) {
-                                            copyToClipboard(context, state.route.origin)
-                                            Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (hasMultiRoutes) {
-                        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                            if (isSelected) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_check),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
                         }
                     }
                 }

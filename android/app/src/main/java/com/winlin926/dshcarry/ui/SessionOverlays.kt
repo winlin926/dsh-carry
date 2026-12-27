@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -41,6 +42,42 @@ import com.winlin926.dshcarry.R
 internal enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC, ENGINE }
 
 internal data class SessionFailure(val kind: SessionErrorKind, val message: String? = null)
+
+@Composable
+internal fun SessionResumeOverlay(computer: String?, verified: PageStateSnapshot?) {
+    val colors = MaterialTheme.colorScheme
+    Surface(modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
+            computer?.let {
+                Text(it, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(
+                modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                val status = when {
+                    computer == null -> R.string.session_reconnecting
+                    verified?.atBottom == false -> R.string.session_resume_reading
+                    else -> R.string.session_resume_conversation
+                }
+                Text(stringResource(status), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
+            val draft = verified?.draftText.orEmpty()
+            if (draft.isNotBlank()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .background(colors.surfaceVariant, RoundedCornerShape(18.dp)).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(stringResource(R.string.session_saved_draft), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                    Text(draft.take(512), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 internal fun SessionActionBanner(
@@ -288,7 +325,7 @@ internal fun SessionFailureOverlay(
         )
         SessionErrorKind.OFFLINE -> ErrorOverlay(
             title = stringResource(R.string.session_error_offline_title),
-            message = stringResource(R.string.session_error_offline_message),
+            message = failure.message ?: stringResource(R.string.session_error_offline_message),
             origin = Uri.parse(expectedOrigin).authority ?: expectedOrigin,
             iconRes = R.drawable.ic_wifi_off,
             onRetry = onRetry,

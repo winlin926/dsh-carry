@@ -10,6 +10,41 @@ export { RemoteControlPanel, watchLocalPairings }
 
 export const inject = ['slots', 'connection']
 
+interface SessionCatalog {
+  list: {
+    getSnapshot(): {
+      phase: string
+      byId: Record<string, { id: string; retainedBy?: { mainView?: number } }>
+    }
+  }
+}
+
+// A virtualized or collapsed sidebar need not contain the saved conversation.
+// Ask DSH to open only a session in the current authenticated catalog.
+function bindSessionRestore(ctx: ClientContext) {
+  if (!remoteRuntime() || !ctx.get) return
+  const restore = (event: Event) => {
+    const id = (event as CustomEvent<unknown>).detail
+    if (typeof id !== 'string' || !id || id.length > 256) return
+    try {
+      const sessions = ctx.get?.('sessions') as SessionCatalog | undefined
+      const list = sessions?.list.getSnapshot()
+      const row = list?.phase === 'ready' && list.byId[id]
+      if (!row || row.id !== id) return
+      if (!row.retainedBy?.mainView) {
+        const workspace = ctx.get?.('uiWorkspace') as { openSession?(id: string): void } | undefined
+        if (typeof workspace?.openSession !== 'function') return
+        workspace.openSession(id)
+      }
+      event.preventDefault()
+    } catch {
+      // Older hosts can still use the visible sidebar row.
+    }
+  }
+  window.addEventListener('dsh-rc-restore-session', restore)
+  return () => window.removeEventListener('dsh-rc-restore-session', restore)
+}
+
 export function apply(ctx: ClientContext): void {
   // The manager can be mounted after the panel. Read its live descriptor along with the service.
   const manager = () => {
@@ -34,6 +69,8 @@ export function apply(ctx: ClientContext): void {
     }
     if (isConnectionFace(connection)) return runtime.bindConnection(connection)
   }, 'remote-control connection')
+
+  ctx.effect(() => bindSessionRestore(ctx), 'remote-control session restore')
 
   ctx.effect(() => {
     const style = document.createElement('style')

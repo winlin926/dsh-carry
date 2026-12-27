@@ -863,7 +863,9 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     const attachmentCount = countComposerAttachments(composer)
     let uploading = false
     try {
-      uploading = Boolean(composer?.querySelector?.(dom.uploading))
+      uploading = Boolean(
+        composer?.querySelector?.(dom.uploading) || document.documentElement?.hasAttribute?.('data-dsh-rc-writing'),
+      )
     } catch (_err) {
       uploading = false
     }
@@ -964,7 +966,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     }
     activeRestoreId = id
     const token = restoreToken
-    let sessionClicked = false
+    let sessionRequested = false
     let draftRestored = !wantDraft
     let scrollRestored = !wantScroll
     const deadline = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 6000
@@ -976,13 +978,25 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         return
       }
       const main = document.querySelector?.(dom.main) || null
-      if (wantSession && main && main.getAttribute?.('data-conversation-session') !== wantSession && !sessionClicked) {
-        const row = Array.from(document.querySelectorAll?.<HTMLElement>(dom.sessionRow) || []).find(
-          (el) => el.getAttribute?.('data-row-key') === 'session:' + wantSession,
-        )
-        if (row) {
-          sessionClicked = true
-          row.click?.()
+      if (
+        wantSession &&
+        main &&
+        main.getAttribute?.('data-conversation-session') !== wantSession &&
+        !sessionRequested
+      ) {
+        const page = (window as GeckoWindow).wrappedJSObject
+        if (page) {
+          const event = new page.CustomEvent('dsh-rc-restore-session', { detail: wantSession, cancelable: true })
+          sessionRequested = !page.dispatchEvent(event)
+        }
+        if (!sessionRequested) {
+          const row = Array.from(document.querySelectorAll?.<HTMLElement>(dom.sessionRow) || []).find(
+            (el) => el.getAttribute?.('data-row-key') === 'session:' + wantSession,
+          )
+          if (row) {
+            sessionRequested = true
+            row.click?.()
+          }
         }
       }
       const sessionMatched = !wantSession || main?.getAttribute?.('data-conversation-session') === wantSession
@@ -993,13 +1007,13 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
             document.querySelector?.<HTMLElement>(dom.input) ||
             null
           if (input)
-            draftRestored = applyComposerDraft(input, wantDraft) || readComposerDraft(input).draftText.length > 0
+            draftRestored = applyComposerDraft(input, wantDraft) || readComposerDraft(input).draftText === wantDraft
         }
         if (!scrollRestored && wantScroll > 0) {
           const scroller = findChatScroller(main)
           if (scroller && (scroller.scrollHeight > scroller.clientHeight || conversationReady(main))) {
             scroller.scrollTop = wantScroll
-            scrollRestored = true
+            scrollRestored = Math.abs(scroller.scrollTop - wantScroll) <= 2
           }
         }
       }

@@ -4,13 +4,10 @@ import { installRouteProbe } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
-import {
-  ASSET_REV,
-  BOOT_VERSION_PATTERN,
-  HASHED_ASSET_PATH,
-  PACKAGE_HASHED_ASSET_PATH,
-} from '../shared/asset-patterns.js'
-import { getNativeNetworkState, getNativeRoutePreference } from '../shared/native-bridge.js'
+import { ASSET_REV, BOOT_VERSION_PATTERN } from '../shared/asset-patterns.js'
+import versionedAsset from '../shared/versioned-asset.js'
+import { browserMode } from '../shared/connection-mode.js'
+import { getNativeBridge, getNativeNetworkState, getNativeRoutePreference } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
@@ -20,33 +17,6 @@ function isUnsentDirectError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'directUnsent' in error && error.directUnsent === true
 }
 
-function isAllowedDirectAsset(url: URL, origin: string): boolean {
-  if (url.origin !== origin) return false
-  let pathname = url.pathname
-  for (let i = 0; i < 3; i++) {
-    let next: string
-    try {
-      next = decodeURIComponent(pathname)
-    } catch {
-      return false
-    }
-    if (next === pathname) break
-    pathname = next
-  }
-  if (/[\\\x00-\x1f]/.test(pathname) || pathname.startsWith('//')) return false
-  if (pathname.split('/').some((part) => part === '.' || part === '..')) return false
-  const lower = pathname.toLowerCase()
-  if (/^\/(?:api|v1|\.well-known|pair)(?:\/|$)/.test(lower)) return false
-  if (/^\/rc(?:\/|$)/.test(lower)) {
-    if (lower !== '/rc/boot.js') return false
-    const v = url.searchParams.get('v')
-    return !!v && BOOT_VERSION_PATTERN.test(v)
-  }
-  const rev = url.searchParams.get('rev')
-  if (rev && ASSET_REV.test(rev)) return true
-  return HASHED_ASSET_PATH.test(pathname) || PACKAGE_HASHED_ASSET_PATH.test(pathname)
-}
-
 export function createRoutedFetch(
   link: ReturnType<typeof remoteDirect> | undefined,
   originalFetch: typeof fetch,
@@ -54,8 +24,10 @@ export function createRoutedFetch(
   networkHint?: () => NetworkHint,
   timing?: LaunchTimingMark,
 ) {
-  if (!link) return originalFetch
   let firstWriteTimed = false
+  let writes = 0
+  let slowReads = 0
+  let lastWarning = -Infinity
   /** Every same-origin call the app makes: uploads, streaming and previews take the live line. */
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
@@ -69,19 +41,45 @@ export function createRoutedFetch(
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const safeRead = method === 'GET' || method === 'HEAD'
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-    const useDirect = link.ready && (link.line === 'direct' || (!safeRead && (await link.preferDirectForWrite())))
+    const useDirect = !!link?.ready && (link.line === 'direct' || (!safeRead && (await link.preferDirectForWrite())))
     if (timing && !safeRead && !firstWriteTimed) {
       firstWriteTimed = true
       timing('first_write_route', {
         direct: useDirect,
-        line: link.line,
-        ready: link.ready,
+        line: link?.line ?? 'upstream',
+        ready: link?.ready ?? false,
         network: networkHint?.().type,
       })
     }
+    const measured = async (line: 'direct' | 'upstream') => {
+      const start = performance.now()
+      if (!safeRead && ++writes === 1 && typeof document !== 'undefined') {
+        document.documentElement?.setAttribute?.('data-dsh-rc-writing', '')
+      }
+      let failed = true
+      try {
+        const response = await (line === 'direct' ? link!.fetch(input, init) : originalFetch(input, init))
+        failed = [502, 503, 504].includes(response.status)
+        return response
+      } finally {
+        if (!safeRead && --writes === 0 && typeof document !== 'undefined') {
+          document.documentElement?.removeAttribute?.('data-dsh-rc-writing')
+        }
+        if (safeRead && !signal?.aborted) {
+          const now = performance.now()
+          const ms = now - start
+          link?.sample?.(line, ms, failed)
+          slowReads = failed || ms >= 1000 ? slowReads + 1 : 0
+          if (slowReads >= 2 && now - lastWarning > 10_000) {
+            lastWarning = now
+            timing?.('route_degraded')
+          }
+        }
+      }
+    }
     if (useDirect) {
       try {
-        return await link.fetch(input, init)
+        return await measured('direct')
       } catch (error) {
         const bodyReusable = !(init?.body instanceof ReadableStream) && !(input instanceof Request && input.bodyUsed)
         const canReroute = safeRead || (isUnsentDirectError(error) && bodyReusable)
@@ -91,18 +89,18 @@ export function createRoutedFetch(
     // Only a read can try the other line after an ambiguous failure. A write may already have reached the Host.
     let response: Response
     try {
-      response = await originalFetch(input, init)
+      response = await measured('upstream')
     } catch (error) {
       if (signal?.aborted) throw error
-      link.invalidateUpstream()
-      if (safeRead && !useDirect && link.ready) return link.fetch(input, init)
+      link?.invalidateUpstream()
+      if (safeRead && !useDirect && link?.ready) return measured('direct')
       throw error
     }
     if ([502, 503, 504].includes(response.status)) {
-      link.invalidateUpstream()
-      if (safeRead && !useDirect && link.ready && !signal?.aborted) {
+      link?.invalidateUpstream()
+      if (safeRead && !useDirect && link?.ready && !signal?.aborted) {
         void response.body?.cancel().catch(() => {})
-        return link.fetch(input, init)
+        return measured('direct')
       }
     }
     return response
@@ -124,7 +122,6 @@ export function createDirectControl(options: {
   const { globals, context, originalFetch, runtime, onMuxLost, timing } = options
   const direct = context?.direct
   let currentRoute: 'direct' | 'upstream' = 'upstream'
-  const upstream = new Set<WebSocket>()
   let hadMux = false
   let lastDirectTiming = ''
   const directReadyWaiters = new Set<(ready: boolean) => void>()
@@ -140,10 +137,14 @@ export function createDirectControl(options: {
 
   const directOverride = globals.__DSH_TEST_DIRECT__ as ReturnType<typeof remoteDirect> | undefined
   const routeMemory = createLocalRouteMemory()
-  const localPreference = () => {
-    const pref = getNativeRoutePreference()
-    return pref === 'auto' ? 'lan' : pref
+  const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
+  const mode = () => getNativeRoutePreference() ?? (native ? 'auto' : browserMode(context?.fingerprint))
+  // Native initialization is asynchronous. Never start ICE speculatively before policy is known.
+  const allowDirect = () => {
+    const selected = mode()
+    return (!native || !!getNativeBridge()) && selected !== 'public-only' && selected !== 'lan-only'
   }
+  const localPreference = () => (mode() === 'public' ? ('public' as const) : ('lan' as const))
   const link = direct
     ? (directOverride ??
       remoteDirect({
@@ -158,6 +159,7 @@ export function createDirectControl(options: {
         visible: () => !document.hidden,
         preference: () => direct.preference,
         localPreference,
+        allowDirect,
         network: networkHint,
         routeMemory,
         onState: (state) => {
@@ -191,29 +193,35 @@ export function createDirectControl(options: {
           }
           if (state.line === currentRoute) return
           currentRoute = state.line
-          setTimeout(moveSockets, 0)
+          runtime.moveCarrier(currentRoute === 'direct')
         },
         log: (line) => console.debug('[rc-direct] ' + line),
       }))
     : undefined
 
-  // Sockets that opened before the direct line was usable: when it becomes usable they are closed
-  // so the app's own reconnect logic opens them again on the direct channel. Without this the
-  // stream carrier stays on the entry the page arrived through, and dies with it.
-  const moveSockets = (): void => {
-    if (link?.line !== 'direct') {
-      link?.reconnectSockets()
-      return
-    }
-    for (const socket of upstream) socket.close()
-    upstream.clear()
-  }
-
   const routedFetch = createRoutedFetch(link, originalFetch, location, networkHint, timing)
 
-  const { reprobe, unavailable } = installRouteProbe(context?.entry, link, networkHint, routedFetch, runtime, timing)
+  const { reprobe, unavailable } = installRouteProbe(
+    context?.entry,
+    link,
+    networkHint,
+    routedFetch,
+    runtime,
+    timing,
+    allowDirect,
+  )
   // Read-only diagnostics: a phone that cannot reach its own line is otherwise undebuggable.
   if (link) {
+    // Browser resource timings measure completed transfers without cloning or consuming response bodies.
+    if (typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes?.includes('resource')) {
+      const observer = new PerformanceObserver((list) => {
+        for (const item of list.getEntries() as PerformanceResourceTiming[]) {
+          if (item.transferSize < 65536 || item.workerStart || !item.name.startsWith(location.origin + '/')) continue
+          link.sample?.('upstream', item.responseEnd - item.responseStart, false, item.transferSize)
+        }
+      })
+      observer.observe({ type: 'resource', buffered: true })
+    }
     globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
     const waitDirectReady = (): Promise<boolean> =>
       new Promise((resolve) => {
@@ -229,37 +237,28 @@ export function createDirectControl(options: {
         directReadyWaiters.add(finish)
         const timer = setTimeout(() => finish(link.line === 'direct' && link.ready), 5000)
       })
-    let previous = localPreference() ?? direct?.preference
+    let previous = mode()
     const syncPreference = () => {
-      const next = localPreference() ?? direct?.preference
+      const next = mode()
       if (next === previous) return
       previous = next
-      link.reprobe?.(getNativeRoutePreference() === 'auto' ? undefined : next)
+      if (allowDirect()) link.reprobe?.(next === 'auto' ? undefined : localPreference())
+      else link.reconcileNetworkPolicy?.()
     }
     window.addEventListener('dsh-rc-route-preference', syncPreference)
-    window.addEventListener('dsh-rc-native-ready', syncPreference, { once: true })
-    if (/\bDshCarry\//.test(navigator.userAgent) && !getNativeNetworkState()) {
-      // Give the bridge one turn to report the transport before starting ICE.
-      let started = false
-      const timer = setTimeout(() => {
-        started = true
-        void link.start()
-      }, 0)
+    window.addEventListener('storage', syncPreference)
+    if (native && !getNativeBridge()) {
       window.addEventListener(
         'dsh-rc-native-ready',
         () => {
-          if (started) link.reconcileNetworkPolicy()
-          else {
-            clearTimeout(timer)
-            void link.start()
-          }
+          previous = mode()
+          if (allowDirect()) void link.start?.()
         },
         { once: true },
       )
-    } else {
-      void link.start?.()
-    }
+    } else if (allowDirect()) void link.start?.()
     const checkNetwork = (wakeIce = false) => {
+      if (!allowDirect()) return
       link.invalidateUpstream()
       if (wakeIce) link.resetIceBackoff?.(true)
       if (!document.hidden) link.checkLines(wakeIce)
@@ -284,8 +283,13 @@ export function createDirectControl(options: {
         if (type !== 'dsh-direct-asset' && type !== 'dsh-preview') return
         try {
           const target = new URL(event.data.url, location.href)
+          if (!allowDirect()) return port.postMessage(null)
           if (type === 'dsh-direct-asset') {
-            if (!isAllowedDirectAsset(target, location.origin) || !(await waitDirectReady()))
+            if (
+              target.origin !== location.origin ||
+              !versionedAsset(target, ASSET_REV, BOOT_VERSION_PATTERN) ||
+              !(await waitDirectReady())
+            )
               return port.postMessage(null)
           } else if (
             target.origin !== location.origin ||
@@ -308,11 +312,16 @@ export function createDirectControl(options: {
   }
 
   let lanSettlingUntil = 0
-  const watchMux = (socket: Pick<WebSocket, 'addEventListener'>, route: 'lan' | 'public' | 'direct' | undefined) => {
+  const watchMux = (
+    socket: Pick<WebSocket, 'addEventListener' | 'close'>,
+    route: 'lan' | 'public' | 'direct' | undefined,
+  ) => {
     const redial = hadMux && route === 'lan'
     let opened = false
     if (redial) timing?.('lan_dial')
-    runtime.observeMux(socket, route)
+    runtime.observeMux(socket, route, () => {
+      if (hadMux) onMuxLost()
+    })
     socket.addEventListener('open', () => {
       if (redial) timing?.('lan_open')
       opened = true
@@ -323,7 +332,6 @@ export function createDirectControl(options: {
         if (opened && /\bDshCarry\//.test(navigator.userAgent ?? '')) lanSettlingUntil = performance.now() + 1200
         timing?.('lan_close')
       }
-      if (hadMux) onMuxLost()
     })
   }
 
@@ -383,10 +391,6 @@ export function createDirectControl(options: {
           timing?.('aux_dial')
           socket.addEventListener('open', () => timing?.('aux_open'), { once: true })
         }
-        if (localSocket) upstream.add(socket)
-        socket.addEventListener('close', () => {
-          upstream.delete(socket)
-        })
         if (mux) watchMux(socket, context?.entry)
         return socket
       }

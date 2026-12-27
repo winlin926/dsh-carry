@@ -608,6 +608,9 @@ it('counts every entry of one combo once and never a package-local chunk', async
   f.advance(80)
   expect(lines(f).count).toBe('2 / 2 个模块')
   expect(lines(f).detail).toBe('刚完成：two')
+  f.root.replaceChildren(f.createElement('main'))
+  f.mutate()
+  expect(f.window.__DSH_TRANSPORT__.loadBundle).toBeUndefined()
 })
 function createElementScript(f: ReturnType<typeof bootPage>): StandInElement {
   return f.document.head.children.at(-1)!
@@ -2296,5 +2299,5 @@ it('handles SW shell revocation and silent shell updates without interrupting dr
   expect(f.reloads()).toBe(3)
   host.lost()
   emit('dsh-shell-updated')
-  expect(f.reloads()).toBe(4)
+  expect(f.reloads()).toBe(3)
 })

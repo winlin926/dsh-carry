@@ -16,9 +16,20 @@ data class HostRecord(
     val minAppVersion: String? = null,
     /** Optional recommended Android App version advertised by this host's plugin. */
     val recommendedAppVersion: String? = null,
-    /** Optional user-selected route origin; null means automatic fastest-route selection. */
-    val preferredRouteOrigin: String? = null,
+    val mode: ConnectionMode = ConnectionMode.AUTO,
+    /** The relay node and the computer it currently serves have different identities. */
+    val computerFingerprint: String? = null,
 ) {
+    fun fingerprintFor(target: String): String? =
+        if (kind == KIND_SERVICE && target == origin) fingerprint else computerFingerprint ?: fingerprint
+
+    fun allows(target: String) = allowedRoutes().any { it.origin == target }
+
+    /** A saved workspace belongs to a pairing and its computer, independent of the display name. */
+    fun canResume(previous: HostRecord, entry: String) =
+        id == previous.id && origin == previous.origin && kind == previous.kind &&
+            fingerprint == previous.fingerprint && computerFingerprint == previous.computerFingerprint && allows(entry)
+
     companion object {
         const val KIND_GATEWAY = "gateway"
         const val KIND_SERVICE = "service"

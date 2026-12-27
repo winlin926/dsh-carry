@@ -16,6 +16,7 @@ class DiscoveryClient(private val store: HostStore) {
 
     fun discover(rawOrigin: String): Boolean {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return false
+        if (store.findByOrigin(origin)?.allows(origin) != true) return false
         var connection: HttpURLConnection? = null
         return try {
             val url = URL("$origin/.well-known/dsh-remote")

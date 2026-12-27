@@ -284,6 +284,8 @@ describe('unified service worker versioned asset cache', () => {
       '/nested/index.html?rev=r1',
       '/api',
       '/api?rev=r1',
+      '/pair?rev=r1',
+      '/sessions?rev=r1',
       '/api/models?rev=r1',
       '/rc',
       '/rc/boot.js',

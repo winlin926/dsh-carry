@@ -10,18 +10,24 @@ it('ignores malformed batches and keeps frozen host loaders usable', () => {
   expect(graph?.batches).toEqual([{ url: '/ok', entries: ['one'] }])
   const mode = vi.fn()
   const facade = Object.freeze({ mode: 'queue', create: () => 42 })
-  createLoaderObserver(vi.fn(), vi.fn(), mode)(facade)
+  createLoaderObserver(vi.fn(), vi.fn(), mode).watch(facade)
   expect(facade.create()).toBe(42)
   expect(mode).toHaveBeenCalledWith('absent')
 })
 
 it('observes registrations once and preserves host arguments and results', () => {
   const observe = vi.fn()
-  const facade = { mode: 'queue', pendingQueue: ['queued'], create: () => true, load: (...args: unknown[]) => args }
-  const install = createLoaderObserver(vi.fn(), observe, vi.fn())
-  install(facade)
-  install(facade)
+  const create = () => true
+  const load = (...args: unknown[]) => args
+  const facade = { mode: 'queue', pendingQueue: [{ id: 'queued' }], create, load }
+  const loader = createLoaderObserver(vi.fn(), observe, vi.fn())
+  loader.watch(facade)
+  loader.watch(facade)
   expect(facade.create()).toBe(true)
-  expect(facade.load('live', 'extension')).toEqual(['live', 'extension'])
+  expect(facade.load({ id: 'live' }, 'extension')).toEqual([{ id: 'live' }, 'extension'])
+  loader.disconnect()
+  expect(facade.create).toBe(create)
+  expect(facade.load).toBe(load)
+  facade.load({ id: 'lazy' })
   expect(observe.mock.calls).toEqual([['queued'], ['live']])
 })

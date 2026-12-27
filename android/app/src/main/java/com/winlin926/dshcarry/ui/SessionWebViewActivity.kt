@@ -28,9 +28,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,21 +63,20 @@ import com.winlin926.dshcarry.engine.EngineSchemes
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.NetworkState
+import com.winlin926.dshcarry.engine.ParkedSession
 import com.winlin926.dshcarry.engine.SessionBootState
 import com.winlin926.dshcarry.engine.GeckoSessionEngine
 import com.winlin926.dshcarry.engine.WebBackResult
+import com.winlin926.dshcarry.data.ProtectedStorage
+import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.net.RouteAccess
-import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
-import com.winlin926.dshcarry.net.LanPrefetch
-import com.winlin926.dshcarry.net.ParallelPrefetchHandle
 import com.winlin926.dshcarry.ui.SessionPageState.Delay
-import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
@@ -97,12 +94,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Deferred
 import org.json.JSONObject
 
 private data class PublicSwitchPrompt(
@@ -119,6 +116,10 @@ private data class UnauthorizedRoutePrompt(
 /** Main session lifecycle and GeckoView callbacks. */
 class SessionWebViewActivity : ComponentActivity() {
     private lateinit var store: HostStore
+    private val storage by lazy { ProtectedStorage(applicationContext) }
+    private val connection by lazy { HostConnection(hostOrigin, store, storage) }
+    private val checkpoint by lazy { SessionCheckpoint(store, storage) }
+    private var pauseGeneration = 0
     internal var expectedOrigin: String = ""
         private set
     private var hostOrigin: String = ""
@@ -133,6 +134,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var deletedNotificationLaunch = false
     private var requestedEntryOrigin: String? = null
     private var engine: GeckoSessionEngine? = null
+    private var leavingForList = false
     private var page by mutableStateOf<SessionPageState>(SessionPageState.Idle)
     private val loading get() = page as? SessionPageState.Loading
     private val pageError get() = (page as? SessionPageState.Failed)?.failure
@@ -140,6 +142,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private val loadingShown get() = loading != null
     private var currentPageUrl by mutableStateOf<String?>(null)
     private var launchAttempt by mutableStateOf(0)
+    private var reconnectingPage by mutableStateOf(false)
     private var launchFirstRun by mutableStateOf(false)
     private var launchModeResolved = false
     private var isNewHostLaunch = false
@@ -168,22 +171,19 @@ class SessionWebViewActivity : ComponentActivity() {
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
-    private data class EntryProbe(val candidates: List<String>, val network: NetworkState, val handle: ParallelPrefetchHandle)
-    private val entryProbe = java.util.concurrent.atomic.AtomicReference<EntryProbe?>()
-    @Volatile private var unauthorizedAlternateEntry: String? = null
-    @Volatile private var lanProbeRequest = Any()
+    private var entryProbe: Deferred<HostConnection.Entry>? = null
     @Volatile private var networkSwitchEpoch = 0
     private val routeConfirmation = RouteSwitchConfirmation()
     private var routeSwitchNotice by mutableStateOf<RouteSwitchConfirmation.Notice?>(null)
     private var restoreSeq = 0
-    private val lanProbeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var foreground = false
     @Volatile private var directLatencyMs: Long? = null
     private var routeCheck: Job? = null
     private val compareEntries = Runnable { compareRoutes() }
 
-    private fun canCompareRoutes() = foreground && page.loaded && !loadingShown &&
+    private fun canCompareRoutes() = foreground && page.loaded && !loadingShown && !checkpoint.pending &&
         pageError == null && !nonWorkspaceDocument && !isDestroyed && !isFinishing
 
     private fun cancelRouteCheck() {
@@ -201,25 +201,24 @@ class SessionWebViewActivity : ComponentActivity() {
         if (!canCompareRoutes()) return
         val active = expectedOrigin
         val record = store.findByOriginOrRoute(hostOrigin.ifEmpty { active }) ?: return
-        val fingerprint = record.fingerprint ?: return
+        if (record.fingerprint.isNullOrBlank()) return
         val network = LaunchTiming.detectNetworkState(applicationContext)
-        if (!network.isLocalPhysical() && !network.needsVpnLanProbe()) return
-        val targets = LanEntryPolicy.alternateEntries(
+        if (network.physical == "none" || !record.allows(active)) return
+        val targets = ConnectionPolicy.alternateEntries(
             record, active, network, null, null, store::isRevoked, store::findByOrigin,
         )
         if (targets.isEmpty()) return
         scheduleRouteCheck(30_000L)
         if (publicSwitchPrompt != null || unauthorizedRoutePrompt != null || routeConfirmation.pending != null) return
         val epoch = networkSwitchEpoch
-        val authorize = raceAuthorization(targets + active)
-        routeCheck = lanProbeScope.launch {
+        routeCheck = sessionScope.launch {
             val check = coroutineContext.job
-            val choice = LanEntryPolicy.chooseForSession(
-                active, targets, fingerprint, LanEntryPolicy.livePreference(record)?.origin,
+            val choice = ConnectionPolicy.chooseForSession(
+                active, targets, record::fingerprintFor,
                 directLatency = { directLatencyMs },
                 probe = { LanFastProbe.probe(it, 1_000L) },
                 authorize = {
-                    if (isActive && epoch == networkSwitchEpoch) authorize(it)
+                    if (isActive && epoch == networkSwitchEpoch) connection.authorize(it)
                     else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
                 },
             ) ?: return@launch
@@ -228,15 +227,15 @@ class SessionWebViewActivity : ComponentActivity() {
                     if (routeCheck !== check || epoch != networkSwitchEpoch || active != expectedOrigin || !canCompareRoutes()) return false
                     // The page can switch to WebRTC while authorization or draft inspection is in flight.
                     val direct = directLatencyMs ?: return true
-                    return choice.reason == LanEntryPolicy.Reason.FASTER && LanEntryPolicy.worthNavigating(direct, choice.latencyMs)
+                    return choice.reason == ConnectionPolicy.Reason.FASTER && ConnectionPolicy.worthNavigating(direct, choice.latencyMs)
                 }
                 if (!current()) return@post
                 when (choice.reason) {
-                    LanEntryPolicy.Reason.NEEDS_PAIRING -> onAlternateEntryUnauthorized(choice.origin)
-                    LanEntryPolicy.Reason.FASTER, LanEntryPolicy.Reason.FAILOVER -> switchAuthorizedRoute(
+                    ConnectionPolicy.Reason.NEEDS_PAIRING -> onAlternateEntryUnauthorized(choice.origin)
+                    ConnectionPolicy.Reason.FASTER, ConnectionPolicy.Reason.FAILOVER -> switchAuthorizedRoute(
                         choice.origin,
-                        isPublic = !LanEntryPolicy.isLanOrigin(record, choice.origin),
-                        optimization = choice.reason == LanEntryPolicy.Reason.FASTER,
+                        isPublic = !ConnectionPolicy.isLanOrigin(record, choice.origin),
+                        optimization = choice.reason == ConnectionPolicy.Reason.FASTER,
                         current = ::current,
                     )
                 }
@@ -289,7 +288,7 @@ class SessionWebViewActivity : ComponentActivity() {
         when (result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_ACTION)) {
             SettingsActivity.ACTION_OPEN_HOST_LIST -> returnToHostList(clearTask = false)
             SettingsActivity.ACTION_SWITCH_ROUTE -> {
-                switchActiveRoute(result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_ROUTE_ORIGIN))
+                changeConnectionMode(ConnectionMode.fromWire(result.data?.getStringExtra(SettingsActivity.EXTRA_CONNECTION_MODE)))
             }
         }
     }
@@ -321,13 +320,23 @@ class SessionWebViewActivity : ComponentActivity() {
             }
         })
         val validLaunch = expectedOrigin.isNotEmpty() && initialUrlValue != null
+        val savedHost = if (validLaunch && !isNewHostLaunch && !intent.hasExtra(EXTRA_PAIRING_URL)) {
+            store.findByOrigin(hostOrigin)
+        } else null
+        val retained = ParkedSession.take(savedHost, store)
         if (validLaunch) {
             store.setStayOnHostList(false)
-            beginLoading(SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin))
-            startLanEntryProbe()
-            // Overlap Gecko extension startup with the first Compose layout and the LAN probe.
-            LaunchTiming.mark("gecko_init_trigger")
-            GeckoRuntimeHolder.getOrCreate(this)
+            if (retained != null) {
+                expectedOrigin = retained.origin
+                initialUrlValue = retained.url
+                currentPageUrl = retained.url
+                page = SessionPageState.Visible(true, SessionBootState(BootStage.READY))
+            } else {
+                beginLoading(SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin))
+                startEntryProbe(savedHost)
+                LaunchTiming.mark("gecko_init_trigger")
+                GeckoRuntimeHolder.getOrCreate(this)
+            }
         }
         val root = FrameLayout(this)
         var imeVisible = false
@@ -352,7 +361,7 @@ class SessionWebViewActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         if (validLaunch) {
-            val browser = GeckoSessionEngine(this, pageBackground(isNightMode(resources)).toArgb())
+            val browser = GeckoSessionEngine(this, pageBackground(isNightMode(resources)).toArgb(), retained)
             engine = browser
             root.addView(browser.view, MATCH_PARENT, MATCH_PARENT)
         }
@@ -364,7 +373,7 @@ class SessionWebViewActivity : ComponentActivity() {
         root.addView(overlays, MATCH_PARENT, WRAP_CONTENT)
         exitLabel = BackHintView(root)
         setContentView(root)
-        engine?.loadInitial()
+        if (retained == null) engine?.loadInitial()
     }
 
     // A measured top inset keeps the DSH title, drawers and plugin controls reachable at any text scale.
@@ -517,7 +526,10 @@ class SessionWebViewActivity : ComponentActivity() {
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
-            if (launch) {
+            val resume = checkpoint.preview
+            if (launch && (reconnectingPage || resume != null) && loading?.delay != Delay.STALLED && bootState?.stage != BootStage.FAILED) {
+                SessionResumeOverlay(resume?.host?.name, resume?.page)
+            } else if (launch) {
                 key(launchAttempt) {
                     SessionLaunchExperience(
                         firstRun = launchFirstRun,
@@ -599,175 +611,54 @@ class SessionWebViewActivity : ComponentActivity() {
         store.upsertOrigin(origin, defaultName = host, defaultKind = kind)
     }
 
-    private fun alternateEntryCandidates(
-        networkState: NetworkState = LaunchTiming.detectNetworkState(applicationContext),
-        includeExplicitEntry: Boolean = true,
-    ): List<String> {
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        if (loading?.home != true || canonical.isEmpty()) return emptyList()
-        if (intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true) return emptyList()
-        val record = store.findByOriginOrRoute(canonical) ?: return emptyList()
-        return LanEntryPolicy.launchCandidates(
-            record, canonical, networkState, requestedEntryOrigin.takeIf { includeExplicitEntry },
-            RouteReachabilityCache.shared.get(canonical, networkState), store::isRevoked, store::findByOrigin,
-        )
+    private fun startEntryProbe(savedHost: HostRecord?) {
+        ++networkSwitchEpoch
+        entryProbe?.cancel()
+        cancelWorkspaceResume()
+        if (loading?.home != true || intent.hasExtra(EXTRA_PAIRING_URL)) return
+        val network = LaunchTiming.detectNetworkState(applicationContext)
+        val requested = requestedEntryOrigin
+        val probe = sessionScope.async { connection.open(network, requested) }
+        entryProbe = probe
+        if (savedHost != null && routeConfirmation.pending == null) {
+            checkpoint.prepare(sessionScope, savedHost, probe, connection, ::restoreWorkspace)
+        }
     }
 
-    private fun startLanEntryProbe() {
-        val networkState = LaunchTiming.detectNetworkState(applicationContext)
+    internal fun resolveEntry(onResolved: (String?) -> Unit) {
+        val pending = entryProbe ?: return onResolved(null)
+        sessionScope.launch(Dispatchers.Main.immediate) {
+            val entry = pending.await()
+            if (entryProbe !== pending || isFinishing || isDestroyed) return@launch
+            entryProbe = null
+            entry.rejected?.let(::onAlternateEntryUnauthorized)
+            onResolved(entry.selected)
+        }
+    }
+
+    /** The canonical origin is just another candidate. Never use it as an unrestricted fallback. */
+    internal fun selectEntry(selected: String?): Boolean {
+        if (intent.hasExtra(EXTRA_PAIRING_URL)) return true
+        val record = store.findByOrigin(hostOrigin)
+        val origin = selected ?: record?.origin
+        if (record == null || origin == null || !record.allows(origin) || store.isRevoked(origin) ||
+            (ConnectionPolicy.isLanOrigin(record, origin) && LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan())) {
+            failPage(SessionFailure(SessionErrorKind.OFFLINE, getString(R.string.connection_unavailable)))
+            return false
+        }
+        useAlternateEntry(origin)
+        currentPageUrl = initialUrlValue
+        return true
+    }
+
+    private fun onAlternateEntryUnauthorized(origin: String) {
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical)
-        // A live manual preference for the canonical public route is tried first; LAN candidates stay
-        // armed as the temporary fallback used by retryLoad() once that origin fails.
-        val candidates = if (LanEntryPolicy.prefersUpstreamEntry(record, canonical, requestedEntryOrigin)) {
-            emptyList()
-        } else {
-            alternateEntryCandidates(networkState, includeExplicitEntry = true)
-        }
-        unauthorizedAlternateEntry = null
-        entryProbe.getAndSet(null)?.handle?.cancel()
-        lanProbeRequest = Any()
-        if (candidates.isEmpty()) {
-            LanPrefetch.clear()
-            return
-        }
-        val budget = if (networkState.needsVpnLanProbe()) {
-            SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS
-        } else {
-            SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
-        }
-        val prefetched = LanPrefetch.consumeCandidates(canonical, candidates)
-        LaunchTiming.mark(
-            "lan_probe_start",
-            mapOf("candidates" to candidates.size, "prefetched" to (prefetched != null), "physical" to networkState.physical, "vpn" to networkState.vpn),
-        )
-        val handle = prefetched ?: run {
-            LanPrefetch.startCandidates(canonical, candidates, budget)
-            LanPrefetch.consumeCandidates(canonical, candidates)
-        } ?: return
-        entryProbe.set(EntryProbe(candidates, networkState, handle))
-    }
-
-    internal val hasAlternateEntryProbe: Boolean get() = entryProbe.get() != null
-
-    internal fun awaitAuthorizedAlternateEntry(timeoutMs: Long): String? {
-        val (candidates, networkState, handle) = entryProbe.getAndSet(null) ?: return null
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical) ?: run {
-            handle.cancel()
-            return null
-        }
-        val started = SystemClock.uptimeMillis()
-        val unauthorized = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val authorizeCandidate = raceAuthorization(candidates)
-        val winner = runCatching {
-            runBlocking {
-                withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
-                    handle.awaitFirstMatch(
-                        expectedFingerprint = record.fingerprint,
-                        prefer = LanEntryPolicy.probePreference(record, candidates),
-                    ) { candidate ->
-                        val result = authorizeCandidate(candidate)
-                        if (candidate != canonical && LanEntryPolicy.isAuthorizationRejection(result)) unauthorized.add(candidate)
-                        result == RouteAccess.AuthCheckResult.AUTHORIZED
-                    }
-                }
-            }
-        }.getOrNull()
-        handle.cancel()
-        val elapsed = SystemClock.uptimeMillis() - started
-        val probedLan = candidates.any { origin ->
-            record.effectiveRoutes().any { it.origin == origin && it.type == HostRouteType.LAN }
-        }
-        if (winner != null) {
-            val winnerIsLan = record.effectiveRoutes().any { it.origin == winner.origin && it.type == HostRouteType.LAN }
-            if (winnerIsLan) {
-                RouteReachabilityCache.shared.recordReachable(canonical, networkState, winner.origin)
-            }
-            LaunchTiming.mark(
-                "entry_probe_ok",
-                mapOf("lan" to winnerIsLan, "latencyMs" to winner.result.latencyMs, "elapsedMs" to elapsed),
-            )
-            return winner.origin
-        }
-        // Probe failures and missing authorization are different problems: only a reachable entry
-        // that definitively rejected this device is kept as the unauthorized fallback.
-        unauthorizedAlternateEntry = LanEntryPolicy.unauthorizedFallback(
-            canonicalIsLan = LanEntryPolicy.isLanOrigin(record, canonical),
-            rejected = unauthorized.toList(),
-            requestedEntryOrigin = requestedEntryOrigin,
-        )
-        if (probedLan) {
-            RouteReachabilityCache.shared.recordUnreachable(canonical, networkState)
-        }
-        LaunchTiming.mark(
-            "lan_probe_failed",
-            mapOf("elapsedMs" to elapsed, "outcome" to ProbeOutcome.OFFLINE.name),
-        )
-        return null
-    }
-
-    // The gateway issues one LAN credential per device. Concurrent NICs must not rotate
-    // each other's credential. Existing independent cookies can all be checked in parallel.
-    private fun raceAuthorization(candidates: List<String>): suspend (String) -> RouteAccess.AuthCheckResult {
-        val issuing = java.util.concurrent.atomic.AtomicBoolean(false)
-        val request = lanProbeRequest
-        return { origin ->
-            val context = currentCoroutineContext()
-            authorizeEntryDetailed(origin) {
-                // An existing LAN cookie on a different interface may be winning right now.
-                // Issuing a second one would invalidate that connection on the gateway.
-                val otherCookie = candidates.any { other ->
-                    other != origin && other.startsWith("http://") &&
-                        RouteAccess.credential(GeckoRuntimeHolder.getCookieHeader(other), false) != null
-                }
-                !otherCookie && context.isActive && request === lanProbeRequest && issuing.compareAndSet(false, true)
-            }
-        }
-    }
-
-    private fun authorizeEntryDetailed(origin: String, mayIssue: () -> Boolean = { true }): RouteAccess.AuthCheckResult = runCatching {
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical) ?: return RouteAccess.AuthCheckResult.UNAUTHORIZED
-        val result = RouteAccess.authorize(
-            record, origin, store.findByOrigin(origin),
-            cookies = { GeckoRuntimeHolder.getCookieHeader(it) },
-            mirror = { from, to -> GeckoRuntimeHolder.mirrorCookie(from, to, 1800L) },
-            requestLan = { from, to, credential ->
-                if (mayIssue()) RouteAccess.requestLanCredential(from, to, credential) else null
-            },
-            setOriginCookie = { target, credential, age -> GeckoRuntimeHolder.setOriginCookie(target, credential, age) },
-        )
-        when (result) {
-            RouteAccess.AuthCheckResult.REVOKED -> store.setRevoked(origin, true)
-            // An authorized route is usable again; a stale revoked marker must not exclude it.
-            RouteAccess.AuthCheckResult.AUTHORIZED -> store.setRevoked(origin, false)
-            else -> Unit
-        }
-        result
-    }.getOrDefault(RouteAccess.AuthCheckResult.TRANSIENT_ERROR)
-
-    internal fun consumeUnauthorizedAlternateEntry(): String? {
-        val entry = unauthorizedAlternateEntry ?: return null
-        unauthorizedAlternateEntry = null
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical)
-        // A public canonical stays authoritative and loads its own page. Only a LAN canonical that
-        // cannot be reached is replaced by the reachable-but-unauthorized entry so the user keeps a
-        // page and gets pairing guidance instead of a generic offline error.
-        if (!LanEntryPolicy.isLanOrigin(record, canonical)) return null
-        if (entry == canonical) return null
-        return entry
-    }
-
-    internal fun onAlternateEntryUnauthorized(origin: String) {
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical)
-        unauthorizedRoutePrompt = UnauthorizedRoutePrompt(origin, isPublic = !LanEntryPolicy.isLanOrigin(record, origin))
+        unauthorizedRoutePrompt = UnauthorizedRoutePrompt(origin, isPublic = !ConnectionPolicy.isLanOrigin(record, origin))
         LaunchTiming.mark("alternate_entry_unauthorized")
     }
 
-    internal fun useAlternateEntry(origin: String) {
+    private fun useAlternateEntry(origin: String) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
         if (normalized == expectedOrigin) return
         expectedOrigin = normalized
@@ -777,6 +668,9 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun currentPublicFallbackOrigin() = publicFallbackFor(expectedOrigin)
+
+    internal val isLanEntry: Boolean
+        get() = ConnectionPolicy.isLanOrigin(store.findByOrigin(hostOrigin), expectedOrigin)
 
     internal val canReturnToPublic: Boolean
         get() = currentPublicFallbackOrigin() != null
@@ -792,12 +686,13 @@ class SessionWebViewActivity : ComponentActivity() {
         val active = expectedOrigin
         if (active.isEmpty()) return false
         val record = store.findByOriginOrRoute(canonical) ?: return false
+        if (!record.allows(active)) return false
         val activeIsLan = record.effectiveRoutes().firstOrNull { it.origin == active }?.type == HostRouteType.LAN ||
             HostUrlPolicy.isPrivateOrLoopbackHost(Uri.parse(active).host.orEmpty())
         if (!activeIsLan) return false
         val reachable = runCatching {
             runBlocking {
-                LanFastProbe.probe(active, timeoutMs).matches(record.fingerprint)
+                LanFastProbe.probe(active, timeoutMs).matches(record.fingerprintFor(active))
             }
         }.getOrDefault(false)
         val vpnState = LaunchTiming.detectNetworkState(applicationContext)
@@ -815,7 +710,9 @@ class SessionWebViewActivity : ComponentActivity() {
         // Invalidate even an in-flight, successful public probe when Wi-Fi comes back.
         ++networkSwitchEpoch
         cancelRouteCheck()
-        if (state.isLocalPhysical() || (state.needsVpnLanProbe() && lanReachableOverVpn == true)) {
+        RouteReachabilityCache.shared.invalidateHost(hostOrigin)
+        directLatencyMs = null
+        if (state.isLocalPhysical() || (state.needsVpnLanProbe() && (lanReachableOverVpn == true || !canReturnToPublic))) {
             publicSwitchPrompt = null
             unauthorizedRoutePrompt = null
             // Give the existing page a chance to move its sockets without navigation.
@@ -825,8 +722,9 @@ class SessionWebViewActivity : ComponentActivity() {
         val lanUnavailableWithInternet = (state.physical == "cellular" && !state.vpn) ||
             (state.needsVpnLanProbe() && lanReachableOverVpn == false)
         if (!lanUnavailableWithInternet || !page.loaded || loadingShown || pageError != null) return
-        val publicTarget = currentPublicFallbackOrigin() ?: return
-        verifyAndSwitchToOrigin(publicTarget, isPublicFallback = true, automatic = true)
+        val publicTarget = currentPublicFallbackOrigin()
+        if (publicTarget != null) verifyAndSwitchToOrigin(publicTarget, isPublicFallback = true, automatic = true)
+        else scheduleRouteCheck(500L)
     }
 
     private fun nextRestoreId(): String = "restore-${++restoreSeq}"
@@ -834,10 +732,9 @@ class SessionWebViewActivity : ComponentActivity() {
     private fun publicFallbackFor(origin: String): String? {
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical) ?: return null
-        return LanEntryPolicy.publicFallbackOrigin(
+        return ConnectionPolicy.publicFallbackOrigin(
             record = record,
             activeOrigin = origin,
-            hostOrigin = canonical,
             isRevoked = store::isRevoked,
         )
     }
@@ -846,9 +743,15 @@ class SessionWebViewActivity : ComponentActivity() {
 
     internal fun onPageStateRestoreResult(result: PageStateRestoreResult) {
         if (isFinishing || isDestroyed) return
+        if (result.id == "checkpoint") {
+            checkpoint.complete(result.ok)
+            LaunchTiming.mark("checkpoint_restore", mapOf("ok" to result.ok))
+            scheduleRouteCheck(500L)
+            return
+        }
         val outcome = routeConfirmation.onRestoreResult(
             result = result,
-            canGoBack = engine?.canGoBack() == true,
+            canGoBack = canRollbackRoute(),
             activeOrigin = expectedOrigin,
             publicFallbackFor = ::publicFallbackFor,
             nextId = ::nextRestoreId,
@@ -880,7 +783,7 @@ class SessionWebViewActivity : ComponentActivity() {
         if (routeConfirmation.pending == null) return false
         val outcome = routeConfirmation.onInterrupted(
             activeOrigin = expectedOrigin,
-            canGoBack = engine?.canGoBack() == true,
+            canGoBack = canRollbackRoute(),
             publicFallbackFor = ::publicFallbackFor,
             nextId = ::nextRestoreId,
         )
@@ -895,6 +798,9 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
+    private fun canRollbackRoute() = engine?.canGoBack() == true &&
+        routeConfirmation.pending?.let { store.findByOrigin(hostOrigin)?.allows(it.fromOrigin) } == true
+
     private fun performRouteRollback(outcome: RouteSwitchConfirmation.Outcome.RollBack) {
         val pending = outcome.pending
         engine?.cancelPageStateRestore()
@@ -908,7 +814,8 @@ class SessionWebViewActivity : ComponentActivity() {
         publicSwitchPrompt = null
         unauthorizedRoutePrompt = null
         cancelStartupRetry()
-        beginLoading(SessionPagePolicy.isWorkspaceHome(pending.fromUrl, pending.fromOrigin))
+        reconnectingPage = true
+        beginLoading(SessionPagePolicy.isWorkspaceHome(pending.fromUrl, pending.fromOrigin), restartExperience = false)
         GeckoRuntimeHolder.trackOriginCookies(pending.fromOrigin)
         LaunchTiming.mark("route_switch_rollback")
         engine?.goBack()
@@ -925,13 +832,13 @@ class SessionWebViewActivity : ComponentActivity() {
         val previous = expectedOrigin
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical) ?: return
+        if (!record.allows(normalized)) return
         val epoch = if (automatic) networkSwitchEpoch else ++networkSwitchEpoch
-        val request = if (automatic) lanProbeRequest else Any().also { lanProbeRequest = it }
-        fun current() = networkSwitchEpoch == epoch && lanProbeRequest === request
-        lanProbeScope.launch {
-            val probeOk = LanFastProbe.probe(normalized, 2_000L).matches(record.fingerprint)
+        fun current() = networkSwitchEpoch == epoch
+        sessionScope.launch {
+            val probeOk = LanFastProbe.probe(normalized, 2_000L).matches(record.fingerprintFor(normalized))
             if (!current()) return@launch
-            val auth = if (probeOk) authorizeEntryDetailed(normalized) else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
+            val auth = if (probeOk) connection.authorize(normalized) else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
             mainHandler.post {
                 if (isDestroyed || isFinishing || !current() || hostOrigin != canonical || expectedOrigin != previous) return@post
                 if (automatic && (!page.loaded || loadingShown || pageError != null)) return@post
@@ -985,6 +892,7 @@ class SessionWebViewActivity : ComponentActivity() {
 
     private fun executeVerifiedRouteSwitch(targetOrigin: String, snapshot: PageStateSnapshot?) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(targetOrigin) ?: return
+        cancelWorkspaceResume()
         ++networkSwitchEpoch
         val previousOrigin = expectedOrigin
         val previousUrl = currentPageUrl ?: initialUrlValue ?: "$previousOrigin/"
@@ -1010,7 +918,8 @@ class SessionWebViewActivity : ComponentActivity() {
         publicSwitchPrompt = null
         unauthorizedRoutePrompt = null
         lastTimedBootStage = null
-        beginLoading(true)
+        reconnectingPage = true
+        beginLoading(true, restartExperience = false)
         expectedOrigin = normalized
         initialUrlValue = targetUrl
         currentPageUrl = targetUrl
@@ -1025,12 +934,16 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
-    private fun useCanonicalOrigin(origin: String) {
-        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
-        expectedOrigin = normalized
-        initialUrlValue = "$normalized/"
-        LaunchTiming.mark("canonical_entry_selected")
-        GeckoRuntimeHolder.trackOriginCookies(normalized)
+    private fun followNotificationRoute() {
+        val prefs = NotificationPrefs(applicationContext)
+        if (!prefs.getEnabled()) return
+        val previous = prefs.getHostOrigin() ?: return
+        if (expectedOrigin == previous) return
+        val record = store.findByOrigin(hostOrigin) ?: return
+        if (store.findByOriginOrRoute(previous)?.id != record.id || !record.allows(expectedOrigin)) return
+        if (prefs.setTarget(expectedOrigin, record.name) && NotificationMonitorService.hasNotificationPermission(this)) {
+            NotificationMonitorService.start(this)
+        }
     }
 
     /** Called by the native bridge on the main thread after its origin check. */
@@ -1058,8 +971,8 @@ class SessionWebViewActivity : ComponentActivity() {
             refreshBackgroundNotifyUi()
             return true
         }
-        val origin = HostUrlPolicy.normalizeHostOrigin(hostOrigin.ifEmpty { expectedOrigin }) ?: return false
-        val name = store.findByOrigin(origin)?.name?.trim()?.takeIf { it.isNotEmpty() }
+        val origin = HostUrlPolicy.normalizeHostOrigin(expectedOrigin) ?: return false
+        val name = store.findByOriginOrRoute(origin)?.name?.trim()?.takeIf { it.isNotEmpty() }
             ?: Uri.parse(origin).host
             ?: origin
         if (!prefs.setTarget(origin, name)) return false
@@ -1150,6 +1063,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 return
             }
             NewIntentDecision.RECREATE -> {
+                cancelWorkspaceResume()
                 setIntent(intent)
                 parseLaunchIntent(intent)
                 if (deletedNotificationLaunch) {
@@ -1177,6 +1091,7 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun failPage(failure: SessionFailure) {
+        cancelWorkspaceResume()
         cancelStartupRetry()
         hideLoadingImmediately()
         page = SessionPageState.Failed(failure)
@@ -1217,6 +1132,7 @@ class SessionWebViewActivity : ComponentActivity() {
             nonWorkspaceDocument = false
             failureDocument = false
             val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
+            if (!home || !continuingLaunch) cancelWorkspaceResume()
             beginLoading(home, restartExperience = !(continuingLaunch && home))
         }
     }
@@ -1255,6 +1171,7 @@ class SessionWebViewActivity : ComponentActivity() {
             // Cancel the restore attempt on this document and return to the page that still holds the draft.
             if (handleRouteSwitchInterrupted("non_workspace_page")) return@post
             nonWorkspaceDocument = true
+            cancelWorkspaceResume()
             failureDocument = SessionPagePolicy.isFailurePage(title)
             if (SessionPagePolicy.isRevokedTitle(title)) onAccessRevoked()
             if (page.loaded) hideLoadingImmediately()
@@ -1262,6 +1179,9 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     internal fun onAccessRevoked() {
+        cancelWorkspaceResume()
+        engine?.cancelPageStateRestore()
+        cancelRouteCheck()
         if (expectedOrigin.isNotEmpty()) store.setRevoked(expectedOrigin, true)
     }
 
@@ -1284,7 +1204,11 @@ class SessionWebViewActivity : ComponentActivity() {
             cancelStartupRetry()
             page = next
             if (state.stage == BootStage.READY || state.stage == BootStage.FAILED) {
-                if (state.stage == BootStage.READY) store.clearRevokedForHost(expectedOrigin)
+                if (state.stage == BootStage.READY) {
+                    followNotificationRoute()
+                    if (reconnectingPage || checkpoint.preview != null) hideLoadingImmediately()
+                    restoreWorkspace()
+                }
                 cancelLoadingTimeout()
                 cancelStallTimeout()
                 cancelSlowHint()
@@ -1300,6 +1224,7 @@ class SessionWebViewActivity : ComponentActivity() {
         val payload = runCatching { JSONObject(json) }.getOrNull() ?: return
         val event = payload.optString("event")
         if (!event.matches(Regex("[a-z0-9_]{1,40}"))) return
+        if (event == "route_degraded" && routeCheck?.isActive != true) scheduleRouteCheck(100L)
         if (event == "direct_state") {
             // An older bridge may report an active direct channel without a sample.
             directLatencyMs = if (payload.optBoolean("ready") && payload.optString("line") == "direct") {
@@ -1371,13 +1296,7 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     internal val routePreference: String
-        get() {
-            val host = store.findByOriginOrRoute(hostOrigin.ifEmpty { expectedOrigin }) ?: return ""
-            val routes = host.effectiveRoutes()
-            if (routes.size < 2) return ""
-            val selected = routes.firstOrNull { it.origin == host.preferredRouteOrigin } ?: return "auto"
-            return if (selected.type == HostRouteType.LAN) "lan" else "public"
-        }
+        get() = store.findByOrigin(hostOrigin)?.mode?.wire ?: ConnectionMode.AUTO.wire
 
     internal fun openAppSettings(routes: Boolean): Boolean = openSettings(update = false, routes = routes)
 
@@ -1392,7 +1311,8 @@ class SessionWebViewActivity : ComponentActivity() {
                     .putExtra(SettingsActivity.EXTRA_OPEN_UPDATE, update)
                     .putExtra(SettingsActivity.EXTRA_OPEN_ROUTES, routes)
                     .putExtra(SettingsActivity.EXTRA_HOST_ORIGIN, hostOrigin.ifEmpty { expectedOrigin })
-                    .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, expectedOrigin.ifEmpty { hostOrigin }),
+                    .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, expectedOrigin.ifEmpty { hostOrigin })
+                    .putExtra(SettingsActivity.EXTRA_DIRECT_MS, directLatencyMs ?: -1L),
             )
             true
         } catch (_: Exception) {
@@ -1400,14 +1320,59 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
-    private fun switchActiveRoute(rawOrigin: String?) {
-        val target = rawOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return
-        if (target == expectedOrigin) return
-        verifyAndSwitchToOrigin(target, isPublicFallback = false)
+    private fun changeConnectionMode(mode: ConnectionMode) {
+        val record = store.findByOrigin(hostOrigin)?.copy(mode = mode) ?: return
+        cancelRouteCheck()
+        val epoch = ++networkSwitchEpoch
+        val active = expectedOrigin
+        publicSwitchPrompt = null
+        unauthorizedRoutePrompt = null
+        fun commit() {
+            store.setConnectionMode(record.id, mode)
+            RouteReachabilityCache.shared.invalidateHost(record.origin)
+            engine?.notifyStateChanged()
+        }
+        if (record.allows(active)) {
+            if (mode == ConnectionMode.PUBLIC_ONLY && directLatencyMs != null) {
+                engine?.inspectPageState(1_500L) { state ->
+                    if (epoch != networkSwitchEpoch || isDestroyed || isFinishing) return@inspectPageState
+                    if (state == null || state.uploading) Toast.makeText(this, R.string.connection_unchanged, Toast.LENGTH_LONG).show()
+                    else commit()
+                }
+                return
+            }
+            commit()
+            if (mode == ConnectionMode.AUTO) sessionScope.launch { connection.refresh(active, true) }
+            return
+        }
+        val network = LaunchTiming.detectNetworkState(applicationContext)
+        val candidates = ConnectionPolicy.alternateEntries(record, active, network, null, null, store::isRevoked, store::findByOrigin)
+        fun unchanged() = Toast.makeText(this, R.string.connection_unchanged, Toast.LENGTH_LONG).show()
+        fun current() = !isFinishing && !isDestroyed && epoch == networkSwitchEpoch && active == expectedOrigin
+        if (candidates.isEmpty()) return unchanged()
+        sessionScope.launch {
+            val winner = connection.race(record, candidates, network).selected
+            mainHandler.post {
+                if (!current()) return@post
+                if (winner == null) return@post unchanged()
+                engine?.inspectPageState(1_500L) { snapshot ->
+                    if (!current()) return@inspectPageState
+                    val evaluation = RouteSwitchPolicy.evaluate(snapshot)
+                    if (!evaluation.canAutoSwitch) {
+                        Toast.makeText(this@SessionWebViewActivity,
+                            RouteSwitchPolicy.riskSummary(evaluation.risks, chineseLocale()), Toast.LENGTH_LONG).show()
+                        return@inspectPageState
+                    }
+                    commit()
+                    executeVerifiedRouteSwitch(winner, snapshot)
+                }
+            }
+        }
     }
 
     internal fun returnToHostList(clearTask: Boolean) {
         resetBackSequence()
+        leavingForList = true
         // Persist that the user exited to the host list so killing and relaunching the app stays here.
         if (::store.isInitialized) store.setStayOnHostList(true)
         // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
@@ -1439,7 +1404,7 @@ class SessionWebViewActivity : ComponentActivity() {
         return true
     }
 
-    private fun retryLoad(publicOnly: Boolean = false) {
+    private fun retryLoad() {
         cancelStartupRetry()
         if (pageError?.kind == SessionErrorKind.ENGINE) {
             recreate()
@@ -1450,98 +1415,18 @@ class SessionWebViewActivity : ComponentActivity() {
         // A manual retry abandons the unconfirmed switch but keeps its snapshot armed for the next page.
         routeConfirmation.abandonForRetry(::nextRestoreId)
         routeSwitchNotice = routeConfirmation.notice
-        unauthorizedAlternateEntry = null
         val pairingLaunch = intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true
-        if (pairingLaunch && !publicOnly) {
+        if (pairingLaunch) {
             val target = currentPageUrl ?: initialUrlValue
             beginLoading(SessionPagePolicy.isWorkspaceHome(target, expectedOrigin))
             engine?.reloadOrLoadInitial()
             return
         }
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
         beginLoading(true)
-        if (canonical.isEmpty()) {
-            engine?.reloadOrLoadInitial()
-            return
-        }
-        RouteReachabilityCache.shared.invalidateHost(canonical)
-        entryProbe.getAndSet(null)?.handle?.cancel()
-        lanProbeRequest = Any()
-        if (publicOnly) {
-            val publicTarget = currentPublicFallbackOrigin() ?: canonical
-            loadRetryOrigin(publicTarget)
-            return
-        }
-        val networkState = LaunchTiming.detectNetworkState(applicationContext)
-        val candidates = alternateEntryCandidates(networkState, includeExplicitEntry = false)
-        if (candidates.isEmpty()) {
-            loadRetryOrigin(canonical)
-            return
-        }
-        val request = Any()
-        lanProbeRequest = request
-        val budget = if (networkState.needsVpnLanProbe()) {
-            SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS
-        } else {
-            SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
-        }
-        LaunchTiming.mark("lan_probe_start", mapOf("retry" to true, "candidates" to candidates.size))
-        val record = store.findByOriginOrRoute(canonical)
-        lanProbeScope.launch {
-            val started = SystemClock.uptimeMillis()
-            val unauthorized = java.util.concurrent.CopyOnWriteArrayList<String>()
-            val authorizeCandidate = raceAuthorization(candidates)
-            val winner = LanFastProbe.probeParallel(
-                candidates = candidates,
-                expectedFingerprint = record?.fingerprint,
-                budgetMs = budget,
-                prefer = LanEntryPolicy.probePreference(record, candidates),
-            ) { candidate ->
-                if (lanProbeRequest !== request) return@probeParallel false
-                val result = authorizeCandidate(candidate)
-                if (candidate != canonical && LanEntryPolicy.isAuthorizationRejection(result)) unauthorized.add(candidate)
-                result == RouteAccess.AuthCheckResult.AUTHORIZED
-            }
-            val elapsed = SystemClock.uptimeMillis() - started
-            LaunchTiming.mark(
-                "retry_route_authorization",
-                mapOf("ok" to (winner != null), "elapsedMs" to elapsed),
-            )
-            if (winner != null) {
-                val winnerIsLan = record?.effectiveRoutes()?.any { it.origin == winner.origin && it.type == HostRouteType.LAN } == true
-                if (winnerIsLan) {
-                    RouteReachabilityCache.shared.recordReachable(canonical, networkState, winner.origin)
-                }
-            }
-            mainHandler.post {
-                if (isDestroyed || isFinishing || lanProbeRequest !== request) return@post
-                // Only a dead LAN canonical is replaced by a reachable-but-unauthorized entry; the
-                // prompt explains the missing authorization instead of showing a generic offline error.
-                val fallback = if (winner != null) null else LanEntryPolicy.unauthorizedFallback(
-                    canonicalIsLan = LanEntryPolicy.isLanOrigin(record, canonical),
-                    rejected = unauthorized.toList(),
-                    requestedEntryOrigin = requestedEntryOrigin,
-                )
-                val chosen = winner?.origin ?: fallback
-                val useAlternate = chosen != null && chosen != canonical
-                val origin = chosen ?: canonical
-                if (useAlternate) useAlternateEntry(origin) else useCanonicalOrigin(canonical)
-                if (fallback != null) onAlternateEntryUnauthorized(fallback) else if (winner != null) unauthorizedRoutePrompt = null
-                currentPageUrl = initialUrlValue
-                LaunchTiming.mark(
-                    "retry_load",
-                    mapOf("target" to if (LanEntryPolicy.isLanOrigin(record, origin)) "lan" else "upstream"),
-                )
-                engine?.loadUrl(initialUrlValue ?: "$origin/")
-            }
-        }
-    }
-
-    private fun loadRetryOrigin(origin: String) {
-        useCanonicalOrigin(origin)
-        currentPageUrl = initialUrlValue
-        LaunchTiming.mark("retry_load", mapOf("target" to "upstream"))
-        engine?.loadUrl(initialUrlValue ?: "$origin/")
+        RouteReachabilityCache.shared.invalidateHost(hostOrigin)
+        requestedEntryOrigin = null
+        startEntryProbe(store.findByOrigin(hostOrigin))
+        engine?.loadInitial(retry = true)
     }
 
     private fun switchToHost(host: HostRecord) {
@@ -1575,6 +1460,11 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        // A delayed authorization or session list must not navigate away from a new interaction.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && page is SessionPageState.Visible && checkpoint.pending) {
+            cancelWorkspaceResume()
+            scheduleRouteCheck(2_000L)
+        }
         // A tap between Back presses starts a new interaction, even if the user
         // has already closed the resulting panel using its own controls.
         if (event.actionMasked == MotionEvent.ACTION_UP) resetBackSequence()
@@ -1722,6 +1612,7 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun hideLoadingImmediately() {
+        reconnectingPage = false
         val wasHomeOverlay = loading?.home == true
         cancelLoadingTimeout()
         cancelStallTimeout()
@@ -1764,8 +1655,7 @@ class SessionWebViewActivity : ComponentActivity() {
         // Only persist a pairing card after the session actually lands on the paired host.
         registerHost(origin)
         if (intent.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true) {
-            // A completed (re-)pairing invalidates revoked markers left on the host's other routes,
-            // including a previously mirrored LAN origin that was revoked under the old credential.
+            store.findByOrigin(origin)?.let { store.clearPrivateData(it.id) }
             if (pairingBootstrapKey != null && expectedOrigin != origin) {
                 store.applyDiscovery(origin, null, HostRecord.KIND_GATEWAY,
                     intent.getStringExtra(EXTRA_PAIRING_FINGERPRINT),
@@ -1783,31 +1673,45 @@ class SessionWebViewActivity : ComponentActivity() {
             if (lastDiscoveryAt != 0L && now - lastDiscoveryAt < DISCOVERY_THROTTLE_MS) return
             lastDiscoveryAt = now
         }
-        redeemPublicCredentialInBackground()
-        val appContext = applicationContext
-        Thread({
-            try {
-                val hostStore = HostStore(appContext)
-                val discovery = DiscoveryClient(hostStore)
-                discovery.discover(origin)
-                val updated = hostStore.findByOrigin(origin)
-                    ?: hostOrigin.takeIf { it.isNotEmpty() }?.let { hostStore.findByOrigin(it) }
-                if (updated != null) {
-                    mainHandler.post {
-                        if (!isDestroyed && !isFinishing) {
-                            evaluateHostCompatibility(updated)
-                            engine?.notifyStateChanged()
-                            scheduleRouteCheck(2_000L)
-                        }
-                    }
+        sessionScope.launch { connection.redeemPending() }
+        val active = expectedOrigin
+        if (active != origin) return
+        sessionScope.launch {
+            val updated = connection.refresh(active, path == "/") ?: return@launch
+            mainHandler.post {
+                if (!isDestroyed && !isFinishing && origin == hostOrigin) {
+                    evaluateHostCompatibility(updated)
+                    engine?.notifyStateChanged()
+                    scheduleRouteCheck(2_000L)
                 }
-            } catch (_: Exception) {
-                // Discovery is best-effort and silently degrades.
             }
-        }, "dsh-discovery").start()
+        }
+    }
+
+    private fun restoreWorkspace() {
+        if (isFinishing || isDestroyed || nonWorkspaceDocument || routeConfirmation.pending != null ||
+            bootState?.stage != BootStage.READY) return
+        checkpoint.applyTo(expectedOrigin) { engine?.restoreCheckpoint(it) == true }
+        scheduleRouteCheck(2_000L)
+    }
+
+    private fun cancelWorkspaceResume() {
+        checkpoint.cancel { engine?.cancelPageStateRestore() }
+    }
+
+    private fun saveWorkspace() {
+        if (!page.loaded || bootState?.stage != BootStage.READY || nonWorkspaceDocument ||
+            routeConfirmation.pending != null || checkpoint.pending || store.isRevoked(expectedOrigin)) return
+        val record = store.findByOrigin(hostOrigin) ?: return
+        val active = expectedOrigin
+        val generation = ++pauseGeneration
+        engine?.inspectPageState(500L) { snapshot ->
+            if (generation == pauseGeneration && snapshot != null && active == expectedOrigin) checkpoint.save(record, active, snapshot)
+        }
     }
 
     override fun onPause() {
+        saveWorkspace()
         foreground = false
         cancelRouteCheck()
         resetBackSequence()
@@ -1821,6 +1725,8 @@ class SessionWebViewActivity : ComponentActivity() {
         super.onResume()
         syncSystemBarAppearance()
         engine?.onResume()
+        ++pauseGeneration
+        if (page.loaded && !checkpoint.pending) store.findByOrigin(hostOrigin)?.let { checkpoint.clear(it.id) }
         foreground = true
         scheduleRouteCheck(500L)
         AppUpdateManager.addListener(sessionUpdateListener)
@@ -1838,7 +1744,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 ?: hostOrigin.takeIf { it.isNotEmpty() }?.let { store.findByOrigin(it) }
             evaluateHostCompatibility(activeRecord)
         }
-        if (::store.isInitialized && page.loaded) redeemPublicCredentialInBackground()
+        if (::store.isInitialized && page.loaded) sessionScope.launch { connection.redeemPending() }
         checkForUpdatesSilently(force = false)
     }
 
@@ -1880,25 +1786,6 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
-    /** Silently retries a LAN-first pairing's HTTPS credential redemption when offline networks recover. */
-    private fun redeemPublicCredentialInBackground() {
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical) ?: return
-        val publicOrigin = record.effectiveRoutes()
-            .firstOrNull { it.type != HostRouteType.LAN && it.origin.startsWith("https://") }?.origin ?: return
-        lanProbeScope.launch {
-            val result = RouteAccess.redeemPublicCredentialIfPending(
-                record = record,
-                publicOrigin = publicOrigin,
-                cookies = { GeckoRuntimeHolder.getCookieHeader(it) },
-                setOriginCookie = { target, credential, age -> GeckoRuntimeHolder.setOriginCookie(target, credential, age) },
-            )
-            if (result == RouteAccess.AuthCheckResult.AUTHORIZED) {
-                RouteReachabilityCache.shared.invalidateHost(publicOrigin)
-            }
-        }
-    }
-
     private fun checkForUpdatesSilently(force: Boolean = false) {
         if ((!force && autoUpdateChecked) || BuildConfig.DEBUG) return
         autoUpdateChecked = true
@@ -1913,10 +1800,13 @@ class SessionWebViewActivity : ComponentActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        entryProbe.getAndSet(null)?.handle?.cancel()
-        lanProbeRequest = Any()
-        lanProbeScope.cancel()
-        engine?.destroy()
+        sessionScope.cancel()
+        val keep = if (leavingForList && page.loaded && bootState?.stage == BootStage.READY &&
+            !nonWorkspaceDocument && pageError == null && routeConfirmation.pending == null &&
+            !store.isRevoked(expectedOrigin)) {
+            store.findByOrigin(hostOrigin)?.takeIf { it.fingerprint != null && it.allows(expectedOrigin) }
+        } else null
+        engine?.destroy(keep)
         engine = null
         super.onDestroy()
     }
