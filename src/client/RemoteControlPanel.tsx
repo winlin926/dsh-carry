@@ -4,7 +4,7 @@ import { MainConnectionCard, ConnectionLoading } from './components/MainConnecti
 import { MobileControlCenter } from './components/MobileControlCenter.js'
 import { AuthorizedDevicesSection, QuickPublicBar } from './components/PairingAndDevices.js'
 import { PanelHeader, type GlobalStatusBadge } from './components/PanelHeader.js'
-import { CheckIcon, GitHubIcon, InlineNotice } from './components/Primitives.js'
+import { CheckIcon, InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
 import type { ClientLocale, Status } from './model.js'
 import { useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
@@ -142,7 +142,7 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
   const panel = useRemotePanel(manager, locale)
   const { text, state, remote, statusError, error, toast, showToast, copyFallback, copiedMainLink, feedback } = panel
   const { workingAction, workingNode, activeTab, setActiveTab, domainInput } = panel
-  const { update, expired, domainBlocked, currentNode, connectionState, connectionLabel } = panel
+  const { update, expired, domainBlocked, currentNode, connectionState } = panel
   const { refresh, refreshCode, start, stopConnection, copy, act, clearError } = panel
   const [publicMethod, setPublicMethod] = React.useState<PublicMethodRowId | null>(null)
   const [usageDismissed, setUsageDismissed] = React.useState(false)
@@ -181,14 +181,6 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
     setUsageDismissed(true)
     void act('usage', { enabled })
   }
-  const isMobileRemote = !!state && !state.local
-  const isMobileOnline = Boolean(state?.enabled && !statusError && (remote === null || remote.phase === 'connected'))
-  const mobileStatusLabel = isMobileOnline
-    ? text('已连接', 'Connected')
-    : remote?.phase === 'reconnecting'
-      ? text('正在重连…', 'Reconnecting…')
-      : connectionLabel
-
   const onlineCount = state ? state.devices.filter((device) => device.online).length : 0
   const pendingCount = state ? state.requests.length + (state.serviceNode?.pendingPairings.length ?? 0) : 0
   const globalStatus: GlobalStatusBadge | null = state?.local
@@ -240,51 +232,23 @@ export function RemoteControlPanel({ manager, locale }: PanelProps): React.React
     </>
   )
 
-  if (isMobileRemote) {
+  if (state && !state.local) {
     return (
-      <div className="dsrc dsrc-mobile-root dsrc-m-mc" data-dsh-plugin="dsh-remote-connect">
-        <header className="dsrc-m-head">
-          <div className="dsrc-m-title-group">
-            <h2>{text('远程控制', 'Remote Control')}</h2>
-            {state?.version ? <span className="dsrc-ver-pill">{`v${state.version}`}</span> : null}
-            <a
-              className="dsrc-gh-icon-btn dsrc-m-gh-btn"
-              href="https://github.com/winlin926/dsh-carry"
-              target="_blank"
-              rel="noopener noreferrer"
-              title="GitHub"
-              aria-label="GitHub"
-            >
-              <GitHubIcon />
-            </a>
-          </div>
-          <span
-            className={isMobileOnline ? 'dsrc-m-status-pill is-live' : 'dsrc-m-status-pill is-busy'}
-            data-state={connectionState}
-            role="status"
-          >
-            <span className="dsrc-m-status-dot" aria-hidden="true" />
-            <span>{mobileStatusLabel}</span>
-          </span>
-        </header>
-
+      <MobileControlCenter
+        state={state}
+        remote={remote}
+        statusError={statusError}
+        error={error}
+        onClearError={clearError}
+        disabled={disabled}
+        workingAction={workingAction}
+        feedback={feedback}
+        copy={copy}
+        act={act}
+        locale={locale}
+      >
         {messages}
-        <MobileControlCenter
-          state={state}
-          remote={remote}
-          statusError={statusError}
-          error={error}
-          onClearError={clearError}
-          disabled={disabled}
-          workingAction={workingAction}
-          feedback={feedback}
-          connectionState={connectionState}
-          connectionLabel={connectionLabel}
-          copy={copy}
-          act={act}
-          locale={locale}
-        />
-      </div>
+      </MobileControlCenter>
     )
   }
 

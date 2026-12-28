@@ -58,9 +58,11 @@ Click **Get the App** on the computer and scan the download code with your camer
 
 Press Back twice within two seconds on the main chat screen to return to the computer list. Reopen the same computer within two minutes to reuse the page when available. If it needs to reload, the app can preview a saved plain-text draft after verifying the computer and try to restore your conversation and reading position. Let uploads finish before leaving.
 
-Open **Connection mode** on your phone to check the active route and latency or run another check. Each computer defaults to **Automatic**. **LAN only** and **Public only** restrict the app to that type of connection. Older preferences migrate to Automatic. If a mode is unavailable, change it in the computer’s details in the list.
+Open **Remote Control** on your phone to see the current route and latency. Tap the computer name to open the list. Press Back or pick the same computer to return to the original panel. Press Back again to return to the chat. Under **More settings**, you can rename your phone, check the plugin version, or unpair.
 
-After public HTTPS pairing, compatible computers issue the app separate LAN access. Once prepared, the app can try the LAN even if the public entry goes offline. Use plain HTTP only on trusted networks. Browsers manage the current entry and save settings locally.
+Open **Connection mode** or tap **Check again** to measure allowed LAN, public and relay entries in parallel with any established direct connection. Results appear as they arrive. **Active** marks the route in use. Checks respect **LAN only** and **Public only**. Older preferences migrate to Automatic. If a mode is unavailable, change it in the computer’s details in the list.
+
+After public HTTPS pairing, compatible computers issue the app separate LAN access. Once prepared, the app can try the LAN even if the public entry goes offline. Use plain HTTP only on trusted networks. Browsers can compare the current entry with an available WebRTC connection. Restrictions apply to the open entry and are saved locally.
 
 ## Remote access
 
@@ -96,7 +98,7 @@ Carry reuses versioned files at the same address. Supported HTTPS pages can disp
 - **Pairing link won’t open?** Check that remote control is enabled. On computers with multiple adapters, click **Same Wi-Fi only** above the code and switch adapters before rescanning.
 - **Disconnected after locking the screen?** Enable **Keep computer awake**. Closing a laptop lid may still put it to sleep. Closing DSH or shutting down disconnects access.
 - **Missing alerts?** Allow Android notifications and turn on **Background alerts**. On iPhone or iPad, open the HTTPS address in Safari, add it to the Home Screen, and enable notifications. Browsers without push support show foreground alerts only.
-- **How do I update?** Click the version beside **Remote Control** and restart DSH only if prompted. Update the Android app separately in App Settings.
+- **How do I update?** On your computer, click the version beside **Remote Control** and restart DSH only if prompted. Update the Android app separately in App Settings.
 
 ## Documentation & feedback
 

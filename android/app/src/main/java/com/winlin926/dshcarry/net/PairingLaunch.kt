@@ -39,6 +39,7 @@ internal object PairingLaunch {
             handler.post {
                 if (activity.isFinishing || activity.isDestroyed) return@post
                 val intent = Intent(activity, SessionWebViewActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                     .putExtra(SessionWebViewActivity.EXTRA_PAIRING_URL, if (key.isEmpty()) target else "$target&bootstrap=1")
                     .putExtra(SessionWebViewActivity.EXTRA_HOST_ORIGIN, winner.hostOrigin ?: link.origin)
                 if (key.isNotEmpty()) {

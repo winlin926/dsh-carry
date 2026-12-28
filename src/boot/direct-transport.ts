@@ -1,6 +1,6 @@
 import { installEventSource } from './event-source.js'
 import { DeferredSocket } from './deferred-socket.js'
-import { installRouteProbe } from './route-probe.js'
+import { installRouteProbe, pingRoute } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
 import { PWA_WORKER_PATH } from '../pwa-paths.js'
@@ -124,7 +124,7 @@ export function createDirectControl(options: {
   let currentRoute: 'direct' | 'upstream' = 'upstream'
   let hadMux = false
   let lastDirectTiming = ''
-  const directReadyWaiters = new Set<(ready: boolean) => void>()
+  const directReadyWaiters = new Set<() => void>()
 
   const networkHint = (): NetworkHint => {
     const nativeState = getNativeNetworkState()
@@ -167,8 +167,8 @@ export function createDirectControl(options: {
             directLatencyMs: state.directLatencyMs,
             upstreamLatencyMs: state.upstreamLatencyMs,
           })
-          if (state.line === 'direct') {
-            for (const wake of directReadyWaiters) wake(true)
+          if (state.ready) {
+            for (const wake of directReadyWaiters) wake()
           }
           if (timing) {
             // Native entry comparisons also need the live RTT of the in-page direct channel.
@@ -210,6 +210,46 @@ export function createDirectControl(options: {
     timing,
     allowDirect,
   )
+  // A comparison must never credit a fallback response to the line that failed.
+  runtime.api.measureRoute = (line) => {
+    if (line === 'direct' && (!link || !allowDirect() || (!link.ready && (native || !globalThis.RTCPeerConnection))))
+      return
+    return measure(line)
+  }
+  async function measure(line: 'entry' | 'direct') {
+    if (unavailable()) return
+    let fetchLine = originalFetch
+    if (line === 'direct') {
+      if (!link) return
+      if (!link.ready) {
+        link.resetIceBackoff(true)
+        void link.start()
+        if (!(await waitDirectReady(false)) || !allowDirect()) return
+      }
+      fetchLine = link.fetch
+    }
+    const result = await pingRoute(fetchLine, line === 'direct' || context?.entry === 'lan')
+    if (!result || (line === 'direct' && (!link?.ready || !allowDirect()))) return
+    const key = line === 'direct' ? 'directLatencyMs' : 'upstreamLatencyMs'
+    runtime.reportLatency({ ...runtime.api.getSnapshot(), [key]: result.ms })
+    return result.ms
+  }
+  function waitDirectReady(selected = true): Promise<boolean> {
+    const ready = () => Boolean(link?.ready && (!selected || link.line === 'direct'))
+    if (ready()) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      const finish = (ok: boolean) => {
+        clearTimeout(timer)
+        directReadyWaiters.delete(wake)
+        resolve(ok)
+      }
+      const wake = () => {
+        if (ready()) finish(true)
+      }
+      directReadyWaiters.add(wake)
+      const timer = setTimeout(() => finish(false), 5000)
+    })
+  }
   // Read-only diagnostics: a phone that cannot reach its own line is otherwise undebuggable.
   if (link) {
     // Browser resource timings measure completed transfers without cloning or consuming response bodies.
@@ -223,20 +263,6 @@ export function createDirectControl(options: {
       observer.observe({ type: 'resource', buffered: true })
     }
     globals.__DSH_DIRECT__ = { state: () => link.state(), ready: () => link.ready, reprobe }
-    const waitDirectReady = (): Promise<boolean> =>
-      new Promise((resolve) => {
-        if (link.line === 'direct' && link.ready) {
-          resolve(true)
-          return
-        }
-        const finish = (ready: boolean) => {
-          clearTimeout(timer)
-          directReadyWaiters.delete(finish)
-          resolve(ready)
-        }
-        directReadyWaiters.add(finish)
-        const timer = setTimeout(() => finish(link.line === 'direct' && link.ready), 5000)
-      })
     let previous = mode()
     const syncPreference = () => {
       const next = mode()

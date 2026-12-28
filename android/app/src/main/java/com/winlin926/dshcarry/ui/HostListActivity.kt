@@ -74,14 +74,9 @@ import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteView
 import com.winlin926.dshcarry.model.RouteHealth
-import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
-import com.winlin926.dshcarry.net.HostProbeClient
-import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.PairingLaunch
-import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.update.ApkInstallPolicy
 import com.winlin926.dshcarry.update.AppUpdateManager
@@ -121,20 +116,24 @@ internal object HostListLaunchPolicy {
         !isFinishingOrDestroyed
 }
 
-internal object HostListBackPolicy {
-    /** Requires a second back press within the exit window before moving the host list to background. */
-    fun shouldMoveToBackground(lastHintAtMs: Long?, nowMs: Long): Boolean =
-        SessionBackPolicy.isWithinExitWindow(lastHintAtMs, nowMs)
+internal enum class HostListBack {
+    RETURN_TO_SESSION, SHOW_HINT, BACKGROUND;
+
+    companion object {
+        fun decide(picking: Boolean, lastHintAtMs: Long?, nowMs: Long) = when {
+            picking -> RETURN_TO_SESSION
+            SessionBackPolicy.isWithinExitWindow(lastHintAtMs, nowMs) -> BACKGROUND
+            else -> SHOW_HINT
+        }
+    }
 }
 
 class HostListActivity : ComponentActivity() {
+    private val pickingFor get() = intent.getStringExtra(EXTRA_PICK_FOR_HOST)
     private lateinit var store: HostStore
-    private lateinit var probeClient: HostProbeClient
+    private val probes = RouteProbes()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
-    private var probeStates by mutableStateOf<Map<String, RouteProbe>>(emptyMap())
-    private var activeBatch: ProbeBatch? = null
-    private var probeGeneration = 0L
     private var contentRendered = false
     private var awaitingSessionReturn = false
     private var autoUpdateChecked = false
@@ -189,7 +188,6 @@ class HostListActivity : ComponentActivity() {
         }
         syncSystemBarIcons()
         store = HostStore(applicationContext)
-        probeClient = HostProbeClient()
         hosts = store.getAll()
         consumeUpdateIntentFlags(intent)
         // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
@@ -224,10 +222,10 @@ class HostListActivity : ComponentActivity() {
             DshCarryTheme {
                 HostListRedesigned(
                     hosts = hosts,
-                    probeStates = probeStates,
+                    probeStates = probes.entries,
                     updateSnapshot = updateSnapshot,
                     showUpdateSheet = showUpdateSheet,
-                    isRefreshing = isRefreshing,
+                    isRefreshing = isRefreshing && probes.checking,
                     openManualSignal = openManualSignal,
                     onRefresh = { refresh(userInitiated = true) },
                     onOpenSettings = {
@@ -241,13 +239,21 @@ class HostListActivity : ComponentActivity() {
                         ok
                     },
                     onSelectMode = { id, mode ->
-                        val ok = store.setConnectionMode(id, mode)
-                        if (ok) refresh()
-                        ok
+                        if (id == pickingFor) {
+                            // The live session checks for drafts and transfers before committing a new mode.
+                            setResult(RESULT_OK, SettingsActivity.routeSelection(mode))
+                            finish()
+                            true
+                        } else {
+                            store.setConnectionMode(id, mode).also { if (it) refresh() }
+                        }
                     },
                     onDelete = { id ->
                         val ok = store.delete(id)
-                        refresh()
+                        if (ok && id == pickingFor) {
+                            setResult(RESULT_OK, Intent().putExtra(SettingsActivity.EXTRA_RESULT_ACTION, ACTION_HOST_REMOVED))
+                            finish()
+                        } else if (ok) refresh()
                         ok
                     },
                     onOpenOrigin = { origin -> openOrigin(origin) },
@@ -276,7 +282,7 @@ class HostListActivity : ComponentActivity() {
                     onCancelUpdateDownload = { AppUpdateManager.cancelDownload(this@HostListActivity) },
                     onSkipUpdateVersion = { manifest -> AppUpdateManager.skipVersion(this@HostListActivity, manifest.versionCode) },
                     onOpenReleases = { AppUpdateHelper.openExternalUrl(this@HostListActivity, AppUpdateHelper.RELEASES_URL) },
-                    onRootBack = { handleHostListBackPressed() },
+                    onRootBack = ::handleHostListBackPressed,
                 )
             }
         }
@@ -413,13 +419,17 @@ class HostListActivity : ComponentActivity() {
 
     private fun handleHostListBackPressed() {
         val now = SystemClock.elapsedRealtime()
-        if (HostListBackPolicy.shouldMoveToBackground(lastExitHintAtMs, now)) {
-            resetHostBack()
-            moveTaskToBack(true)
-        } else {
-            lastExitHintAtMs = now
-            val chinese = SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
-            exitLabel?.showHint(SessionLoadingCopy.exitHint(chinese), now)
+        when (HostListBack.decide(pickingFor != null, lastExitHintAtMs, now)) {
+            HostListBack.RETURN_TO_SESSION -> finish()
+            HostListBack.BACKGROUND -> {
+                resetHostBack()
+                moveTaskToBack(true)
+            }
+            HostListBack.SHOW_HINT -> {
+                lastExitHintAtMs = now
+                val chinese = SessionLoadingCopy.isChinese(resources.configuration.locales[0].language)
+                exitLabel?.showHint(SessionLoadingCopy.exitHint(chinese), now)
+            }
         }
     }
 
@@ -441,46 +451,13 @@ class HostListActivity : ComponentActivity() {
     /** Reloads hosts and restarts the live probe batch (onResume, pull-to-refresh, rename/delete). */
     private fun refresh(userInitiated: Boolean = false) {
         reloadHosts()
-        if (userInitiated) isRefreshing = true
-        startProbes()
+        isRefreshing = userInitiated
+        probes.start(hosts)
         if (userInitiated) refreshDiscoveries()
     }
 
     private fun reloadHosts() {
         hosts = store.getAll()
-    }
-
-    private fun startProbes() {
-        val generation = ++probeGeneration
-        activeBatch?.cancel()
-        activeBatch = null
-        val origins = hosts.flatMap { host -> host.allowedRoutes().map { it.origin } }.distinct()
-        if (origins.isEmpty()) {
-            probeStates = emptyMap()
-            isRefreshing = false
-            return
-        }
-        probeStates = origins.associateWith { RouteProbe(RouteHealth.CHECKING) }
-        val batch = probeClient.probeAll(origins) { origin, result ->
-            mainHandler.post {
-                // Stale callbacks from a cancelled/superseded batch are dropped here as well.
-                if (generation != probeGeneration) return@post
-                val state = when (result.outcome) {
-                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L, result.fingerprint)
-                    ProbeOutcome.OFFLINE -> RouteProbe(RouteHealth.OFFLINE)
-                    ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it.health == RouteHealth.ONLINE } ?: RouteProbe(RouteHealth.UNKNOWN)
-                }
-                probeStates = probeStates + (origin to state)
-            }
-        }
-        activeBatch = batch
-        // Dismiss the pull-to-refresh indicator only after every probe in this batch has settled.
-        Thread({
-            batch.await()
-            mainHandler.post {
-                if (generation == probeGeneration) isRefreshing = false
-            }
-        }, "dsh-probe-wait").apply { isDaemon = true }.start()
     }
 
     private fun openHostWithView(host: HostRecord, view: HostRouteView) {
@@ -500,6 +477,7 @@ class HostListActivity : ComponentActivity() {
     private fun openOrigin(origin: String, entryOrigin: String? = null) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
         val saved = store.findByOriginOrRoute(normalized)
+        if (pickingFor != null && saved?.id == pickingFor) return finish()
         val isNewHost = saved == null
         val host = Uri.parse(normalized).host ?: normalized
         val defaultKind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
@@ -510,6 +488,10 @@ class HostListActivity : ComponentActivity() {
             .putExtra(SessionWebViewActivity.EXTRA_NEW_HOST, isNewHost)
         if (!entryOrigin.isNullOrBlank() && entryOrigin != normalized) {
             intent.putExtra(SessionWebViewActivity.EXTRA_ENTRY_ORIGIN, entryOrigin)
+        }
+        if (pickingFor != null) {
+            // Deliver the selection to the existing singleTop session, removing only the picker.
+            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         startActivity(intent)
     }
@@ -536,7 +518,7 @@ class HostListActivity : ComponentActivity() {
                     mainHandler.post {
                         if (isDestroyed) return@post
                         reloadHosts()
-                        startProbes()
+                        probes.start(hosts)
                     }
                 }
             } catch (_: Exception) {
@@ -576,15 +558,14 @@ class HostListActivity : ComponentActivity() {
 
     override fun onDestroy() {
         cancelEnginePrewarm()
-        probeGeneration++
-        activeBatch?.cancel()
-        activeBatch = null
-        if (::probeClient.isInitialized) probeClient.close()
+        probes.close()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     companion object {
+        const val EXTRA_PICK_FOR_HOST = "pick_for_host"
+        const val ACTION_HOST_REMOVED = "host_removed"
         /** Pass as true when returning to the list from a session so it never auto-opens the host again. */
         const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
         const val EXTRA_OPEN_UPDATE_CHECK = "open_update_check"

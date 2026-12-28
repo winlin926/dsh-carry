@@ -25,13 +25,8 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
-import com.winlin926.dshcarry.model.RouteHealth
-import com.winlin926.dshcarry.model.RouteProbe
 import com.winlin926.dshcarry.model.allowedRoutes
-import com.winlin926.dshcarry.net.HostProbeClient
-import com.winlin926.dshcarry.net.HostProbeClient.ProbeBatch
 import com.winlin926.dshcarry.net.HostUrlPolicy
-import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
 import com.winlin926.dshcarry.update.ApkInstallPolicy
@@ -45,7 +40,7 @@ import com.winlin926.dshcarry.update.UpdateManifest
 /** Full-screen native settings shared by both HostListActivity and SessionWebViewActivity. */
 class SettingsActivity : ComponentActivity() {
     private lateinit var store: HostStore
-    private lateinit var probeClient: HostProbeClient
+    private val probes = RouteProbes()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var fromSession = false
@@ -53,8 +48,6 @@ class SettingsActivity : ComponentActivity() {
     private var activeOrigin: String? = null
 
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
-    private var probeStates by mutableStateOf<Map<String, RouteProbe>>(emptyMap())
-    private var probingRoutes by mutableStateOf(false)
     private var autoConnectLastHost by mutableStateOf(false)
     private var backgroundKeepAlive by mutableStateOf(false)
     private var notificationTarget by mutableStateOf<String?>(null)
@@ -65,8 +58,6 @@ class SettingsActivity : ComponentActivity() {
     private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
     private var showUpdateSheet by mutableStateOf(false)
 
-    private var activeBatch: ProbeBatch? = null
-    private var probeGeneration = 0L
     private var pendingKeepAliveEnable = false
 
     private val updateListener: (AppUpdateSnapshot) -> Unit = { next ->
@@ -97,7 +88,6 @@ class SettingsActivity : ComponentActivity() {
         syncSystemBarIcons()
 
         store = HostStore(applicationContext)
-        probeClient = HostProbeClient()
         fromSession = intent?.getBooleanExtra(EXTRA_FROM_SESSION, false) == true
         hostOrigin = intent?.getStringExtra(EXTRA_HOST_ORIGIN)?.let { HostUrlPolicy.normalizeHostOrigin(it) }
         activeOrigin = intent?.getStringExtra(EXTRA_ACTIVE_ORIGIN)?.let { HostUrlPolicy.normalizeHostOrigin(it) }
@@ -120,13 +110,12 @@ class SettingsActivity : ComponentActivity() {
                 val currentHost = resolveCurrentHost()
                 SettingsScreen(
                     fromSession = fromSession,
-                    openRoutes = intent.getBooleanExtra(EXTRA_OPEN_ROUTES, false) && currentHost != null,
                     hosts = hosts,
                     currentHost = currentHost,
                     activeOrigin = activeOrigin,
-                    directMs = intent.getLongExtra(EXTRA_DIRECT_MS, -1L).takeIf { it >= 0L },
-                    probeStates = probeStates,
-                    probingRoutes = probingRoutes,
+                    usingDirect = intent.getBooleanExtra(EXTRA_USING_DIRECT, false),
+                    probeStates = probes.entries,
+                    probingRoutes = probes.checking,
                     autoConnectLastHost = autoConnectLastHost,
                     backgroundKeepAlive = backgroundKeepAlive,
                     notificationTarget = if (hosts.size > 1) {
@@ -141,6 +130,10 @@ class SettingsActivity : ComponentActivity() {
                     onBack = { finish() },
                     onSwitchHost = {
                         setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_OPEN_HOST_LIST))
+                        finish()
+                    },
+                    onSessionRoutes = {
+                        setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_OPEN_ROUTES))
                         finish()
                     },
                     onReprobeRoutes = { startRouteProbes() },
@@ -203,10 +196,7 @@ class SettingsActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        probeGeneration++
-        activeBatch?.cancel()
-        activeBatch = null
-        if (::probeClient.isInitialized) probeClient.close()
+        probes.close()
         mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -222,58 +212,17 @@ class SettingsActivity : ComponentActivity() {
 
     private fun resolveCurrentHost(): HostRecord? {
         val target = hostOrigin ?: activeOrigin
-        if (target != null) {
-            hosts.firstOrNull { it.origin == target || it.allowedRoutes().any { r -> r.origin == target } }
-                ?.let { return it }
-        }
+        if (target != null) return hosts.firstOrNull { it.origin == target } ?: hosts.firstOrNull { it.allows(target) }
         return hosts.firstOrNull()
     }
 
     private fun startRouteProbes() {
-        val generation = ++probeGeneration
-        activeBatch?.cancel()
-        activeBatch = null
-        val targetHost = if (fromSession) resolveCurrentHost() else null
-        val origins = if (targetHost != null) {
-            targetHost.allowedRoutes().map { it.origin }.distinct()
-        } else {
-            hosts.flatMap { it.allowedRoutes().map { r -> r.origin } }.distinct()
-        }
-        if (origins.isEmpty()) {
-            probeStates = emptyMap()
-            probingRoutes = false
-            return
-        }
-        probingRoutes = true
-        probeStates = origins.associateWith { RouteProbe(RouteHealth.CHECKING) }
-        val batch = probeClient.probeAll(origins) { origin, result ->
-            mainHandler.post {
-                if (generation != probeGeneration || isDestroyed) return@post
-                val state = when (result.outcome) {
-                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs ?: 0L, result.fingerprint)
-                    ProbeOutcome.OFFLINE -> RouteProbe(RouteHealth.OFFLINE)
-                    ProbeOutcome.UNKNOWN -> probeStates[origin]?.takeIf { it.health == RouteHealth.ONLINE } ?: RouteProbe(RouteHealth.UNKNOWN)
-                }
-                probeStates = probeStates + (origin to state)
-            }
-        }
-        activeBatch = batch
-        Thread({
-            batch.await()
-            mainHandler.post {
-                if (generation == probeGeneration && !isDestroyed) probingRoutes = false
-            }
-        }, "dsh-settings-probe-wait").apply { isDaemon = true }.start()
+        probes.start(if (fromSession) listOfNotNull(resolveCurrentHost()) else hosts)
     }
 
     private fun handleSelectRoute(mode: ConnectionMode) {
         val current = resolveCurrentHost() ?: return
-        if (fromSession) {
-            // The running page owns the handover, including any upload/draft warning.
-            setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_SWITCH_ROUTE)
-                .putExtra(EXTRA_CONNECTION_MODE, mode.wire))
-            finish()
-        } else if (store.setConnectionMode(current.id, mode)) {
+        if (store.setConnectionMode(current.id, mode)) {
             reloadState()
             startRouteProbes()
         }
@@ -394,14 +343,18 @@ class SettingsActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_OPEN_ROUTES = "open_routes"
+        internal fun routeSelection(mode: ConnectionMode) = Intent()
+            .putExtra(EXTRA_RESULT_ACTION, ACTION_SWITCH_ROUTE)
+            .putExtra(EXTRA_CONNECTION_MODE, mode.wire)
+
+        const val ACTION_OPEN_ROUTES = "open_routes"
         const val EXTRA_OPEN_UPDATE = "open_update"
         const val EXTRA_FROM_SESSION = "from_session"
         const val EXTRA_HOST_ORIGIN = "host_origin"
         const val EXTRA_ACTIVE_ORIGIN = "active_origin"
         const val EXTRA_RESULT_ACTION = "result_action"
         const val EXTRA_CONNECTION_MODE = "connection_mode"
-        const val EXTRA_DIRECT_MS = "direct_ms"
+        const val EXTRA_USING_DIRECT = "using_direct"
         const val ACTION_OPEN_HOST_LIST = "open_host_list"
         const val ACTION_SWITCH_ROUTE = "switch_route"
     }

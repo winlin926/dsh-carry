@@ -643,11 +643,13 @@ try {
       assert.ok(targets.length === 2 && targets.every((height) => height >= 44), 'route preference touch targets')
     }
   }
+  const moreSettings = phone.locator('.dsrc-dialog[open] [data-section="mobile-more"] > summary')
+  await moreSettings.click()
   const mobile = await phone.evaluate(() => {
     const dialog = document.querySelector('.dsrc-dialog[open]')
     return {
       hasKeepAwake: !!dialog.querySelector('input[data-action="toggle-keep-awake"]'),
-      version: dialog.querySelector('.dsrc-m-head span.dsrc-ver-pill')?.textContent,
+      version: dialog.querySelector('details[open] .dsrc-m-version')?.textContent,
       hasUpdateControls: !!dialog.querySelector('[data-section="host"], button.dsrc-ver-pill, .dsrc-power'),
       shown: dialog.innerText.includes('电脑防休眠'),
     }

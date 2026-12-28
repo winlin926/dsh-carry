@@ -34,11 +34,11 @@
     <string name="settings_route_auto">Automatic</string>
     <string name="connection_lan_only">LAN only</string>
     <string name="connection_public_only">Public only</string>
-    <string name="connection_active">Active connection · %1$s</string>
+    <string name="connection_active">%1$s · Active</string>
+    <string name="connection_direct">Direct</string>
     <string name="connection_unavailable">This connection mode is unavailable. Check your network or change modes in the computer list.</string>
     <string name="connection_unchanged">That mode is unavailable. Your previous setting and session are unchanged.</string>
     <string name="settings_route_reprobe">Check again</string>
-    <string name="settings_route_sheet_hint">Applies to this computer. Restricted modes never fall back to other connections.</string>
     <string name="settings_section_connection_alerts">Connection &amp; alerts</string>
     <string name="settings_footer_connection_alerts">Allowing background execution keeps lock-screen approval and task alerts reliable.</string>
     <string name="settings_auto_connect">Auto-connect on launch</string>

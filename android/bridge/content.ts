@@ -12,7 +12,13 @@ declare function exportFunction(
   options: { defineAs: keyof import('../../src/shared/native-bridge.js').DshCarryNativeBridge },
 ): void
 declare function cloneInto<T>(value: T, target: object): T
-type GeckoWindow = Window & { wrappedJSObject?: Window & typeof globalThis & { dshCarryNative?: object } }
+type GeckoWindow = Window & {
+  wrappedJSObject?: Window &
+    typeof globalThis & {
+      dshCarryNative?: object
+      __DSH_RC_CONNECTION__?: import('../../src/remote-runtime.js').RemoteRuntime
+    }
+}
 
 declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
 
@@ -1103,9 +1109,9 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       defineAs: 'reportAccessRevoked',
     })
     exportFunction(
-      function openHostList() {
+      function openHostList(mode: unknown) {
         if (!isAuthorizedOrigin()) return
-        postAction({ type: 'openHostList' })
+        postAction({ type: 'openHostList', pick: mode === 'pick' })
       },
       bridge,
       { defineAs: 'openHostList' },
@@ -1296,6 +1302,15 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         pauseLan(shouldPause)
         dispatchPageEvent('dsh-rc-network-changed')
       }
+    } else if (message.type === 'probeDirect') {
+      const id = message.id
+      if (!isAuthorizedOrigin() || typeof id !== 'number') return
+      const probe = async () => (window as GeckoWindow).wrappedJSObject?.__DSH_RC_CONNECTION__?.measureRoute?.('direct')
+      void probe()
+        .catch(() => undefined)
+        .then((ms) => {
+          postAction({ type: 'directSample', id, ms: typeof ms === 'number' && Number.isFinite(ms) ? ms : null })
+        })
     } else if (message.type === 'inspectPageState') {
       const id = typeof message.id === 'string' ? message.id : ''
       if (!id) return

@@ -25,19 +25,38 @@ const usage = { origin: 'https://stats.example.org', browser: false, app: false 
 it.each([en, zh])('shows only the current phone and omits desktop actions', async (language) => {
   const state = makeMobileStatus({ usage, version: language === en ? undefined : '1.2.2' })
   panel(state, language)
-  await screen.findByText(state.devices[0]!.name)
+  const more = (await screen.findByText(language === en ? 'More settings' : '更多设置')).closest('summary')!
   expect(screen.queryByText(state.devices[1]!.name)).toBeNull()
   expect(screen.queryByRole('tablist')).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(
     screen.queryByRole('button', { name: /Turn off|关闭连接|撤销全部|Revoke all|Get the App|获取 App/ }),
   ).toBeNull()
-  expect(screen.getByRole('link', { name: 'GitHub' }).getAttribute('href')).toBe(
+  expect(more.parentElement?.hasAttribute('open')).toBe(false)
+  expect(more.parentElement?.contains(action('rename-self'))).toBe(true)
+  expect(more.parentElement?.contains(action('unpair-self'))).toBe(true)
+  fireEvent.click(more)
+  expect(screen.getByText(state.devices[0]!.name)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'DSH Carry · GitHub' }).getAttribute('href')).toBe(
     'https://github.com/winlin926/dsh-carry',
   )
   expect(Boolean(screen.queryByText('v1.2.2'))).toBe(Boolean(state.version))
   expect(action('rename-self')).toBeTruthy()
   expect(action('unpair-self')).toBeTruthy()
+})
+
+it('separates latency from connectivity and never carries over a reading from another route', () => {
+  const { update } = mobile({ remote: { phase: 'connected', route: 'public', upstreamLatencyMs: 1040 } })
+  expect(screen.getByText('High latency').closest('[data-tone]')?.getAttribute('data-tone')).toBe('poor')
+  expect(screen.getByText('1040').parentElement?.textContent).toContain('1040 ms')
+  update({ remote: { phase: 'connected', route: 'lan' } })
+  expect(document.querySelector('.dsrc-m-latency')).toBeNull()
+  expect(screen.queryByText('Fast')).toBeNull()
+  update({ remote: { phase: 'reconnecting', route: 'direct', directLatencyMs: 18 } })
+  expect(screen.getByText('Reconnecting…')).toBeTruthy()
+  expect(document.querySelector('.dsrc-m-latency')).toBeNull()
+  const warning = screen.getByRole('region', { name: 'Connection diagnostics' })
+  expect(within(warning).getByRole('button', { name: 'Copy diagnostics' })).toBeTruthy()
 })
 
 it.each(['usage-allow', 'usage-decline', 'Escape'])('submits desktop consent once via %s', async (choice) => {
@@ -72,8 +91,9 @@ it.each([
 it('renames only this phone and keeps a failed unpair open for retry', async () => {
   const clear = vi.fn()
   const { command, update } = mobile({ onClearError: clear })
+  fireEvent.click(screen.getByText('More settings'))
   fireEvent.click(action('rename-self'))
-  const name = screen.getByRole<HTMLInputElement>('textbox', { name: 'Phone name' })
+  const name = screen.getByRole<HTMLInputElement>('textbox', { name: 'Device name' })
   expect(name.maxLength).toBe(40)
   fireEvent.change(name, { target: { value: ' New phone ' } })
   fireEvent.keyDown(name, { key: 'Enter' })
@@ -113,6 +133,26 @@ it('stores a browser restriction locally and exposes diagnostics for degraded co
   }
 })
 
+it('shows each new route measurement immediately, without keeping a stale result on failure', async () => {
+  const remote = { phase: 'connected', route: 'direct', entry: 'public' } as const
+  const slow = Promise.withResolvers<number>()
+  const measureRoute = vi.fn((line: string) => (line === 'direct' ? Promise.resolve(12) : slow.promise))
+  vi.stubGlobal('__DSH_RC_CONNECTION__', { measureRoute })
+  mobile({ remote })
+  fireEvent.click(action('choose-browser-route'))
+  await screen.findByText('12 ms')
+  expect(screen.getByText('Direct · Active')).toBeTruthy()
+  expect(action('reprobe-route').disabled).toBe(true)
+  expect(measureRoute.mock.calls).toEqual([['entry'], ['direct']])
+  await act(async () => slow.resolve(1085))
+  expect(screen.getByText('1085 ms')).toBeTruthy()
+  measureRoute.mockRejectedValueOnce(new Error('offline'))
+  fireEvent.click(action('reprobe-route'))
+  await screen.findByText('No response')
+  expect(screen.queryByText('1085 ms')).toBeNull()
+  expect(screen.getByText('12 ms')).toBeTruthy()
+})
+
 it('uses relay switching until the native host list and route picker become available', () => {
   const state = makeMobileStatus({ serviceNode: { origin: location.origin, connected: true, pendingPairings: [] } })
   const { update } = mobile({ state, remote: { phase: 'connected', route: 'public' } })
@@ -127,7 +167,8 @@ it('uses relay switching until the native host list and route picker become avai
   expect(document.querySelector('[data-action="toggle-push"]')).toBeNull()
   expect(screen.getByText(/Update the app to enable/)).toBeTruthy()
   fireEvent.click(action('switch-host'))
-  expect(openHostList).toHaveBeenCalledOnce()
+  expect(openHostList).toHaveBeenCalledExactlyOnceWith('pick')
+  fireEvent.click(screen.getByText('More settings'))
   fireEvent.click(action('open-app-settings'))
   expect(openAppSettings).toHaveBeenCalledOnce()
   fireEvent.click(action('choose-native-route'))
@@ -365,6 +406,7 @@ it('clears only Carry asset caches and offers the fallback to older native versi
   const remove = vi.fn(async () => true)
   vi.stubGlobal('caches', { keys: async () => ['dsh-rc-assets', 'other', 'dsh-rc-assets-v2'], delete: remove })
   update({})
+  fireEvent.click(screen.getByText('More settings'))
   fireEvent.click(action('clear-asset-cache'))
   expect(button('Clear & reload')).toBeTruthy()
   fireEvent.click(button('Cancel'))

@@ -7,6 +7,33 @@ import type { BootContext } from './types.js'
 const LAN_REPROBE_TIMEOUT_MS = 2500
 const PUBLIC_REPROBE_TIMEOUT_MS = 10_000
 
+export async function pingRoute(
+  fetchLine: typeof fetch,
+  local: boolean,
+  controller = new AbortController(),
+  checkMux = false,
+) {
+  const timeout = setTimeout(() => controller.abort(), local ? LAN_REPROBE_TIMEOUT_MS : PUBLIC_REPROBE_TIMEOUT_MS)
+  const started = performance.now()
+  try {
+    const response = await fetchLine('/rc/ping', {
+      cache: 'no-store',
+      ...(checkMux ? { headers: { 'x-dsh-check-mux': '1' } } : {}),
+      signal: controller.signal,
+      redirect: 'error',
+    })
+    if (response.status !== 204 || controller.signal.aborted) return
+    return {
+      ms: Math.max(1, Math.round(performance.now() - started)),
+      lost: checkMux && response.headers.get('x-dsh-mux') === 'lost',
+    }
+  } catch {
+    return
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 /** Own the single in-flight route sample and wake a lost carrier without reloading the page. */
 export function installRouteProbe(
   entry: BootContext['entry'],

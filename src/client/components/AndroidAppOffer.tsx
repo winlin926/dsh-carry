@@ -12,7 +12,6 @@ export function AndroidAppOffer({
   const {
     androidAppInfo,
     androidAppUpdateAvailable,
-    installedAppVersion,
     androidAppBusy,
     androidAppNotice,
     androidAppFallback,
@@ -32,26 +31,9 @@ export function AndroidAppOffer({
       <div className="dsrc-m-app-card">
         <div className="dsrc-m-app-row">
           <img className="dsrc-m-app-logo" src={DSH_CARRY_LOGO_DATA_URL} alt="" aria-hidden="true" />
-          <div className="dsrc-m-app-copy">
-            <strong>
-              {androidAppUpdateAvailable
-                ? text(
-                    `发现新版 App (v${androidAppInfo.manifest.versionName})`,
-                    `App update available (v${androidAppInfo.manifest.versionName})`,
-                  )
-                : text('获取 App', 'Get the App')}
-            </strong>
-            <span>
-              {androidAppBusy
-                ? text('电脑正在准备安装包…', 'Preparing the APK on your computer…')
-                : androidAppUpdateAvailable
-                  ? text(
-                      `当前 v${installedAppVersion}，建议更新以适配新功能`,
-                      `Current v${installedAppVersion}. Update for the latest features.`,
-                    )
-                  : text('锁屏也能收审批提醒', 'Get approval alerts while locked')}
-            </span>
-          </div>
+          <strong className="dsrc-m-app-copy">
+            {androidAppUpdateAvailable ? `Carry v${androidAppInfo.manifest.versionName}` : 'DSH Carry'}
+          </strong>
           <button
             type="button"
             className="dsrc-m-app-download"

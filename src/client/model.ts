@@ -322,19 +322,15 @@ export async function command(
 ): Promise<Status> {
   return await requestManage<Status>(input, locale)
 }
-export function routeName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
-  if (route === 'lan') return clientText(locale, '局域网', 'Local network')
-  if (route === 'direct') return clientText(locale, 'WebRTC 直连', 'Direct (WebRTC)')
-  if (route === 'public') return clientText(locale, '公网转发', 'Public forwarding')
-}
 export function shortRouteName(route: RemoteSnapshot['route'], locale?: ClientLocale): string | undefined {
   if (route === 'lan') return clientText(locale, '局域网', 'LAN')
   if (route === 'direct') return clientText(locale, '局域网直连', 'Direct LAN')
   if (route === 'public') return clientText(locale, '公网', 'Public')
 }
 export type LatencyTone = 'good' | 'fair' | 'poor'
-export function latencyTone(ms?: number): LatencyTone {
-  if (ms === undefined || ms < 100) return 'good'
+export function latencyTone(ms?: number): LatencyTone | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return
+  if (ms < 100) return 'good'
   if (ms <= 300) return 'fair'
   return 'poor'
 }

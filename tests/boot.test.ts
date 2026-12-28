@@ -2167,6 +2167,31 @@ it('installs the remote directory picker bridge and locks host backend advertise
   expect(f.window.__DSH_DIRECTORY_PICKER_BACKEND__).toEqual({ kind: 'native' })
 })
 
+it('measures the public entry and WebRTC independently without fallback or moving the session', async () => {
+  const link = { ready: true, line: 'direct', fetch: vi.fn(async () => new Response(null, { status: 204 })) }
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      link,
+    },
+  )
+  const { measureRoute } = f.window.__DSH_RC_CONNECTION__
+  const entry = measureRoute('entry')
+  const direct = measureRoute('direct')
+  expect(f.requests.map((req) => req.url)).toEqual(['/rc/ping'])
+  expect(link.fetch).toHaveBeenCalledOnce()
+  expect(await direct).toBeGreaterThan(0)
+  f.advance(1085)
+  f.pong()
+  expect(await entry).toBe(1085)
+  link.fetch.mockRejectedValueOnce(new Error('closed'))
+  expect(await measureRoute('direct')).toBeUndefined()
+  expect(f.requests).toHaveLength(1)
+  expect(f.reloads()).toBe(0)
+})
+
 it('detects half-open zombie WS on Wi-Fi roaming even while phase is connected, but spares live sockets', async () => {
   const f = bootPage(undefined, {}, { context: { entry: 'lan' } })
   const host = connectionFor(f)

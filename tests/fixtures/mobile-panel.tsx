@@ -13,8 +13,6 @@ export function mobile(options: Partial<MobileControlCenterProps> = {}) {
     disabled: false,
     workingAction: '',
     feedback: null,
-    connectionState: 'ready',
-    connectionLabel: 'Connected',
     copy: vi.fn(),
     act: command,
     locale: en,

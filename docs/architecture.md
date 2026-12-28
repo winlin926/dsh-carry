@@ -22,6 +22,7 @@
 ## 线路与文件
 
 - [连接策略](../android/app/src/main/java/com/winlin926/dshcarry/ui/ConnectionPolicy.kt)先按每台电脑的设置筛选地址。自动模式允许局域网、公网、中继和 WebRTC。两种限定模式只使用对应入口，均不协商 WebRTC。浏览器只能限定已打开的入口，设置按站点和电脑指纹保存。
+- [线路检测](../android/app/src/main/java/com/winlin926/dshcarry/ui/RouteProbes.kt)并行测量允许的入口，校验发现文档的身份。浏览器按当前入口和 WebRTC 分别发送 `/rc/ping`，不跨线路回退。App 通过会话桥接获取本轮直连结果。检测只反映可达性和延迟，切换时仍须验证访问权限。
 - [连接管理](../android/app/src/main/java/com/winlin926/dshcarry/ui/HostConnection.kt)并行验证候选入口，与 Gecko 和本地状态初始化重叠。已认证的 HTTPS 入口通过 `POST /rc/connection` 提供电脑指纹、地址和设备独立的局域网凭据。多个网卡共用一次授权。局域网地址须通过新鲜随机挑战，再写入专用 Cookie。旧版宿主可沿用独立配对，App 不再复制公网 Cookie。中继节点和目标电脑分别校验。合并公网地址还要求验证电脑对新域名的 Ed25519 签名，不支持验证时保留独立记录。
 - 前台每 30 秒复查，切网、恢复前台或请求连续变慢时提前检查。跨入口通常须连续两次快至少 3 毫秒且改善至少 10%。从 500 毫秒以上降至 50 毫秒以内可跳过第二轮。[页面内选路](../src/boot/line-selector.ts)参考实际请求延迟、失败、抖动和传输速度。只有确定未发出的写入才允许换路重试。
 - 同一页面切换公网与 WebRTC 时，[连接管理](../src/remote-runtime.ts)只迁移 DSH 的主连接，其他插件自行管理连接。DSH 负责跟随会话事件和重连后补齐历史。启动结束后，Carry 解除对[插件加载器](../src/boot/host-loader.ts)的观察。重连期间收到的首页更新留到下次打开。跨地址仍会重新导航，上传中或状态不确定时保留原页面。

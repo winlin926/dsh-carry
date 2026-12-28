@@ -149,9 +149,8 @@ internal class GeckoSessionEngine(
                 }
                 "publicEntry" -> if (activeBridgePort === port) host.confirmPublicEntry()
                 "accessRevoked" -> if (activeBridgePort === port) host.onAccessRevoked()
-                "openHostList" -> {
-                    host.returnToHostList(clearTask = true)
-                }
+                "openHostList" -> if (payload.optBoolean("pick")) host.pickHost() else host.returnToHostList()
+                "directSample" -> host.onDirectSample(payload.optLong("id"), payload.optLong("ms"))
                 "openAppSettings" -> {
                     host.openAppSettings(routes = payload.optBoolean("routes", false))
                 }
@@ -948,6 +947,12 @@ internal class GeckoSessionEngine(
             pushNetworkChanged(port, state, lanReachableOverVpn)
         }
         host.onNetworkStateChanged(state, lanReachableOverVpn)
+    }
+
+    fun probeDirect(id: Long) {
+        val port = activeBridgePort ?: return host.onDirectSample(id, null)
+        runCatching { port.postMessage(JSONObject().put("type", "probeDirect").put("id", id)) }
+            .onFailure { host.onDirectSample(id, null) }
     }
 
     fun notifyStateChanged() {

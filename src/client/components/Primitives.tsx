@@ -7,10 +7,6 @@ export function useText(locale?: ClientLocale) {
   return (zh: string, en: string) => clientText(locale, zh, en)
 }
 
-const AVATAR_TONES = ['indigo', 'teal', 'violet', 'warm'] as const
-export const avatarTone = (seed: string) =>
-  AVATAR_TONES[[...seed].reduce((sum, character) => sum + (character.codePointAt(0) ?? 0), 0) % AVATAR_TONES.length]!
-
 export function PanelIcon(): React.ReactElement {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} aria-hidden="true">

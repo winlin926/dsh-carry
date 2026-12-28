@@ -1,6 +1,7 @@
 package com.winlin926.dshcarry.ui
 
 import android.content.Intent
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,12 +33,18 @@ class HostListLaunchPolicyTest {
     }
 
     @Test
+    fun pickerAlwaysReturnsToTheOpenSessionOnFirstBack() {
+        assertEquals(HostListBack.RETURN_TO_SESSION, HostListBack.decide(true, null, 10_000L))
+        assertEquals(HostListBack.RETURN_TO_SESSION, HostListBack.decide(true, 10_000L, 10_500L))
+    }
+
+    @Test
     fun hostListNeedsSecondBackWithinTwoSecondsToMoveToBackground() {
-        assertFalse(HostListBackPolicy.shouldMoveToBackground(null, 10_000L))
-        assertTrue(HostListBackPolicy.shouldMoveToBackground(10_000L, 10_500L))
-        assertTrue(HostListBackPolicy.shouldMoveToBackground(10_000L, 12_000L))
-        assertFalse(HostListBackPolicy.shouldMoveToBackground(10_000L, 12_001L))
-        assertFalse(HostListBackPolicy.shouldMoveToBackground(10_000L, 9_000L))
+        assertEquals(HostListBack.SHOW_HINT, HostListBack.decide(false, null, 10_000L))
+        assertEquals(HostListBack.BACKGROUND, HostListBack.decide(false, 10_000L, 10_500L))
+        assertEquals(HostListBack.BACKGROUND, HostListBack.decide(false, 10_000L, 12_000L))
+        assertEquals(HostListBack.SHOW_HINT, HostListBack.decide(false, 10_000L, 12_001L))
+        assertEquals(HostListBack.SHOW_HINT, HostListBack.decide(false, 10_000L, 9_000L))
     }
 
     @Test

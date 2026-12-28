@@ -179,7 +179,10 @@ class SessionWebViewActivity : ComponentActivity() {
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var foreground = false
-    @Volatile private var directLatencyMs: Long? = null
+    private var directLatencyMs by mutableStateOf<Long?>(null)
+    private var directReady = false
+    private var routePicker by mutableStateOf<HostRecord?>(null)
+    private val routeProbes = RouteProbes()
     private var routeCheck: Job? = null
     private val compareEntries = Runnable { compareRoutes() }
 
@@ -281,12 +284,14 @@ class SessionWebViewActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         onNotificationPermissionResult(granted)
     }
-    private val settingsLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+    private val panelLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         syncSystemBarAppearance()
         refreshBackgroundNotifyUi()
         if (result.resultCode != RESULT_OK) return@registerForActivityResult
         when (result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_ACTION)) {
-            SettingsActivity.ACTION_OPEN_HOST_LIST -> returnToHostList(clearTask = false)
+            SettingsActivity.ACTION_OPEN_HOST_LIST -> pickHost()
+            SettingsActivity.ACTION_OPEN_ROUTES -> openAppSettings(routes = true)
+            HostListActivity.ACTION_HOST_REMOVED -> returnToHostList()
             SettingsActivity.ACTION_SWITCH_ROUTE -> {
                 changeConnectionMode(ConnectionMode.fromWire(result.data?.getStringExtra(SettingsActivity.EXTRA_CONNECTION_MODE)))
             }
@@ -302,14 +307,14 @@ class SessionWebViewActivity : ComponentActivity() {
         savedInstanceState?.getString(STATE_NEXT_HOST)?.let { restored ->
             val record = store.findByOrigin(restored)
             if (record == null) {
-                returnToHostList(clearTask = false)
+                returnToHostList()
                 return
             }
             setIntent(Intent(this, SessionWebViewActivity::class.java).putExtra(EXTRA_ORIGIN, record.origin))
         }
         parseLaunchIntent(intent)
         if (deletedNotificationLaunch) {
-            returnToHostList(clearTask = false)
+            returnToHostList()
             return
         }
         LaunchTiming.beginSession()
@@ -418,6 +423,22 @@ class SessionWebViewActivity : ComponentActivity() {
                 engine?.view?.requestFocus()
             }
         }
+        routePicker?.let { record ->
+            if (!blocking) {
+                SessionRouteDialog(
+                    host = record,
+                    activeOrigin = expectedOrigin,
+                    directActive = directLatencyMs != null,
+                    probes = routeProbes,
+                    onReprobe = { checkRoutes(record) },
+                    onDismiss = ::dismissRoutes,
+                    onPick = { mode ->
+                        dismissRoutes()
+                        if (mode != record.mode) changeConnectionMode(mode)
+                    },
+                )
+            }
+        }
         if (!visible) return
         DshOverlayTheme {
             val chinese = SessionLoadingCopy.isChinese(LocalConfiguration.current.locales[0].language)
@@ -427,7 +448,7 @@ class SessionWebViewActivity : ComponentActivity() {
                         failure = failure,
                         expectedOrigin = expectedOrigin,
                         onRetry = { retryLoad() },
-                        onBack = { returnToHostList(clearTask = false) },
+                        onBack = { returnToHostList() },
                     )
                 }
             } else {
@@ -435,7 +456,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 ErrorOverlay(
                     message = if (pairingFailure) stringResource(R.string.session_error_pairing_message) else invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
                     onRetry = null,
-                    onBack = { returnToHostList(clearTask = false) },
+                    onBack = { returnToHostList() },
                     title = if (pairingFailure) stringResource(R.string.session_error_pairing_title) else stringResource(R.string.session_error_title),
                     iconRes = if (pairingFailure) R.drawable.ic_link_off else null,
                     tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
@@ -444,7 +465,7 @@ class SessionWebViewActivity : ComponentActivity() {
             if (showRecovery) {
                 Surface(color = MaterialTheme.colorScheme.surface) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = { returnToHostList(clearTask = false) }) {
+                        TextButton(onClick = { returnToHostList() }) {
                             Text(if (chinese) "切换电脑或重新扫码" else "Switch computer or rescan")
                         }
                         TextButton(onClick = { retryLoad() }) { Text(if (chinese) "重试" else "Retry") }
@@ -504,7 +525,7 @@ class SessionWebViewActivity : ComponentActivity() {
                     iconRes = R.drawable.ic_update,
                     tone = ErrorOverlayTone.WARN,
                     onRetry = { openAppUpdate() },
-                    onBack = { returnToHostList(clearTask = false) },
+                    onBack = { returnToHostList() },
                 )
             }
             update?.takeUnless { showRecovery || switchPrompt != null || unauthPrompt != null || notice != null }?.let { manifest ->
@@ -541,7 +562,7 @@ class SessionWebViewActivity : ComponentActivity() {
                         currentOrigin = hostOrigin.ifEmpty { expectedOrigin },
                         onRetry = { retryLoad() },
                         onSelectHost = { host -> switchToHost(host) },
-                        onOpenHostList = { returnToHostList(clearTask = false) },
+                        onOpenHostList = { returnToHostList() },
                         onTransitionStart = { LaunchTiming.mark("launch_transition_start") },
                         onFinished = { hideLoadingImmediately() },
                         modifier = Modifier.fillMaxSize(),
@@ -712,6 +733,8 @@ class SessionWebViewActivity : ComponentActivity() {
         cancelRouteCheck()
         RouteReachabilityCache.shared.invalidateHost(hostOrigin)
         directLatencyMs = null
+        directReady = false
+        routePicker?.let { checkRoutes(it) }
         if (state.isLocalPhysical() || (state.needsVpnLanProbe() && (lanReachableOverVpn == true || !canReturnToPublic))) {
             publicSwitchPrompt = null
             unauthorizedRoutePrompt = null
@@ -1058,7 +1081,7 @@ class SessionWebViewActivity : ComponentActivity() {
             }
             NewIntentDecision.IGNORE_DELETED_NOTIFICATION -> {
                 if (expectedOrigin.isEmpty() || initialUrlValue == null) {
-                    returnToHostList(clearTask = false)
+                    returnToHostList()
                 }
                 return
             }
@@ -1067,7 +1090,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 setIntent(intent)
                 parseLaunchIntent(intent)
                 if (deletedNotificationLaunch) {
-                    returnToHostList(clearTask = false)
+                    returnToHostList()
                     return
                 }
                 recreate()
@@ -1129,6 +1152,8 @@ class SessionWebViewActivity : ComponentActivity() {
             currentPageUrl = url
             cancelRouteCheck()
             directLatencyMs = null
+            directReady = false
+            dismissRoutes()
             nonWorkspaceDocument = false
             failureDocument = false
             val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
@@ -1227,7 +1252,8 @@ class SessionWebViewActivity : ComponentActivity() {
         if (event == "route_degraded" && routeCheck?.isActive != true) scheduleRouteCheck(100L)
         if (event == "direct_state") {
             // An older bridge may report an active direct channel without a sample.
-            directLatencyMs = if (payload.optBoolean("ready") && payload.optString("line") == "direct") {
+            directReady = payload.optBoolean("ready")
+            directLatencyMs = if (directReady && payload.optString("line") == "direct") {
                 payload.optLong("directLatencyMs", 0L)
             } else null
         }
@@ -1298,21 +1324,38 @@ class SessionWebViewActivity : ComponentActivity() {
     internal val routePreference: String
         get() = store.findByOrigin(hostOrigin)?.mode?.wire ?: ConnectionMode.AUTO.wire
 
-    internal fun openAppSettings(routes: Boolean): Boolean = openSettings(update = false, routes = routes)
+    internal fun openAppSettings(routes: Boolean): Boolean {
+        if (!routes) return openSettings(update = false)
+        val record = store.findByOrigin(hostOrigin) ?: return false
+        routePicker = record
+        checkRoutes(record)
+        return true
+    }
+
+    private fun checkRoutes(record: HostRecord) {
+        val direct = engine?.takeIf { directReady && record.mode == ConnectionMode.AUTO }
+        routeProbes.start(listOf(record), direct?.let { it::probeDirect })
+    }
+
+    internal fun onDirectSample(id: Long, ms: Long?) = routeProbes.completeDirect(id, ms)
+
+    private fun dismissRoutes() {
+        routePicker = null
+        routeProbes.cancel()
+    }
 
     internal fun openAppUpdate(): Boolean = openSettings(update = true)
 
-    private fun openSettings(update: Boolean, routes: Boolean = false): Boolean {
+    private fun openSettings(update: Boolean): Boolean {
         if (isFinishing || isDestroyed) return false
         return try {
-            settingsLauncher.launch(
+            panelLauncher.launch(
                 Intent(this, SettingsActivity::class.java)
                     .putExtra(SettingsActivity.EXTRA_FROM_SESSION, true)
                     .putExtra(SettingsActivity.EXTRA_OPEN_UPDATE, update)
-                    .putExtra(SettingsActivity.EXTRA_OPEN_ROUTES, routes)
                     .putExtra(SettingsActivity.EXTRA_HOST_ORIGIN, hostOrigin.ifEmpty { expectedOrigin })
                     .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, expectedOrigin.ifEmpty { hostOrigin })
-                    .putExtra(SettingsActivity.EXTRA_DIRECT_MS, directLatencyMs ?: -1L),
+                    .putExtra(SettingsActivity.EXTRA_USING_DIRECT, directLatencyMs != null),
             )
             true
         } catch (_: Exception) {
@@ -1370,22 +1413,26 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
-    internal fun returnToHostList(clearTask: Boolean) {
+    internal fun pickHost() {
+        val host = store.findByOrigin(hostOrigin) ?: return returnToHostList()
+        panelLauncher.launch(
+            Intent(this, HostListActivity::class.java)
+                .putExtra(HostListActivity.EXTRA_PICK_FOR_HOST, host.id)
+                .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true),
+        )
+    }
+
+    internal fun returnToHostList() {
         resetBackSequence()
         leavingForList = true
         // Persist that the user exited to the host list so killing and relaunching the app stays here.
         if (::store.isInitialized) store.setStayOnHostList(true)
         // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
         // list in this task, while sessions opened from the list return to the existing instance.
-        val hostListBelow = !isTaskRoot
-        LaunchTiming.mark("return_to_hosts", mapOf("hostListBelow" to hostListBelow, "clearTask" to clearTask))
+        LaunchTiming.mark("return_to_hosts", mapOf("hostListBelow" to !isTaskRoot))
         val intent = Intent(this, HostListActivity::class.java)
             .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
-        if (clearTask) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        } else {
-            intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         try {
             startActivity(intent)
         } catch (_: Exception) {
@@ -1492,12 +1539,12 @@ class SessionWebViewActivity : ComponentActivity() {
         val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
         val pairingPage = SessionPagePolicy.isPairingPage(currentPageUrl ?: initialUrlValue, expectedOrigin)
         if (SessionBackPolicy.returnFromFailure(active?.hasPopup() == true, failureDocument, loading?.home == true)) {
-            returnToHostList(clearTask = false)
+            returnToHostList()
             return
         }
         if (active != null && !active.hasPopup() && !hasError && !invalidLaunch && !pairingPage) {
             if (loadingShown || nonWorkspaceDocument) {
-                if (active.canGoBack()) active.goBack() else returnToHostList(clearTask = false)
+                if (active.canGoBack()) active.goBack() else returnToHostList()
                 return
             }
             active.dispatchBackToWeb { result ->
@@ -1537,7 +1584,7 @@ class SessionWebViewActivity : ComponentActivity() {
             SessionBackAction.STAY -> Unit
             SessionBackAction.DISMISS_POPUP -> active?.dismissPopup()
             SessionBackAction.WEB_BACK -> active?.goBack()
-            SessionBackAction.RETURN_TO_HOSTS -> returnToHostList(clearTask = false)
+            SessionBackAction.RETURN_TO_HOSTS -> returnToHostList()
             SessionBackAction.SHOW_EXIT_HINT -> {
                 exitHint = ExitHint(home ?: return, pressedAt)
                 exitLabel.showHint(SessionLoadingCopy.returnToHostsHint(chineseLocale()), pressedAt)
@@ -1799,6 +1846,7 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        routeProbes.close()
         mainHandler.removeCallbacksAndMessages(null)
         sessionScope.cancel()
         val keep = if (leavingForList && page.loaded && bootState?.stage == BootStage.READY &&

@@ -1,4 +1,5 @@
 import { PWA_WORKER_PATH } from '../../pwa-paths.js'
+import type { RemoteRuntime } from '../../remote-runtime.js'
 import type { Status } from '../model.js'
 
 export const WAKELOCK_KEY = 'dsh-rc-wakelock'
@@ -166,14 +167,18 @@ export function readWakeLockBootState(): { active?: boolean; error?: 'unsupporte
   )?.__DSH_RC_WAKELOCK_STATE__
 }
 
-export function triggerRouteReprobe(line?: 'lan' | 'public'): Promise<number | undefined> | undefined {
-  const win = globalThis.window as
-    | (Window & {
-        __DSH_RC_CONNECTION__?: { reprobe?: (nextLine?: 'lan' | 'public') => Promise<number | undefined> | undefined }
-      })
-    | undefined
-  if (win?.__DSH_RC_CONNECTION__?.reprobe) return win.__DSH_RC_CONNECTION__.reprobe(line)
-  win?.dispatchEvent(new CustomEvent('dsh-rc-reprobe', { detail: { line } }))
+export function measureBrowserRoutes(entry: 'lan' | 'public', allowDirect: boolean) {
+  const runtime = (window as Window & { __DSH_RC_CONNECTION__?: RemoteRuntime }).__DSH_RC_CONNECTION__
+  if (!runtime?.measureRoute) {
+    // Older boot scripts may fall back to another line during a check.
+    return [{ route: 'current' as const, reading: runtime?.reprobe?.() }]
+  }
+  const routes: { route: 'lan' | 'public' | 'direct'; reading: Promise<number | undefined> | undefined }[] = [
+    { route: entry, reading: runtime.measureRoute('entry') },
+  ]
+  const direct = allowDirect && runtime.measureRoute('direct')
+  if (direct) routes.push({ route: 'direct', reading: direct })
+  return routes
 }
 
 /** Returns true when `installed` is a valid semver strictly older than `latest`. */

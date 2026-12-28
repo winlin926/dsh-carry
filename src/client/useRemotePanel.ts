@@ -410,17 +410,6 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
               ? 'blocked'
               : 'off'
 
-  const connectionLabel = remote
-    ? {
-        starting: text('正在连接', 'Connecting'),
-        reconnecting: text('正在重新连接', 'Reconnecting'),
-        connected: text('已连接', 'Connected'),
-        blocked: text('连接受限', 'Access blocked'),
-      }[remote.phase]
-    : state?.enabled
-      ? text('已连接', 'Connected')
-      : text('未连接', 'Disconnected')
-
   return {
     text,
     state,
@@ -443,7 +432,6 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     domainBlocked,
     currentNode,
     connectionState,
-    connectionLabel,
     refresh,
     refreshCode,
     start,

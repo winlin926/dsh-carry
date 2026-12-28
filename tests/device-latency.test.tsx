@@ -28,7 +28,9 @@ const baseDevice = (overrides: Partial<Status['devices'][number]> = {}): Status[
 
 describe('latencyTone', () => {
   it('maps thresholds to good (<100ms), fair (100-300ms), and poor (>300ms)', () => {
-    expect(latencyTone(undefined)).toBe('good')
+    expect(latencyTone(undefined)).toBeUndefined()
+    expect(latencyTone(0)).toBeUndefined()
+    expect(latencyTone(Number.NaN)).toBeUndefined()
     expect(latencyTone(12)).toBe('good')
     expect(latencyTone(99)).toBe('good')
     expect(latencyTone(100)).toBe('fair')
@@ -80,15 +82,14 @@ describe('mobile remote summary latency', () => {
         disabled={false}
         workingAction=""
         feedback={null}
-        connectionState="ready"
-        connectionLabel="Connected"
         copy={vi.fn()}
         act={vi.fn()}
         locale={zh}
       />,
     )
-    expect(screen.getByText(/14 ms/).dataset.tone).toBe('good')
-    expect(screen.queryByText(/180 ms/)).toBeNull()
+    expect(screen.getByText('14').closest('[data-tone]')?.getAttribute('data-tone')).toBe('good')
+    expect(screen.getByText('流畅')).toBeTruthy()
+    expect(screen.queryByText('180')).toBeNull()
   })
   it('shows /hosts switch link only on active self-hosted service origin', () => {
     const relayState: Status = {

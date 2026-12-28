@@ -34,11 +34,11 @@
     <string name="settings_route_auto">自动选路</string>
     <string name="connection_lan_only">仅使用局域网</string>
     <string name="connection_public_only">仅使用公网</string>
-    <string name="connection_active">当前线路 · %1$s</string>
+    <string name="connection_active">%1$s · 当前</string>
+    <string name="connection_direct">直连</string>
     <string name="connection_unavailable">当前连接方式不可用。请检查网络或返回电脑列表更改连接方式。</string>
     <string name="connection_unchanged">所选连接方式不可用，已保留原设置和会话。</string>
     <string name="settings_route_reprobe">重新检测</string>
-    <string name="settings_route_sheet_hint">仅对这台电脑生效。限定连接方式后，不会自动使用其他线路。</string>
     <string name="settings_section_connection_alerts">连接与提醒</string>
     <string name="settings_footer_connection_alerts">允许后台运行后，锁屏也能稳定收到审批与任务提醒。</string>
     <string name="settings_auto_connect">启动时自动连接</string>

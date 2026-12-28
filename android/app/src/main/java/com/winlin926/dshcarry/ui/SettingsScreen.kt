@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeMode
@@ -82,11 +84,10 @@ private enum class ActiveSettingsSheet { NONE, ROUTES, APPEARANCE, ABOUT }
 @Composable
 internal fun SettingsScreen(
     fromSession: Boolean,
-    openRoutes: Boolean,
     hosts: List<HostRecord>,
     currentHost: HostRecord?,
     activeOrigin: String?,
-    directMs: Long?,
+    usingDirect: Boolean,
     probeStates: Map<String, RouteProbe>,
     probingRoutes: Boolean,
     autoConnectLastHost: Boolean,
@@ -100,6 +101,7 @@ internal fun SettingsScreen(
     showUpdateSheet: Boolean,
     onBack: () -> Unit,
     onSwitchHost: () -> Unit,
+    onSessionRoutes: () -> Unit,
     onReprobeRoutes: () -> Unit,
     onSelectRoute: (ConnectionMode) -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
@@ -116,7 +118,7 @@ internal fun SettingsScreen(
     onOpenReleases: () -> Unit,
     onOpenGithub: () -> Unit,
 ) {
-    var activeSheet by rememberSaveable { mutableStateOf(if (openRoutes) ActiveSettingsSheet.ROUTES else ActiveSettingsSheet.NONE) }
+    var activeSheet by rememberSaveable { mutableStateOf(ActiveSettingsSheet.NONE) }
     var showGuide by rememberSaveable { mutableStateOf(false) }
     var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
 
@@ -168,10 +170,13 @@ internal fun SettingsScreen(
                         onlineCount = onlineHostCount,
                         currentHost = currentHost,
                         activeOrigin = activeOrigin,
+                        usingDirect = usingDirect,
                         routes = currentRoutes,
                         showConnectionMode = showConnectionMode,
                         onSwitchHost = onSwitchHost,
-                        onOpenRoutes = { activeSheet = ActiveSettingsSheet.ROUTES },
+                        onOpenRoutes = {
+                            if (fromSession) onSessionRoutes() else activeSheet = ActiveSettingsSheet.ROUTES
+                        },
                     )
                 }
 
@@ -320,14 +325,12 @@ internal fun SettingsScreen(
                 ActiveSettingsSheet.ROUTES -> {
                     RoutePickerSheet(
                         mode = currentHost?.mode ?: ConnectionMode.AUTO,
-                        activeOrigin = activeOrigin,
-                        directMs = directMs,
                         routes = currentRoutes,
                         probing = probingRoutes,
                         onReprobe = onReprobeRoutes,
-                        onPick = { chosenOrigin ->
+                        onPick = { mode ->
                             activeSheet = ActiveSettingsSheet.NONE
-                            onSelectRoute(chosenOrigin)
+                            onSelectRoute(mode)
                         },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -456,16 +459,15 @@ private fun SettingsHostCard(
     onlineCount: Int,
     currentHost: HostRecord?,
     activeOrigin: String?,
+    usingDirect: Boolean,
     routes: List<HostRouteState>,
     showConnectionMode: Boolean,
     onSwitchHost: () -> Unit,
     onOpenRoutes: () -> Unit,
 ) {
     val activeState = routes.firstOrNull { it.route.origin == activeOrigin }
-        ?: routes.firstOrNull { it.health == RouteHealth.ONLINE }
-        ?: routes.firstOrNull()
     val online = if (fromSession) {
-        activeState?.health == RouteHealth.ONLINE || activeState == null
+        usingDirect || activeState?.health == RouteHealth.ONLINE || activeState == null
     } else {
         onlineCount > 0
     }
@@ -475,7 +477,9 @@ private fun SettingsHostCard(
     } else {
         stringResource(R.string.hostlist_title)
     }
-    val subText = if (fromSession && currentHost != null) {
+    val subText = if (usingDirect) {
+        stringResource(R.string.connection_direct)
+    } else if (fromSession && currentHost != null) {
         val typeLabel = activeState?.let { settingsRouteLabel(it.route.type) }
             ?: settingsRouteLabel(HostRouteType.forHost(currentHost.kind, currentHost.origin))
         val latency = activeState?.latencyMs
@@ -819,17 +823,53 @@ private fun SettingsSheetContainer(
 }
 
 @Composable
+internal fun SessionRouteDialog(
+    host: HostRecord,
+    activeOrigin: String,
+    directActive: Boolean,
+    probes: RouteProbes,
+    onReprobe: () -> Unit,
+    onDismiss: () -> Unit,
+    onPick: (ConnectionMode) -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        DshCarryTheme {
+            Box(
+                Modifier.fillMaxSize().clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                RoutePickerSheet(
+                    mode = host.mode,
+                    routes = host.routeView(probes.entries).routes,
+                    activeOrigin = activeOrigin.takeUnless { directActive },
+                    directActive = directActive,
+                    direct = probes.direct,
+                    probing = probes.checking,
+                    onReprobe = onReprobe,
+                    onPick = onPick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun RoutePickerSheet(
     mode: ConnectionMode,
-    activeOrigin: String?,
-    directMs: Long?,
+    activeOrigin: String? = null,
+    directActive: Boolean = false,
+    direct: RouteProbe? = null,
     routes: List<HostRouteState>,
     probing: Boolean,
     onReprobe: () -> Unit,
     onPick: (ConnectionMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    SettingsSheetContainer(modifier = modifier) {
+    SettingsSheetContainer(modifier = modifier.verticalScroll(rememberScrollState())) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -841,18 +881,11 @@ private fun RoutePickerSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Surface(
-                onClick = { if (!probing) onReprobe() },
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                tonalElevation = 0.dp,
-            ) {
+            TextButton(onClick = onReprobe, enabled = !probing) {
                 Text(
                     stringResource(if (probing) R.string.hostlist_status_checking else R.string.settings_route_reprobe),
-                    fontSize = 12.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                 )
             }
         }
@@ -868,38 +901,38 @@ private fun RoutePickerSheet(
                 ConnectionOptions(mode, onPick)
             }
         }
-        val active = routes.firstOrNull { it.route.origin == activeOrigin }
-        if (directMs != null || active != null) {
-            val label = if (directMs != null) "WebRTC" else settingsRouteLabel(active!!.route.type)
-            val latency = directMs ?: active?.latencyMs
-            Text(stringResource(R.string.connection_active, label) + (latency?.let { " · $it ms" } ?: ""),
-                fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 14.dp))
+        Spacer(Modifier.height(12.dp))
+        if (direct != null || directActive) {
+            RouteReading(stringResource(R.string.connection_direct), directActive, direct?.health, direct?.latencyMs)
         }
-        if (routes.isEmpty()) Text(stringResource(R.string.connection_unavailable), Modifier.padding(top = 10.dp))
-        Column(Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
-            routes.forEach { state ->
-                val latency = when (state.health) {
-                    RouteHealth.ONLINE -> "${state.latencyMs ?: 0L} ms"
-                    RouteHealth.CHECKING -> stringResource(R.string.hostlist_status_checking)
-                    RouteHealth.OFFLINE -> stringResource(R.string.hostlist_status_offline)
-                    RouteHealth.UNKNOWN -> stringResource(R.string.hostlist_status_unknown)
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(settingsRouteLabel(state.route.type), fontSize = 13.sp)
-                    Text(displayCompactAddress(state.route.origin), Modifier.weight(1f), fontSize = 13.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(latency, fontSize = 13.sp)
-                }
-            }
+        if (routes.isEmpty()) Text(stringResource(R.string.connection_unavailable))
+        // Keep rows still while slower entries answer. The fastest entry may not be carrying this session.
+        routes.sortedWith(compareBy({ it.route.type }, { it.route.origin })).forEach { state ->
+            val route = state.route
+            val duplicate = routes.count { it.route.type == route.type } > 1
+            val label = settingsRouteLabel(route.type) + if (duplicate) " · ${displayCompactAddress(route.origin)}" else ""
+            RouteReading(label, route.origin == activeOrigin, state.health, state.latencyMs)
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            stringResource(R.string.settings_route_sheet_hint),
-            fontSize = 11.5.sp,
-            lineHeight = 16.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
+    }
+}
+
+@Composable
+private fun RouteReading(label: String, active: Boolean, health: RouteHealth?, ms: Long?) {
+    val latency = when {
+        health == RouteHealth.ONLINE && ms != null -> "$ms ms"
+        health == RouteHealth.CHECKING -> stringResource(R.string.hostlist_status_checking)
+        health == RouteHealth.OFFLINE -> stringResource(R.string.hostlist_status_offline)
+        else -> stringResource(R.string.hostlist_status_unknown)
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(if (active) stringResource(R.string.connection_active, label) else label,
+            modifier = Modifier.weight(1f), fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(latency, fontSize = if (ms != null) 17.sp else 14.sp, fontWeight = FontWeight.Medium,
+            style = TextStyle(fontFeatureSettings = "tnum"))
     }
 }
 

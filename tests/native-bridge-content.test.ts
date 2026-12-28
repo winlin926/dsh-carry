@@ -105,6 +105,31 @@ it('accepts an explicit revocation only for the active native origin', () => {
   expect(content.posted).toHaveLength(1)
 })
 
+it('separates choosing a computer from leaving the session and only measures the authorized direct link', async () => {
+  const content = loadContentScript()
+  content.init()
+  const bridge = content.pageWindow.dshCarryNative
+  bridge.openHostList('pick')
+  bridge.openHostList()
+  expect(content.posted).toEqual([
+    { type: 'openHostList', pick: true },
+    { type: 'openHostList', pick: false },
+  ])
+  const measureRoute = vi.fn(async () => 13)
+  content.pageWindow.__DSH_RC_CONNECTION__ = { measureRoute }
+  content.message({ type: 'probeDirect', id: 1 })
+  await vi.waitFor(() => expect(content.posted.at(-1)).toEqual({ type: 'directSample', id: 1, ms: 13 }))
+  expect(measureRoute).toHaveBeenCalledWith('direct')
+  delete content.pageWindow.__DSH_RC_CONNECTION__.measureRoute
+  content.message({ type: 'probeDirect', id: 2 })
+  await vi.waitFor(() => expect(content.posted.at(-1)).toEqual({ type: 'directSample', id: 2, ms: null }))
+  content.window.location.origin = 'https://other.example'
+  bridge.openHostList('pick')
+  content.message({ type: 'probeDirect', id: 3 })
+  await Promise.resolve()
+  expect(content.posted).toHaveLength(4)
+})
+
 it('exposes device name and boot reporting, and forwards native network events to the page', () => {
   const content = loadContentScript()
   content.message({ type: 'init', expectedOrigin: 'https://other.example', deviceName: 'Wrong' })

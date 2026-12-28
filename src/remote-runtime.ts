@@ -22,6 +22,9 @@ export interface RemoteRuntime {
   getSnapshot(): RemoteSnapshot
   subscribe(listener: () => void): () => void
   bindConnection(connection: ConnectionFace): () => void
+  /** A missing job means the line isn't offered. A job without a reading didn't answer. */
+  measureRoute?(line: 'entry' | 'direct'): Promise<number | undefined> | undefined
+  reprobe?(line?: 'lan' | 'public'): Promise<number | undefined>
 }
 
 /** Serialized into the boot script, so it must have no runtime imports. */

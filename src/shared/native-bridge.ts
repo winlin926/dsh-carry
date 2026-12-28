@@ -7,7 +7,7 @@ export interface DshCarryNativeBridge {
   getAppVersion(): string
   setKeepScreenOn(enabled: boolean): boolean
   openPreview?(url: string): boolean
-  openHostList?(): void
+  openHostList?(mode?: 'pick'): void
   reportAccessRevoked?(): boolean
   requestPublicEntry?(): boolean
   /** Optional v1 extension: Optional targetName identifies the monitored computer on multi-host phones. */
