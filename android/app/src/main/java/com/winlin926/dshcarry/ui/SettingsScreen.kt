@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -60,8 +59,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeMode
@@ -76,7 +73,6 @@ import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.UpdateManifest
-import java.net.URI
 import java.util.Locale
 
 private enum class ActiveSettingsSheet { NONE, ROUTES, APPEARANCE, ABOUT }
@@ -98,6 +94,7 @@ internal fun SettingsScreen(
     cacheBytes: Long?,
     clearingCache: Boolean,
     updateSnapshot: AppUpdateSnapshot,
+    checkResult: Int?,
     showUpdateSheet: Boolean,
     onBack: () -> Unit,
     onSwitchHost: () -> Unit,
@@ -183,7 +180,9 @@ internal fun SettingsScreen(
                 // Section 1: Connection & Alerts
                 SettingsSection(
                     title = stringResource(R.string.settings_section_connection_alerts),
-                    footer = stringResource(R.string.settings_footer_connection_alerts),
+                    footer = if (backgroundKeepAlive && !batteryOptimizationIgnored) {
+                        stringResource(R.string.settings_footer_connection_alerts)
+                    } else null,
                 ) {
                     SettingsSwitchRow(
                         iconRes = R.drawable.ic_auto_connect,
@@ -227,7 +226,6 @@ internal fun SettingsScreen(
                 // Section 2: General
                 SettingsSection(
                     title = stringResource(R.string.settings_section_general),
-                    footer = stringResource(R.string.settings_footer_general),
                 ) {
                     SettingsActionRow(
                         iconRes = R.drawable.ic_palette,
@@ -246,7 +244,7 @@ internal fun SettingsScreen(
                         title = stringResource(R.string.settings_web_cache),
                         valueText = cacheLabel,
                         valueMonospace = cacheBytes != null && !clearingCache,
-                        enabled = !clearingCache,
+                        enabled = !clearingCache && cacheBytes != null,
                         onClick = { showClearCacheConfirm = true },
                     )
                 }
@@ -290,9 +288,10 @@ internal fun SettingsScreen(
                         iconRes = R.drawable.ic_update,
                         title = stringResource(R.string.hostlist_check_updates),
                         valueText = if (!rowLoading && badgeText == null) {
-                            stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME)
+                            checkResult?.let { stringResource(it) }
+                                ?: stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME)
                         } else null,
-                        valueMonospace = !rowLoading && badgeText == null,
+                        valueMonospace = checkResult == null,
                         badgeText = if (rowLoading) null else badgeText,
                         badgeContainer = badgeContainer,
                         badgeContent = badgeContent,
@@ -310,7 +309,19 @@ internal fun SettingsScreen(
         }
 
         // Scrim & Bottom Sheets
-        if (activeSheet != ActiveSettingsSheet.NONE) {
+        if (activeSheet == ActiveSettingsSheet.ROUTES) {
+            RoutePickerSheet(
+                mode = currentHost?.mode ?: ConnectionMode.AUTO,
+                routes = currentRoutes,
+                probing = probingRoutes,
+                onReprobe = onReprobeRoutes,
+                onDismiss = { activeSheet = ActiveSettingsSheet.NONE },
+                onPick = { mode ->
+                    activeSheet = ActiveSettingsSheet.NONE
+                    onSelectRoute(mode)
+                },
+            )
+        } else if (activeSheet != ActiveSettingsSheet.NONE) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -322,19 +333,6 @@ internal fun SettingsScreen(
                     ),
             )
             when (activeSheet) {
-                ActiveSettingsSheet.ROUTES -> {
-                    RoutePickerSheet(
-                        mode = currentHost?.mode ?: ConnectionMode.AUTO,
-                        routes = currentRoutes,
-                        probing = probingRoutes,
-                        onReprobe = onReprobeRoutes,
-                        onPick = { mode ->
-                            activeSheet = ActiveSettingsSheet.NONE
-                            onSelectRoute(mode)
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
                 ActiveSettingsSheet.APPEARANCE -> {
                     AppearanceSheet(
                         selected = themeMode,
@@ -355,7 +353,7 @@ internal fun SettingsScreen(
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
-                ActiveSettingsSheet.NONE -> Unit
+                ActiveSettingsSheet.NONE, ActiveSettingsSheet.ROUTES -> Unit
             }
         }
     }
@@ -365,7 +363,6 @@ internal fun SettingsScreen(
     }
 
     if (showClearCacheConfirm) {
-        val formatted = formatCacheSize(cacheBytes ?: 0L)
         AlertDialog(
             onDismissRequest = { showClearCacheConfirm = false },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -378,7 +375,7 @@ internal fun SettingsScreen(
             },
             text = {
                 Text(
-                    stringResource(R.string.settings_clear_cache_message, formatted),
+                    stringResource(R.string.settings_clear_cache_message),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 20.sp,
                 )
@@ -480,8 +477,8 @@ private fun SettingsHostCard(
     val subText = if (usingDirect) {
         stringResource(R.string.connection_direct)
     } else if (fromSession && currentHost != null) {
-        val typeLabel = activeState?.let { settingsRouteLabel(it.route.type) }
-            ?: settingsRouteLabel(HostRouteType.forHost(currentHost.kind, currentHost.origin))
+        val typeLabel = activeState?.let { routeLabel(it.route.type) }
+            ?: routeLabel(HostRouteType.forHost(currentHost.kind, currentHost.origin))
         val latency = activeState?.latencyMs
         if (latency != null) "$typeLabel · ${latency} ms" else typeLabel
     } else {
@@ -823,143 +820,6 @@ private fun SettingsSheetContainer(
 }
 
 @Composable
-internal fun SessionRouteDialog(
-    host: HostRecord,
-    activeOrigin: String,
-    directActive: Boolean,
-    probes: RouteProbes,
-    onReprobe: () -> Unit,
-    onDismiss: () -> Unit,
-    onPick: (ConnectionMode) -> Unit,
-) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        DshCarryTheme {
-            Box(
-                Modifier.fillMaxSize().clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                RoutePickerSheet(
-                    mode = host.mode,
-                    routes = host.routeView(probes.entries).routes,
-                    activeOrigin = activeOrigin.takeUnless { directActive },
-                    directActive = directActive,
-                    direct = probes.direct,
-                    probing = probes.checking,
-                    onReprobe = onReprobe,
-                    onPick = onPick,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoutePickerSheet(
-    mode: ConnectionMode,
-    activeOrigin: String? = null,
-    directActive: Boolean = false,
-    direct: RouteProbe? = null,
-    routes: List<HostRouteState>,
-    probing: Boolean,
-    onReprobe: () -> Unit,
-    onPick: (ConnectionMode) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    SettingsSheetContainer(modifier = modifier.verticalScroll(rememberScrollState())) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                stringResource(R.string.settings_connection_route),
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            TextButton(onClick = onReprobe, enabled = !probing) {
-                Text(
-                    stringResource(if (probing) R.string.hostlist_status_checking else R.string.settings_route_reprobe),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.background,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                ConnectionOptions(mode, onPick)
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        if (direct != null || directActive) {
-            RouteReading(stringResource(R.string.connection_direct), directActive, direct?.health, direct?.latencyMs)
-        }
-        if (routes.isEmpty()) Text(stringResource(R.string.connection_unavailable))
-        // Keep rows still while slower entries answer. The fastest entry may not be carrying this session.
-        routes.sortedWith(compareBy({ it.route.type }, { it.route.origin })).forEach { state ->
-            val route = state.route
-            val duplicate = routes.count { it.route.type == route.type } > 1
-            val label = settingsRouteLabel(route.type) + if (duplicate) " · ${displayCompactAddress(route.origin)}" else ""
-            RouteReading(label, route.origin == activeOrigin, state.health, state.latencyMs)
-        }
-    }
-}
-
-@Composable
-private fun RouteReading(label: String, active: Boolean, health: RouteHealth?, ms: Long?) {
-    val latency = when {
-        health == RouteHealth.ONLINE && ms != null -> "$ms ms"
-        health == RouteHealth.CHECKING -> stringResource(R.string.hostlist_status_checking)
-        health == RouteHealth.OFFLINE -> stringResource(R.string.hostlist_status_offline)
-        else -> stringResource(R.string.hostlist_status_unknown)
-    }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 42.dp).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text(if (active) stringResource(R.string.connection_active, label) else label,
-            modifier = Modifier.weight(1f), fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(latency, fontSize = if (ms != null) 17.sp else 14.sp, fontWeight = FontWeight.Medium,
-            style = TextStyle(fontFeatureSettings = "tnum"))
-    }
-}
-
-@Composable
-private fun connectionModeLabel(mode: ConnectionMode) = stringResource(when (mode) {
-    ConnectionMode.AUTO -> R.string.settings_route_auto
-    ConnectionMode.LAN_ONLY -> R.string.connection_lan_only
-    ConnectionMode.PUBLIC_ONLY -> R.string.connection_public_only
-})
-
-@Composable
-internal fun ConnectionOptions(selected: ConnectionMode, onPick: (ConnectionMode) -> Unit) {
-    ConnectionMode.entries.forEach { mode ->
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 50.dp)
-                .selectable(selected == mode, role = Role.RadioButton) { onPick(mode) }
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(connectionModeLabel(mode), Modifier.weight(1f), fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-            if (selected == mode) Icon(painterResource(R.drawable.ic_check), null,
-                tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
-        }
-    }
-}
-
-@Composable
 private fun AppearanceSheet(
     selected: AppThemeMode,
     onSelect: (AppThemeMode) -> Unit,
@@ -1153,25 +1013,9 @@ private fun appearanceLabel(mode: AppThemeMode): String = when (mode) {
     AppThemeMode.DARK -> stringResource(R.string.settings_appearance_dark)
 }
 
-@Composable
-private fun settingsRouteLabel(type: HostRouteType): String = when (type) {
-    HostRouteType.LAN -> stringResource(R.string.hostlist_badge_lan)
-    HostRouteType.PUBLIC -> stringResource(R.string.hostlist_badge_public)
-    HostRouteType.SELF_HOSTED -> stringResource(R.string.hostlist_badge_relay)
-}
-
 internal fun formatCacheSize(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0L)
     if (safe == 0L) return "0 MB"
     val mb = safe / (1024.0 * 1024.0)
     return if (mb < 0.1) "< 0.1 MB" else String.format(Locale.US, "%.1f MB", mb)
-}
-
-private fun displayCompactAddress(origin: String): String = try {
-    val uri = URI(origin)
-    val host = uri.host ?: origin
-    val port = uri.port
-    if (port >= 0) "$host:$port" else host
-} catch (_: Exception) {
-    origin
 }

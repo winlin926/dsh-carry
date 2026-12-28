@@ -7,7 +7,7 @@ import android.content.pm.PackageInstaller
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.widget.Toast
+import androidx.annotation.MainThread
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.ui.AppUpdateHelper
@@ -92,7 +92,7 @@ object AppUpdateManager {
     @Volatile
     private var initialized = false
 
-    private var checkRunning = false
+    private val checks = UpdateChecks { checking -> updateSnapshot { it.copy(checking = checking) } }
     private var activeDownload: UpdateTransfer? = null
     private data class InstallSession(val id: Int, val manifest: UpdateManifest)
     private var installSession: InstallSession? = null
@@ -191,88 +191,62 @@ object AppUpdateManager {
         return if (!activity.isFinishing && !activity.isDestroyed) activity else null
     }
 
+    @MainThread
     fun checkForUpdates(
         context: Context,
-        manual: Boolean,
         preferredOrigin: String?,
-        force: Boolean = manual,
+        force: Boolean = false,
         onManualOutcome: ((ManualCheckOutcome) -> Unit)? = null,
     ) {
         val appContext = context.applicationContext ?: context
-        synchronized(lock) {
-            if (checkRunning) return
-            checkRunning = true
+        checks.request(force, onManualOutcome) { forced, complete ->
+            Thread({
+                val outcome = try {
+                    checkRelease(appContext, preferredOrigin, forced)
+                } catch (_: Exception) {
+                    ManualCheckOutcome.Failed(UpdateCheckError.NETWORK)
+                }
+                mainHandler.post { complete(outcome) }
+            }, "dsh-update-check").apply { isDaemon = true }.start()
         }
-        if (manual) {
-            updateSnapshot { it.copy(checking = true) }
+    }
+
+    private fun checkRelease(context: Context, origin: String?, force: Boolean): ManualCheckOutcome? {
+        val result = UpdateChecker(context).checkBlocking(force) {
+            HostUpdateRelay.fetchManifestFromPairedHosts(context, origin)
         }
-        Thread({
-            val result = try {
-                UpdateChecker(appContext).checkBlocking(
-                    force = force,
-                    hostFallback = { HostUpdateRelay.fetchManifestFromPairedHosts(appContext, preferredOrigin) },
-                )
-            } catch (_: Throwable) {
-                UpdateCheckResult.Error(UpdateCheckError.NETWORK)
+        val store = AppUpdateStore(context)
+        return when (result) {
+            is UpdateCheckResult.Available -> {
+                val manifest = result.manifest
+                store.saveCachedManifest(manifest)
+                val installer = ApkUpdateInstaller(context)
+                val phase = if (installer.findVerifiedReadyApk(manifest) != null) {
+                    AppUpdatePhase.ReadyToInstall(manifest)
+                } else {
+                    AppUpdatePhase.Available(manifest, partialBytes = installer.partialDownloadBytes(manifest))
+                }
+                updateSnapshot { prev ->
+                    val busy = prev.phase is AppUpdatePhase.Downloading || prev.phase is AppUpdatePhase.Verifying
+                    prev.copy(availableManifest = manifest, phase = if (busy) prev.phase else phase)
+                }
+                ManualCheckOutcome.UpdateAvailable(manifest)
             }
-            val store = AppUpdateStore(appContext)
-            val installer = ApkUpdateInstaller(appContext)
-
-            synchronized(lock) { checkRunning = false }
-
-            when (result) {
-                is UpdateCheckResult.Available -> {
-                    val manifest = result.manifest
-                    store.saveCachedManifest(manifest)
-                    val readyFile = installer.findVerifiedReadyApk(manifest)
-                    val partialBytes = if (readyFile == null) installer.partialDownloadBytes(manifest) else 0L
-                    val skippedForAuto = !manual && store.isSkippedForAutoCheck(manifest.versionCode)
-                    updateSnapshot { prev ->
-                        val nextPhase = when {
-                            prev.phase is AppUpdatePhase.Downloading || prev.phase is AppUpdatePhase.Verifying -> prev.phase
-                            readyFile != null -> AppUpdatePhase.ReadyToInstall(manifest)
-                            else -> AppUpdatePhase.Available(manifest, partialBytes = partialBytes)
-                        }
-                        prev.copy(
-                            checking = false,
-                            availableManifest = manifest,
-                            phase = nextPhase,
-                        )
-                    }
-                    if (manual) {
-                        mainHandler.post { onManualOutcome?.invoke(ManualCheckOutcome.UpdateAvailable(manifest)) }
-                    } else if (!skippedForAuto && readyFile == null && partialBytes == 0L) {
-                        // Gentle badge-only auto check: no jarring popup modal on cold start.
-                    }
+            is UpdateCheckResult.UpToDate -> {
+                store.clearCachedManifest()
+                ApkUpdateInstaller.cleanupAllStaleUpdates(context)
+                updateSnapshot { prev ->
+                    prev.copy(
+                        availableManifest = null,
+                        phase = if (prev.phase is AppUpdatePhase.Downloading) prev.phase else AppUpdatePhase.Idle,
+                    )
                 }
-                is UpdateCheckResult.UpToDate -> {
-                    val installedCode = runCatching { UpdateChecker.installedVersionCode(appContext) }.getOrNull()
-                    if (installedCode != null && result.latestVersionCode <= installedCode) {
-                        store.clearCachedManifest()
-                        ApkUpdateInstaller.cleanupAllStaleUpdates(appContext)
-                    }
-                    updateSnapshot { prev ->
-                        prev.copy(
-                            checking = false,
-                            availableManifest = null,
-                            phase = if (prev.phase is AppUpdatePhase.Downloading) prev.phase else AppUpdatePhase.Idle,
-                        )
-                    }
-                    if (manual) mainHandler.post { onManualOutcome?.invoke(ManualCheckOutcome.UpToDate) }
-                }
-                UpdateCheckResult.NoPublishedRelease -> {
-                    updateSnapshot { it.copy(checking = false) }
-                    if (manual) mainHandler.post { onManualOutcome?.invoke(ManualCheckOutcome.NoRelease) }
-                }
-                is UpdateCheckResult.Error -> {
-                    updateSnapshot { it.copy(checking = false) }
-                    if (manual) mainHandler.post { onManualOutcome?.invoke(ManualCheckOutcome.Failed(result.code)) }
-                }
-                is UpdateCheckResult.Throttled -> {
-                    updateSnapshot { it.copy(checking = false) }
-                }
+                ManualCheckOutcome.UpToDate
             }
-        }, "dsh-update-check").apply { isDaemon = true }.start()
+            UpdateCheckResult.NoPublishedRelease -> ManualCheckOutcome.NoRelease
+            is UpdateCheckResult.Error -> ManualCheckOutcome.Failed(result.code)
+            is UpdateCheckResult.Throttled -> null
+        }
     }
 
     fun skipVersion(context: Context, versionCode: Int) {
@@ -307,12 +281,7 @@ object AppUpdateManager {
 
         val installer = ApkUpdateInstaller(appContext)
         if (!installer.canRequestPackageInstalls()) {
-            Toast.makeText(activity, activity.getString(R.string.update_install_permission_toast), Toast.LENGTH_LONG).show()
-            try {
-                activity.startActivity(installer.createInstallPermissionIntent())
-            } catch (_: Exception) {
-                Toast.makeText(activity, activity.getString(R.string.update_install_settings_unavailable), Toast.LENGTH_SHORT).show()
-            }
+            AppUpdateHelper.openInstallPermissionSettings(activity, installer.createInstallPermissionIntent())
             return
         }
 
@@ -475,13 +444,6 @@ object AppUpdateManager {
                                 phase = AppUpdatePhase.ReadyToInstall(manifest),
                             )
                         }
-                        if (activity != null) {
-                            Toast.makeText(
-                                activity,
-                                activity.getString(R.string.update_install_started_toast),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        }
                     }
                     is InstallResult.LaunchIntentReady -> {
                         val launched = if (activity != null) {
@@ -501,13 +463,6 @@ object AppUpdateManager {
                                     availableManifest = manifest,
                                     phase = AppUpdatePhase.ReadyToInstall(manifest),
                                 )
-                            }
-                            if (activity != null) {
-                                Toast.makeText(
-                                    activity,
-                                    activity.getString(R.string.update_install_started_toast),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
                             }
                         } else {
                             updateSnapshot {
@@ -535,20 +490,7 @@ object AppUpdateManager {
                             )
                         }
                         if (activity != null) {
-                            Toast.makeText(
-                                activity,
-                                activity.getString(R.string.update_install_permission_toast),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                            try {
-                                activity.startActivity(result.permissionIntent)
-                            } catch (_: Exception) {
-                                Toast.makeText(
-                                    activity,
-                                    activity.getString(R.string.update_install_settings_unavailable),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
+                            AppUpdateHelper.openInstallPermissionSettings(activity, result.permissionIntent)
                         }
                     }
                     is InstallResult.Failed -> {

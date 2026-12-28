@@ -106,7 +106,8 @@ it('retains push on a failed unsubscribe, then synchronizes local flags on accep
   const { result } = renderHook(() => useMobilePush({ push, disabled: false, secureContext: true, act: command, text }))
   expect(localStorage.getItem(PUSH_ENABLED_KEY)).toBe('1')
   await act(() => result.current.handleTogglePush(false))
-  expect(result.current.pushError).toContain('Failed')
+  // Host errors are rendered once by the panel. This hook reports browser failures.
+  expect(result.current.pushError).toBe('')
   expect(localStorage.getItem(PUSH_ENABLED_KEY)).toBe('1')
   await act(() => result.current.handleTogglePush(false))
   expect(command).toHaveBeenCalledWith('pushUnsubscribe')

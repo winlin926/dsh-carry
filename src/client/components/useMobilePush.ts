@@ -7,6 +7,7 @@ import {
   PWA_SW_PATH,
   arrayBufferToBase64Url,
   cleanupLocalPushSubscription,
+  isIosBrowser,
   readStorage,
   urlBase64ToUint8Array,
   waitForPushRegistration,
@@ -27,7 +28,6 @@ export interface UseMobilePushParams {
 export function useMobilePush({ push, known = true, disabled, secureContext, act, text }: UseMobilePushParams) {
   const [pushBusy, setPushBusy] = React.useState(false)
   const [pushError, setPushError] = React.useState('')
-  const [pushGuide, setPushGuide] = React.useState<'ask' | 'blocked' | null>(null)
   const [localNotifyOn, setLocalNotifyOn] = React.useState(() => readStorage(LOCAL_NOTIFY_KEY) === '1')
   const mountedRef = React.useRef(true)
 
@@ -64,18 +64,14 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
   }, [known, pushEnabled])
 
   const subscribePush = async () => {
-    if (pushBusy || disabled) return
-    setPushError('')
     const vapidKey = push?.vapidPublicKey
     if (!webPushApiAvailable) {
-      setPushGuide(null)
       setPushError(
         text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
       )
       return
     }
     if (!vapidKey) {
-      setPushGuide(null)
       setPushError(
         text('电脑端尚未提供推送公钥，请稍后重试或升级插件。', 'Push public key unavailable from the computer.'),
       )
@@ -84,23 +80,19 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
     setPushBusy(true)
     try {
       // Request permission BEFORE awaiting serviceWorker registration so mobile browsers preserve the user gesture.
-      const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission()
+      let permission = Notification.permission
+      if (permission === 'default') permission = await Notification.requestPermission()
       if (!mountedRef.current) return
       if (permission !== 'granted') {
         if (permission === 'denied') {
-          setPushGuide('blocked')
-        } else {
-          setPushGuide(null)
           setPushError(
-            text(
-              '未开启通知权限，可稍后再次开启。',
-              'Notifications were not enabled. You can turn them on again later.',
-            ),
+            isIosBrowser()
+              ? text('请在系统设置中允许通知', 'Allow notifications in system settings')
+              : text('请在浏览器的网站设置中允许通知', 'Allow notifications in your browser’s site settings'),
           )
         }
         return
       }
-      setPushGuide(null)
 
       const registration = await navigator.serviceWorker.register(PWA_SW_PATH, { scope: '/' })
       const reg = await waitForPushRegistration(
@@ -130,17 +122,6 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
         setLocalNotifyOn(true)
         writeStorage(LOCAL_NOTIFY_KEY, '1')
         globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
-        void reg
-          .showNotification?.(text('DSH 手机通知已开启', 'DSH notifications enabled'), {
-            body: text(
-              '保持浏览器在后台运行，有审批或任务完成时会发送系统提醒',
-              'Keep the browser running in background to receive approval and task alerts',
-            ),
-            tag: 'dsh-notify-ready',
-            icon: '/rc/icon-512.png',
-            badge: '/rc/notification-badge.png',
-          })
-          ?.catch(() => {})
         return
       }
       if (!mountedRef.current) return
@@ -167,7 +148,6 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
       }
     } catch (failure) {
       if (!mountedRef.current) return
-      setPushGuide(null)
       setPushError(
         failure instanceof Error
           ? failure.message
@@ -182,7 +162,6 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
     if (pushBusy || disabled) return
     setPushError('')
     if (!next) {
-      setPushGuide(null)
       if (!pushEnabled) {
         setLocalNotifyOn(false)
         writeStorage(LOCAL_NOTIFY_KEY, '0')
@@ -192,11 +171,7 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
       setPushBusy(true)
       try {
         const ok = await act('pushUnsubscribe')
-        if (!mountedRef.current) return
-        if (!ok) {
-          setPushError(text('关闭推送通知失败，请重试。', 'Failed to disable push notifications. Please try again.'))
-          return
-        }
+        if (!mountedRef.current || !ok) return
         setLocalNotifyOn(false)
         writeStorage(LOCAL_NOTIFY_KEY, '0')
         writeStorage(PUSH_ENABLED_KEY, '0')
@@ -215,25 +190,12 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
       return
     }
 
-    if (!webPushApiAvailable) {
-      setPushError(
-        text('当前浏览器环境不支持 Web Push 通知。', 'Web Push notifications are not supported in this browser.'),
-      )
-      return
-    }
-    const perm = Notification.permission
-    if (perm === 'granted') {
-      await subscribePush()
-    } else if (perm === 'denied') {
-      setPushGuide('blocked')
-    } else {
-      setPushGuide('ask')
-    }
+    await subscribePush()
   }
 
   const handleTogglePushPref = (field: 'approvals' | 'taskComplete', next: boolean) => {
     if (disabled || pushBusy) return
-    void act('pushPreferences', {
+    return act('pushPreferences', {
       approvals: field === 'approvals' ? next : approvalsEnabled,
       taskComplete: field === 'taskComplete' ? next : taskCompleteEnabled,
     })
@@ -242,15 +204,12 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
   return {
     pushBusy,
     pushError,
-    pushGuide,
-    setPushGuide,
     localNotifyOn,
     webPushApiAvailable,
     pushEnabled,
     effectivePushOn,
     approvalsEnabled,
     taskCompleteEnabled,
-    subscribePush,
     handleTogglePush,
     handleTogglePushPref,
   }

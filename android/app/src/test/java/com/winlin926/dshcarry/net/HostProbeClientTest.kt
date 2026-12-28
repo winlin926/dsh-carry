@@ -15,6 +15,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class HostProbeClientTest {
+    private fun HostProbeClient.probe(origin: String): ProbeResult {
+        var value: ProbeResult? = null
+        val batch = probeAll(listOf(origin)) { _, result -> value = result }
+        assertTrue(batch.await(15_000))
+        return checkNotNull(value)
+    }
 
     private data class RawResponse(
         val status: Int,
@@ -451,7 +457,6 @@ class HostProbeClientTest {
         val after = client.probeAll(listOf("http://127.0.0.1:43000")) { _, _ -> delivered.incrementAndGet() }
         assertTrue(after.isCancelled)
         assertTrue(after.await(500))
-        assertFalse(client.probe("http://127.0.0.1:43000").online)
         assertEquals(0, delivered.get())
 
         val emptyClient = HostProbeClient(transport = transport)

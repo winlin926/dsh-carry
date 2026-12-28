@@ -29,7 +29,7 @@ export function manualCheckRecovered(data: Status, target: string): boolean {
   return data.routeProbes?.domainResults?.[target]?.ok === true
 }
 
-export function keepAwakeFeedback(
+function keepAwakeFeedback(
   enabled: boolean,
   data: Pick<Status, 'enabled' | 'keepAwakeState'>,
   { text, locale, showToast }: Pick<Parameters<typeof panelFeedback>[4], 'text' | 'locale' | 'showToast'>,
@@ -66,7 +66,7 @@ export function panelFeedback(
   const { text, locale, showToast, setError, refreshSoon } = ui
   if (action === 'start') {
     showToast(text('远程连接已开启', 'Remote connection enabled'))
-  } else if (action === 'keepAwake') {
+  } else if (action === 'keepAwake' && data.local) {
     keepAwakeFeedback(fields.enabled === true, data, ui)
   } else if (action === 'certificate')
     showToast(

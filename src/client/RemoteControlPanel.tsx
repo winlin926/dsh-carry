@@ -8,7 +8,6 @@ import { CheckIcon, InlineNotice } from './components/Primitives.js'
 import { PublicTab, type PublicMethodRowId } from './components/PublicTab.js'
 import type { RemoteRuntime } from '../remote-runtime.js'
 import { mobileSession } from './mobile-session.js'
-import { keepAwakeFeedback } from './panel-feedback.js'
 import { remoteRuntime, type ClientLocale, type Status } from './model.js'
 import { usePanelNotices, useRemotePanel, type UpdateManagerResolver } from './useRemotePanel.js'
 
@@ -143,36 +142,23 @@ export function shouldShowTopError(
 
 function PanelMessages({
   text,
-  toast,
-  error,
   copyFallback,
   hasState,
   statusError,
   refresh,
-}: Pick<ReturnType<typeof usePanelNotices>, 'text' | 'toast' | 'error' | 'copyFallback'> & {
+}: Pick<ReturnType<typeof usePanelNotices>, 'text' | 'copyFallback'> & {
   hasState: boolean
   statusError: string
   refresh?: () => void
 }) {
   return (
     <>
-      <div className={toast ? 'dsrc-toast is-open' : 'dsrc-toast'} role="status" aria-live="polite">
-        {toast ? (
-          <>
-            <span className="dsrc-toast-icon" aria-hidden="true">
-              <CheckIcon />
-            </span>
-            <span>{toast}</span>
-          </>
-        ) : null}
-      </div>
       {statusError ? (
         <InlineNotice tone="warn" action={refresh && { label: text('重试', 'Retry'), onClick: () => void refresh() }}>
           {hasState && text('状态更新失败，当前显示上次结果。', 'Status refresh failed. Showing the last result. ')}
           {statusError}
         </InlineNotice>
       ) : null}
-      {error ? <InlineNotice tone="danger">{error}</InlineNotice> : null}
       {copyFallback !== null ? (
         <div className="dsrc-panel-message" data-tone="info" role="status">
           {text('浏览器不允许自动复制，请选中下方内容手动复制。', 'Select the text below to copy it manually.')}
@@ -197,38 +183,26 @@ export function RemoteControlPanel(props: PanelProps): React.ReactElement {
 function PhonePanel({ runtime, locale }: { runtime: RemoteRuntime; locale?: ClientLocale }) {
   const session = mobileSession(runtime)
   const subscribe = React.useCallback((fn: () => void) => session.subscribe(fn, locale), [session, locale])
-  const { state, remote, workingAction, statusError } = React.useSyncExternalStore(
+  const { state, remote, workingAction, pendingKeepAwake, statusError, actionError } = React.useSyncExternalStore(
     subscribe,
     session.getSnapshot,
     session.getSnapshot,
   )
   const notices = usePanelNotices(locale)
-  const { mounted, text, setError, showToast } = notices
   const act = async (action: string, fields: Record<string, unknown> = {}) => {
-    notices.clearError()
     notices.setCopyFallback(null)
-    try {
-      const result = await session.act(action, fields)
-      if (!result) return false
-      if (mounted.current && 'node' in result) {
-        if (action === 'keepAwake') keepAwakeFeedback(fields.enabled === true, result, { text, locale, showToast })
-        if (action === 'renameSelf') showToast(text('设备名称已更新。', 'Device renamed.'))
-      }
-      return true
-    } catch (error) {
-      if (mounted.current) setError(error instanceof Error ? error.message : text('操作失败。', 'Action failed.'))
-      return false
-    }
+    return Boolean(await session.act(action, fields))
   }
   return (
     <MobileControlCenter
       state={state}
       remote={remote}
       runtime={runtime}
+      pendingKeepAwake={pendingKeepAwake}
       statusError={statusError}
-      error={notices.error}
-      onClearError={notices.clearError}
-      disabled={!state || state.busy || !!workingAction || !!statusError || remote.phase !== 'connected'}
+      error={actionError}
+      onClearError={session.clearActionError}
+      disabled={!session.canAct}
       workingAction={workingAction}
       feedback={notices.feedback}
       copy={notices.copy}
@@ -305,17 +279,10 @@ function HostPanel({ manager, locale }: PanelProps): React.ReactElement {
   const messages = (
     <PanelMessages
       text={text}
-      toast={toast}
       hasState={!!state}
       statusError={state ? statusError : ''}
       refresh={refresh}
       copyFallback={copyFallback}
-      error={
-        (!state?.local || activeTab !== 'public') &&
-        shouldShowTopError(error, state, activeTab, !!currentNode?.identityChange)
-          ? error
-          : ''
-      }
     />
   )
 
@@ -382,7 +349,21 @@ function HostPanel({ manager, locale }: PanelProps): React.ReactElement {
         ) : null}
       </PanelHeader>
       <div className="dsrc-desktop-body" key={activeTab}>
+        <div className={toast ? 'dsrc-toast is-open' : 'dsrc-toast'} role="status" aria-live="polite">
+          {toast ? (
+            <>
+              <span className="dsrc-toast-icon" aria-hidden="true">
+                <CheckIcon />
+              </span>
+              <span>{toast}</span>
+            </>
+          ) : null}
+        </div>
         {messages}
+        {(!state || activeTab !== 'public') &&
+          shouldShowTopError(error, state, activeTab, !!currentNode?.identityChange) && (
+            <InlineNotice tone="danger">{error}</InlineNotice>
+          )}
         {!state ? (
           <ConnectionLoading statusError={statusError} refresh={refresh} locale={locale} />
         ) : activeTab === 'connect' ? (

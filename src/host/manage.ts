@@ -189,7 +189,7 @@ const ACTIONS = {
     access: 'device',
     run: (controller, input, _local, callerDeviceId) => {
       const pendingAttention = controller.pushHeartbeat(callerDeviceId!, input.visible !== false)
-      return pendingAttention && typeof pendingAttention === 'object' ? { ok: true, pendingAttention } : { ok: true }
+      return { ok: true, pendingAttention }
     },
   },
   usage: {

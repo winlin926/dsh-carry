@@ -24,7 +24,7 @@ class HostRouteTest {
     @Test
     fun fallsBackToPrimaryOriginWhenNoRoutesWereAdvertised() {
         val record = host("http://192.168.1.10:43128", HostRecord.KIND_LAN)
-        assertEquals(listOf(HostRoute(HostRouteType.LAN, record.origin)), record.effectiveRoutes())
+        assertEquals(listOf(HostRoute(HostRouteType.LAN, record.origin)), record.effectiveRoutes)
     }
 
     @Test
@@ -67,11 +67,12 @@ class HostRouteTest {
         }
         for ((mode, allowed) in listOf(ConnectionMode.LAN_ONLY to lan, ConnectionMode.PUBLIC_ONLY to pub)) {
             val record = pc.copy(mode = mode)
-            assertEquals(listOf(allowed), record.allowedRoutes())
+            assertEquals(listOf(allowed), record.allowedRoutes)
             assertEquals(allowed.origin, record.routeView(emptyMap()).activeOrigin)
             assertNull(ConnectionPolicy.publicFallbackOrigin(record.copy(mode = ConnectionMode.LAN_ONLY), lan.origin))
-            assertEquals(listOf(allowed.origin).filter { it != pub.origin },
-                ConnectionPolicy.launchCandidates(record, pub.origin, NetworkState("wifi", false), lan.origin, null, { false }, { null }))
+            val budgets = ConnectionPolicy.launchProbeBudgets(record, pub.origin, NetworkState("wifi", false),
+                lan.origin, null, { false }, { null })
+            assertEquals(setOf(allowed.origin) - pub.origin, budgets.keys)
         }
     }
 

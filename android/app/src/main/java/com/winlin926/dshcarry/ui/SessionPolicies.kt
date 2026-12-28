@@ -49,22 +49,24 @@ internal object SessionPagePolicy {
         return path == "/pair" || path.startsWith("/pair/")
     }
 
-    /** Server-rendered denial/pairing/unavailable and proxy error pages reuse `/`, so recognize their titles. */
-    fun isNonWorkspaceTitle(title: String?): Boolean {
-        val normalized = title?.trim()?.lowercase(Locale.ROOT) ?: return false
-        if (normalized.isEmpty()) return false
-        if (normalized in NON_WORKSPACE_TITLES) return true
-        if (normalized in HTTP_ERROR_TITLES) return true
-        return HTTP_ERROR_STATUS_TITLE.matches(normalized)
+    enum class Landing { SERVICE, FAILURE }
+
+    /** A title is a display hint for older gateways and reverse proxies. */
+    fun landingTitle(title: String?): Landing? {
+        val value = title?.trim()?.lowercase(Locale.ROOT) ?: return null
+        return when {
+            value in SERVICE_TITLES -> Landing.SERVICE
+            value in FAILURE_TITLES || HTTP_ERROR_STATUS_TITLE.matches(value) -> Landing.FAILURE
+            else -> null
+        }
     }
 
-    fun isRevokedTitle(title: String?): Boolean = title == "Device access revoked" || title == "设备授权已撤销"
+    private val SERVICE_TITLES = setOf(
+        "连接 deepseek harness", "connect to deepseek harness", "dsh remote 配对", "pair with dsh remote",
+        "dsh remote", "我的电脑 · dsh-carry", "my computers · dsh-carry",
+    )
 
-    fun isFailurePage(title: String?): Boolean = isNonWorkspaceTitle(title) && title?.trim()?.lowercase(Locale.ROOT) !in
-        setOf("连接 deepseek harness", "connect to deepseek harness", "dsh remote 配对", "pair with dsh remote",
-            "dsh remote", "我的电脑 · dsh-carry", "my computers · dsh-carry")
-
-    private val NON_WORKSPACE_TITLES = setOf(
+    private val FAILURE_TITLES = setOf(
         "设备尚未授权",
         "设备授权已撤销",
         "device access revoked",
@@ -73,16 +75,6 @@ internal object SessionPagePolicy {
         "connect again",
         "电脑暂时没有响应",
         "your computer is not responding",
-        "连接 deepseek harness",
-        "connect to deepseek harness",
-        "dsh remote 配对",
-        "pair with dsh remote",
-        "dsh remote",
-        "我的电脑 · dsh-carry",
-        "my computers · dsh-carry",
-    )
-
-    private val HTTP_ERROR_TITLES = setOf(
         "bad request",
         "unauthorized",
         "forbidden",
@@ -156,19 +148,14 @@ internal object SessionLoadingCopy {
 
     /** Non-blocking copy for a route switch whose page-state restore was not confirmed. */
     fun routeRestoreNotice(notice: RouteSwitchConfirmation.Notice, chinese: Boolean): String = when {
-        notice.rolledBack && notice.originalRestored == null ->
-            if (chinese) "已切回原线路，正在恢复页面内容…" else "Returned to the previous route. Restoring the page…"
-        notice.rolledBack && notice.originalRestored == true ->
-            if (chinese) "已切回原线路，未发送的内容已恢复。" else "Returned to the previous route. Your unsent content was restored."
-        notice.rolledBack ->
-            if (chinese) "已切回原线路，但未发送的内容可能未恢复，请检查输入框。"
-            else "Returned to the previous route, but your unsent content may not be restored. Check the composer."
+        notice.originalRestored == false ->
+            if (chinese) "未能完整恢复，请检查草稿。" else "Couldn’t restore everything. Check your draft."
         notice.originalRestored == null ->
-            if (chinese) "切换后未能确认页面恢复，正在重试恢复内容…" else "Could not confirm the page restored after switching. Retrying the restore…"
-        notice.originalRestored ->
-            if (chinese) "切换后未能恢复页面，当前页面内容已恢复。" else "The switch could not restore the page. Your content was restored on this page."
+            if (chinese) "正在恢复对话…" else "Restoring chat…"
+        notice.rolledBack ->
+            if (chinese) "已返回原线路，对话已恢复。" else "Chat restored on the previous route."
         else ->
-            if (chinese) "切换后未能恢复页面内容，请检查草稿是否仍在。" else "The page could not be restored after switching. Check that your draft is still here."
+            if (chinese) "对话已恢复。" else "Chat restored."
     }
 }
 
@@ -226,16 +213,16 @@ internal object RouteSwitchPolicy {
         val parts = risks.map { risk ->
             when (risk) {
                 SwitchLossRisk.UPLOAD_IN_PROGRESS ->
-                    if (chinese) "当前有上传进行中，切换会中断上传" else "An upload is in progress and will be interrupted"
+                    if (chinese) "切换会中断上传" else "Switching will interrupt the upload"
                 SwitchLossRisk.ATTACHMENTS ->
-                    if (chinese) "已选附件可能需要重新选择" else "Selected attachments may need to be re-selected"
+                    if (chinese) "可能需要重选附件" else "You may need to reattach files"
                 SwitchLossRisk.DRAFT ->
-                    if (chinese) "未发送草稿可能无法自动保留" else "Unsent draft may not be restored"
+                    if (chinese) "草稿可能丢失" else "You may lose your draft"
                 SwitchLossRisk.UNCERTAIN_STATE ->
                     if (chinese) "当前页面状态可能无法完整保留" else "Current page state may not carry over"
             }
         }
-        return parts.joinToString(if (chinese) "；" else ". ")
+        return parts.joinToString(if (chinese) "，" else ". ")
     }
 
     /** Preserves the conversation relative path when moving between origins of the same host. */
@@ -301,6 +288,7 @@ internal class RouteSwitchConfirmation {
     }
 
     @Volatile private var restore: Restore? = null
+    val armed: Boolean get() = restore != null
     val pending: Pending? get() = (restore as? Restore.Switching)?.target
     val rollbackId: String? get() = (restore as? Restore.Recovering)?.restore?.id
 
@@ -364,7 +352,7 @@ internal class RouteSwitchConfirmation {
         if (rollback != null && result.id == rollback) {
             restore = null
             val updated = (notice ?: Notice(rolledBack = false, offerPublic = false)).copy(originalRestored = result.ok && result.workspace)
-            notice = updated
+            notice = updated.takeUnless { it.originalRestored == true && !it.offerPublic }
             return Outcome.OriginalRestored(result.ok && result.workspace, updated)
         }
         return Outcome.None

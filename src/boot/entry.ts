@@ -131,12 +131,12 @@ export function runRemoteBoot(context: BootContext | null): void {
   // A page reached through the same-host fallback or cache-clear handoff consumes its marker once
   // and drops it from the address bar so subsequent reloads do not re-trigger it.
   const initialQuery = new URLSearchParams(location.search || '')
-  const announceLan = initialQuery.get('rc') === 'lan'
+  const lanMarker = initialQuery.get('rc') === 'lan'
   const clearAssetCache = initialQuery.has(CACHE_CLEAR_QUERY) || initialQuery.has('dsh-clear-asset-cache')
-  if (announceLan || clearAssetCache) {
+  if (lanMarker || clearAssetCache) {
     try {
       const clean = new URL(location.href)
-      if (announceLan) clean.searchParams.delete('rc')
+      if (lanMarker) clean.searchParams.delete('rc')
       if (clearAssetCache) {
         clean.searchParams.delete(CACHE_CLEAR_QUERY)
         clean.searchParams.delete('dsh-clear-asset-cache')
@@ -152,8 +152,8 @@ export function runRemoteBoot(context: BootContext | null): void {
   globals.__DSH_TRANSPORT__ = transport
   const originalFetch = window.fetch.bind(window)
 
-  let probeAuth = () => {}
-  const { link, routedFetch, reprobe } = createDirectControl({
+  let probeAuth: () => void
+  const { link, routedFetch, entryFetch, reprobe, unavailable, usingDocument } = createDirectControl({
     globals,
     context,
     originalFetch,
@@ -177,14 +177,16 @@ export function runRemoteBoot(context: BootContext | null): void {
 
   probeAuth = installRecovery({
     runtime,
-    originalFetch,
+    entryFetch,
     routedFetch,
+    unavailable,
     link,
-    announceLan,
     say,
   }).probeAuthorization
-  // Preserve DSH's LAN worker and XHR progress. Routed uploads share the same failure handling as writes.
-  if (link || typeof window.Worker !== 'function') globals.__DSH_FILE_UPLOAD__ = { fetch: window.fetch }
+  // A worker cannot see the document's active route.
+  const nativeShell = /\bDshCarry\//.test(navigator.userAgent ?? '')
+  if (link || (nativeShell && context?.fingerprint) || typeof window.Worker !== 'function')
+    globals.__DSH_FILE_UPLOAD__ = { fetch: window.fetch }
 
   // Lightweight foreground visibility heartbeat for Web Push suppression, local notifications & Wake Lock sync.
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
@@ -364,7 +366,6 @@ export function runRemoteBoot(context: BootContext | null): void {
       /* CustomEvent may be unavailable in a minimal environment. */
     }
   }
-  const nativeShell = /\bDshCarry\//.test(navigator.userAgent ?? '')
   const failWakeLock = (error: 'unsupported' | 'failed'): void => {
     if (nativeShell && (!getNativeBridge() || wakeLockState.active)) return
     writeStorageFlag(WAKELOCK_STORAGE_KEY, false)
@@ -462,7 +463,7 @@ export function runRemoteBoot(context: BootContext | null): void {
   }
 
   installDirectoryPicker({ globals, routedFetch, language, say })
-  installFileLinkInterceptor({ link, language, say })
+  installFileLinkInterceptor({ link, language, say, usingDocument })
   installMobileGestures()
   installMobileComposer(say)
   installBootProgress({ globals, transport, connection: runtime.api, originalFetch, language, say, timing })
@@ -470,6 +471,10 @@ export function runRemoteBoot(context: BootContext | null): void {
   if (navigator.serviceWorker?.addEventListener) {
     navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
       const type = (event.data as { type?: string } | null)?.type
+      if (type === 'dsh-check-access') {
+        probeAuth()
+        return
+      }
       if (type === 'dsh-shell-revoked') {
         location.reload()
         return

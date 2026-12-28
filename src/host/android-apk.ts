@@ -21,7 +21,6 @@ export const ANDROID_RELEASE_INFO_TIMEOUT_MS = 7_000
 export const ANDROID_APK_DOWNLOAD_TIMEOUT_MS = 120_000
 export const ANDROID_RELEASE_INFO_SOURCES = {
   primary: 'https://github.com/winlin926/dsh-carry/releases/latest/download/android-update.json',
-  mirror: 'https://cdn.jsdelivr.net/gh/winlin926/dsh-carry@main/android/update-latest.json',
   releasesApi: 'https://api.github.com/repos/winlin926/dsh-carry/releases/latest',
 } as const
 const MANIFEST_MAX_BYTES = 256 * 1024
@@ -287,36 +286,30 @@ export function parseAndroidReleaseManifest(value: unknown): AndroidReleaseManif
   }
 }
 
-async function readBodyLimited(response: Response, maxBytes: number): Promise<Buffer> {
-  const body = response.body
-  if (!body) {
-    const buffer = Buffer.from(await response.arrayBuffer())
-    if (buffer.byteLength > maxBytes) throw invalidManifestError()
-    return buffer
-  }
-  const reader = body.getReader()
-  const chunks: Buffer[] = []
+async function readReleaseJson(response: Response, maxBytes: number): Promise<unknown> {
+  if (!response.body) throw invalidManifestError()
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
   let total = 0
   try {
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      if (!value || value.byteLength === 0) continue
       total += value.byteLength
       if (total > maxBytes) {
         await reader.cancel().catch(() => undefined)
         throw invalidManifestError()
       }
-      chunks.push(Buffer.from(value))
+      chunks.push(value)
     }
   } finally {
-    try {
-      reader.releaseLock()
-    } catch {
-      /* already released */
-    }
+    reader.releaseLock()
   }
-  return Buffer.concat(chunks, total)
+  try {
+    return JSON.parse(Buffer.concat(chunks, total).toString('utf8'))
+  } catch {
+    throw invalidManifestError()
+  }
 }
 
 async function cancelBody(response: Response): Promise<void> {
@@ -333,7 +326,7 @@ async function fetchWithPolicy(
   options: { signal?: AbortSignal; headers?: Record<string, string> } = {},
 ): Promise<Response> {
   let current = validateAndroidUpdateUrl(rawUrl)
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+  for (let hop = 0; ; hop += 1) {
     let response: Response
     try {
       response = await fetchImpl(current.href, {
@@ -364,11 +357,6 @@ async function fetchWithPolicy(
       )
     current = validateAndroidUpdateUrl(location, current.href)
   }
-  throw new AndroidApkError(
-    'DOWNLOAD_FAILED',
-    '更新服务器重定向次数过多。',
-    'The update server redirected too many times.',
-  )
 }
 
 async function withTimeout<T>(
@@ -422,27 +410,26 @@ async function runWithAbortTimeout<T>(
   }
 }
 
-async function resolveFetchClient(options: AndroidReleaseFetchOptions): Promise<{
-  fetchImpl: AndroidFetch
-  close: () => Promise<void>
-}> {
-  const address = options.outboundProxy || (options.resolveProxy ? await options.resolveProxy() : undefined)
-  if (!address) {
-    return {
-      fetchImpl: options.fetch ?? ((input, init) => fetch(input, init)),
-      close: async () => {},
-    }
+async function withFetch<T>(
+  options: AndroidReleaseFetchOptions,
+  run: (fetchImpl: AndroidFetch) => Promise<T>,
+): Promise<T> {
+  let proxy: AndroidProxyClient | undefined
+  try {
+    const address = options.outboundProxy || (await options.resolveProxy?.())
+    if (address) proxy = (options.createProxy ?? createOutboundProxy)(address)
+  } catch {
+    throw networkError()
   }
-  const client = (options.createProxy ?? createOutboundProxy)(address)
-  return {
-    fetchImpl: (input, init) => client.fetch(input, init),
-    close: async () => {
-      try {
-        await client.close()
-      } catch {
-        /* proxy teardown must not mask the result */
-      }
-    },
+  if (!proxy) return run(options.fetch ?? fetch)
+  try {
+    return await run(proxy.fetch.bind(proxy))
+  } finally {
+    try {
+      await proxy.close()
+    } catch {
+      /* proxy teardown must not mask the result */
+    }
   }
 }
 
@@ -469,13 +456,7 @@ async function fetchManifestCandidate(
       await cancelBody(response)
       return { kind: 'error', error: updateServerError(response.status) }
     }
-    const raw = Buffer.from(await readBodyLimited(response, MANIFEST_MAX_BYTES)).toString('utf8')
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      throw invalidManifestError()
-    }
+    const parsed = await readReleaseJson(response, MANIFEST_MAX_BYTES)
     return { kind: 'manifest', manifest: parseAndroidReleaseManifest(parsed), source: url }
   } catch (failure) {
     return { kind: 'error', error: toAndroidError(failure, signal) }
@@ -500,16 +481,10 @@ async function fetchViaReleasesApi(fetchImpl: AndroidFetch, signal: AbortSignal)
       await cancelBody(response)
       return { kind: 'error', error: updateServerError(response.status) }
     }
-    const raw = Buffer.from(await readBodyLimited(response, RELEASES_API_MAX_BYTES)).toString('utf8')
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      throw invalidManifestError()
-    }
+    const parsed = await readReleaseJson(response, RELEASES_API_MAX_BYTES)
     if (!isRecord(parsed) || !Array.isArray(parsed.assets)) throw invalidManifestError()
     const asset = parsed.assets.find((item) => isRecord(item) && item.name === 'android-update.json')
-    if (!asset || !isRecord(asset)) return { kind: 'not-found' }
+    if (!asset) return { kind: 'not-found' }
     if (typeof asset.browser_download_url !== 'string' || !asset.browser_download_url.trim()) {
       throw invalidManifestError()
     }
@@ -524,52 +499,31 @@ async function lookupAndroidRelease(
   fetchImpl: AndroidFetch,
   signal: AbortSignal,
 ): Promise<{ status: 'available'; manifest: AndroidReleaseManifest; source: string } | { status: 'not-published' }> {
-  const outcomes: Array<CandidateOutcome | undefined> = []
   const primary = await fetchManifestCandidate(fetchImpl, ANDROID_RELEASE_INFO_SOURCES.primary, signal)
-  outcomes.push(primary)
   if (primary.kind === 'manifest') return { status: 'available', manifest: primary.manifest, source: primary.source }
-  const mirror = await fetchManifestCandidate(fetchImpl, ANDROID_RELEASE_INFO_SOURCES.mirror, signal)
-  outcomes.push(mirror)
-  if (mirror.kind === 'manifest') return { status: 'available', manifest: mirror.manifest, source: mirror.source }
   const api = await fetchViaReleasesApi(fetchImpl, signal)
-  outcomes.push(api)
   if (api.kind === 'manifest') return { status: 'available', manifest: api.manifest, source: api.source }
-  // Keep the specific validation failure if another mirror only returns 404 or times out.
-  for (const source of [primary, mirror, api]) {
+  for (const source of [primary, api]) {
     if (source.kind === 'error' && source.error instanceof ManifestFieldError) throw source.error
   }
   // GitHub's own 404s are authoritative: no signed Android release has been published yet.
   if (primary.kind === 'not-found' || api.kind === 'not-found') return { status: 'not-published' }
-  const errors = outcomes.flatMap((outcome) => (outcome?.kind === 'error' ? [outcome.error] : []))
-  if (errors.length) throw errors.find((error) => error.code === 'TIMEOUT') ?? errors[errors.length - 1]!
-  return { status: 'not-published' }
+  throw primary.error.code === 'TIMEOUT' ? primary.error : api.error
 }
 
-/** On-demand manifest lookup. No network happens until this function (or a service method) is called. */
-export async function fetchAndroidReleaseInfo(options: AndroidReleaseFetchOptions = {}): Promise<AndroidReleaseLookup> {
-  const now = options.now ?? Date.now
-  const checkedAt = now()
-  let client: Awaited<ReturnType<typeof resolveFetchClient>>
-  try {
-    client = await resolveFetchClient(options)
-  } catch {
-    throw networkError()
-  }
-  try {
-    const result = await withTimeout(options.timeoutMs ?? ANDROID_RELEASE_INFO_TIMEOUT_MS, (signal) =>
-      lookupAndroidRelease(client.fetchImpl, signal),
-    )
-    if (result.status === 'not-published') return { status: 'not-published', checkedAt }
-    return {
-      status: 'available',
-      manifest: result.manifest,
-      source: result.source,
-      checkedAt,
-      cached: false,
-    }
-  } finally {
-    await client.close()
-  }
+export async function fetchAndroidReleaseInfo(
+  options: AndroidReleaseFetchOptions = {},
+  externalSignal?: AbortSignal,
+): Promise<AndroidReleaseLookup> {
+  const result = await withFetch(options, (fetchImpl) =>
+    withTimeout(
+      options.timeoutMs ?? ANDROID_RELEASE_INFO_TIMEOUT_MS,
+      (signal) => lookupAndroidRelease(fetchImpl, signal),
+      externalSignal,
+    ),
+  )
+  const checkedAt = (options.now ?? Date.now)()
+  return result.status === 'available' ? { ...result, checkedAt, cached: false } : { ...result, checkedAt }
 }
 
 export function safeAndroidVersionName(versionName: string): string {
@@ -616,8 +570,8 @@ export function normalizeLanBaseUrl(value: string): string {
   return url.origin
 }
 
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex')
+function hashToken(token: string): Buffer {
+  return createHash('sha256').update(token).digest()
 }
 
 async function verifyCachedApk(path: string, expectedSize: number, expectedSha256: string): Promise<boolean> {
@@ -626,19 +580,10 @@ async function verifyCachedApk(path: string, expectedSize: number, expectedSha25
     if (!info.isFile() || info.size !== expectedSize) return false
     const hash = createHash('sha256')
     let total = 0
-    const stream = createReadStream(path)
-    try {
-      for await (const chunk of stream) {
-        const bytes = typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer)
-        total += bytes.byteLength
-        if (total > expectedSize) {
-          stream.destroy()
-          return false
-        }
-        hash.update(bytes)
-      }
-    } finally {
-      stream.destroy()
+    for await (const bytes of createReadStream(path)) {
+      total += bytes.byteLength
+      if (total > expectedSize) return false
+      hash.update(bytes)
     }
     return total === expectedSize && hash.digest('hex') === expectedSha256
   } catch {
@@ -646,14 +591,8 @@ async function verifyCachedApk(path: string, expectedSize: number, expectedSha25
   }
 }
 
-interface ActiveLanDownload {
-  tokenHash: string
-  path: string
-  filename: string
-  size: number
-  sha256: string
-  versionName: string
-  versionCode: number
+interface ActiveLanDownload extends AndroidApkDownloadFile {
+  tokenHash: Buffer
   expiresAt: number
 }
 
@@ -668,11 +607,10 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
   private readonly randomBytesImpl: (size: number) => Buffer
   private readonly renameFileImpl: (source: string, destination: string) => Promise<void>
   private readonly renameRetryDelayMs: number
-  private releaseCache: { manifest: AndroidReleaseManifest; source: string; checkedAt: number } | undefined
+  private releaseCache: Extract<AndroidReleaseLookup, { status: 'available' }> | undefined
   private activeDownload: ActiveLanDownload | undefined
   private inFlightPrepare: Promise<StagedLanDownload> | undefined
-  private disposed = false
-  private readonly prepareControllers = new Set<AbortController>()
+  private readonly lifetime = new AbortController()
 
   constructor(private readonly options: AndroidApkServiceOptions) {
     this.now = options.now ?? Date.now
@@ -681,54 +619,18 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
     this.renameRetryDelayMs = options.renameRetryDelayMs ?? DEFAULT_RENAME_RETRY_DELAY_MS
   }
 
-  private async withFetch<T>(run: (fetchImpl: AndroidFetch) => Promise<T>): Promise<T> {
-    let client: Awaited<ReturnType<typeof resolveFetchClient>>
-    try {
-      client = await resolveFetchClient(this.options)
-    } catch {
-      throw networkError()
-    }
-    try {
-      return await run(client.fetchImpl)
-    } finally {
-      await client.close()
-    }
-  }
-
   async getReleaseInfo(options: { force?: boolean; signal?: AbortSignal } = {}): Promise<AndroidReleaseLookup> {
-    if (this.disposed || options.signal?.aborted) throw downloadCancelledError()
+    const signal = options.signal ? AbortSignal.any([this.lifetime.signal, options.signal]) : this.lifetime.signal
+    if (signal.aborted) throw downloadCancelledError()
     const now = this.now()
     const cached = this.releaseCache
     if (!options.force && cached && now >= cached.checkedAt && now - cached.checkedAt < ANDROID_RELEASE_CACHE_TTL_MS) {
-      return {
-        status: 'available',
-        manifest: cached.manifest,
-        source: cached.source,
-        checkedAt: cached.checkedAt,
-        cached: true,
-      }
+      return { ...cached, cached: true }
     }
-    const result = await this.withFetch((fetchImpl) =>
-      withTimeout(
-        this.options.timeoutMs ?? ANDROID_RELEASE_INFO_TIMEOUT_MS,
-        (signal) => lookupAndroidRelease(fetchImpl, signal),
-        options.signal,
-      ),
-    )
-    if (this.disposed || options.signal?.aborted) throw downloadCancelledError()
-    const checkedAt = this.now()
-    if (result.status === 'not-published') {
-      this.releaseCache = undefined
-      return { status: 'not-published', checkedAt }
-    }
-    this.releaseCache = { manifest: result.manifest, source: result.source, checkedAt }
-    return {
-      status: 'available',
-      manifest: result.manifest,
-      source: result.source,
-      checkedAt,
-      cached: false,
-    }
+    const result = await fetchAndroidReleaseInfo(this.options, signal)
+    if (signal.aborted) throw downloadCancelledError()
+    this.releaseCache = result.status === 'available' ? result : undefined
+    return result
   }
 
   private async downloadApk(
@@ -752,7 +654,7 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
       await runWithAbortTimeout(
         this.options.downloadTimeoutMs ?? ANDROID_APK_DOWNLOAD_TIMEOUT_MS,
         async (signal) => {
-          await this.withFetch(async (fetchImpl) => {
+          await withFetch(this.options, async (fetchImpl) => {
             const response = await fetchWithPolicy(fetchImpl, manifest.apkUrl, {
               signal,
               headers: { accept: 'application/vnd.android.package-archive, */*;q=0.5', 'user-agent': 'dsh-carry' },
@@ -798,7 +700,6 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
               while (true) {
                 const { done, value } = await reader.read()
                 if (done) break
-                if (!value || value.byteLength === 0) continue
                 total += value.byteLength
                 if (total > ANDROID_APK_MAX_BYTES) {
                   await reader.cancel().catch(() => undefined)
@@ -822,11 +723,7 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
                 }
               }
             } finally {
-              try {
-                reader.releaseLock()
-              } catch {
-                /* already released */
-              }
+              reader.releaseLock()
             }
             if (signal.aborted) throw timeoutError()
             if (total !== manifest.size) throw sizeMismatchError()
@@ -851,11 +748,6 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
         externalSignal,
       )
     } catch (failure) {
-      if (handle) {
-        await handle.close().catch(() => undefined)
-        handle = undefined
-      }
-      if (tempExists) await rm(tempPath, { force: true }).catch(() => undefined)
       const error = toAndroidError(failure)
       if (error.code === 'TOO_LARGE' || error.code === 'SIZE_MISMATCH' || error.code === 'CHECKSUM_MISMATCH') {
         this.releaseCache = undefined
@@ -867,83 +759,60 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
     }
   }
 
-  private stageLanDownload(): Promise<StagedLanDownload> {
-    if (this.inFlightPrepare) return this.inFlightPrepare
-    const controller = new AbortController()
-    this.prepareControllers.add(controller)
-    const cancelled = () => this.disposed || controller.signal.aborted
-    let run: Promise<StagedLanDownload> | undefined
-    run = (async (): Promise<StagedLanDownload> => {
-      try {
-        if (cancelled()) throw downloadCancelledError()
-        // A new prepare run invalidates the previous token immediately.
-        this.activeDownload = undefined
-        const lookup = await this.getReleaseInfo({ signal: controller.signal })
-        if (cancelled()) throw downloadCancelledError()
-        if (lookup.status === 'not-published') {
-          throw new AndroidApkError(
-            'NOT_PUBLISHED',
-            '正式签名包尚未发布，请在 GitHub Releases 页面关注后续版本。',
-            'No signed Android package has been published yet. Check the GitHub Releases page for future releases.',
-          )
-        }
-        const manifest = lookup.manifest
-        const cacheRoot = resolve(this.options.storageDir, 'android-cache')
-        const filename = androidApkFilename(manifest.versionName)
-        const cachePath = resolve(cacheRoot, filename)
-        if (!cachePath.startsWith(`${cacheRoot}${sep}`)) throw storageError()
-        let validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
-        if (cancelled()) throw downloadCancelledError()
-        if (!validCache) {
-          await this.downloadApk(manifest, cacheRoot, cachePath, controller.signal)
-          if (cancelled()) throw downloadCancelledError()
-          validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
-          if (cancelled()) throw downloadCancelledError()
-          if (!validCache) {
-            await rm(cachePath, { force: true }).catch(() => undefined)
-            throw checksumMismatchError()
-          }
-        }
-        const token = this.randomBytesImpl(32).toString('base64url')
-        if (!TOKEN_PATTERN.test(token)) {
-          throw new AndroidApkError(
-            'STORAGE',
-            '无法生成安全的下载令牌。',
-            'Could not generate a secure download token.',
-          )
-        }
-        const expiresAt = this.now() + ANDROID_LAN_TOKEN_TTL_MS
-        if (cancelled()) throw downloadCancelledError()
-        this.activeDownload = {
-          tokenHash: hashToken(token),
-          path: cachePath,
-          filename,
-          size: manifest.size,
-          sha256: manifest.sha256,
-          versionName: manifest.versionName,
-          versionCode: manifest.versionCode,
-          expiresAt,
-        }
-        return { manifest, token, expiresAt }
-      } catch (failure) {
-        if (cancelled()) throw downloadCancelledError()
-        throw failure
-      } finally {
-        this.prepareControllers.delete(controller)
-        if (this.inFlightPrepare === run) this.inFlightPrepare = undefined
+  private async stageLanDownload(): Promise<StagedLanDownload> {
+    const { signal } = this.lifetime
+    const lookup = await this.getReleaseInfo()
+    if (lookup.status === 'not-published') {
+      throw new AndroidApkError(
+        'NOT_PUBLISHED',
+        '正式签名包尚未发布，请在 GitHub Releases 页面关注后续版本。',
+        'No signed Android package has been published yet. Check the GitHub Releases page for future releases.',
+      )
+    }
+    const manifest = lookup.manifest
+    const cacheRoot = resolve(this.options.storageDir, 'android-cache')
+    const filename = androidApkFilename(manifest.versionName)
+    const cachePath = resolve(cacheRoot, filename)
+    if (!cachePath.startsWith(`${cacheRoot}${sep}`)) throw storageError()
+    let validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
+    signal.throwIfAborted()
+    if (!validCache) {
+      await this.downloadApk(manifest, cacheRoot, cachePath, signal)
+      signal.throwIfAborted()
+      validCache = await verifyCachedApk(cachePath, manifest.size, manifest.sha256)
+      signal.throwIfAborted()
+      if (!validCache) {
+        await rm(cachePath, { force: true }).catch(() => undefined)
+        throw checksumMismatchError()
       }
-    })()
-    this.inFlightPrepare = run
-    return run
+    }
+    const token = this.randomBytesImpl(32).toString('base64url')
+    if (!TOKEN_PATTERN.test(token)) {
+      throw new AndroidApkError('STORAGE', '无法生成安全的下载令牌。', 'Could not generate a secure download token.')
+    }
+    const expiresAt = this.now() + ANDROID_LAN_TOKEN_TTL_MS
+    this.activeDownload = {
+      tokenHash: hashToken(token),
+      path: cachePath,
+      filename,
+      size: manifest.size,
+      sha256: manifest.sha256,
+      versionName: manifest.versionName,
+      expiresAt,
+    }
+    return { manifest, token, expiresAt }
   }
 
   async prepareLanDownload(lanBaseUrl: string): Promise<AndroidLanDownloadInfo> {
-    if (this.disposed) throw downloadCancelledError()
+    this.lifetime.signal.throwIfAborted()
     // When no prepare is currently in flight, even an invalid LAN base invalidates the old token.
     if (!this.inFlightPrepare) this.activeDownload = undefined
     const base = normalizeLanBaseUrl(lanBaseUrl)
-    const staged = await this.stageLanDownload()
-    if (this.disposed) throw downloadCancelledError()
+    this.inFlightPrepare ??= this.stageLanDownload().finally(() => {
+      this.inFlightPrepare = undefined
+    })
+    const staged = await this.inFlightPrepare
+    this.lifetime.signal.throwIfAborted()
     return {
       ok: true,
       url: `${base}/rc/app-download/${staged.token}`,
@@ -964,9 +833,7 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
       return undefined
     }
     if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return undefined
-    const actual = Buffer.from(hashToken(token), 'hex')
-    const expected = Buffer.from(active.tokenHash, 'hex')
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return undefined
+    if (!timingSafeEqual(hashToken(token), active.tokenHash)) return undefined
     return {
       path: active.path,
       size: active.size,
@@ -977,9 +844,7 @@ export class AndroidApkService implements AndroidApkDownloadHandler {
   }
 
   dispose(): void {
-    this.disposed = true
-    for (const controller of this.prepareControllers) controller.abort(downloadCancelledError())
-    this.prepareControllers.clear()
+    this.lifetime.abort(downloadCancelledError())
     this.activeDownload = undefined
     this.releaseCache = undefined
   }

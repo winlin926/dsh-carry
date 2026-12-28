@@ -1,5 +1,6 @@
 import { installEventSource } from './event-source.js'
 import { DeferredSocket } from './deferred-socket.js'
+import { createEntryTransport } from './entry-transport.js'
 import { installRouteProbe, pingRoute } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
 import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
@@ -14,16 +15,18 @@ import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import type { BootContext } from './types.js'
 
+export const INVENTORY_PATH = '/api/pluginInventory/list'
+
 function isUnsentDirectError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'directUnsent' in error && error.directUnsent === true
 }
 
-// Management reads use POST too. They must neither pause route selection nor count as uploads.
-function isPanelRead(body: RequestInit['body']) {
+// Background requests may use POST. They never block a switch and retain POST's no-replay rule.
+function isBackgroundManagement(body: RequestInit['body']) {
   if (typeof body !== 'string') return false
   try {
     const action = JSON.parse(body)?.action
-    return action === 'status' || action === 'androidAppInfo'
+    return action === 'status' || action === 'androidAppInfo' || action === 'pushHeartbeat'
   } catch {
     return false
   }
@@ -52,7 +55,10 @@ export function createRoutedFetch(
     if (target.origin !== page.origin) return originalFetch(input, init)
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const safeRead = method === 'GET' || method === 'HEAD'
-    const write = !safeRead && !(target.pathname === MANAGE_PATH && method === 'POST' && isPanelRead(init?.body))
+    const background =
+      method === 'POST' &&
+      (target.pathname === INVENTORY_PATH || (target.pathname === MANAGE_PATH && isBackgroundManagement(init?.body)))
+    const write = !safeRead && !background
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     const useDirect = !!link?.ready && (link.line === 'direct' || (write && (await link.preferDirectForWrite())))
     if (timing && write && !firstWriteTimed) {
@@ -129,11 +135,29 @@ export function createDirectControl(options: {
   timing?: LaunchTimingMark
 }): {
   link: ReturnType<typeof remoteDirect> | undefined
+  entryFetch: typeof fetch
+  unavailable: () => boolean
+  usingDocument: () => boolean
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   reprobe: (line?: 'lan' | 'public') => Promise<number | undefined>
 } {
   const { globals, context, originalFetch, runtime, onMuxLost, timing } = options
   const direct = context?.direct
+  let entry = context?.entry
+  const transport = createEntryTransport(context?.fingerprint, (next, resume, generation) => {
+    entry = next
+    link?.reconcileNetworkPolicy?.()
+    runtime.changeEntry(next, resume, generation)
+    if (allowDirect()) link?.checkLines(true)
+  })
+  const entryFetch: typeof fetch = (input, init) => {
+    if (transport?.active) {
+      const target = new URL(input instanceof Request ? input.url : String(input), location.href)
+      if (target.origin === location.origin && /^\/(?:api|rc)\//.test(target.pathname))
+        return transport.fetch(input, init)
+    }
+    return originalFetch(input, init)
+  }
   let currentRoute: 'direct' | 'upstream' = 'upstream'
   let hadMux = false
   let lastDirectTiming = ''
@@ -142,7 +166,7 @@ export function createDirectControl(options: {
   const networkHint = (): NetworkHint => {
     const nativeState = getNativeNetworkState()
     const { connection, onLine } = navigator as Navigator & { connection?: { type?: string; effectiveType?: string } }
-    const common = { entry: context?.entry, effectiveType: connection?.effectiveType }
+    const common = { entry, effectiveType: connection?.effectiveType }
     if (!nativeState) return { ...common, type: onLine === false ? 'none' : connection?.type || 'unknown' }
     const { physical, vpn } = nativeState
     return { ...common, physical, vpn, type: physical === 'unknown' && vpn ? 'vpn' : physical }
@@ -151,11 +175,15 @@ export function createDirectControl(options: {
   const directOverride = globals.__DSH_TEST_DIRECT__ as ReturnType<typeof remoteDirect> | undefined
   const routeMemory = createLocalRouteMemory()
   const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
-  const mode = () => getNativeRoutePreference() ?? (native ? 'auto' : browserMode(context?.fingerprint))
+  const mode = (bridge = getNativeBridge()) =>
+    getNativeRoutePreference(bridge) ?? (native ? 'auto' : browserMode(context?.fingerprint))
   // Native initialization is asynchronous. Never start ICE speculatively before policy is known.
   const allowDirect = () => {
-    const selected = mode()
-    return (!native || !!getNativeBridge()) && selected !== 'public-only' && selected !== 'lan-only'
+    if (transport?.active) return false
+    const bridge = getNativeBridge()
+    if (native && !bridge) return false
+    const selected = mode(bridge)
+    return selected !== 'public-only' && selected !== 'lan-only'
   }
   const localPreference = () => (mode() === 'public' ? ('public' as const) : ('lan' as const))
   const link = direct
@@ -212,17 +240,9 @@ export function createDirectControl(options: {
       }))
     : undefined
 
-  const routedFetch = createRoutedFetch(link, originalFetch, location, networkHint, timing)
+  const routedFetch = createRoutedFetch(link, entryFetch, location, networkHint, timing)
 
-  const { reprobe, unavailable } = installRouteProbe(
-    context?.entry,
-    link,
-    networkHint,
-    routedFetch,
-    runtime,
-    timing,
-    allowDirect,
-  )
+  const { reprobe, unavailable } = installRouteProbe(link, networkHint, routedFetch, runtime, timing, allowDirect)
   // A comparison must never credit a fallback response to the line that failed.
   runtime.api.measureRoute = (line) => {
     if (line === 'direct' && (!link || !allowDirect() || (!link.ready && (native || !globalThis.RTCPeerConnection))))
@@ -231,7 +251,7 @@ export function createDirectControl(options: {
   }
   async function measure(line: 'entry' | 'direct') {
     if (unavailable()) return
-    let fetchLine = originalFetch
+    let fetchLine = entryFetch
     if (line === 'direct') {
       if (!link) return
       if (!link.ready) {
@@ -241,7 +261,7 @@ export function createDirectControl(options: {
       }
       fetchLine = link.fetch
     }
-    const result = await pingRoute(fetchLine, line === 'direct' || context?.entry === 'lan')
+    const result = await pingRoute(fetchLine, line === 'direct' || entry === 'lan')
     if (!result || (line === 'direct' && (!link?.ready || !allowDirect()))) return
     const key = line === 'direct' ? 'directLatencyMs' : 'upstreamLatencyMs'
     runtime.reportLatency({ ...runtime.api.getSnapshot(), [key]: result.ms })
@@ -290,8 +310,13 @@ export function createDirectControl(options: {
       window.addEventListener(
         'dsh-rc-native-ready',
         () => {
+          if (mode() !== previous) {
+            syncPreference()
+            return
+          }
           previous = mode()
           if (allowDirect()) void link.start?.()
+          else link.reconcileNetworkPolicy?.()
         },
         { once: true },
       )
@@ -350,27 +375,21 @@ export function createDirectControl(options: {
     void navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' }).catch(() => {})
   }
 
-  let lanSettlingUntil = 0
   const watchMux = (
     socket: Pick<WebSocket, 'addEventListener' | 'close'>,
     route: 'lan' | 'public' | 'direct' | undefined,
   ) => {
     const redial = hadMux && route === 'lan'
-    let opened = false
     if (redial) timing?.('lan_dial')
     runtime.observeMux(socket, route, () => {
       if (hadMux) onMuxLost()
     })
     socket.addEventListener('open', () => {
       if (redial) timing?.('lan_open')
-      opened = true
       hadMux = true
     })
     socket.addEventListener('close', () => {
-      if (hadMux && route === 'lan') {
-        if (opened && /\bDshCarry\//.test(navigator.userAgent ?? '')) lanSettlingUntil = performance.now() + 1200
-        timing?.('lan_close')
-      }
+      if (hadMux && route === 'lan') timing?.('lan_close')
     })
   }
 
@@ -383,6 +402,7 @@ export function createDirectControl(options: {
       off()
       window.removeEventListener('online', resume)
       window.removeEventListener('dsh-rc-network-changed', resume)
+      window.removeEventListener('dsh-rc-entry-changed', resume)
     }
     const run = () => {
       if (unavailable()) {
@@ -399,9 +419,10 @@ export function createDirectControl(options: {
       else timer ??= setTimeout(run, 2800)
     }
     const off = runtime.api.subscribe(resume)
-    if (!unavailable()) timer = setTimeout(run, primary ? Math.max(0, lanSettlingUntil - performance.now()) : 2800)
+    if (!unavailable()) timer = setTimeout(run, primary ? 0 : 2800)
     window.addEventListener('online', resume)
     window.addEventListener('dsh-rc-network-changed', resume)
+    window.addEventListener('dsh-rc-entry-changed', resume)
     return cancel
   }
 
@@ -409,7 +430,6 @@ export function createDirectControl(options: {
   globals.WebSocket = new Proxy(OriginalSocket, {
     construct(Target, args: [string | URL, (string | string[])?]) {
       const [url, protocols] = args
-      // A same-origin socket rides the direct line while it is up; anything else is a plain socket.
       const target = new URL(String(url), location.href)
       const localSocket =
         target.host === location.host &&
@@ -419,28 +439,24 @@ export function createDirectControl(options: {
             ? location.protocol === 'http:'
             : target.origin === location.origin)
       const mux = localSocket && target.pathname === '/api/remote.mux'
+      const workspace = localSocket && (target.pathname.startsWith('/api/') || target.pathname === '/rc/sse')
       if (link?.line === 'direct' && localSocket) {
         const socket = link.socket(String(url), protocols)
         if (mux) watchMux(socket, 'direct')
         return socket as unknown as WebSocket
       }
       const open = () => {
-        const socket = new Target(url, protocols)
-        if (localSocket && !mux && context?.entry === 'lan' && hadMux) {
+        const socket = workspace && transport?.active ? transport.socket(target, protocols) : new Target(url, protocols)
+        if (localSocket && !mux && entry === 'lan' && hadMux) {
           timing?.('aux_dial')
           socket.addEventListener('open', () => timing?.('aux_open'), { once: true })
         }
-        if (mux) watchMux(socket, context?.entry)
+        if (mux) watchMux(socket, entry)
         return socket
       }
-      // A socket can fail before Android reports that Wi-Fi disappeared.
-      // Do not race the transport notification with a dial over cellular.
-      if (
-        localSocket &&
-        context?.entry === 'lan' &&
-        (!mux || hadMux) &&
-        (unavailable() || performance.now() < lanSettlingUntil)
-      ) {
+      // Recheck the network at dial time. The session gets the first turn after a loss.
+      const recovering = native && hadMux && runtime.api.getSnapshot().phase === 'reconnecting'
+      if (localSocket && entry === 'lan' && (!mux || hadMux) && (unavailable() || recovering)) {
         timing?.(mux ? 'lan_deferred' : 'aux_deferred')
         return new DeferredSocket(target.href, (start) => waitForLan(start, mux), open) as unknown as WebSocket
       }
@@ -452,11 +468,18 @@ export function createDirectControl(options: {
     globals,
     unavailable,
     waitForLan,
-    yieldToSession: () => context?.entry === 'lan' && hadMux && runtime.api.getSnapshot().phase === 'reconnecting',
+    yieldToSession: () => entry === 'lan' && hadMux && runtime.api.getSnapshot().phase === 'reconnecting',
     probe: () => {
       void link?.probe()
     },
   })
 
-  return { link, routedFetch, reprobe }
+  return {
+    link,
+    routedFetch,
+    entryFetch,
+    reprobe,
+    unavailable,
+    usingDocument: () => !transport?.active && link?.line !== 'direct',
+  }
 }

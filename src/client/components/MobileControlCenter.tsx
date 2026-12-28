@@ -1,6 +1,5 @@
 import * as React from 'react'
 import {
-  latencyTone,
   localizedMessage,
   remoteAdvice,
   remoteDiagnostics,
@@ -12,8 +11,9 @@ import {
 import type { MobileStatus } from '../../shared/manage-contract.js'
 import type { RemoteRuntime } from '../../remote-runtime.js'
 import { clearMobileAssetCaches } from '../../pwa-paths.js'
-import { browserMode, saveBrowserMode, type ConnectionMode } from '../../shared/connection-mode.js'
-import { getNativeBridge, getNativeRoutePreference } from '../../shared/native-bridge.js'
+import { LatencyReading, MobileRoutePicker } from './MobileRoutePicker.js'
+import { BellIcon, SwitchRow } from './MobileSwitch.js'
+import { getNativeBridge } from '../../shared/native-bridge.js'
 import { AndroidAppOffer } from './AndroidAppOffer.js'
 import { NameEditor, useInlineEdit } from './InlineEdit.js'
 import {
@@ -24,9 +24,9 @@ import {
   isIosBrowser,
   isOlderAppVersion,
   isStandalonePwa,
+  openNativeSettings,
   readStorage,
   readWakeLockBootState,
-  measureBrowserRoutes,
   writeStorage,
 } from './mobile-control-helpers.js'
 import {
@@ -37,7 +37,9 @@ import {
   DeviceIcon,
   GitHubIcon,
   InlineNotice,
+  MoreIcon,
   PencilIcon,
+  PhoneGlyphIcon,
   RefreshIcon,
   useText,
 } from './Primitives.js'
@@ -54,56 +56,12 @@ export interface MobileControlCenterProps {
   onClearError?: () => void
   disabled: boolean
   workingAction: string
+  pendingKeepAwake?: boolean
   feedback: { target: string; text: string } | null
   children?: React.ReactNode
   copy: (value: string, target: string) => Promise<void>
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   locale?: ClientLocale
-}
-
-function SwitchRow({
-  title,
-  note,
-  action,
-  checked,
-  disabled,
-  onChange,
-  nested,
-}: {
-  title: string
-  note?: string
-  action?: string
-  checked?: boolean
-  disabled?: boolean
-  onChange: (enabled: boolean) => void
-  nested?: boolean
-}) {
-  if (checked === undefined) {
-    return (
-      <div className="dsrc-m-row" aria-busy="true">
-        <strong>{title}</strong>
-        <span aria-hidden="true">…</span>
-      </div>
-    )
-  }
-  return (
-    <label className={nested ? 'dsrc-m-row is-sub' : 'dsrc-m-row'}>
-      <span className="dsrc-m-copy">
-        <strong>{title}</strong>
-        {note && <span>{note}</span>}
-      </span>
-      <input
-        className="dsrc-m-switch"
-        type="checkbox"
-        role="switch"
-        data-action={action}
-        aria-checked={checked}
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.checked)}
-      />
-    </label>
-  )
 }
 
 const noSubscribe = () => () => {}
@@ -112,12 +70,10 @@ function MobileLatency({
   remote,
   selfDevice,
   activeRoute,
-  locale,
-}: Pick<MobileControlCenterProps, 'runtime' | 'remote' | 'locale'> & {
+}: Pick<MobileControlCenterProps, 'runtime' | 'remote'> & {
   selfDevice?: MobileStatus['devices'][number]
   activeRoute: RemoteSnapshot['route']
 }) {
-  const text = useText(locale)
   const reading = () => {
     const current = runtime?.getSnapshot() ?? remote
     return activeRoute === 'direct' ? current?.directLatencyMs : current?.upstreamLatencyMs
@@ -125,20 +81,7 @@ function MobileLatency({
   const measured = React.useSyncExternalStore(runtime?.subscribe ?? noSubscribe, reading, reading)
   const latency =
     measured ?? (selfDevice?.route === activeRoute && selfDevice?.online ? selfDevice.latencyMs : undefined)
-  const tone = latencyTone(latency)
-  const quality =
-    tone &&
-    {
-      good: text('流畅', 'Fast'),
-      fair: text('一般', 'Fair'),
-      poor: text('延迟高', 'High latency'),
-    }[tone]
-  return tone ? (
-    <span className="dsrc-m-latency" data-tone={tone} title={quality}>
-      <strong>{latency}</strong> ms
-      <span>{quality}</span>
-    </span>
-  ) : null
+  return <LatencyReading ms={latency} />
 }
 
 export function MobileControlCenter({
@@ -150,6 +93,7 @@ export function MobileControlCenter({
   onClearError,
   disabled,
   workingAction,
+  pendingKeepAwake,
   feedback,
   children,
   copy,
@@ -158,14 +102,11 @@ export function MobileControlCenter({
 }: MobileControlCenterProps): React.ReactElement {
   const text = useText(locale)
 
-  const selfDevice =
-    (state?.currentDeviceId ? state.devices.find((entry) => entry.id === state.currentDeviceId) : undefined) ??
-    (state?.devices.length === 1 ? state.devices[0] : undefined)
-
-  const [readings, setReadings] = React.useState<
-    { route: 'lan' | 'public' | 'direct' | 'current'; ms?: number | null }[]
-  >([])
-  const [reprobeNote, setReprobeNote] = React.useState('')
+  const selfDevice = state?.currentDeviceId
+    ? state.devices.find((device) => device.id === state.currentDeviceId)
+    : state?.devices.length === 1
+      ? state.devices[0]
+      : undefined
   const [wakeLockOn, setWakeLockOn] = React.useState(() =>
     readWakeLockBootState()?.error ? false : readStorage(WAKELOCK_KEY) === '1',
   )
@@ -175,7 +116,9 @@ export function MobileControlCenter({
   const [httpAlertsOn, setHttpAlertsOn] = React.useState(() => readStorage(HTTP_ALERTS_KEY) === '1')
 
   const nameEditor = useInlineEdit()
-  const [unpairOpen, setUnpairOpen] = React.useState(false)
+  const [unpairTarget, setUnpairTarget] = React.useState<string>()
+  const unpairOpen = !!unpairTarget && unpairTarget === selfDevice?.id
+  if (unpairTarget && !unpairOpen) setUnpairTarget(undefined)
   const [dismissedError, setDismissedError] = React.useState('')
   const [clearCacheOpen, setClearCacheOpen] = React.useState(false)
   const [clearingCache, setClearingCache] = React.useState(false)
@@ -200,6 +143,10 @@ export function MobileControlCenter({
 
   const app = useMobileAndroidApp({ nativeBridge, runtime, entry: remote?.entry ?? state?.entry, locale, text })
   const { backgroundNotify, handleToggleBackgroundNotify, installedAppVersion } = app
+  const notifyOn =
+    backgroundNotify.pending === true && !backgroundNotify.permissionGranted
+      ? backgroundNotify.enabled
+      : (backgroundNotify.pending ?? backgroundNotify.enabled)
   // Android < 1.3.4 native Settings only clears Gecko disk cache, not SW CacheStorage; keep web fallback available.
   const nativeMissingSwCacheClear =
     nativeBridge !== null && installedAppVersion.length > 0 && isOlderAppVersion(installedAppVersion, '1.3.4')
@@ -208,15 +155,12 @@ export function MobileControlCenter({
   const {
     pushBusy,
     pushError,
-    pushGuide,
-    setPushGuide,
     localNotifyOn,
     webPushApiAvailable,
     pushEnabled,
     effectivePushOn,
     approvalsEnabled,
     taskCompleteEnabled,
-    subscribePush,
     handleTogglePush,
     handleTogglePushPref,
   } = useMobilePush({ push: state?.push, known: !!state, disabled, secureContext, act, text })
@@ -228,14 +172,15 @@ export function MobileControlCenter({
         'function')
 
   const hostsAvailable = !!state && canOpenHostsPage(state)
-  const nativePreference = getNativeRoutePreference()
   const canOpenAppSettings = typeof nativeBridge?.openAppSettings === 'function'
+  const [settingsFailed, setSettingsFailed] = React.useState(false)
   const canOpenHostList = typeof nativeBridge?.openHostList === 'function'
   const isHostOnline = remote ? remote.phase === 'connected' : !!state?.enabled && !statusError
-  const keepAwakeOn = state ? Boolean(state.keepAwake) : undefined
+  const keepAwakeOn = state ? (pendingKeepAwake ?? Boolean(state.keepAwake)) : undefined
   const keepAwakeUnsupported = state?.keepAwakeState?.supported === false
   const keepAwakeError = localizedMessage(state?.keepAwakeState?.errorLocalized, state?.keepAwakeState?.error, locale)
-  const keepAwakeDisabled = disabled || !!statusError || !isHostOnline || keepAwakeUnsupported
+  const hostUnavailable = !!statusError || !isHostOnline
+  const keepAwakeDisabled = disabled || hostUnavailable || keepAwakeUnsupported
 
   // Remember relay /hosts capability for the boot disconnected modal if authorization is later revoked.
   React.useEffect(() => {
@@ -272,19 +217,6 @@ export function MobileControlCenter({
   }, [])
 
   const hostName = state?.hostAlias?.trim() || state?.node.name || text('当前电脑', 'This computer')
-  const [routeDetails, setRouteDetails] = React.useState(false)
-  const fingerprint = runtime?.fingerprint ?? state?.node.fingerprint
-  const mode = nativePreference ?? browserMode(fingerprint)
-  const entry = remote?.entry ?? state?.entry ?? (remote?.route === 'lan' ? 'lan' : 'public')
-  const entryMode: ConnectionMode = entry === 'lan' ? 'lan-only' : 'public-only'
-  const modeLabel = (value: typeof mode) =>
-    ({
-      auto: text('自动选路', 'Automatic'),
-      'lan-only': text('仅使用局域网', 'LAN only'),
-      'public-only': text('仅使用公网', 'Public only'),
-      lan: text('局域网优先', 'Prefer LAN'),
-      public: text('公网优先', 'Prefer public'),
-    })[value]
   const activeRoute = remote?.route ?? selfDevice?.route ?? state?.entry
   const connectionLabel =
     remote?.phase === 'blocked'
@@ -310,33 +242,6 @@ export function MobileControlCenter({
     remote?.reason && Object.hasOwn(remoteAdvice, remote.reason)
       ? remoteAdvice[remote.reason]
       : remoteAdvice['host-unavailable']
-
-  const handleSelectMode = (next: ConnectionMode) => {
-    if (!fingerprint || mode === next) return
-    if (next !== 'auto' && document.documentElement.hasAttribute('data-dsh-rc-writing')) {
-      setReprobeNote(text('请等待传输结束', 'Wait for transfer'))
-      return
-    }
-    if (!saveBrowserMode(fingerprint, next)) setReprobeNote(text('无法保存设置', 'Could not save'))
-  }
-
-  const nativeRoutes = !!nativePreference && canOpenAppSettings
-  const checkingRoute = readings.some(({ ms }) => ms === undefined)
-  const checkRoutes = React.useCallback(() => {
-    setReprobeNote('')
-    const jobs = measureBrowserRoutes(entry, mode !== 'lan-only' && mode !== 'public-only')
-    setReadings(jobs)
-    for (const job of jobs) {
-      void Promise.resolve(job.reading)
-        .catch(() => undefined)
-        .then((ms) => {
-          setReadings((rows) => rows.map((row) => (row === job ? { route: job.route, ms: ms ?? null } : row)))
-        })
-    }
-  }, [entry, mode])
-  React.useEffect(() => {
-    if (routeDetails && !nativeRoutes) checkRoutes()
-  }, [routeDetails, nativeRoutes, checkRoutes])
 
   const handleToggleWakeLock = (next: boolean) => {
     setWakeLockOn(next)
@@ -364,7 +269,7 @@ export function MobileControlCenter({
     const ok = await act('unpairSelf')
     if (ok) {
       nativeBridge?.reportAccessRevoked?.()
-      setUnpairOpen(false)
+      setUnpairTarget(undefined)
       setDismissedError('')
       onClearError?.()
     }
@@ -408,11 +313,11 @@ export function MobileControlCenter({
       {(canOpenHostList || hostsAvailable) && <ChevronDownIcon />}
     </>
   )
-  const routesId = React.useId()
 
   return (
     <div
       className="dsrc dsrc-mobile-root dsrc-mobile-center"
+      lang={text('zh', 'en')}
       data-dsh-plugin="dsh-remote-connect"
       data-section="mobile-control-center"
     >
@@ -420,15 +325,13 @@ export function MobileControlCenter({
         <h2>{text('远程控制', 'Remote Control')}</h2>
       </header>
       {children}
+      {!unpairOpen && error && error !== keepAwakeError && <InlineNotice tone="danger">{error}</InlineNotice>}
       <section
-        className="dsrc-m-section"
+        className="dsrc-m-connection"
         data-section="mobile-connection"
         aria-label={text('电脑连接', 'Computer connection')}
       >
         <div className="dsrc-m-host">
-          <span className="dsrc-m-computer">
-            <DeviceIcon />
-          </span>
           <div className="dsrc-m-copy">
             {canOpenHostList ? (
               <button
@@ -452,132 +355,80 @@ export function MobileControlCenter({
             </span>
           </div>
           {isHostOnline && (
-            <MobileLatency
-              runtime={runtime}
-              remote={remote}
-              selfDevice={selfDevice}
-              activeRoute={activeRoute}
-              locale={locale}
-            />
+            <MobileLatency runtime={runtime} remote={remote} selfDevice={selfDevice} activeRoute={activeRoute} />
           )}
         </div>
-        {showTopDiagnostics && (
-          <section
-            className="dsrc-mobile-diag-alert"
-            data-section="mobile-diagnostics-alert"
-            aria-label={text('连接诊断', 'Connection diagnostics')}
-          >
-            <p role="status">{text(advise.zh, advise.en)}</p>
-            {diagnostics}
-          </section>
-        )}
-        <div className="dsrc-m-group">
-          <button
-            type="button"
-            className="dsrc-m-row"
-            data-action={nativeRoutes ? 'choose-native-route' : 'choose-browser-route'}
-            aria-expanded={nativeRoutes ? undefined : routeDetails}
-            aria-controls={nativeRoutes ? undefined : routesId}
-            onClick={() => (nativeRoutes ? nativeBridge?.openAppSettings?.('routes') : setRouteDetails(!routeDetails))}
-          >
-            <strong>{text('连接方式', 'Connection mode')}</strong>
-            <span className="dsrc-m-mode">{modeLabel(mode)}</span>
-            <ChevronDownIcon className="dsrc-m-chevron" />
-          </button>
-          {!nativeRoutes && (
-            <div className="dsrc-m-route-block" id={routesId} hidden={!routeDetails}>
-              {!nativePreference && (
-                <fieldset className="dsrc-m-seg" aria-label={text('连接方式', 'Connection mode')}>
-                  {(['auto', entryMode] as const).map((value) => (
-                    <button
-                      type="button"
-                      key={value}
-                      data-line={value}
-                      aria-pressed={mode === value}
-                      disabled={!fingerprint}
-                      onClick={() => handleSelectMode(value)}
-                    >
-                      {modeLabel(value)}
-                    </button>
-                  ))}
-                </fieldset>
-              )}
-              <div className="dsrc-m-readings" aria-live="polite">
-                {readings.map(({ route, ms }) => (
-                  <div key={route} data-route={route}>
-                    <span>
-                      {route === 'current' ? text('本次检测', 'Result') : routeName(route)}
-                      {isHostOnline && route === activeRoute && text(' · 当前', ' · Active')}
-                    </span>
-                    <strong>
-                      {ms === undefined
-                        ? text('检测中…', 'Checking…')
-                        : ms === null
-                          ? text('未响应', 'No response')
-                          : `${ms} ms`}
-                    </strong>
-                  </div>
-                ))}
-              </div>
-              <div className="dsrc-m-route-bottom">
-                <span role="status">
-                  {reprobeNote ||
-                    (nativePreference && text('请在 App 中更改连接方式。', 'Change the connection mode in the app.'))}
-                </span>
-                <button
-                  type="button"
-                  disabled={checkingRoute}
-                  className="dsrc-m-link"
-                  data-action="reprobe-route"
-                  onClick={checkRoutes}
-                >
-                  <RefreshIcon />
-                  {checkingRoute ? text('检测中…', 'Checking…') : text('重新检测', 'Check again')}
-                </button>
-              </div>
-            </div>
-          )}
+        <MobileRoutePicker
+          nativeBridge={nativeBridge}
+          fingerprint={runtime?.fingerprint ?? state?.node.fingerprint}
+          entry={remote?.entry ?? state?.entry ?? (remote?.route === 'lan' ? 'lan' : 'public')}
+          activeRoute={isHostOnline ? activeRoute : undefined}
+          routeName={routeName}
+          locale={locale}
+        />
+      </section>
+      {showTopDiagnostics && (
+        <section
+          className="dsrc-mobile-diag-alert"
+          data-section="mobile-diagnostics-alert"
+          aria-label={text('连接诊断', 'Connection diagnostics')}
+        >
+          <p role="status">{text(advise.zh, advise.en)}</p>
+          {diagnostics}
+        </section>
+      )}
+      <section
+        className="dsrc-m-section"
+        data-section="mobile-experience"
+        aria-label={text('快捷控制', 'Quick controls')}
+      >
+        <div className={backgroundNotify.supported ? 'dsrc-m-controls is-quick' : 'dsrc-m-controls'}>
           <SwitchRow
+            icon={<DeviceIcon />}
             title={text('电脑防休眠', 'Keep computer awake')}
             action="toggle-keep-awake"
+            unavailable={hostUnavailable}
+            busy={pendingKeepAwake !== undefined}
             note={
-              keepAwakeError ||
-              (keepAwakeUnsupported ? text('此电脑不支持', 'Unavailable on this computer') : undefined)
+              !keepAwakeError && keepAwakeUnsupported ? text('此电脑不支持', 'Unavailable on this computer') : undefined
             }
             checked={keepAwakeOn}
             disabled={keepAwakeDisabled}
-            onChange={(enabled) => void act('keepAwake', { enabled })}
+            onChange={(enabled) => {
+              const write = act('keepAwake', { enabled })
+              if (!runtime) return write
+            }}
           />
-        </div>
-      </section>
-
-      <section className="dsrc-m-section" data-section="mobile-experience" aria-label={text('当前手机', 'This phone')}>
-        {pushError ? <InlineNotice tone="danger">{pushError}</InlineNotice> : null}
-        <div className="dsrc-m-group">
+          {keepAwakeError && (
+            <p className="dsrc-m-note" role="alert">
+              {keepAwakeError}
+            </p>
+          )}
           {nativeBridge ? (
             backgroundNotify.supported ? (
               <>
                 <SwitchRow
+                  icon={<BellIcon />}
                   title={text('后台通知', 'Background alerts')}
                   action="toggle-background-notify"
-                  note={
-                    backgroundNotify.enabled && backgroundNotify.targetName && backgroundNotify.targetName !== hostName
-                      ? text(
-                          `正在接收 ${backgroundNotify.targetName} 的提醒`,
-                          `Receiving alerts from ${backgroundNotify.targetName}`,
-                        )
-                      : undefined
-                  }
-                  checked={backgroundNotify.enabled}
+                  busy={backgroundNotify.pending !== undefined}
+                  checked={notifyOn}
                   onChange={handleToggleBackgroundNotify}
                 />
                 {backgroundNotify.error ? (
                   <p className="dsrc-m-note" data-banner="native-background-notify-error" role="alert">
                     {backgroundNotify.error}
                   </p>
-                ) : backgroundNotify.enabled && !backgroundNotify.permissionGranted ? (
+                ) : notifyOn && !backgroundNotify.permissionGranted ? (
                   <p className="dsrc-m-note" data-banner="native-background-notify-permission">
                     {text('请在系统设置中允许通知', 'Allow notifications in system settings')}
+                  </p>
+                ) : notifyOn && backgroundNotify.targetName && backgroundNotify.targetName !== hostName ? (
+                  <p className="dsrc-m-note">
+                    {text(
+                      `正在接收 ${backgroundNotify.targetName} 的提醒`,
+                      `Receiving alerts from ${backgroundNotify.targetName}`,
+                    )}
                   </p>
                 ) : null}
               </>
@@ -589,6 +440,7 @@ export function MobileControlCenter({
           ) : !secureContext ? (
             <div data-banner="http-push-fallback">
               <SwitchRow
+                icon={<BellIcon />}
                 title={text('后台标签页提醒', 'Tab alerts')}
                 note={text('当前连接不支持锁屏推送', 'Lock-screen push unavailable on this connection')}
                 checked={httpAlertsOn}
@@ -605,12 +457,20 @@ export function MobileControlCenter({
           ) : (
             <>
               <SwitchRow
+                icon={<BellIcon />}
                 title={text('消息通知', 'Push notifications')}
                 action="toggle-push"
+                unavailable={hostUnavailable}
+                busy={pushBusy}
                 checked={state ? effectivePushOn : undefined}
                 disabled={disabled || pushBusy || (!effectivePushOn && !webPushApiAvailable)}
                 onChange={(enabled) => void handleTogglePush(enabled)}
               />
+              {pushError && (
+                <p className="dsrc-m-note" role="alert">
+                  {pushError}
+                </p>
+              )}
               {localNotifyOn && !pushEnabled && (
                 <p className="dsrc-m-note" data-banner="local-notify-mode">
                   {text('保持浏览器打开即可接收提醒', 'Keep this browser open to receive alerts')}
@@ -639,7 +499,8 @@ export function MobileControlCenter({
             </>
           )}
           <SwitchRow
-            title={text('手机屏幕常亮', 'Keep screen on')}
+            icon={<PhoneGlyphIcon />}
+            title={text('手机常亮', 'Keep screen on')}
             action="toggle-wakelock"
             note={
               !wakeLockSupported && !wakeLockError ? text('此浏览器不支持', 'Unavailable in this browser') : undefined
@@ -655,135 +516,120 @@ export function MobileControlCenter({
                 : text('浏览器或省电模式阻止了屏幕常亮', 'Your browser or battery saver blocked screen wake lock.')}
             </p>
           )}
-          <details className="dsrc-m-more" data-section="mobile-more">
-            <summary className="dsrc-m-row">
-              {text('更多设置', 'More settings')}
-              <ChevronDownIcon className="dsrc-m-chevron" />
-            </summary>
-            {canOpenAppSettings && (
-              <button
-                type="button"
-                className="dsrc-m-row"
-                data-action="open-app-settings"
-                onClick={() => nativeBridge?.openAppSettings?.()}
-              >
-                {text('App 设置', 'App settings')}
-                <ChevronDownIcon className="dsrc-m-chevron" />
-              </button>
-            )}
-            {nameEditor.editing ? (
-              <NameEditor
-                kind="device"
-                name={selfDevice?.name ?? ''}
-                editor={nameEditor}
-                locale={locale}
-                disabled={disabled}
-                onSave={(name) => act('renameSelf', { name })}
-              />
-            ) : (
-              <button
-                type="button"
-                className="dsrc-m-row"
-                data-action="rename-self"
-                ref={nameEditor.trigger}
-                disabled={disabled}
-                aria-label={`${text('修改本手机名称', 'Rename this phone')} · ${deviceTitle}`}
-                onClick={nameEditor.begin}
-              >
-                <span className="dsrc-m-copy">
-                  <strong>{deviceTitle}</strong>
-                  {selfDevice && (
-                    <span>
-                      {text('首次配对 ', 'Paired ')}
-                      {when(selfDevice.createdAt, locale)}
-                    </span>
-                  )}
-                </span>
-                <PencilIcon />
-              </button>
-            )}
-            {remote && !showTopDiagnostics && diagnostics}
-            {showClearAssetCache && (
-              <button
-                type="button"
-                className="dsrc-m-row"
-                data-action="clear-asset-cache"
-                disabled={clearingCache}
-                onClick={() => {
-                  setClearCacheError('')
-                  setClearCacheOpen(true)
-                }}
-              >
-                <span>{text('清除资源缓存', 'Clear cached assets')}</span>
-                <RefreshIcon />
-              </button>
-            )}
-            <a
-              className="dsrc-m-row"
-              href="https://github.com/winlin926/dsh-carry"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="DSH Carry · GitHub"
-            >
-              <span>DSH Carry</span>
-              {(state?.version || remote?.version) && (
-                <span className="dsrc-m-version">v{state?.version ?? remote?.version}</span>
-              )}
-              <GitHubIcon />
-            </a>
+        </div>
+      </section>
+      <details
+        className="dsrc-m-more"
+        data-section="mobile-more"
+        onToggle={({ currentTarget }) => {
+          if (currentTarget.open) currentTarget.scrollIntoView?.({ block: 'nearest' })
+        }}
+        onTransitionEnd={({ currentTarget, propertyName }) => {
+          if (currentTarget.open && propertyName === 'grid-template-rows') {
+            currentTarget.scrollIntoView({ block: 'nearest' })
+          }
+        }}
+      >
+        <summary className="dsrc-m-row">
+          <MoreIcon />
+          <strong>{text('更多', 'More')}</strong>
+          <ChevronDownIcon className="dsrc-m-chevron" />
+        </summary>
+        <div className="dsrc-m-options">
+          {nameEditor.editing ? (
+            <NameEditor
+              key={selfDevice?.id}
+              kind="device"
+              name={selfDevice?.name ?? ''}
+              editor={nameEditor}
+              locale={locale}
+              disabled={disabled}
+              onSave={(name) => act('renameSelf', { name })}
+            />
+          ) : (
             <button
               type="button"
               className="dsrc-m-row"
-              data-action="unpair-self"
+              data-action="rename-self"
+              ref={nameEditor.trigger}
               disabled={disabled}
+              aria-label={`${text('修改本手机名称', 'Rename this phone')} · ${deviceTitle}`}
+              onClick={nameEditor.begin}
+            >
+              <PhoneGlyphIcon />
+              <span className="dsrc-m-copy">
+                <strong>{deviceTitle}</strong>
+                {selfDevice && (
+                  <span>
+                    {text('首次配对 ', 'Paired ')}
+                    {when(selfDevice.createdAt, locale)}
+                  </span>
+                )}
+              </span>
+              <PencilIcon />
+            </button>
+          )}
+          {canOpenAppSettings && (
+            <button
+              type="button"
+              className="dsrc-m-row"
+              data-action="open-app-settings"
+              onClick={() => setSettingsFailed(!openNativeSettings(nativeBridge))}
+            >
+              {text('设置', 'Settings')}
+              <ChevronDownIcon className="dsrc-m-chevron" />
+            </button>
+          )}
+          {canOpenAppSettings && settingsFailed && (
+            <p className="dsrc-m-note" role="alert">
+              {text('无法打开设置，请从电脑列表进入。', 'Could not open settings. Try the computer list.')}
+            </p>
+          )}
+          {remote && !showTopDiagnostics && diagnostics}
+          {showClearAssetCache && (
+            <button
+              type="button"
+              className="dsrc-m-row"
+              data-action="clear-asset-cache"
+              disabled={clearingCache}
               onClick={() => {
-                setDismissedError(error)
-                onClearError?.()
-                setUnpairOpen(true)
+                setClearCacheError('')
+                setClearCacheOpen(true)
               }}
             >
-              {text('解除配对', 'Unpair this phone')}
+              <span>{text('清除资源缓存', 'Clear cached assets')}</span>
+              <RefreshIcon />
             </button>
-          </details>
+          )}
+          <a
+            className="dsrc-m-row"
+            href="https://github.com/winlin926/dsh-carry"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="DSH Carry · GitHub"
+          >
+            <span>DSH Carry</span>
+            {(state?.version || remote?.version) && (
+              <span className="dsrc-m-version">v{state?.version ?? remote?.version}</span>
+            )}
+            <GitHubIcon />
+          </a>
+          <button
+            type="button"
+            className="dsrc-m-row"
+            data-action="unpair-self"
+            disabled={disabled}
+            onClick={() => {
+              setDismissedError(error)
+              onClearError?.()
+              setUnpairTarget(selfDevice?.id)
+            }}
+          >
+            {text('解除配对', 'Unpair this phone')}
+          </button>
         </div>
-      </section>
+      </details>
       <AndroidAppOffer app={app} text={text} />
-      <ConfirmDialog
-        open={pushGuide !== null}
-        title={
-          pushGuide === 'blocked'
-            ? text('通知已被阻止', 'Notifications blocked')
-            : text('开启消息通知？', 'Enable push notifications?')
-        }
-        description={
-          pushGuide === 'blocked'
-            ? isIosBrowser()
-              ? text(
-                  '请在「设置」的「通知」中允许本应用发送通知，然后重试。',
-                  'Allow notifications for this app in Settings → Notifications, then try again.',
-                )
-              : text(
-                  '请在浏览器的网站设置中允许通知，然后重试。',
-                  'Allow notifications in your browser’s site settings, then try again.',
-                )
-            : text(
-                '允许浏览器发送通知，以接收审批和任务提醒。',
-                'Allow browser notifications to receive approval and task alerts.',
-              )
-        }
-        confirmLabel={
-          pushBusy
-            ? text('正在开启…', 'Enabling…')
-            : pushGuide === 'blocked'
-              ? text('重试', 'Retry')
-              : text('允许', 'Allow')
-        }
-        cancelLabel={pushGuide === 'blocked' ? text('知道了', 'Close') : text('暂不开启', 'Not now')}
-        busy={pushBusy}
-        onConfirm={() => void subscribePush()}
-        onCancel={() => setPushGuide(null)}
-      />
-
       <ConfirmDialog
         open={clearCacheOpen}
         title={text('清除资源缓存？', 'Clear cached assets?')}
@@ -817,7 +663,7 @@ export function MobileControlCenter({
         onConfirm={() => void handleConfirmUnpair()}
         onCancel={() => {
           setDismissedError(error)
-          setUnpairOpen(false)
+          setUnpairTarget(undefined)
           onClearError?.()
         }}
       />

@@ -27,7 +27,6 @@ internal fun SessionWebViewActivity.downloadAttachment(
     if (!HostUrlPolicy.sameOrigin(url, expectedOrigin)) {
         // Cross-origin downloads leave the app: no app cookies are attached by us.
         openInBrowser(uri)
-        Toast.makeText(this, getString(R.string.session_toast_cross_origin_download), Toast.LENGTH_SHORT).show()
         return
     }
     val fileName = safeFileName(URLUtil.guessFileName(url, contentDisposition, mimetype))
@@ -52,7 +51,6 @@ internal fun SessionWebViewActivity.downloadAttachment(
             try {
                 val manager = getSystemService(android.content.Context.DOWNLOAD_SERVICE) as DownloadManager
                 manager.enqueue(request)
-                Toast.makeText(this, getString(R.string.session_toast_download_started, fileName), Toast.LENGTH_SHORT).show()
             } catch (_: Exception) {
                 Toast.makeText(this, getString(R.string.session_toast_download_failed), Toast.LENGTH_SHORT).show()
             }

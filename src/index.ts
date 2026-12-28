@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { MANAGE_PATH, REMOTE_MARK } from './gateway.js'
 import { loadHostIdentity } from './host-identity.js'
 import { HostController } from './host/controller.js'
+import { installInventoryCache } from './host/inventory.js'
 import { createManageHandler } from './host/manage.js'
 import { hostCookie, lanAddresses, type HostUpstreamAuthentication, readConnectionService } from './host/network.js'
 import type { HostPluginConfig } from './host/types.js'
@@ -97,6 +98,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
   const storage = join(baseHome, 'dsh-remote-connect', profileName)
   const legacyStorage = join(baseHome, 'dsh-roam')
   mkdirSync(storage, { recursive: true })
+  installInventoryCache(ctx, storage)
 
   // One identity per profile: the gateway advertises it now, and any future local service reuses the
   // same file, so the Host keeps one hostId across restarts and never shares a pairing/cache scope.
@@ -343,9 +345,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       }
       await activeController.restoreConnection()
     } catch (failure) {
+      const inactive = isScopeInactive()
       await teardown()
-      if (isScopeInactive()) return
-      throw failure
+      if (!inactive) throw failure
     }
   })
 }

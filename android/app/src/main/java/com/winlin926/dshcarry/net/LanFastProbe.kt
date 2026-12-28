@@ -1,18 +1,19 @@
 package com.winlin926.dshcarry.net
 
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Hard-deadline LAN liveness probe for the launch fast path. Uses the same discovery endpoint as
@@ -22,18 +23,14 @@ import kotlinx.coroutines.withContext
 internal object LanFastProbe {
     suspend fun probe(rawOrigin: String, timeoutMs: Long = 200L): ProbeResult {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return ProbeResult.OFFLINE
-        val budget = timeoutMs.coerceIn(1L, 2_000L)
         return withContext(Dispatchers.IO) {
-            val call = HttpProbeCall(origin, budget.toInt(), budget.toInt())
-            val timer = CoroutineScope(Dispatchers.Default).launch {
-                delay(budget)
-                call.cancel()
-            }
-            try {
-                call.execute()
-            } finally {
-                timer.cancel()
-            }
+            val call = HttpProbeCall(origin, timeoutMs.toInt(), timeoutMs.toInt())
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine { result ->
+                    result.invokeOnCancellation { Dispatchers.IO.dispatch(result.context) { call.cancel() } }
+                    result.resume(call.execute())
+                }
+            } ?: ProbeResult.UNKNOWN
         }
     }
 
@@ -49,10 +46,10 @@ internal object LanFastProbe {
         probeFn: suspend (String, Long) -> ProbeResult = LanFastProbe::probe,
         verify: suspend (String) -> Boolean = { true },
     ): ParallelProbeMatch? {
-        val normalized = candidates.mapNotNull { HostUrlPolicy.normalizeHostOrigin(it) }.distinct()
-        if (normalized.isEmpty()) return null
+        val budgets = candidates.mapNotNull(HostUrlPolicy::normalizeHostOrigin).associateWith { budgetMs }
+        if (budgets.isEmpty()) return null
         val probes = LanPrefetcher(nowMs = nowMs, probeFn = probeFn)
-        return probes.probeNow(normalized, budgetMs).awaitFirstMatch(expectedFingerprint, verify = verify)
+        return probes.probeNow(budgets).awaitFirstMatch(expectedFingerprint, verify = verify)
     }
 
     /**
@@ -82,24 +79,6 @@ internal object LanFastProbe {
             fingerprint = match.result.fingerprint,
         )
     }
-
-    internal suspend fun probeWithSingleRetry(
-        origin: String,
-        budgetMs: Long,
-        startedAtMs: Long,
-        nowMs: () -> Long,
-        probeFn: suspend (String, Long) -> ProbeResult,
-    ): ProbeResult {
-        val firstBudget = (budgetMs * 2L / 3L).coerceAtLeast(1L)
-        val first = probeFn(origin, firstBudget)
-        val elapsedAfterFirst = (nowMs() - startedAtMs).coerceAtLeast(0L)
-        val remaining = budgetMs - elapsedAfterFirst
-        return if (first.outcome == ProbeOutcome.UNKNOWN && remaining > 0L) {
-            probeFn(origin, remaining)
-        } else {
-            first
-        }
-    }
 }
 
 /** Result of one candidate in a parallel LAN probe. */
@@ -118,31 +97,46 @@ internal data class PairingRaceWinner(
 )
 
 /** Single-owner handle to an in-flight or recently completed parallel multi-candidate LAN prefetch. */
-internal class ParallelPrefetchHandle internal constructor(
-    private val slot: LanPrefetcher.Slot,
+internal class ParallelPrefetchHandle(
+    private val scope: CoroutineScope,
+    val budgets: Map<String, Long>,
+    private val results: Channel<ParallelProbeMatch>,
+    private val job: Job,
+    nowMs: () -> Long,
 ) {
-    /**
-     * Streams candidate completions as they arrive without waiting for slower NICs.
-     * Cancels all remaining in-flight probes as soon as one candidate matches [expectedFingerprint]
-     * and passes [verify].
-     */
+    @Volatile var completedAtMs: Long? = null
+        private set
+
+    init {
+        job.invokeOnCompletion {
+            completedAtMs = nowMs()
+            results.close()
+        }
+    }
+
     suspend fun awaitFirstMatch(
         expectedFingerprint: String?,
-        fingerprintFor: (String) -> String? = { expectedFingerprint },
         verify: suspend (String) -> Boolean = { true },
-    ): ParallelProbeMatch? {
-        // A fast discovery can still have a slow cookie lookup or authenticated ping.
-        // Do not serialize checks, or join a losing blocking HTTP call on the launch path.
-        val checks = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val verified = Channel<ParallelProbeMatch>(slot.candidates.size)
-        val producer = checks.launch {
-            for (item in slot.results) {
-                val expected = fingerprintFor(item.origin)
-                if (expected != null && !item.result.matches(expected)) continue
-                if (!item.result.online) continue
+    ): ParallelProbeMatch? = awaitVerified(
+        check = { item ->
+            item.takeIf { (expectedFingerprint == null || it.result.matches(expectedFingerprint)) && verify(it.origin) }
+        },
+        accept = { true },
+    )
+
+    /** Each online address can start its own read-only checks immediately. Only the caller
+     * activates a result, so competing checks never install credentials or select two routes. */
+    suspend fun <T : Any> awaitVerified(
+        check: suspend (ParallelProbeMatch) -> T?,
+        defer: (T) -> Boolean = { false },
+        accept: (T) -> Boolean,
+    ): T? {
+        val verified = Channel<T>(budgets.size)
+        val producer = scope.launch {
+            for (item in results) {
                 launch {
                     try {
-                        if (verify(item.origin)) verified.trySend(item)
+                        check(item)?.let { verified.trySend(it) }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -152,17 +146,22 @@ internal class ParallelPrefetchHandle internal constructor(
             }
         }
         producer.invokeOnCompletion { verified.close() }
-        return try {
-            verified.receiveCatching().getOrNull()
+        try {
+            val deferred = mutableListOf<T>()
+            for (result in verified) {
+                currentCoroutineContext().ensureActive()
+                if (defer(result)) deferred.add(result)
+                else if (accept(result)) return result
+            }
+            currentCoroutineContext().ensureActive()
+            return deferred.firstOrNull(accept)
         } finally {
-            checks.cancel()
-            slot.cancel()
+            producer.cancel()
+            cancel()
         }
     }
 
-    fun cancel() {
-        slot.cancel()
-    }
+    fun cancel() = job.cancel()
 }
 
 /**
@@ -172,135 +171,55 @@ internal class ParallelPrefetchHandle internal constructor(
 internal class LanPrefetcher(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val probeFn: suspend (String, Long) -> ProbeResult,
+    val probeFn: suspend (String, Long) -> ProbeResult,
 ) {
-    internal class Slot(
-        val hostOrigin: String,
-        val candidates: List<String>,
-        val results: Channel<ParallelProbeMatch>,
-    ) {
-        @Volatile
-        lateinit var job: Job
-
-        @Volatile
-        var completedAtMs: Long? = null
-
-        fun cancel() {
-            if (::job.isInitialized) job.cancel()
-            results.close()
-        }
+    companion object {
+        val shared = LanPrefetcher(probeFn = LanFastProbe::probe)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val slotLock = Any()
-    private var activeSlot: Slot? = null
+    private var prefetched: Pair<String, ParallelPrefetchHandle>? = null
 
-    private fun normalize(raw: String): String = HostUrlPolicy.normalizeHostOrigin(raw) ?: raw.trim()
-
-    fun startCandidates(hostOrigin: String, lanTargets: List<String>, budgetMs: Long = 1_000L) {
-        val normHost = normalize(hostOrigin)
-        val normalized = lanTargets.map { normalize(it) }.filter { it.isNotEmpty() }.distinct()
-        if (normHost.isEmpty() || normalized.isEmpty()) return
-        synchronized(slotLock) {
-            activeSlot?.cancel()
-            val slot = createSlot(normHost, normalized, budgetMs)
-            activeSlot = slot
-            slot.job.start()
-        }
+    @Synchronized
+    fun startCandidates(hostOrigin: String, budgets: Map<String, Long>) {
+        prefetched?.second?.cancel()
+        prefetched = hostOrigin to probeNow(budgets)
     }
 
     /** A retry owns its probes directly and cannot displace another launch's prefetch. */
-    fun probeNow(candidates: List<String>, budgetMs: Long): ParallelPrefetchHandle {
-        val slot = createSlot(candidates.first(), candidates, budgetMs)
-        slot.job.start()
-        return ParallelPrefetchHandle(slot)
-    }
-
-    private fun createSlot(normHost: String, normalized: List<String>, budgetMs: Long): Slot {
-        val budget = budgetMs.coerceAtLeast(1L)
-        val channel = Channel<ParallelProbeMatch>(capacity = normalized.size)
-        val slot = Slot(normHost, normalized, channel)
-        slot.job = scope.launch(start = CoroutineStart.LAZY) {
+    fun probeNow(budgets: Map<String, Long>): ParallelPrefetchHandle {
+        val results = Channel<ParallelProbeMatch>(budgets.size)
+        val job = scope.launch {
             val started = nowMs()
-            val remaining = AtomicInteger(normalized.size)
-            for (candidate in normalized) {
-                launch {
-                    try {
-                        val result = LanFastProbe.probeWithSingleRetry(
-                            origin = candidate,
-                            budgetMs = budget,
-                            startedAtMs = started,
-                            nowMs = nowMs,
-                            probeFn = probeFn,
-                        )
-                        val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                        channel.trySend(ParallelProbeMatch(candidate, result, elapsed))
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        val elapsed = (nowMs() - started).coerceAtLeast(0L)
-                        channel.trySend(ParallelProbeMatch(candidate, ProbeResult.UNKNOWN, elapsed))
-                    } finally {
-                        if (remaining.decrementAndGet() == 0) {
-                            slot.completedAtMs = nowMs()
-                            channel.close()
-                        }
-                    }
+            fun elapsed() = (nowMs() - started).coerceAtLeast(0L)
+            for ((candidate, budgetMs) in budgets) launch {
+                try {
+                    val first = probeFn(candidate, budgetMs)
+                    val remaining = budgetMs - elapsed()
+                    val result = if (first.outcome == ProbeOutcome.UNKNOWN && remaining > 0)
+                        probeFn(candidate, remaining) else first
+                    if (result.online) results.trySend(ParallelProbeMatch(candidate, result, elapsed()))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // An unavailable interface cannot rule out another address.
                 }
             }
         }
-        return slot
+        return ParallelPrefetchHandle(scope, budgets, results, job, nowMs)
     }
 
+    @Synchronized
     fun consumeCandidates(
         hostOrigin: String,
-        lanTargets: List<String>,
+        budgets: Map<String, Long>,
         maxAgeMs: Long = 3_000L,
     ): ParallelPrefetchHandle? {
-        val normHost = normalize(hostOrigin)
-        val normalized = lanTargets.map { normalize(it) }.filter { it.isNotEmpty() }.distinct()
-        synchronized(slotLock) {
-            val slot = activeSlot ?: return null
-            if (slot.hostOrigin != normHost || slot.candidates != normalized) {
-                activeSlot = null
-                slot.cancel()
-                return null
-            }
-            val doneAt = slot.completedAtMs
-            if (doneAt != null && (nowMs() - doneAt) > maxAgeMs) {
-                activeSlot = null
-                return null
-            }
-            activeSlot = null
-            return ParallelPrefetchHandle(slot)
-        }
-    }
-
-    fun clear() {
-        synchronized(slotLock) {
-            val slot = activeSlot ?: return
-            activeSlot = null
-            slot.cancel()
-        }
-    }
-}
-
-internal object LanPrefetch {
-    private val delegate = LanPrefetcher(probeFn = LanFastProbe::probe)
-
-    fun probeNow(candidates: List<String>, budgetMs: Long) = delegate.probeNow(candidates, budgetMs)
-
-    fun startCandidates(hostOrigin: String, lanTargets: List<String>, budgetMs: Long = 1_000L) {
-        delegate.startCandidates(hostOrigin, lanTargets, budgetMs)
-    }
-
-    fun consumeCandidates(
-        hostOrigin: String,
-        lanTargets: List<String>,
-        maxAgeMs: Long = 3_000L,
-    ): ParallelPrefetchHandle? = delegate.consumeCandidates(hostOrigin, lanTargets, maxAgeMs)
-
-    fun clear() {
-        delegate.clear()
+        val (host, handle) = prefetched ?: return null
+        prefetched = null
+        if (host == hostOrigin && handle.budgets == budgets &&
+            handle.completedAtMs?.let { nowMs() - it > maxAgeMs } != true) return handle
+        handle.cancel()
+        return null
     }
 }

@@ -83,6 +83,45 @@ class HostUpdateRelayTest {
     }
 
     @Test
+    fun manualCheckSharesTheBackgroundResultWithoutRepeatingTheRequestOrNotice() {
+        val progress = mutableListOf<Boolean>()
+        val replies = mutableListOf<ManualCheckOutcome>()
+        val checks = UpdateChecks { progress.add(it) }
+        lateinit var finish: (ManualCheckOutcome?) -> Unit
+        checks.request(false, null) { _, complete -> finish = complete }
+        assertTrue(progress.isEmpty())
+        checks.request(false, { replies.add(it) }) { _, _ -> error("Duplicate check") }
+        checks.request(false, null) { _, _ -> error("Duplicate check") }
+        assertEquals(listOf(true), progress)
+        val failure = ManualCheckOutcome.Failed(UpdateCheckError.TIMEOUT)
+        finish(failure)
+        assertEquals(listOf(failure), replies)
+        assertEquals(listOf(true, false), progress)
+        checks.request(false, null) { _, complete -> complete(ManualCheckOutcome.UpToDate) }
+        assertEquals(listOf(failure), replies)
+        assertEquals(listOf(true, false), progress)
+    }
+
+    @Test
+    fun throttledBackgroundCheckDoesNotSwallowAManualTap() {
+        val progress = mutableListOf<Boolean>()
+        val checks = UpdateChecks { progress.add(it) }
+        val requests = mutableListOf<Boolean>()
+        lateinit var finish: (ManualCheckOutcome?) -> Unit
+        checks.request(false, null) { force, complete ->
+            requests.add(force)
+            finish = complete
+        }
+        var result: ManualCheckOutcome? = null
+        checks.request(false, { result = it }) { _, _ -> error("Duplicate check") }
+        finish(null)
+        assertEquals(listOf(false, true), requests)
+        finish(ManualCheckOutcome.UpToDate)
+        assertEquals(ManualCheckOutcome.UpToDate, result)
+        assertEquals(listOf(true, false), progress)
+    }
+
+    @Test
     fun `UpdateChecker uses hostFallback when direct sources fail and prevents downgrade`() {
         val failingTransport = UpdateTransport { _, _, _ -> throw IOException("network unreachable") }
         val checker = UpdateChecker(

@@ -3,6 +3,7 @@ package com.winlin926.dshcarry.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -94,8 +95,8 @@ import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.UpdateManifest
-import java.net.URI
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 private const val MINUTE_MS = 60_000L
 private const val HOUR_MS = 60L * MINUTE_MS
@@ -116,7 +117,7 @@ internal fun HostListRedesigned(
     onScan: () -> Unit,
     onOpenHost: (HostRecord, HostRouteView) -> Unit,
     onRename: (String, String) -> Boolean,
-    onSelectMode: (String, ConnectionMode) -> Boolean = { _, _ -> false },
+    onSelectMode: (String, ConnectionMode) -> Unit,
     onDelete: (String) -> Boolean,
     onOpenOrigin: (String) -> Unit,
     onOpenPairing: (String) -> Unit,
@@ -135,7 +136,6 @@ internal fun HostListRedesigned(
     var renameTarget by remember { mutableStateOf<HostRecord?>(null) }
     var deleteTarget by remember { mutableStateOf<HostRecord?>(null) }
     val detailHost = hosts.firstOrNull { it.id == detailHostId }
-    val views = hosts.associate { host -> host.id to host.routeView(probeStates) }
     val scrim = if (rememberAppDarkTheme()) Color(0x99000000) else Color(0x6B0F1115)
 
     BackHandler(enabled = true) {
@@ -226,7 +226,7 @@ internal fun HostListRedesigned(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(hosts, key = { it.id }) { host ->
-                                val hostView = views[host.id] ?: host.routeView(probeStates)
+                                val hostView = remember(host, probeStates) { host.routeView(probeStates) }
                                 HostCardRedesigned(
                                     host = host,
                                     view = hostView,
@@ -244,7 +244,7 @@ internal fun HostListRedesigned(
 
         if (detailHost != null) {
             val host = detailHost
-            val view = views[host.id] ?: host.routeView(probeStates)
+            val view = remember(host, probeStates) { host.routeView(probeStates) }
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -259,7 +259,7 @@ internal fun HostListRedesigned(
                 host = host,
                 view = view,
                 onRename = { renameTarget = host },
-                onSelectMode = { origin -> onSelectMode(host.id, origin) },
+                onSelectMode = { mode -> onSelectMode(host.id, mode) },
                 onDelete = { deleteTarget = host },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
@@ -281,8 +281,7 @@ internal fun HostListRedesigned(
             onConfirm = {
                 val id = target.id
                 deleteTarget = null
-                onDelete(id)
-                if (detailHostId == id) detailHostId = null
+                if (onDelete(id) && detailHostId == id) detailHostId = null
             },
         )
     }
@@ -565,7 +564,7 @@ private fun HostCardRedesigned(
                 }
             }
             Text(
-                displayHostAddress(view.activeOrigin),
+                view.activeOrigin.substringAfter("://"),
                 modifier = Modifier.padding(top = 0.dp).alpha(dim),
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
@@ -602,37 +601,15 @@ private fun HostCardRedesigned(
 @Composable
 private fun RouteBadges(view: HostRouteView) {
     when (view.overall) {
-        RouteHealth.CHECKING -> {
-            NeutralBadge(stringResource(R.string.hostlist_status_checking), dot = false)
-            view.routes.forEach { state -> RouteTypeBadge(state.route.type) }
-        }
-        RouteHealth.OFFLINE -> {
-            NeutralBadge(stringResource(R.string.hostlist_status_offline), dot = true)
-            view.routes.forEach { state -> RouteTypeBadge(state.route.type) }
-        }
-        RouteHealth.UNKNOWN -> {
-            NeutralBadge(stringResource(R.string.hostlist_status_unknown), dot = true)
-            view.routes.forEach { state -> RouteTypeBadge(state.route.type) }
-        }
-        RouteHealth.ONLINE -> {
-            val fastest = view.fastest
-            view.routes.forEach { state ->
-                val label = routeLabel(state.route.type)
-                if (fastest != null && state.route.origin == fastest.route.origin) {
-                    FastestBadge("$label ${state.latencyMs ?: 0L}ms")
-                } else {
-                    RouteTypeBadge(state.route.type)
-                }
-            }
-        }
+        RouteHealth.CHECKING -> NeutralBadge(stringResource(R.string.hostlist_status_checking), dot = false)
+        RouteHealth.OFFLINE -> NeutralBadge(stringResource(R.string.hostlist_status_offline), dot = true)
+        RouteHealth.UNKNOWN -> NeutralBadge(stringResource(R.string.hostlist_status_unknown), dot = true)
+        RouteHealth.ONLINE -> Unit
     }
-}
-
-@Composable
-private fun routeLabel(type: HostRouteType): String = when (type) {
-    HostRouteType.LAN -> stringResource(R.string.hostlist_badge_lan)
-    HostRouteType.PUBLIC -> stringResource(R.string.hostlist_badge_public)
-    HostRouteType.SELF_HOSTED -> stringResource(R.string.hostlist_badge_relay)
+    view.routes.forEach { state ->
+        if (state == view.fastest) FastestBadge("${routeLabel(state.route.type)} ${state.latencyMs}ms")
+        else RouteTypeBadge(state.route.type)
+    }
 }
 
 @Composable
@@ -708,28 +685,17 @@ private fun relativeLastUsedText(timestamp: Long): String {
     return when {
         elapsed < MINUTE_MS -> stringResource(R.string.hostlist_relative_just_now)
         elapsed < HOUR_MS -> {
-            val minutes = (elapsed / MINUTE_MS).toInt().coerceAtLeast(1)
+            val minutes = (elapsed / MINUTE_MS).toInt()
             pluralStringResource(R.plurals.hostlist_relative_minutes_ago, minutes, minutes)
         }
         elapsed < DAY_MS -> {
-            val hours = (elapsed / HOUR_MS).toInt().coerceAtLeast(1)
+            val hours = (elapsed / HOUR_MS).toInt()
             pluralStringResource(R.plurals.hostlist_relative_hours_ago, hours, hours)
         }
         else -> {
-            val days = (elapsed / DAY_MS).toInt().coerceAtLeast(1)
+            val days = (elapsed / DAY_MS).toInt()
             pluralStringResource(R.plurals.hostlist_relative_days_ago, days, days)
         }
-    }
-}
-
-private fun displayHostAddress(origin: String): String {
-    return try {
-        val uri = URI(origin)
-        val host = uri.host ?: return origin
-        val port = uri.port
-        if (port >= 0) "$host:$port" else host
-    } catch (_: Exception) {
-        origin
     }
 }
 
@@ -752,7 +718,7 @@ private fun HostDetailSheet(
     host: HostRecord,
     view: HostRouteView,
     onRename: () -> Unit,
-    onSelectMode: (ConnectionMode) -> Boolean,
+    onSelectMode: (ConnectionMode) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -761,6 +727,13 @@ private fun HostDetailSheet(
     val fingerprint = host.fingerprint?.trim()?.takeIf { it.isNotEmpty() }?.take(8)?.uppercase(Locale.ROOT)
     val states = view.routes
     val fastest = view.fastest
+    var copiedOrigin by remember(host.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedOrigin) {
+        if (copiedOrigin != null) {
+            delay(1500)
+            copiedOrigin = null
+        }
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -827,7 +800,7 @@ private fun HostDetailSheet(
             }
         }
         Text(stringResource(R.string.settings_connection_route), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        DrawerCard { ConnectionOptions(host.mode) { onSelectMode(it) } }
+        DrawerCard { ConnectionOptions(host.mode, onSelectMode) }
         DrawerCard {
             if (states.isEmpty()) Text(stringResource(R.string.connection_unavailable), Modifier.padding(16.dp))
             states.forEachIndexed { index, state ->
@@ -844,8 +817,12 @@ private fun HostDetailSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(role = Role.Button) {
-                            copyToClipboard(context, state.route.origin)
-                            Toast.makeText(context, context.getString(R.string.host_detail_copied_toast), Toast.LENGTH_SHORT).show()
+                            if (!copyToClipboard(context, state.route.origin)) {
+                                Toast.makeText(context, R.string.host_detail_copy_failed, Toast.LENGTH_SHORT).show()
+                            } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                // Newer Android versions already show the system clipboard preview.
+                                copiedOrigin = state.route.origin
+                            }
                         }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -887,6 +864,12 @@ private fun HostDetailSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (copiedOrigin == state.route.origin) {
+                                Icon(
+                                    painterResource(R.drawable.ic_check), stringResource(R.string.host_detail_copied),
+                                    tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -946,26 +929,18 @@ private fun DetailDivider() {
     )
 }
 
-private fun copyToClipboard(context: Context, text: String) {
-    try {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(ClipData.newPlainText("host-origin", text))
-    } catch (_: Exception) {
-        // Clipboard access can be unavailable while the app is not in the foreground.
-    }
-}
+private fun copyToClipboard(context: Context, text: String): Boolean = runCatching {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("host-origin", text))
+}.isSuccess
 
 @Composable
 private fun RenameHostDialog(host: HostRecord, onDismiss: () -> Unit, onRename: (String, String) -> Boolean) {
-    val context = LocalContext.current
     var draft by remember(host.id, host.name) { mutableStateOf(host.name) }
     val trimmed = draft.trim()
     val canSave = trimmed.isNotEmpty() && trimmed != host.name
     val save: () -> Unit = {
-        if (canSave && onRename(host.id, trimmed)) {
-            Toast.makeText(context, context.getString(R.string.host_detail_saved_toast), Toast.LENGTH_SHORT).show()
-            onDismiss()
-        }
+        if (canSave && onRename(host.id, trimmed)) onDismiss()
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {

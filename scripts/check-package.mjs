@@ -40,7 +40,7 @@ for (const language of ['zh', 'en']) {
 const entries = ['lib/index.js', 'lib/client.js', 'lib/boot.js']
 const bundledResources = {
   'lib/index.js': ['dsh-clear-asset-cache', 'dsh-rc-pending-claim', '--rc-accent-hover'],
-  'lib/client.js': ['.dsrc-unified-home', '.dsrc-mobile-center'],
+  'lib/client.js': ['.dsrc-unified-home', '.dsrc-mobile-root'],
   'lib/boot.js': ['#dsh-rc-dir-picker', 'dsh-rc-sweep', '--carry-settle'],
 }
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')

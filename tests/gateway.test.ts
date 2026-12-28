@@ -648,12 +648,20 @@ describe('gateway admission and transport', () => {
     const session = new WebSocket(wsBase + '/api/remote.mux', { headers })
     await once(session, 'open')
     expect(f.gateway.route(deviceId)).toBe('lan')
+    const checkMux = async () =>
+      (
+        await fetch(f.base + '/rc/ping', {
+          headers: { ...headers, 'x-dsh-check-mux': '1' },
+        })
+      ).headers.get('x-dsh-mux')
+    expect(await checkMux()).toBe('alive')
     await fetch(f.base + '/api/data', { headers })
     expect(f.gateway.route(deviceId)).toBe('lan')
     const closed = once(session, 'close')
     session.close()
     await closed
     await vi.waitFor(() => expect(f.gateway.route(deviceId)).toBeUndefined())
+    expect(await checkMux()).toBe('lost')
     other.close()
   })
   it('forwards WS text and binary, then closes both legs on revocation', async () => {
@@ -873,6 +881,41 @@ describe('gateway admission and transport', () => {
     expect(await failed).toBe('closed')
     expect(f.pairing.authenticate(f.credential)).toBeDefined()
   })
+  it('serves the isolated transport document only for the paired origin and its own computer', async () => {
+    const f = await fixture({ discovery: TEST_DISCOVERY })
+    const url = `${f.base}/rc/session-transport`
+    expect((await fetch(url)).status).toBe(403)
+    expect((await fetch(url, { headers: { cookie: f.cookie, origin: 'https://other.example' } })).status).toBe(403)
+    const response = await fetch(url, { headers: { cookie: f.cookie } })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const html = await response.text()
+    expect(html).toContain(`data-dsh-computer="${TEST_FINGERPRINT}"`)
+    const script = html.match(/<script>(.*?)<\/script>/s)![1]!
+    const hash = createHash('sha256').update(script).digest('base64')
+    expect(response.headers.get('content-security-policy')).toContain(`script-src 'sha256-${hash}'`)
+    expect(f.calls()).toBe(0)
+  })
+
+  it('finishes a 204 probe even when the browser exposes an empty stream', async () => {
+    const f = await fixture({ discovery: TEST_DISCOVERY })
+    const response = await fetch(`${f.base}/rc/session-transport`, { headers: { cookie: f.cookie } })
+    const script = (await response.text()).match(/<script>(.*?)<\/script>/s)![1]!
+    const page = { postMessage: vi.fn() }
+    const probe = async () => ({ status: 204, headers: new Headers(), body: new ReadableStream() })
+    new Function('window', 'location', 'fetch', script)(page, new URL(f.base), probe)
+    const [port] = page.postMessage.mock.calls[0]![2] as [MessagePort]
+    try {
+      const result = new Promise((resolve) => {
+        port.onmessage = ({ data }) => resolve(data)
+      })
+      port.postMessage({ id: 1, op: 'fetch', method: 'GET', path: '/rc/ping' })
+      expect(await result).toEqual({ id: 1, status: 204, headers: [], done: true })
+    } finally {
+      port.close()
+    }
+  })
+
   it('answers paired latency checks locally without waking the upstream', async () => {
     const f = await fixture()
     const url = f.base + '/rc/ping'

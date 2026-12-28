@@ -58,14 +58,15 @@ class LaunchRouterPolicyTest {
                 ProbeResult(online = true, latencyMs = 12L)
             },
         )
-        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
-        val handle = prefetcher.consumeCandidates("https://dsh.example/", listOf("http://192.168.8.176:43128/"))
+        val candidates = mapOf("http://192.168.8.176:43128" to 1_000L)
+        prefetcher.startCandidates("https://dsh.example", candidates)
+        val handle = prefetcher.consumeCandidates("https://dsh.example", candidates)
         assertNotNull(handle)
         val snapshot = handle!!.awaitFirstMatch(null)!!
         assertTrue(snapshot.result.online)
         assertEquals(12L, snapshot.result.latencyMs)
         assertEquals(25L, snapshot.elapsedMs)
-        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128")))
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", candidates))
     }
 
     @Test
@@ -79,9 +80,10 @@ class LaunchRouterPolicyTest {
                 ProbeResult(online = true, latencyMs = 10L)
             },
         )
-        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
+        val candidates = mapOf("http://192.168.8.176:43128" to 1_000L)
+        prefetcher.startCandidates("https://dsh.example", candidates)
         clock.set(4_051L)
-        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), maxAgeMs = 3_000L))
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", candidates, maxAgeMs = 3_000L))
     }
 
     @Test
@@ -100,14 +102,15 @@ class LaunchRouterPolicyTest {
                 }
             },
         )
-        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
-        assertNull(prefetcher.consumeCandidates("https://other.example", listOf("http://192.168.8.176:43128")))
-        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128")))
+        val candidates = mapOf("http://192.168.8.176:43128" to 1_000L)
+        prefetcher.startCandidates("https://dsh.example", candidates)
+        assertNull(prefetcher.consumeCandidates("https://other.example", candidates))
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", candidates))
 
-        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
-        assertNull(prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.99:43128")))
+        prefetcher.startCandidates("https://dsh.example", candidates)
+        assertNull(prefetcher.consumeCandidates("https://dsh.example", mapOf("http://192.168.8.99:43128" to 1_000L)))
         gate.complete(Unit)
-        assertTrue(cancelled.get() || prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128")) == null)
+        assertTrue(cancelled.get() || prefetcher.consumeCandidates("https://dsh.example", candidates) == null)
     }
 
     @Test
@@ -128,13 +131,23 @@ class LaunchRouterPolicyTest {
                 }
             },
         )
-        prefetcher.startCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"), 1_000L)
-        val handle = prefetcher.consumeCandidates("https://dsh.example", listOf("http://192.168.8.176:43128"))
+        val candidates = mapOf("http://192.168.8.176:43128" to 1_000L)
+        prefetcher.startCandidates("https://dsh.example", candidates)
+        val handle = prefetcher.consumeCandidates("https://dsh.example", candidates)
         assertNotNull(handle)
         val snapshot = handle!!.awaitFirstMatch(null)!!
-        assertEquals(listOf(666L, 850L), budgets)
+        assertEquals(listOf(1_000L, 850L), budgets)
         assertEquals(ProbeOutcome.ONLINE, snapshot.result.outcome)
         assertEquals(180L, snapshot.elapsedMs)
+    }
+
+    @Test
+    fun aSlowButTimelyRouteDoesNotLoseItsBudgetToARetry() = runBlocking {
+        val origin = "https://slow.example.com"
+        val match = LanFastProbe.probeParallel(listOf(origin), "fp", probeFn = { _, budget ->
+            if (budget >= 800) ProbeResult(true, 800, fingerprint = "fp") else ProbeResult.UNKNOWN
+        })
+        assertEquals(origin, match?.origin)
     }
 
     @Test
@@ -199,9 +212,9 @@ class LaunchRouterPolicyTest {
                 }
             },
         )
-        val candidates = listOf(deadNic, spoofNic, unauthNic, goodNic)
+        val candidates = listOf(deadNic, spoofNic, unauthNic, goodNic).associateWith { 2_000L }
         val startedAt = System.nanoTime()
-        prefetcher.startCandidates("https://dsh.example", candidates, budgetMs = 2_000L)
+        prefetcher.startCandidates("https://dsh.example", candidates)
         val handle = prefetcher.consumeCandidates("https://dsh.example", candidates)
         assertNotNull(handle)
         val winner = handle!!.awaitFirstMatch(expectedFingerprint = "fp-1") { candidate ->
@@ -292,19 +305,20 @@ class LaunchRouterPolicyTest {
         val lan = "http://192.168.2.2"
         val host = HostRecord("id", "Home", public, "gateway", "known",
             routes = listOf(HostRoute(HostRouteType.LAN, lan)))
-        val candidates = ConnectionPolicy.launchCandidates(host, public, NetworkState("wifi", false), null, null, { false }, { null })
-        assertEquals(listOf(lan, public), candidates)
+        val candidates = ConnectionPolicy.launchProbeBudgets(host, public, NetworkState("wifi", false), null, null, { false }, { null })
+        assertEquals(listOf(lan, public), candidates.keys.toList())
         val checkingLan = CompletableDeferred<Unit>()
+        val handle = LanPrefetcher(probeFn = { origin, _ ->
+            if (origin == public) checkingLan.await()
+            ProbeResult(true, 5L, fingerprint = "known")
+        }).probeNow(candidates)
         val winner = withTimeoutOrNull(1500L) {
-            LanFastProbe.probeParallel(candidates, "known", probeFn = { origin, _ ->
-                if (origin == public) checkingLan.await()
-                ProbeResult(true, 5L, fingerprint = "known")
-            }) { origin ->
+            ConnectionPolicy.firstAuthorized(host, handle, { error("unexpected rejection") }) { origin ->
                 if (origin == lan) {
                     checkingLan.complete(Unit)
                     delay(5000L)
                 }
-                true
+                RouteAccess.AuthCheckResult.AUTHORIZED
             }
         }
         assertEquals(public, winner?.origin)

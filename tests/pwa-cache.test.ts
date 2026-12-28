@@ -95,7 +95,7 @@ function createWorker(
   const pages = (options.clients ?? []).map((client) => ({
     ...client,
     postMessage: (data: any, transfer?: any[]) => {
-      if (data?.type === 'dsh-shell-revoked' || data?.type === 'dsh-shell-updated') posted.push(data)
+      if (['dsh-shell-revoked', 'dsh-shell-updated', 'dsh-check-access'].includes(data?.type)) posted.push(data)
       if (data?.type === 'dsh-direct-asset') {
         Promise.resolve(options.directAsset?.(data.url))
           .then((result) => transfer?.[0]?.postMessage(result ?? null))
@@ -681,7 +681,7 @@ describe('unified service worker versioned asset cache', () => {
     expect(worker.posted).toEqual([{ type: 'dsh-shell-updated' }])
   })
 
-  it('clears shell and asset caches and notifies pages on 403 during background shell revalidation', async () => {
+  it.each([true, false])('clears denied caches and distinguishes explicit revocation (%s)', async (revoked) => {
     const storage = new MemoryCacheStorage()
     const shellCache = await storage.open(SHELL_CACHE)
     await shellCache.put(ORIGIN + '/', shellResponse(shell('bootVersionOne1234', 'rev1')))
@@ -690,13 +690,14 @@ describe('unified service worker versioned asset cache', () => {
     const worker = createWorker({
       storage,
       clients: [{ id: 'page-1' }],
-      fetchImpl: async () => new Response('forbidden', { status: 403 }),
+      fetchImpl: async () =>
+        new Response('forbidden', { status: 403, headers: revoked ? { 'x-dsh-access': 'revoked' } : {} }),
     })
     const result = await worker.dispatchFetch(nav('/'))
     expect(result.response!.status).toBe(200)
     expect(await storage.has(SHELL_CACHE)).toBe(false)
     expect(await storage.has(ASSET_CACHE)).toBe(false)
-    expect(worker.posted).toEqual([{ type: 'dsh-shell-revoked' }])
+    expect(worker.posted).toEqual([{ type: revoked ? 'dsh-shell-revoked' : 'dsh-check-access' }])
   })
 
   it('clears shell and asset caches via dsh-clear-asset-cache message and navigation query', async () => {

@@ -75,9 +75,9 @@ internal class BlobDownloads(private val activity: ComponentActivity) {
                 }
             }.isSuccess
             if (!ok) created?.let { uri -> runCatching { resolver.delete(uri, null, null) } }
-            activity.runOnUiThread {
-                val message = if (ok) context.getString(R.string.session_download_saved, file.name)
-                    else context.getString(R.string.session_toast_download_failed)
+            // Direct saves bypass both the document picker and DownloadManager notifications.
+            if (!ok || selected == null) activity.runOnUiThread {
+                val message = if (ok) R.string.session_download_saved else R.string.session_toast_download_failed
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             }
         }, "dsh-save-attachment").apply { isDaemon = true }.start()

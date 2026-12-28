@@ -47,7 +47,7 @@ data class NetworkState(
     }
 }
 
-/** Main-thread default network observer. Signal LAN loss immediately and coalesce recovery. */
+/** Coalesce transient losses. Once Android supplies the replacement network, it can be probed. */
 internal class SessionNetworkMonitor(
     context: Context,
     private val mainHandler: Handler,
@@ -62,6 +62,7 @@ internal class SessionNetworkMonitor(
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private var lastNetwork: Network? = null
     private var lastState = NetworkState.UNKNOWN
+    private var validated = false
     private var lanPaused = false
     private var registered = false
     private val emit = Runnable {
@@ -75,22 +76,28 @@ internal class SessionNetworkMonitor(
     }
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
-            if (network == lastNetwork) changed(null, NetworkState.NONE)
+            if (network == lastNetwork) changed(null, null)
         }
 
         // API 26+ supplies capabilities immediately after onAvailable, including Wi-Fi to Wi-Fi changes.
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            changed(network, NetworkState.fromCapabilities(networkCapabilities))
+            changed(network, networkCapabilities)
         }
     }
 
-    private fun changed(network: Network?, state: NetworkState) {
-        if (!registered || (network == lastNetwork && state == lastState)) return
+    private fun changed(network: Network?, caps: NetworkCapabilities?) {
+        if (!registered) return
+        val state = NetworkState.fromCapabilities(caps)
+        val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val restored = online && !validated
+        validated = online
+        if (network == lastNetwork && state == lastState && !restored) return
         lastNetwork = network
         lastState = state
         if (!lanPaused && state.shouldPauseLan()) lanPaused = pauseLan()
         mainHandler.removeCallbacks(emit)
-        mainHandler.postDelayed(emit, NETWORK_DEBOUNCE_MS)
+        if (state.physical == "none") mainHandler.postDelayed(emit, NETWORK_DEBOUNCE_MS)
+        else mainHandler.post(emit)
     }
 
     fun currentState(): NetworkState {
@@ -107,7 +114,9 @@ internal class SessionNetworkMonitor(
         val cm = connectivityManager ?: return
         try {
             lastNetwork = cm.activeNetwork
-            lastState = NetworkState.fromCapabilities(cm.getNetworkCapabilities(lastNetwork))
+            val caps = cm.getNetworkCapabilities(lastNetwork)
+            lastState = NetworkState.fromCapabilities(caps)
+            validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
             cm.registerDefaultNetworkCallback(callback, mainHandler)
             registered = true
         } catch (error: RuntimeException) {

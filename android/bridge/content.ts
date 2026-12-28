@@ -5,7 +5,12 @@ interface NativePort {
   onMessage: { addListener(handler: (message: NativeMessage) => void): void }
   onDisconnect: { addListener(handler: () => void): void }
 }
-declare const browser: { runtime: { connectNative(name: string): NativePort } }
+declare const browser: {
+  runtime: {
+    connectNative(name: string): NativePort
+    connect(options: { name: string }): NativePort & { disconnect(): void }
+  }
+}
 declare function exportFunction(
   fn: (...args: unknown[]) => unknown,
   target: object,
@@ -99,13 +104,54 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     pairingBootstrapKey: '',
     networkType: 'unknown',
     networkState: DEFAULT_NETWORK_STATE,
-    networkStateObj: { physical: 'unknown', vpn: false },
   }
-  let lanSuspended = false
+  let networkPaused = false
   let installed = false
   let bridgeObject: object | null = null
-  let publicEntryExported = false
   let port: NativePort | null = null
+  let workspace: MessagePort | undefined
+  let route: ReturnType<typeof browser.runtime.connect> | undefined
+  let routeGeneration = 0
+
+  function registerWorkspace(event: MessageEvent) {
+    if (event.source !== window || event.origin !== state.expectedOrigin || !isAuthorizedOrigin()) return
+    if (event.data?.type !== 'dsh-carry-workspace' || !event.ports[0]) return
+    window.removeEventListener('message', registerWorkspace)
+    workspace = event.ports[0]
+    workspace.onmessage = ({ data }) => {
+      if (data.generation === routeGeneration && isAuthorizedOrigin()) route?.postMessage(data)
+    }
+    postAction({ type: 'workspaceTransport', fingerprint: event.data.fingerprint })
+  }
+
+  function switchEntry(message: NativeMessage) {
+    if (!workspace || !isAuthorizedOrigin()) return
+    const generation = ++routeGeneration
+    route?.disconnect()
+    route = undefined
+    if (message.key) {
+      route = browser.runtime.connect({ name: `workspace:${message.key}` })
+      route.onMessage.addListener((data) => {
+        if (generation === routeGeneration && isAuthorizedOrigin()) workspace?.postMessage(data)
+      })
+      route.onDisconnect.addListener(() => {
+        if (generation !== routeGeneration) return
+        ++routeGeneration
+        route = undefined
+        workspace?.postMessage({ type: 'lost', generation: routeGeneration })
+        postAction({ type: 'transportLost' })
+      })
+    }
+    state.lanEntry = message.lanEntry === true
+    workspace.postMessage({
+      type: 'entry',
+      generation,
+      remote: !!route,
+      entry: state.lanEntry ? 'lan' : 'public',
+      resume: networkPaused,
+    })
+    networkPaused = false
+  }
 
   function dispatchPageEvent(type: string) {
     try {
@@ -120,14 +166,21 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     }
   }
 
-  function pauseLan(paused: boolean) {
-    if (!state.lanEntry || paused === lanSuspended) return
-    lanSuspended = paused
+  function setNetworkPaused(paused: boolean) {
+    if (paused === networkPaused) return
+    networkPaused = paused
     dispatchPageEvent(paused ? 'offline' : 'online')
   }
 
-  function notifyFocus() {
-    dispatchPageEvent('focus')
+  function syncPublicEntry() {
+    if (!bridgeObject) return
+    if (!state.canReturnToPublic) {
+      Reflect.deleteProperty(bridgeObject, 'requestPublicEntry')
+    } else {
+      exportFunction(() => state.canReturnToPublic && postAction({ type: 'publicEntry' }), bridgeObject, {
+        defineAs: 'requestPublicEntry',
+      })
+    }
   }
 
   function isAuthorizedOrigin() {
@@ -460,25 +513,14 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     return !!row && row.closest(dom.conversation) === main
   }
 
-  // Delay only the native reveal of a known, unbound chat shell. The bounded
-  // wait keeps workspace selection, custom views and errors accessible. Its
-  // expiration never grants permission to exit.
   let revealTimer: ReturnType<typeof setTimeout> | null = null
   let revealObserver: MutationObserver | null = null
-  let revealScheduled = false
 
   function cleanupReveal() {
     if (revealTimer !== null) clearTimeout(revealTimer)
     revealTimer = null
-    if (revealObserver) {
-      try {
-        revealObserver.disconnect()
-      } catch (_err) {
-        // Ignore observer disconnect errors during teardown.
-      }
-      revealObserver = null
-    }
-    revealScheduled = false
+    revealObserver?.disconnect()
+    revealObserver = null
   }
 
   function reportBoot(payload: string) {
@@ -494,6 +536,8 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     const waiting = () => {
       const main = document.querySelector(dom.main)
       if (!main || document.querySelector(dom.globalPanel) || conversationReady(main)) return false
+      const input = main.querySelector(dom.seatedInput)
+      if (main.getAttribute('data-conversation-session') && visible(input) && !input.matches(dom.disabled)) return false
       return (
         !main.hasAttribute('data-conversation-session') ||
         main.getAttribute('data-content-phase') === 'settling' ||
@@ -502,50 +546,32 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     }
     if (!waiting()) return send()
     if (!postAction({ type: 'reportBootState', payload: '{"stage":"opening","progress":0.95}' })) return false
-    const deadline = performance.now() + 5000
     const finishReveal = () => {
       cleanupReveal()
       send()
     }
-    const checkReveal = () => {
-      if (!waiting() || performance.now() >= deadline) {
-        finishReveal()
-        return
-      }
-      if (revealTimer !== null) clearTimeout(revealTimer)
-      revealTimer = setTimeout(checkReveal, Math.min(250, Math.max(1, deadline - performance.now())))
-    }
-    if (typeof MutationObserver === 'function') {
-      const root = document.body || document.documentElement
-      if (root) {
-        revealObserver = new MutationObserver(() => {
-          if (revealScheduled) return
-          revealScheduled = true
-          queueMicrotask(() => {
-            revealScheduled = false
-            if (revealObserver || revealTimer !== null) checkReveal()
-          })
-        })
-        revealObserver.observe(root, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: [
-            'data-conversation-session',
-            'data-content-phase',
-            'data-phase',
-            'aria-busy',
-            'disabled',
-            'aria-disabled',
-            'contenteditable',
-            'hidden',
-            'inert',
-            'aria-hidden',
-          ],
-        })
-      }
-    }
-    revealTimer = setTimeout(checkReveal, 250)
+    revealObserver = new MutationObserver(() => {
+      if (revealObserver && !waiting()) finishReveal()
+    })
+    revealObserver.observe(document.body || document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        'data-conversation-session',
+        'data-content-phase',
+        'data-phase',
+        'aria-busy',
+        'disabled',
+        'aria-disabled',
+        'contenteditable',
+        'hidden',
+        'inert',
+        'aria-hidden',
+      ],
+    })
+    // A custom workspace may never render the standard composer or transcript.
+    revealTimer = setTimeout(finishReveal, 5000)
     return true
   }
 
@@ -780,7 +806,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
   }
 
   function findChatScroller(main: Element | null | undefined) {
-    const flow = main?.querySelector?.(dom.flow) || document.querySelector?.(dom.flow)
+    const flow = main?.querySelector?.(dom.flow)
     if (!flow) return null
     let node: Element | null = flow
     while (node && node !== document.documentElement) {
@@ -861,21 +887,22 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     const path = (window.location.pathname || '/') + (window.location.search || '') + (window.location.hash || '')
     const main = document.querySelector?.(dom.main) || null
     const sessionId = main?.getAttribute?.('data-conversation-session') || null
-    const composer =
-      main?.querySelector?.(dom.composerCandidates) || document.querySelector?.(dom.composerCandidates) || null
-    const input =
-      composer?.querySelector?.<HTMLElement>(dom.input) || document.querySelector?.<HTMLElement>(dom.input) || null
-    const recognized = Boolean(main && composer && input)
-    const { draftText, draftRestorable } = readComposerDraft(input)
-    const attachmentCount = countComposerAttachments(composer)
-    let uploading = false
-    try {
-      uploading = Boolean(
-        composer?.querySelector?.(dom.uploading) || document.documentElement?.hasAttribute?.('data-dsh-rc-writing'),
-      )
-    } catch (_err) {
-      uploading = false
-    }
+    const composer = main?.querySelector(dom.composerCandidates) ?? null
+    const input = composer?.querySelector<HTMLElement>(dom.input) ?? null
+    const snapshot = sessionId
+      ? (window as GeckoWindow).wrappedJSObject?.__DSH_RC_CONNECTION__?.sessionDraft?.(sessionId)
+      : undefined
+    const host = snapshot && snapshot !== 'blocked' ? JSON.parse(snapshot) : null
+    const recognized = Boolean(sessionId && input && snapshot !== 'blocked' && !main?.closest?.(dom.hidden))
+    const draft = readComposerDraft(input)
+    const draftText = typeof host?.draft === 'string' ? host.draft : draft.draftText
+    const draftRestorable = draft.draftRestorable && !host?.rich
+    const attachmentCount = Math.max(countComposerAttachments(composer), host?.attachments ?? 0)
+    const uploading = Boolean(
+      host?.busy ||
+        composer?.querySelector(dom.uploading) ||
+        document.documentElement?.hasAttribute?.('data-dsh-rc-writing'),
+    )
     const scroller = findChatScroller(main)
     const scrollTop = Math.max(0, Math.round(Number(scroller?.scrollTop) || 0))
     const scrollHeight = Math.max(0, Math.round(Number(scroller?.scrollHeight) || 0))
@@ -896,10 +923,13 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     }
   }
 
-  function applyComposerDraft(input: HTMLElement | null, text: string) {
-    if (!input || !text) return false
-    const current = readComposerDraft(input).draftText
-    if (current.length > 0) return false
+  function applyComposerDraft(input: HTMLElement, session: string, text: string) {
+    const current = readComposerDraft(input)
+    if (!current.draftRestorable || (current.draftText && current.draftText !== text)) return false
+    const result = (window as GeckoWindow).wrappedJSObject?.__DSH_RC_CONNECTION__?.sessionDraft?.(session, text)
+    if (result !== undefined) return result === 'restored'
+    if (current.draftText === text) return true
+    // Legacy editors must accept an actual edit. Never replace their DOM behind the editor's back.
     const tag = (input.tagName || '').toUpperCase()
     if (tag === 'TEXTAREA' || tag === 'INPUT') {
       const proto =
@@ -912,30 +942,20 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       if (setter) setter.call(input, text)
       else (input as HTMLInputElement | HTMLTextAreaElement).value = text
       input.dispatchEvent?.(new Event('input', { bubbles: true, composed: true }))
-      return true
+      return readComposerDraft(input).draftText === text
     }
     const editable = input.isContentEditable === true || input.getAttribute?.('contenteditable') === 'true'
-    if (editable) {
-      try {
-        input.focus?.()
-      } catch (_err) {
-        // Focus is best-effort.
-      }
-      let inserted = false
-      try {
-        if (typeof document.execCommand === 'function') {
-          inserted = document.execCommand('insertText', false, text) === true
-        }
-      } catch (_err) {
-        inserted = false
-      }
-      if (!inserted || readComposerDraft(input).draftText !== text) {
-        input.textContent = text
-        input.dispatchEvent?.(new Event('input', { bubbles: true, composed: true }))
-      }
-      return true
+    if (!editable) return false
+    try {
+      input.focus()
+      return (
+        document.activeElement === input &&
+        document.execCommand('insertText', false, text) &&
+        readComposerDraft(input).draftText === text
+      )
+    } catch {
+      return false
     }
-    return false
   }
 
   function startRestorePageState(raw: unknown, id: string) {
@@ -1006,15 +1026,16 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
           }
         }
       }
-      const sessionMatched = !wantSession || main?.getAttribute?.('data-conversation-session') === wantSession
+      const sessionMatched =
+        !!main &&
+        !main.closest?.(dom.hidden) &&
+        (wantSession ? main.getAttribute('data-conversation-session') === wantSession : !wantDraft)
       if (sessionMatched) {
-        if (!draftRestored && wantDraft) {
-          const input =
-            main?.querySelector?.<HTMLElement>(dom.inputCandidates) ||
-            document.querySelector?.<HTMLElement>(dom.input) ||
-            null
-          if (input)
-            draftRestored = applyComposerDraft(input, wantDraft) || readComposerDraft(input).draftText === wantDraft
+        if (!draftRestored && wantDraft && wantSession) {
+          const input = main.querySelector<HTMLElement>(dom.inputCandidates)
+          if (input && (!input.closest || input.closest(dom.conversation) === main)) {
+            draftRestored = applyComposerDraft(input, wantSession, wantDraft)
+          }
         }
         if (!scrollRestored && wantScroll > 0) {
           const scroller = findChatScroller(main)
@@ -1026,7 +1047,8 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       }
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
       if ((sessionMatched && draftRestored && scrollRestored) || now >= deadline) {
-        const ok = sessionMatched && draftRestored && scrollRestored
+        // The keyboard and reflow can change the scroll range. Keep a restored draft on its session.
+        const ok = sessionMatched && draftRestored
         const workspace = workspaceDocument()
         cleanupRestore()
         postAction({
@@ -1063,10 +1085,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
 
     const bridge = new pageWin.Object()
     bridgeObject = bridge
-    if (state.canReturnToPublic) {
-      exportFunction(() => postAction({ type: 'publicEntry' }), bridge, { defineAs: 'requestPublicEntry' })
-      publicEntryExported = true
-    }
+    syncPublicEntry()
     exportFunction(
       function getBridgeVersion() {
         return isAuthorizedOrigin() ? state.bridgeVersion : 0
@@ -1221,11 +1240,16 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     }
     installed = true
     if (typeof document !== 'undefined') {
+      const reportPage = () => {
+        const page = document.documentElement?.getAttribute?.('data-dsh-carry-page')
+        if (page === 'denied' || page === 'unavailable' || page === 'revoked') postAction({ type: 'entryError', page })
+      }
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', reportPage, { once: true })
+      else reportPage()
       document.addEventListener('click', rememberConversation, true)
       document.addEventListener('click', trackPluginNavigation, true)
       document.addEventListener('click', rememberActions, true)
     }
-    notifyFocus()
     dispatchPageEvent('dsh-rc-native-ready')
   }
 
@@ -1259,9 +1283,11 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         deviceName: typeof message.deviceName === 'string' ? message.deviceName : '',
         networkType,
         networkState: normalized.json,
-        networkStateObj: normalized.obj,
       }
+      if (message.liveRoutes === true) window.addEventListener('message', registerWorkspace)
       installBridge()
+    } else if (message.type === 'switchEntry') {
+      switchEntry(message)
     } else if (message.type === 'state') {
       if (typeof message.availableAppVersion === 'string') state.availableAppVersion = message.availableAppVersion
       if (typeof message.routePreference === 'string' && state.routePreference !== message.routePreference) {
@@ -1271,28 +1297,21 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       if (typeof message.bgNotifyState === 'string') {
         state.bgNotifyState = message.bgNotifyState
       }
-      if (message.canReturnToPublic === true && !state.canReturnToPublic) {
-        state.canReturnToPublic = true
-        if (installed && bridgeObject && !publicEntryExported && typeof exportFunction === 'function') {
-          exportFunction(() => postAction({ type: 'publicEntry' }), bridgeObject, { defineAs: 'requestPublicEntry' })
-          publicEntryExported = true
-        }
+      if (typeof message.canReturnToPublic === 'boolean' && message.canReturnToPublic !== state.canReturnToPublic) {
+        state.canReturnToPublic = message.canReturnToPublic
+        syncPublicEntry()
       }
-      if (installed && isAuthorizedOrigin()) {
-        notifyFocus()
-      }
+      if (installed && isAuthorizedOrigin()) dispatchPageEvent('dsh-rc-native-state')
     } else if (message.type === 'lanUnavailable') {
       if (isAuthorizedOrigin() && state.lanEntry) {
         if (typeof message.networkState === 'string' && message.networkState) {
           const normalized = normalizeNetworkState(message.networkState, message.networkType || state.networkType)
           state.networkState = normalized.json
-          state.networkStateObj = normalized.obj
         } else {
           state.networkType = 'none'
           state.networkState = '{"physical":"none","vpn":false}'
-          state.networkStateObj = { physical: 'none', vpn: false }
         }
-        pauseLan(true)
+        setNetworkPaused(true)
       }
     } else if (message.type === 'networkChanged') {
       if (isAuthorizedOrigin()) {
@@ -1301,11 +1320,10 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         }
         const normalized = normalizeNetworkState(message.networkState, state.networkType)
         state.networkState = normalized.json
-        state.networkStateObj = normalized.obj
         const phys = normalized.obj.physical
         const vpn = normalized.obj.vpn
-        const shouldPause = message.lanReachable === false || phys === 'none' || (phys === 'cellular' && !vpn)
-        pauseLan(shouldPause)
+        const lanUnavailable = message.lanReachable === false || (phys === 'cellular' && !vpn)
+        setNetworkPaused(phys === 'none' || (state.lanEntry && lanUnavailable))
         dispatchPageEvent('dsh-rc-network-changed')
       }
     } else if (message.type === 'probeDirect') {
@@ -1364,10 +1382,13 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
   })
 
   port.onDisconnect.addListener(() => {
+    ++routeGeneration
+    route?.disconnect()
+    workspace?.close()
     cleanupReveal()
     cleanupRestore()
     pendingBack = null
     port = null
-    if (isAuthorizedOrigin()) pauseLan(false)
+    if (isAuthorizedOrigin()) setNetworkPaused(false)
   })
 })()

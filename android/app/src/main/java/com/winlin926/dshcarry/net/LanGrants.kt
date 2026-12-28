@@ -7,8 +7,7 @@ import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
-import com.winlin926.dshcarry.model.effectiveRoutes
-import com.winlin926.dshcarry.model.sanitizeRoutes
+import com.winlin926.dshcarry.model.distinctRoutes
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -27,7 +26,7 @@ import org.json.JSONObject
 internal class LanGrants(private val store: HostStore, private val storage: ProtectedStorage) {
     fun prepare(host: HostRecord, active: String, bootstrapLan: String? = null) {
         if (active != host.origin || !active.startsWith("https://") || host.mode != ConnectionMode.AUTO ||
-            host.fingerprint.isNullOrBlank() || host.effectiveRoutes().none { it.origin == active && it.type != HostRouteType.LAN } ||
+            host.fingerprint.isNullOrBlank() || host.effectiveRoutes.none { it.origin == active && it.type != HostRouteType.LAN } ||
             store.isRevoked(active) || !preparing.add(active)) return
         try {
             val relay = host.kind == HostRecord.KIND_SERVICE
@@ -51,12 +50,12 @@ internal class LanGrants(private val store: HostStore, private val storage: Prot
                 credential == source.substringAfter('=') || (!relay && credential.substringBefore('.') != source.substringAfter('=').substringBefore('.'))) return
             val age = reply.optInt("maxAge").takeIf { it in 1..2592000 } ?: return
             val targets = reply.optJSONArray("lanOrigins") ?: return
-            val routes = sanitizeRoutes((0 until targets.length()).mapNotNull { i ->
+            val routes = (0 until targets.length()).mapNotNull { i ->
                 val target = HostUrlPolicy.normalizeHostOrigin(targets.optString(i)) ?: return@mapNotNull null
                 val name = URI(target).host ?: return@mapNotNull null
                 if (name == URI(active).host || (!target.startsWith("https://") && !HostUrlPolicy.isPrivateOrLoopbackHost(name))) return@mapNotNull null
                 HostRoute(HostRouteType.LAN, target)
-            })
+            }.distinctRoutes()
             if (routes.isEmpty() || store.isRevoked(active) || store.findByOrigin(active)?.mode != ConnectionMode.AUTO) return
             val signed = !relay && verifyIdentity(reply, active, fingerprint, nonce)
             val bound = store.bindComputer(host, fingerprint, routes, signed) ?: return

@@ -25,7 +25,6 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
-import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
@@ -53,9 +52,9 @@ class SettingsActivity : ComponentActivity() {
     private var notificationTarget by mutableStateOf<String?>(null)
     private var batteryOptimizationIgnored by mutableStateOf(false)
     private var cacheBytes by mutableStateOf<Long?>(null)
-    private var hasSwCaches by mutableStateOf(false)
     private var clearingCache by mutableStateOf(false)
     private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
+    private var checkResult by mutableStateOf<Int?>(null)
     private var showUpdateSheet by mutableStateOf(false)
 
     private var pendingKeepAliveEnable = false
@@ -73,7 +72,7 @@ class SettingsActivity : ComponentActivity() {
         val shouldEnable = pendingKeepAliveEnable
         pendingKeepAliveEnable = false
         if (shouldEnable) {
-            if (granted) enableBackgroundKeepAlive()
+            if (granted) updateBackgroundKeepAlive(true)
             else {
                 backgroundKeepAlive = false
                 Toast.makeText(this, getString(R.string.notify_permission_denied), Toast.LENGTH_SHORT).show()
@@ -98,11 +97,7 @@ class SettingsActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true) {
             handleCheckUpdatesTap()
         } else if (!BuildConfig.DEBUG) {
-            AppUpdateManager.checkForUpdates(
-                context = this,
-                manual = false,
-                preferredOrigin = activeOrigin ?: hostOrigin,
-            )
+            AppUpdateManager.checkForUpdates(this, activeOrigin ?: hostOrigin)
         }
 
         setContent {
@@ -126,6 +121,7 @@ class SettingsActivity : ComponentActivity() {
                     cacheBytes = cacheBytes,
                     clearingCache = clearingCache,
                     updateSnapshot = updateSnapshot,
+                    checkResult = checkResult,
                     showUpdateSheet = showUpdateSheet,
                     onBack = { finish() },
                     onSwitchHost = {
@@ -225,6 +221,8 @@ class SettingsActivity : ComponentActivity() {
         if (store.setConnectionMode(current.id, mode)) {
             reloadState()
             startRouteProbes()
+        } else {
+            Toast.makeText(this, R.string.connection_save_failed, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -238,12 +236,8 @@ class SettingsActivity : ComponentActivity() {
         val appContext = applicationContext
         Thread({
             val bytes = GeckoRuntimeHolder.calculateWebCacheBytes(appContext)
-            val swPresent = GeckoRuntimeHolder.hasStoredSwCaches(appContext)
             mainHandler.post {
-                if (!isDestroyed) {
-                    cacheBytes = bytes
-                    hasSwCaches = swPresent
-                }
+                if (!isDestroyed) cacheBytes = bytes
             }
         }, "dsh-cache-size").apply { isDaemon = true }.start()
     }
@@ -251,21 +245,11 @@ class SettingsActivity : ComponentActivity() {
     private fun clearWebCache() {
         if (clearingCache) return
         clearingCache = true
-        val previous = cacheBytes ?: 0L
-        val hadSwCache = hasSwCaches
-        GeckoRuntimeHolder.clearWebCaches(applicationContext) {
+        GeckoRuntimeHolder.clearWebCaches(applicationContext) { cleared ->
             if (isDestroyed) return@clearWebCaches
+            if (!cleared) Toast.makeText(this, R.string.settings_clear_cache_failed, Toast.LENGTH_SHORT).show()
             clearingCache = false
-            cacheBytes = 0L
-            Toast.makeText(
-                this,
-                when {
-                    previous > 0L -> getString(R.string.settings_clear_cache_done, formatCacheSize(previous))
-                    hadSwCache -> getString(R.string.settings_clear_cache_done_generic)
-                    else -> getString(R.string.settings_clear_cache_already_clean)
-                },
-                Toast.LENGTH_SHORT,
-            ).show()
+            cacheBytes = null
             refreshCacheSize()
         }
     }
@@ -275,6 +259,12 @@ class SettingsActivity : ComponentActivity() {
             pendingKeepAliveEnable = false
             NotificationMonitorService.stop(applicationContext)
             backgroundKeepAlive = false
+            return
+        }
+        val target = resolveCurrentHost() ?: hosts.firstOrNull()
+        if (target == null) {
+            backgroundKeepAlive = false
+            Toast.makeText(this, R.string.hostlist_background_keepalive_no_host, Toast.LENGTH_SHORT).show()
             return
         }
         val runtimePermissionNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -290,22 +280,12 @@ class SettingsActivity : ComponentActivity() {
             }
             return
         }
-        enableBackgroundKeepAlive()
-    }
-
-    private fun enableBackgroundKeepAlive() {
-        val target = resolveCurrentHost() ?: hosts.firstOrNull()
-        if (target == null) {
-            backgroundKeepAlive = false
-            Toast.makeText(this, getString(R.string.hostlist_background_keepalive_no_host), Toast.LENGTH_SHORT).show()
-            return
-        }
         val name = target.name.trim().takeIf { it.isNotEmpty() } ?: Uri.parse(target.origin).host ?: target.origin
-        val origin = activeOrigin?.takeIf { target.allows(it) } ?: target.allowedRoutes().firstOrNull()?.origin
-        val enabled = origin != null && NotificationMonitorService.enable(applicationContext, origin, name)
-        if (enabled) notificationTarget = name
-        backgroundKeepAlive = enabled
-        if (!enabled) {
+        val origin = activeOrigin?.takeIf { target.allows(it) } ?: target.allowedRoutes.firstOrNull()?.origin
+        backgroundKeepAlive = origin != null && NotificationMonitorService.enable(applicationContext, origin, name)
+        if (backgroundKeepAlive) {
+            notificationTarget = name
+        } else {
             Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
         }
     }
@@ -321,20 +301,13 @@ class SettingsActivity : ComponentActivity() {
             return
         }
         if (updateSnapshot.checking) return
-        AppUpdateManager.checkForUpdates(
-            context = this,
-            manual = true,
-            preferredOrigin = activeOrigin ?: hostOrigin,
-        ) { outcome ->
+        checkResult = null
+        AppUpdateManager.checkForUpdates(this, activeOrigin ?: hostOrigin) { outcome ->
             if (isDestroyed || isFinishing) return@checkForUpdates
             when (outcome) {
                 is ManualCheckOutcome.UpdateAvailable -> showUpdateSheet = true
-                ManualCheckOutcome.UpToDate -> {
-                    Toast.makeText(this, getString(R.string.update_up_to_date), Toast.LENGTH_SHORT).show()
-                }
-                ManualCheckOutcome.NoRelease -> {
-                    Toast.makeText(this, getString(R.string.update_dialog_no_release_title), Toast.LENGTH_SHORT).show()
-                }
+                ManualCheckOutcome.UpToDate -> checkResult = R.string.update_dialog_up_to_date_title
+                ManualCheckOutcome.NoRelease -> checkResult = R.string.update_dialog_no_release_title
                 is ManualCheckOutcome.Failed -> {
                     Toast.makeText(this, AppUpdateHelper.updateCheckErrorMessage(this, outcome.error), Toast.LENGTH_LONG).show()
                 }

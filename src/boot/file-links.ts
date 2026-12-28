@@ -22,6 +22,7 @@ export function installFileLinkInterceptor(options: {
   link: ReturnType<typeof remoteDirect> | undefined
   language: 'zh' | 'en'
   say: SayFn
+  usingDocument: () => boolean
 }): void {
   const { link, language, say } = options
   let pendingPreview: string | undefined
@@ -104,7 +105,7 @@ export function installFileLinkInterceptor(options: {
       }
       return
     }
-    await openRemoteFile(address, window.fetch, language, { upstream: link?.line !== 'direct' })
+    await openRemoteFile(address, window.fetch, language, { upstream: options.usingDocument() })
   }
 
   document.addEventListener(

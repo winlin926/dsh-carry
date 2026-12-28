@@ -38,9 +38,11 @@ export interface DshCarryNativeBridge {
   replyBack?(requestId: string, consumed: boolean): void
 }
 
-export function getNativeRoutePreference(): 'auto' | 'lan-only' | 'public-only' | 'lan' | 'public' | undefined {
+export function getNativeRoutePreference(
+  bridge = getNativeBridge(),
+): 'auto' | 'lan-only' | 'public-only' | 'lan' | 'public' | undefined {
   try {
-    const pref = getNativeBridge()?.getRoutePreference?.()
+    const pref = bridge?.getRoutePreference?.()
     if (pref === 'auto' || pref === 'lan-only' || pref === 'public-only' || pref === 'lan' || pref === 'public')
       return pref
   } catch {

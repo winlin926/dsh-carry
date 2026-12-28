@@ -58,11 +58,6 @@ object AppThemeState {
         mode = next
         initialized = true
     }
-
-    internal fun resetForTests(initial: AppThemeMode = AppThemeMode.SYSTEM) {
-        mode = initial
-        initialized = false
-    }
 }
 
 /** Pure policy for tracking Service Worker asset cache clears across origins. */

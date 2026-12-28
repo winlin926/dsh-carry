@@ -2,9 +2,7 @@ package com.winlin926.dshcarry.net
 
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.model.HostRecord
-import com.winlin926.dshcarry.model.HostRoute
-import com.winlin926.dshcarry.model.HostRouteType
-import com.winlin926.dshcarry.model.MAX_HOST_ROUTES
+import com.winlin926.dshcarry.model.parseHostRoutes
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -13,39 +11,26 @@ import java.nio.charset.StandardCharsets
 /** Fetches public, non-secret discovery metadata. Never logs URLs, cookies, or response bodies. */
 class DiscoveryClient(private val store: HostStore) {
 
-    fun discover(rawOrigin: String) {
+    fun discover(rawOrigin: String, allowFingerprintChange: Boolean = false) {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
         val host = store.findByOrigin(origin)?.takeIf { it.allows(origin) } ?: return
         val document = HttpProbeCall(origin, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS).execute().discovery ?: return
-        update(host, document)
+        update(host, document, allowFingerprintChange)
     }
 
-    fun update(host: HostRecord, json: JSONObject): HostRecord? {
+    fun update(host: HostRecord, json: JSONObject, allowFingerprintChange: Boolean = false): HostRecord? {
         val compatibility = json.optJSONObject("appCompatibility")
         return store.applyDiscovery(
             host.origin,
             json.optString("name", ""),
             json.optString("kind", ""),
             discoveryFingerprint(json),
-            parseRoutes(json),
+            parseHostRoutes(json.optJSONArray("routes")),
             compatibility?.optString("minAppVersion", ""),
             compatibility?.optString("recommendedAppVersion", ""),
             expected = host,
+            allowFingerprintChange = allowFingerprintChange,
         )
-    }
-
-    private fun parseRoutes(json: JSONObject): List<HostRoute>? {
-        val array = json.optJSONArray("routes") ?: return null
-        val routes = ArrayList<HostRoute>()
-        val seen = HashSet<String>()
-        for (i in 0 until array.length()) {
-            if (routes.size >= MAX_HOST_ROUTES) break
-            val item = array.optJSONObject(i) ?: continue
-            val type = HostRouteType.fromWire(item.optString("type", "")) ?: continue
-            val routeOrigin = HostUrlPolicy.normalizeHostOrigin(item.optString("origin", "")) ?: continue
-            if (seen.add(routeOrigin)) routes.add(HostRoute(type, routeOrigin))
-        }
-        return routes.takeIf { it.isNotEmpty() }
     }
 
     companion object {

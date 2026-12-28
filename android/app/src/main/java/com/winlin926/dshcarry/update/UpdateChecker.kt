@@ -42,6 +42,34 @@ sealed interface UpdateCheckResult {
     data class Error(val code: UpdateCheckError, val detail: String? = null) : UpdateCheckResult
 }
 
+/** Requests and completions arrive on the main thread. Only an explicit tap needs a result. */
+internal class UpdateChecks(private val showChecking: (Boolean) -> Unit) {
+    private var running = false
+    private var manualReply: ((ManualCheckOutcome) -> Unit)? = null
+
+    fun request(
+        force: Boolean,
+        reply: ((ManualCheckOutcome) -> Unit)?,
+        launch: (Boolean, (ManualCheckOutcome?) -> Unit) -> Unit,
+    ) {
+        if (reply != null) {
+            if (manualReply == null) showChecking(true)
+            manualReply = reply
+        }
+        if (running) return
+        running = true
+        launch(force || reply != null) { outcome ->
+            running = false
+            val deliver = manualReply ?: return@launch
+            // A throttled background check did no network I/O. The tap still needs a real check.
+            if (outcome == null) return@launch request(true, deliver, launch)
+            manualReply = null
+            showChecking(false)
+            deliver(outcome)
+        }
+    }
+}
+
 class UpdateResponseTooLargeException(message: String) : IOException(message)
 
 /** Single-hop HTTP response returned by an [UpdateTransport]. Redirects are handled by callers. */
@@ -107,7 +135,7 @@ internal fun readLimited(input: InputStream, maxBytes: Int): ByteArray {
  * sliding window, measured with [clock]) using SharedPreferences key [KEY_LAST_CHECK_AT].
  * Manual checks pass force=true to ignore the throttle. Both attempts update the timestamp.
  *
- * Sources are tried in order: GitHub release latest asset, jsDelivr mirror, GitHub Releases API.
+ * Try the release asset, the Releases API, then the paired computer when available.
  * Every URL and every redirect hop must pass [UpdateUrlPolicy] (HTTPS, allowlisted host, port 443).
  */
 class UpdateChecker(
@@ -179,12 +207,10 @@ class UpdateChecker(
         var anyNoRelease = false
         var apiNoRelease = false
 
-        for (url in listOf(PRIMARY_MANIFEST_URL)) {
-            when (val outcome = fetchManifest(url)) {
-                is FetchOutcome.Ok -> return toResult(outcome.manifest)
-                is FetchOutcome.NotFound -> anyNoRelease = true
-                is FetchOutcome.Failed -> recordFailure(outcome)
-            }
+        when (val outcome = fetchManifest(PRIMARY_MANIFEST_URL)) {
+            is FetchOutcome.Ok -> return toResult(outcome.manifest)
+            is FetchOutcome.NotFound -> anyNoRelease = true
+            is FetchOutcome.Failed -> recordFailure(outcome)
         }
 
         when (val apiFetch = fetchFollowingRedirects(RELEASES_API_URL, MAX_RELEASE_API_BYTES, "application/vnd.github+json")) {
@@ -347,8 +373,6 @@ class UpdateChecker(
         const val MAX_REDIRECTS = 5
         const val PRIMARY_MANIFEST_URL =
             "https://github.com/winlin926/dsh-carry/releases/latest/download/android-update.json"
-        const val MIRROR_MANIFEST_URL =
-            "https://cdn.jsdelivr.net/gh/winlin926/dsh-carry@main/android/update-latest.json"
         const val RELEASES_API_URL = "https://api.github.com/repos/winlin926/dsh-carry/releases/latest"
         const val MANIFEST_ASSET_NAME = "android-update.json"
         const val MAX_MANIFEST_BYTES = 256 * 1024

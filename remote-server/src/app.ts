@@ -69,6 +69,13 @@ async function handleRequest(
     if (paired) {
       const { device, hostId } = paired
       if (hostId && services.tunnel.isHostOnline(hostId)) {
+        if (method === 'GET' && url.pathname === '/rc/ping' && req.headers['x-dsh-check-mux'] === '1') {
+          const alive = await services.tunnelProxy.ws.checkMux(hostId, device.device_id)
+          if (res.destroyed) return
+          if (services.auth.pairedDevice(req)?.hostId !== hostId)
+            throw ApiError.unauthorized('AUTH_REQUIRED', 'Please reconnect to the selected computer.')
+          if (alive !== undefined) res.setHeader('x-dsh-mux', alive ? 'alive' : 'lost')
+        }
         services.tunnelProxy.http.handleRequest(req, res, hostId, device)
         return
       }

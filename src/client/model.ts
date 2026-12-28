@@ -133,11 +133,7 @@ export function remoteDiagnostics(snapshot: RemoteSnapshot): string {
           ? phase
           : undefined,
       reason:
-        reason === 'network' ||
-        reason === 'host-unavailable' ||
-        reason === 'unpaired' ||
-        reason === 'lan-unavailable' ||
-        reason === 'identity-mismatch'
+        reason === 'network' || reason === 'host-unavailable' || reason === 'unpaired' || reason === 'identity-mismatch'
           ? reason
           : undefined,
       durationMs:
@@ -160,10 +156,6 @@ export const remoteAdvice: Record<NonNullable<RemoteSnapshot['reason']>, TextPai
   unpaired: {
     zh: '设备授权已失效。请在电脑上打开远程控制，扫描新的二维码并确认。',
     en: 'This device’s authorization has expired or been revoked. Scan a new QR code and approve it on the computer.',
-  },
-  'lan-unavailable': {
-    zh: '请确认手机和电脑在同一网络，且电脑上已开启远程连接。',
-    en: 'Make sure your phone and computer are on the same network and Remote Control is running.',
   },
   'identity-mismatch': {
     zh: '请在电脑上核对连接入口和指纹，然后从电脑面板重新打开连接。',
@@ -230,6 +222,16 @@ export interface ManageRequestOptions {
   allowOkFalse?: boolean
 }
 
+export function invalidManageResponse(locale?: Pick<ClientLocale, 'resolveText'>) {
+  return new Error(
+    clientText(
+      locale,
+      '连接失败：电脑返回了无法识别的响应。',
+      'Connection failed: the computer returned an unrecognized response.',
+    ),
+  )
+}
+
 /** One bounded manage POST shared by the status/action command and the Android download dialog. */
 export async function requestManage<T>(
   input: Record<string, unknown>,
@@ -238,8 +240,8 @@ export async function requestManage<T>(
 ): Promise<T> {
   const transport =
     (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
-  const cancel = () => controller?.abort()
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
   if (options.signal?.aborted) cancel()
   else options.signal?.addEventListener('abort', cancel, { once: true })
   const timeoutText = clientText(
@@ -250,7 +252,7 @@ export async function requestManage<T>(
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      controller?.abort()
+      controller.abort()
       reject(new Error(timeoutText))
     }, options.timeoutMs ?? 30_000)
   })
@@ -262,11 +264,11 @@ export async function requestManage<T>(
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(input),
-        ...(controller ? { signal: controller.signal } : {}),
+        signal: controller.signal,
       })
     } catch (failure) {
       const name = (failure as { name?: string } | null)?.name
-      if (name === 'AbortError' || name === 'TimeoutError' || controller?.signal.aborted) throw new Error(timeoutText)
+      if (name === 'AbortError' || name === 'TimeoutError' || controller.signal.aborted) throw new Error(timeoutText)
       if (failure instanceof TypeError || name === 'TypeError' || name === 'NetworkError') {
         throw new Error(
           clientText(
@@ -280,31 +282,17 @@ export async function requestManage<T>(
         failure instanceof Error ? failure.message : clientText(locale, '连接失败。', 'Connection failed.'),
       )
     }
-    let parsed: unknown
-    try {
-      parsed = await response.json()
-    } catch {
-      parsed = undefined
-    }
-    const data: Record<string, any> =
-      parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, any>) : {}
+    const data = await response.json().catch(() => null)
+    if (response.ok && (!data || typeof data !== 'object' || Array.isArray(data))) throw invalidManageResponse(locale)
     const localizedMessage =
-      data.localized && typeof data.localized.zh === 'string' && typeof data.localized.en === 'string'
+      typeof data?.localized?.zh === 'string' && typeof data.localized.en === 'string'
         ? clientText(locale, data.localized.zh, data.localized.en)
         : undefined
     if (!response.ok)
       throw new Error(
         localizedMessage ??
-          (typeof data.error === 'string' && data.error ? diagnostic(data.error, locale) : undefined) ??
+          (typeof data?.error === 'string' && data.error ? diagnostic(data.error, locale) : undefined) ??
           clientText(locale, `连接失败（HTTP ${response.status}）`, `Connection failed (HTTP ${response.status})`),
-      )
-    if (parsed === undefined)
-      throw new Error(
-        clientText(
-          locale,
-          '连接失败：电脑返回了无法识别的响应。',
-          'Connection failed: the computer returned an unrecognized response.',
-        ),
       )
     // Node add/probe failures arrive as HTTP 200 with { ok: false, message }; they are errors to the
     // panel, so act() shows the same localized reason a thrown manage action would.

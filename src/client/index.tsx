@@ -11,6 +11,7 @@ export { RemoteControlPanel, watchLocalPairings }
 export const inject = ['slots', 'connection']
 
 interface SessionCatalog {
+  binding?(id: string): { ctx: unknown } | undefined
   list: {
     getSnapshot(): {
       phase: string
@@ -19,10 +20,46 @@ interface SessionCatalog {
   }
 }
 
+interface ConversationInput {
+  for(ctx: unknown): {
+    state: { getSnapshot(): { draft: string; phase: string; attachmentIds: unknown[]; occurrences: unknown[] } }
+  }
+  requestDraftInitialization(binding: unknown, options: { prompt: string; whenDraftExists: 'keep' }): string
+}
+
 // A virtualized or collapsed sidebar need not contain the saved conversation.
 // Ask DSH to open only a session in the current authenticated catalog.
 function bindSessionRestore(ctx: ClientContext) {
-  if (!remoteRuntime() || !ctx.get) return
+  const runtime = remoteRuntime()
+  if (!runtime || !ctx.get) return
+  const sessionDraft = (id: string, restore?: string) => {
+    try {
+      const sessions = ctx.get?.('sessions') as SessionCatalog | undefined
+      const input = (ctx.get?.('conversation') as { input?: ConversationInput } | undefined)?.input
+      if (!sessions?.binding || !input?.requestDraftInitialization || !input.for) return undefined
+      const list = sessions.list.getSnapshot()
+      const row = list.phase === 'ready' && list.byId[id]
+      if (!row || row.id !== id || !row.retainedBy?.mainView) return 'blocked'
+      const binding = sessions.binding(id)
+      if (!binding) return 'blocked'
+      const state = input.for(binding.ctx).state
+      if (restore !== undefined) {
+        const result = input.requestDraftInitialization(binding, { prompt: restore, whenDraftExists: 'keep' })
+        if (result === 'blocked') return 'blocked'
+        return state.getSnapshot().draft === restore ? 'restored' : 'preserved'
+      }
+      const { draft, phase, attachmentIds, occurrences } = state.getSnapshot()
+      return JSON.stringify({
+        draft,
+        busy: phase !== 'plain',
+        attachments: attachmentIds.length,
+        rich: occurrences.length > 0,
+      })
+    } catch {
+      return 'blocked'
+    }
+  }
+  runtime.sessionDraft = sessionDraft
   const restore = (event: Event) => {
     const id = (event as CustomEvent<unknown>).detail
     if (typeof id !== 'string' || !id || id.length > 256) return
@@ -42,7 +79,10 @@ function bindSessionRestore(ctx: ClientContext) {
     }
   }
   window.addEventListener('dsh-rc-restore-session', restore)
-  return () => window.removeEventListener('dsh-rc-restore-session', restore)
+  return () => {
+    if (runtime.sessionDraft === sessionDraft) delete runtime.sessionDraft
+    window.removeEventListener('dsh-rc-restore-session', restore)
+  }
 }
 
 export function apply(ctx: ClientContext): void {

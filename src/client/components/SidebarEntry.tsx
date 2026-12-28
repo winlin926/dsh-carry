@@ -1,5 +1,6 @@
 import * as React from 'react'
-import { clientText, command, when, type ClientLocale, type ServicePairing } from '../model.js'
+import { clientText, command, remoteRuntime, when, type ClientLocale, type ServicePairing } from '../model.js'
+import { mobileSession } from '../mobile-session.js'
 import { RemoteControlPanel, type PanelProps } from '../RemoteControlPanel.js'
 import { isRemotePanelMounted, subscribeRemotePanelMounted } from '../useRemotePanel.js'
 import { PanelIcon, useText } from './Primitives.js'
@@ -254,7 +255,7 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
     servicePairings: [],
   })
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const element = dialog.current
     if (!element) return
     if (open && !element.open) element.showModal()
@@ -336,6 +337,10 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
         className="dsrc-entry"
         title={pending ? text('远程控制 · 有配对请求', 'Remote Control · Pairing request pending') : label}
         aria-label={label}
+        onPointerDown={() => {
+          const runtime = remoteRuntime()
+          if (runtime) mobileSession(runtime).prepare(locale)
+        }}
         onClick={() => setOpen(true)}
       >
         <PanelIcon />

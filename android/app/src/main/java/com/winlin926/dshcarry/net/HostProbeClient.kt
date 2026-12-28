@@ -10,7 +10,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -140,30 +139,14 @@ class HostProbeClient(
 ) : AutoCloseable {
     private val lifecycleLock = Any()
     private val threadSeq = AtomicInteger(0)
-    private val closed = AtomicBoolean(false)
+    private var closed = false
     private val activeBatches = ConcurrentHashMap.newKeySet<ProbeBatch>()
     private val executor: ExecutorService = Executors.newFixedThreadPool(
-        maxConcurrency.coerceAtLeast(1),
+        maxConcurrency,
         ThreadFactory { runnable ->
             Thread(runnable, "dsh-host-probe-${threadSeq.incrementAndGet()}").apply { isDaemon = true }
         },
     )
-
-    /** Blocking single probe. Invalid origins are rejected locally without any network I/O. */
-    fun probe(rawOrigin: String): ProbeResult {
-        if (closed.get()) return ProbeResult.OFFLINE
-        val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return ProbeResult.OFFLINE
-        val call = try {
-            transport.open(origin, connectTimeoutMs, readTimeoutMs)
-        } catch (_: Exception) {
-            return ProbeResult.OFFLINE
-        }
-        return try {
-            call.execute()
-        } catch (_: Exception) {
-            ProbeResult.OFFLINE
-        }
-    }
 
     /**
      * Probes [rawOrigins] with at most maxConcurrency requests in flight.
@@ -173,7 +156,7 @@ class HostProbeClient(
         val batch = ProbeBatch(onResult)
         val items = rawOrigins.toList()
         synchronized(lifecycleLock) {
-            if (closed.get()) {
+            if (closed) {
                 batch.cancel()
                 return batch
             }
@@ -188,7 +171,8 @@ class HostProbeClient(
     override fun close() {
         val batches: List<ProbeBatch>
         synchronized(lifecycleLock) {
-            if (!closed.compareAndSet(false, true)) return
+            if (closed) return
+            closed = true
             batches = activeBatches.toList()
             activeBatches.clear()
         }
@@ -202,22 +186,14 @@ class HostProbeClient(
         private val callbackLock = Any()
         private val calls = ConcurrentHashMap.newKeySet<ProbeCall>()
         private val remaining = AtomicInteger(0)
-        private val started = AtomicBoolean(false)
         private val done = CountDownLatch(1)
 
         val isCancelled: Boolean get() = cancelled.get()
         val isDone: Boolean get() = remaining.get() == 0
 
         internal fun start(items: List<String>) {
-            if (!started.compareAndSet(false, true)) return
             remaining.set(items.size)
-            for (raw in items) {
-                try {
-                    executor.execute { runOne(raw) }
-                } catch (_: RejectedExecutionException) {
-                    finishOne()
-                }
-            }
+            for (raw in items) executor.execute { runOne(raw) }
         }
 
         private fun runOne(raw: String) {

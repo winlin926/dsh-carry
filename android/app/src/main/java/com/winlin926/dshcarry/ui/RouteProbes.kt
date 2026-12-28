@@ -8,7 +8,6 @@ import androidx.compose.runtime.setValue
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.ProbeOutcome
 import org.json.JSONObject
@@ -37,7 +36,7 @@ internal class RouteProbes(private val onDiscovery: ((HostRecord, JSONObject) ->
     }
 
     fun extend(hosts: List<HostRecord>) {
-        val origins = hosts.flatMap { host -> host.allowedRoutes().map { it.origin } }.toSet() - entries.keys
+        val origins = hosts.flatMap { host -> host.allowedRoutes.map { it.origin } }.toSet() - entries.keys
         if (origins.isEmpty()) return
         val id = generation
         entries = entries + origins.associateWith { RouteProbe(RouteHealth.CHECKING) }

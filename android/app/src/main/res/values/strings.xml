@@ -31,13 +31,19 @@
     <!-- Full-screen settings -->
     <string name="settings_hosts_summary">%1$d computers · %2$d online</string>
     <string name="settings_connection_route">Connection mode</string>
+    <string name="settings_open_failed">Could not open settings. Try the computer list.</string>
     <string name="settings_route_auto">Automatic</string>
+    <string name="route_auto_hint">Switch routes as your network changes</string>
+    <string name="route_lan_hint">Stay on LAN without public fallback</string>
+    <string name="route_public_hint">Use the public entry even on the same LAN</string>
+    <string name="route_latency">Route latency</string>
     <string name="connection_lan_only">LAN only</string>
     <string name="connection_public_only">Public only</string>
-    <string name="connection_active">%1$s · Active</string>
+    <string name="connection_active">Active</string>
     <string name="connection_direct">Direct</string>
     <string name="connection_unavailable">This connection mode is unavailable. Check your network or change modes in the computer list.</string>
     <string name="connection_unchanged">That mode is unavailable. Your previous setting and session are unchanged.</string>
+    <string name="connection_save_failed">Could not save the connection mode.</string>
     <string name="settings_route_reprobe">Check again</string>
     <string name="settings_section_connection_alerts">Connection &amp; alerts</string>
     <string name="settings_footer_connection_alerts">Allowing background execution keeps lock-screen approval and task alerts reliable.</string>
@@ -47,7 +53,6 @@
     <string name="settings_battery_allowed">Allowed</string>
     <string name="settings_battery_restricted">Restricted</string>
     <string name="settings_section_general">General</string>
-    <string name="settings_footer_general">Clearing web cache only removes cached UI assets; paired computers and sessions stay intact.</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_system">System</string>
     <string name="settings_appearance_light">Light</string>
@@ -56,11 +61,9 @@
     <string name="settings_cache_calculating">Calculating…</string>
     <string name="settings_cache_clearing">Clearing…</string>
     <string name="settings_clear_cache_title">Clear web cache?</string>
-    <string name="settings_clear_cache_message">This clears about %1$s of cached web assets. Paired computers and sign-in sessions are kept.</string>
+    <string name="settings_clear_cache_message">You’ll stay paired and signed in.</string>
+    <string name="settings_clear_cache_failed">Some cached files could not be cleared.</string>
     <string name="settings_clear_cache_confirm">Clear</string>
-    <string name="settings_clear_cache_done">Cleared %1$s of web cache</string>
-    <string name="settings_clear_cache_done_generic">Web cache cleared</string>
-    <string name="settings_clear_cache_already_clean">Web cache is already clean</string>
     <string name="settings_section_help_about">Help &amp; about</string>
     <string name="settings_update_available_badge">v%1$s available</string>
     <string name="settings_about_app">About DSH Carry</string>
@@ -112,8 +115,8 @@
     <string name="host_detail_label_address">Address</string>
     <string name="host_detail_label_kind">Entry type</string>
     <string name="host_detail_label_fingerprint">Fingerprint</string>
-    <string name="host_detail_saved_toast">Name saved</string>
-    <string name="host_detail_copied_toast">Address copied</string>
+    <string name="host_detail_copied">Address copied</string>
+    <string name="host_detail_copy_failed">Could not copy the address</string>
     <string name="session_reconnecting">Reconnecting…</string>
     <string name="session_resume_conversation">Restoring your last conversation…</string>
     <string name="session_resume_reading">Restoring your reading position…</string>
@@ -126,13 +129,14 @@
     <string name="hostlist_manual_dialog_title">Connect to host</string>
     <string name="hostlist_manual_dialog_label">Pairing link or host address</string>
     <string name="hostlist_manual_dialog_placeholder">192.168.1.10:43128</string>
-    <string name="hostlist_manual_hint">Pairing link or LAN address</string>
     <string name="hostlist_error_empty">Enter a pairing link or host address.</string>
     <string name="hostlist_error_invalid_pairing">Invalid pairing link. Paste the complete /pair link and try again.</string>
     <string name="hostlist_error_invalid_address">Invalid address. Enter a valid host address.</string>
+    <string name="hostlist_error_read_failed">Could not read saved computers. The original data has been preserved.</string>
     <string name="hostlist_error_rename_failed">Rename failed. Please try again.</string>
+    <string name="hostlist_error_delete_failed">Could not delete this computer. Try again.</string>
     <string name="hostlist_delete_dialog_title">Delete host?</string>
-    <string name="hostlist_delete_dialog_text">This removes “%1$s” and clears its sign-in cookies. You will need to scan or enter the address again to pair.</string>
+    <string name="hostlist_delete_dialog_text">This removes the local record and draft for “%1$s”. Sites used by other computers will stay signed in.</string>
     <string name="hostlist_delete_action">Delete host</string>
 
     <!-- QR scanner -->
@@ -172,9 +176,8 @@
     <string name="session_error_ssl">Unsecure connection blocked</string>
     <string name="session_error_load_failed">Page failed to load (%1$d). Check your network connection and try again.</string>
     <string name="session_toast_download_blocked">Download blocked</string>
-    <string name="session_toast_cross_origin_download">Cross-origin download opened in the system browser</string>
     <string name="session_download_description">DSH Carry</string>
-    <string name="session_toast_download_started">Download started: %1$s</string>
+    <string name="session_download_saved">Saved to Downloads</string>
     <string name="session_toast_download_failed">Download failed</string>
     <string name="session_toast_no_app_found">No app found to handle this link</string>
     <string name="session_toast_external_app_blocked">Blocked</string>
@@ -202,7 +205,7 @@
     <string name="notify_status_title">DSH Carry background alerts running · %1$s</string>
     <string name="notify_status_title_unknown_host">DSH Carry background alerts running</string>
     <string name="notify_status_stop">Stop</string>
-    <string name="notify_permission_denied">Notification permission was not granted. Background alerts stay off.</string>
+    <string name="notify_permission_denied">Allow notifications in system settings.</string>
     <string name="notify_enable_failed">Could not start background alerts. Check notification permissions and try again.</string>
     <string name="notify_approval_title">Approval or answer needed</string>
     <string name="notify_approval_text">%1$d pending approval(s) or question(s). Tap to open the session.</string>
@@ -222,7 +225,6 @@
     <string name="update_available_title">Update available</string>
     <string name="update_failed_title">Update failed</string>
     <string name="update_later_action">Later</string>
-    <string name="update_up_to_date">You are on the latest version.</string>
     <string name="action_close">Close</string>
     <string name="action_retry">Retry</string>
     <string name="action_ok">OK</string>
@@ -230,8 +232,8 @@
     <string name="update_dialog_checking_title">Check for updates</string>
     <string name="update_dialog_checking_text">Checking for updates…</string>
     <string name="update_dialog_available_text">DSH Carry %1$s (%2$d) is available.\nSize: %3$s</string>
-    <string name="update_dialog_up_to_date_title">You are up to date</string>
-    <string name="update_dialog_no_release_title">Signed release not published yet</string>
+    <string name="update_dialog_up_to_date_title">Up to date</string>
+    <string name="update_dialog_no_release_title">No release yet</string>
     <string name="update_dialog_no_release_text">No official signed Android package has been published yet. Check GitHub Releases for future builds.</string>
     <string name="update_dialog_open_releases">Open GitHub Releases</string>
     <string name="update_dialog_install_action">Install update</string>
@@ -243,9 +245,8 @@
     <string name="update_install_progress_title">Downloading update…</string>
     <string name="update_install_progress_text">Downloading DSH Carry %1$s… %2$d%%</string>
     <string name="update_install_verifying_text">Preparing to install…</string>
-    <string name="update_install_permission_toast">Allow installing unknown apps, then return and tap Install update again.</string>
+    <string name="update_install_permission_toast">Allow installs, then return and try again.</string>
     <string name="update_install_settings_unavailable">Could not open the install permission settings.</string>
-    <string name="update_install_started_toast">System installer opened. Follow the prompt to update.</string>
     <string name="update_install_error_checksum">Update file is damaged. Please try again.</string>
     <string name="update_install_error_signer">Update file is damaged. Please try again.</string>
     <string name="update_debug_build_unavailable">Debug builds cannot install signed release updates. Install a release build to use in-app updates.</string>
@@ -308,6 +309,5 @@
     <string name="update_check_error_notes">Release notes are missing or too long. Both languages must have 1–20,000 characters.</string>
     <string name="notify_listening_to">Receiving alerts from %1$s</string>
     <string name="notify_enable_for">Enable for %1$s</string>
-    <string name="session_download_saved">Saved %1$s</string>
     <string name="session_switch_route">Switch route</string>
 </resources>

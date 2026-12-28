@@ -259,11 +259,7 @@ export function createPickerView(say: SayFn, canUseModalDialog: boolean) {
   actions.append(cancelBtn, selectBtn)
   footer.append(targetRow, actions)
 
-  const toastEl = document.createElement('div')
-  toastEl.className = 'dsh-rc-dp-toast'
-  toastEl.setAttribute('role', 'status')
-
-  card.append(grabber, header, nav, divider, createWrap, body, footer, toastEl)
+  card.append(grabber, header, nav, divider, createWrap, body, footer)
   dialog.append(card)
 
   return {
@@ -292,6 +288,5 @@ export function createPickerView(say: SayFn, canUseModalDialog: boolean) {
     targetPathEl,
     cancelBtn,
     selectBtn,
-    toastEl,
   }
 }

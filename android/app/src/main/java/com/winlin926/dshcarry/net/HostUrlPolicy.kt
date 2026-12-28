@@ -19,6 +19,7 @@ object HostUrlPolicy {
         val lanHints: List<String> = emptyList(),
         val pairToken: String? = null,
         val fingerprint: String? = null,
+        val relayHostId: String? = null,
     ) {
         val lanHint: String? get() = lanHints.firstOrNull()
     }
@@ -92,7 +93,12 @@ object HostUrlPolicy {
             val host = runCatching { URI(lan).host }.getOrNull().orEmpty()
             lan.takeIf { it != origin && isPrivateOrLoopbackHost(host) }
         }.distinct().take(3)
-        return PairingUrl(origin, "$origin/pair#$rawFragment", hints, params["pair"], fingerprint)
+        val relayHostId = if ("pair" in params) null else runCatching {
+            val key = java.util.Base64.getUrlDecoder().decode(params.getValue("key"))
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key)
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+        }.getOrNull()
+        return PairingUrl(origin, "$origin/pair#$rawFragment", hints, params["pair"], fingerprint, relayHostId)
     }
 
     /** A relay ticket never leaves the relay. Preserve only the gateway token on LAN. */

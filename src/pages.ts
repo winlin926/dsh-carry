@@ -8,8 +8,8 @@ const themeColor =
   '<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme:light)"><meta name="theme-color" content="#151517" media="(prefers-color-scheme:dark)">'
 export type PageLanguage = 'zh' | 'en'
 
-const head = (title: string, language: PageLanguage) =>
-  `<!doctype html><html lang="${language === 'en' ? 'en' : 'zh-CN'}"><head>
+const head = (title: string, language: PageLanguage, page: 'pair' | 'denied' | 'revoked' | 'unavailable') =>
+  `<!doctype html><html lang="${language === 'en' ? 'en' : 'zh-CN'}" data-dsh-carry-page="${page}"><head>
     <meta charset="utf-8">
     <link rel="icon" href="data:,">
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark">${themeColor}<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials"><link rel="apple-touch-icon" href="${PWA_ICON_PATH}"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="referrer" content="no-referrer">
@@ -106,7 +106,7 @@ export function pairingPage(node?: PairingNode, language: PageLanguage = 'zh'): 
     ${nodeRow('protocol', copy.protocol, `v${node.protocol}`)}</dl><p id="error" role="alert"></p><button id="confirm" disabled type="button" data-copy="confirm">${copy.confirm}</button>`
     : `<p data-copy="lan">${copy.lan}</p>`
   return (
-    head(copy.title, language) +
+    head(copy.title, language, 'pair') +
     `<body><main class="card"><span class="eyebrow" data-copy="eyebrow">${copy.eyebrow}</span>
     <button id="language" class="language" type="button" lang="${language === 'en' ? 'zh-CN' : 'en'}">${language === 'en' ? '中文' : 'English'}</button>
     <h1 data-copy="heading">${copy.heading}</h1>${identity}
@@ -133,6 +133,7 @@ export function deniedPage(reason?: string, language: PageLanguage = 'zh', revok
     head(
       revoked ? (en ? 'Device access revoked' : '设备授权已撤销') : en ? 'Device not authorized' : '设备尚未授权',
       language,
+      revoked ? 'revoked' : 'denied',
     ) +
     `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><p>${next}</p><small>${note}</small></main></body></html>`
   )
@@ -149,7 +150,7 @@ export function unavailablePage(language: PageLanguage): string {
     ? 'The remote connection is reachable, but DeepSeek Harness did not return a page. Make sure it is running on your computer, then try again.'
     : '远程连接是通的，但电脑上的 DeepSeek Harness 没有返回界面。请确认电脑仍在运行、会话没有退出，然后重试。'
   return (
-    head(title, language) +
+    head(title, language, 'unavailable') +
     `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><button type="button" onclick="location.reload()">${en ? 'Try again' : '重试'}</button></main></body></html>`
   )
 }

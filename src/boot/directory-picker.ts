@@ -1,10 +1,6 @@
 import { createPickerView, ICONS } from './directory-picker-view.js'
 import { MANAGE_PATH } from '../shared/manage-contract.js'
-import type {
-  HostDirectoryCreateResult,
-  HostDirectoryListing,
-  HostDirectoryQuickLink,
-} from '../shared/manage-contract.js'
+import type { HostDirectoryListing, HostDirectoryQuickLink } from '../shared/manage-contract.js'
 import type { SayFn } from './types.js'
 
 const SLOW_LOADING_MS = 250
@@ -80,7 +76,6 @@ export function openRemoteDirectoryPicker(
       targetPathEl,
       cancelBtn,
       selectBtn,
-      toastEl,
     } = createPickerView(say, canUseModalDialog)
 
     // State
@@ -94,16 +89,6 @@ export function openRemoteDirectoryPicker(
     let requestSeq = 0
     let activeAbort: AbortController | null = null
     let slowTimer: ReturnType<typeof setTimeout> | undefined
-    let toastTimer: ReturnType<typeof setTimeout> | undefined
-
-    const showToast = (msg: string) => {
-      toastEl.textContent = msg
-      toastEl.dataset.open = 'true'
-      clearTimeout(toastTimer)
-      toastTimer = setTimeout(() => {
-        delete toastEl.dataset.open
-      }, 2000)
-    }
 
     const setPathError = (msg: string | null) => {
       if (msg) {
@@ -184,12 +169,6 @@ export function openRemoteDirectoryPicker(
         const emptyTitle = document.createElement('div')
         emptyTitle.className = 'dsh-rc-dp-state-title'
         emptyTitle.textContent = say('此目录下没有子文件夹', 'No subfolders here')
-        const emptyDesc = document.createElement('div')
-        emptyDesc.className = 'dsh-rc-dp-state-desc'
-        emptyDesc.textContent = say(
-          '可直接点击下方选择当前目录，或在此新建文件夹。',
-          'Select this folder below, or create a new subfolder here.',
-        )
         const emptyActions = document.createElement('div')
         emptyActions.className = 'dsh-rc-dp-state-actions'
         const makeBtn = document.createElement('button')
@@ -198,7 +177,7 @@ export function openRemoteDirectoryPicker(
         makeBtn.textContent = say('在此新建文件夹', 'New folder here')
         makeBtn.onclick = () => openCreateBar()
         emptyActions.append(makeBtn)
-        empty.append(glyph, emptyTitle, emptyDesc, emptyActions)
+        empty.append(glyph, emptyTitle, emptyActions)
         listEl.append(empty)
         return
       }
@@ -438,11 +417,8 @@ export function openRemoteDirectoryPicker(
           createInput.focus()
           return
         }
-        const created = payload as HostDirectoryCreateResult
         closeCreateBar()
-        await loadDirectory(created.path)
-        if (!settled && listing.path === created.path)
-          showToast(say(`已创建「${created.name}」`, `Created "${created.name}"`))
+        await loadDirectory(payload.path)
       } catch {
         if (!settled && creatingAt === requestSeq && creatingFolder)
           setCreateError(say('连接电脑失败，请稍后重试。', 'Could not reach the computer.'))
@@ -465,7 +441,6 @@ export function openRemoteDirectoryPicker(
       settled = true
       activeAbort?.abort()
       clearTimeout(slowTimer)
-      clearTimeout(toastTimer)
       document.removeEventListener('keydown', onFallbackEscape, true)
       viewport?.removeEventListener('resize', fitViewport)
       viewport?.removeEventListener('scroll', fitViewport)

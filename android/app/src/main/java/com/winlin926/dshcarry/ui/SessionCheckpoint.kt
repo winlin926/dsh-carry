@@ -25,10 +25,11 @@ internal data class WorkspaceResume(
         verifiedOrigin == origin && current?.canResume(host, origin) == true
 }
 
-/** One cold start. Reading, displaying and applying a draft all belong to the same saved computer. */
+/** Reading, displaying and applying a draft all belong to the same saved computer. */
 internal class SessionCheckpoint(private val store: HostStore, private val storage: ProtectedStorage) {
     private var preparation: Job? = null
     private var applyingTo: String? = null
+    private var unconfirmed: String? = null
     var preview by mutableStateOf<WorkspaceResume?>(null)
         private set
     val pending get() = preparation?.isActive == true || preview != null || applyingTo != null
@@ -43,6 +44,7 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
         preparation = scope.launch(Dispatchers.Main.immediate) {
             val saved = withContext(io) { read(host) }
             if (saved != null && !store.isRevoked(host.origin)) {
+                if (saved.draftText.isNotEmpty()) unconfirmed = host.id
                 preview = WorkspaceResume(host)
                 val active = withContext(Dispatchers.IO) { connection.restoreOrigin(host, probe.await()) }
                 preview = active?.let { origin ->
@@ -79,15 +81,27 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
         applyingTo = null
     }
 
-    fun clear(id: String) {
+    /** A pause/resume or an empty replacement page cannot acknowledge a failed transfer. */
+    fun resumed(id: String) {
+        if (id != unconfirmed) clear(id)
+    }
+
+    fun switchConfirmed() {
+        unconfirmed?.let(::clear)
+    }
+
+    private fun clear(id: String) {
+        if (id == unconfirmed) unconfirmed = null
         writer.launch { storage.remove("page:$id") }
     }
 
     /** Never persist page URLs, messages, attachment paths or credentials with a draft. */
-    fun save(host: HostRecord, active: String, state: PageStateSnapshot) {
+    fun save(host: HostRecord, active: String, state: PageStateSnapshot, transferring: Boolean = false) {
+        if (state.draftText.isEmpty() && (transferring || unconfirmed == host.id)) return
         val owner = owner(host) ?: return
         val id = state.sessionId?.takeIf { it.isNotBlank() && it.length <= 256 } ?: return
         if (!RouteSwitchPolicy.evaluate(state).canAutoSwitch || state.draftText.length > 32_768) return
+        if (transferring) unconfirmed = host.id
         val data = JSONObject().put("session", id).put("draft", state.draftText)
             .put("top", state.scrollTop).put("bottom", state.atBottom)
         writer.launch {

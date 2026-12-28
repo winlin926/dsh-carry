@@ -7,18 +7,15 @@ import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.NetworkState
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteType
-import com.winlin926.dshcarry.model.allowedRoutes
-import com.winlin926.dshcarry.model.effectiveRoutes
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.LanGrants
-import com.winlin926.dshcarry.net.LanPrefetch
+import com.winlin926.dshcarry.net.LanPrefetcher
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.net.RouteAccess.AuthCheckResult
+import com.winlin926.dshcarry.net.RouteAccess.Authorization
 import com.winlin926.dshcarry.net.RouteReachabilityCache
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.ensureActive
 
 /** Connection work for a single saved computer. No view or Activity is held by a losing probe. */
 internal class HostConnection(val origin: String, private val store: HostStore, storage: ProtectedStorage) {
@@ -28,30 +25,27 @@ internal class HostConnection(val origin: String, private val store: HostStore, 
 
     suspend fun open(network: NetworkState, requested: String?): Entry {
         val host = store.findByOrigin(origin) ?: return Entry()
-        val candidates = ConnectionPolicy.launchCandidates(host, origin, network, requested,
-            cache.get(origin, network), store::isRevoked, store::findByOrigin)
-        return race(host, candidates, network, requested, launch = true)
+        val budgets = ConnectionPolicy.launchProbeBudgets(host, origin, network, requested,
+            cache.get(origin, network), store::isRevoked, store.hostsByOrigin()::get)
+        return race(host, budgets, network, requested, launch = true)
     }
 
-    suspend fun race(host: HostRecord, candidates: List<String>, network: NetworkState,
-                     requested: String? = null, launch: Boolean = false): Entry {
-        if (candidates.isEmpty()) return Entry()
-        val budget = if (!launch) 2_000L else if (network.needsVpnLanProbe())
-            SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS else SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
-        val prefetched = if (launch) LanPrefetch.consumeCandidates(origin, candidates) else null
-        val handle = prefetched ?: LanPrefetch.probeNow(candidates, budget)
-        LaunchTiming.mark("lan_probe_start", mapOf("candidates" to candidates.size, "prefetched" to (prefetched != null)))
-        val rejected = CopyOnWriteArrayList<String>()
-        val winner = try {
-            withTimeoutOrNull(if (launch && host.allows(origin)) 1_200L else 6_000L) {
-                handle.awaitFirstMatch(host.fingerprint, fingerprintFor = host::fingerprintFor) { target ->
-                    val result = authorize(target, host)
-                    if (target != origin && ConnectionPolicy.isAuthorizationRejection(result)) rejected.add(target)
-                    result == AuthCheckResult.AUTHORIZED
-                }
-            }
-        } finally {
-            handle.cancel()
+    suspend fun selectForMode(host: HostRecord, active: String, network: NetworkState): String? {
+        val targets = ConnectionPolicy.alternateEntries(host, active, network, null, null,
+            store::isRevoked, store.hostsByOrigin()::get)
+        return race(host, targets.associateWith { ConnectionPolicy.FAILOVER_PROBE_MS }, network, null, launch = false).selected
+    }
+
+    private suspend fun race(host: HostRecord, budgets: Map<String, Long>, network: NetworkState,
+                             requested: String?, launch: Boolean): Entry {
+        if (budgets.isEmpty()) return Entry()
+        val probes = LanPrefetcher.shared
+        val rejected = mutableListOf<String>()
+        val prefetched = if (launch) probes.consumeCandidates(origin, budgets) else null
+        LaunchTiming.mark("lan_probe_start", mapOf("candidates" to budgets.size, "prefetched" to (prefetched != null)))
+        val handle = prefetched ?: probes.probeNow(budgets)
+        val winner = ConnectionPolicy.firstAuthorized(host, handle, rejected::add) {
+            prepare(it, host, changingMode = !launch)
         }
         if (winner != null) {
             val lan = ConnectionPolicy.isLanOrigin(host, winner.origin)
@@ -59,28 +53,44 @@ internal class HostConnection(val origin: String, private val store: HostStore, 
             LaunchTiming.mark("entry_probe_ok", mapOf("lan" to lan, "latencyMs" to winner.result.latencyMs))
             return Entry(selected = winner.origin)
         }
-        if (candidates.any { ConnectionPolicy.isLanOrigin(host, it) } && rejected.isEmpty()) {
+        if (budgets.keys.any { ConnectionPolicy.isLanOrigin(host, it) } && rejected.isEmpty()) {
             cache.recordUnreachable(origin, network)
         }
         return Entry(rejected = ConnectionPolicy.unauthorizedFallback(
-            ConnectionPolicy.isLanOrigin(host, origin), rejected.toList(), requested,
+            ConnectionPolicy.isLanOrigin(host, origin), rejected, requested,
         ))
     }
 
     suspend fun authorize(target: String, host: HostRecord? = store.findByOrigin(origin)): AuthCheckResult {
-        if (host == null || store.isRevoked(target)) return AuthCheckResult.UNAUTHORIZED
-        val job = currentCoroutineContext()
-        val result = runCatching {
-            RouteAccess.authorize(host, target, store.findByOrigin(target),
+        if (host == null) return AuthCheckResult.UNAUTHORIZED
+        val access = prepare(target, host)
+        currentCoroutineContext().ensureActive()
+        return access.activate()
+    }
+
+    fun stillPaired(host: HostRecord, target: String, changingMode: Boolean): Boolean {
+        val saved = store.findByOrigin(origin) ?: return false
+        val current = if (changingMode) saved.copy(mode = host.mode) else saved
+        return !store.isRevoked(target) && current.canResume(host, target)
+    }
+
+    fun prepare(target: String, host: HostRecord, changingMode: Boolean = false): Authorization {
+        if (store.isRevoked(target)) return AuthCheckResult.UNAUTHORIZED
+        val access = runCatching {
+            RouteAccess.prepare(host, target, store.findByOrigin(target),
                 cookies = { GeckoRuntimeHolder.getCookieHeader(it) }, grant = grants::read,
                 setOriginCookie = { address, credential, age ->
-                    job.isActive && !store.isRevoked(address) && store.findByOrigin(origin)?.id == host.id &&
-                        GeckoRuntimeHolder.setOriginCookie(address, credential, age)
+                    stillPaired(host, target, changingMode) && GeckoRuntimeHolder.setOriginCookie(address, credential, age)
                 },
             )
         }.getOrDefault(AuthCheckResult.TRANSIENT_ERROR)
-        if (result == AuthCheckResult.REVOKED && job.isActive) store.setRevoked(target, true)
-        return result
+        fun activate(): AuthCheckResult {
+            if (!stillPaired(host, target, changingMode)) return AuthCheckResult.TRANSIENT_ERROR
+            val result = runCatching { access.activate() }.getOrDefault(AuthCheckResult.TRANSIENT_ERROR)
+            if (result == AuthCheckResult.REVOKED) store.setRevoked(target, true)
+            return result
+        }
+        return if (access is RouteAccess.Redemption) RouteAccess.Redemption(::activate) else Authorization(::activate)
     }
 
     /** A winning HTTPS gateway already passed the launch checks. Recheck a relay's
@@ -99,18 +109,17 @@ internal class HostConnection(val origin: String, private val store: HostStore, 
         return active.takeIf { authorize(it, host) == AuthCheckResult.AUTHORIZED }
     }
 
-    fun refresh(active: String, workspace: Boolean): HostRecord? {
-        if (active != origin) return null
-        DiscoveryClient(store).discover(origin)
+    fun refresh(active: String, workspace: Boolean, allowFingerprintChange: Boolean = false): HostRecord? {
+        DiscoveryClient(store).discover(origin, allowFingerprintChange)
         val host = store.findByOrigin(origin) ?: return null
-        if (workspace) grants.prepare(host, active)
+        if (workspace && active == origin) grants.prepare(host, active)
         return store.findByOrigin(origin)
     }
 
     /** A LAN-first scan has a one-time key. Keep its LAN cookie valid during HTTPS redemption. */
     fun redeemPending() {
         val host = store.findByOrigin(origin) ?: return
-        val public = host.allowedRoutes().firstOrNull { it.type == HostRouteType.PUBLIC && it.origin.startsWith("https://") }
+        val public = host.allowedRoutes.firstOrNull { it.type == HostRouteType.PUBLIC && it.origin.startsWith("https://") }
             ?.origin ?: return
         if (store.isRevoked(public)) return
         val result = RouteAccess.redeemPublicCredentialIfPending(host, public,
@@ -118,7 +127,7 @@ internal class HostConnection(val origin: String, private val store: HostStore, 
             setOriginCookie = { target, credential, age -> GeckoRuntimeHolder.setOriginCookie(target, credential, age) },
         )
         if (result != AuthCheckResult.AUTHORIZED) return
-        val lan = host.effectiveRoutes().firstOrNull { it.type == HostRouteType.LAN }?.origin
+        val lan = host.effectiveRoutes.firstOrNull { it.type == HostRouteType.LAN }?.origin
         val bootstrap = lan?.let { RouteAccess.credential(GeckoRuntimeHolder.getCookieHeader(it), false)?.substringAfter('=') }
         if (bootstrap != null) grants.prepare(host, public, bootstrap)
         cache.invalidateHost(public)

@@ -22,6 +22,7 @@ internal class ParkedSession(
     val port: WebExtension.Port,
     val canGoBack: Boolean,
     val keepScreenOn: Boolean,
+    val transport: SessionTransport,
 ) : GeckoSession.ContentDelegate, GeckoSession.NavigationDelegate, WebExtension.PortDelegate {
     private val expires = SystemClock.elapsedRealtime() + RETENTION_MS
 
@@ -29,9 +30,13 @@ internal class ParkedSession(
     override fun onKill(session: GeckoSession) = discard(this)
     override fun onDisconnect(port: WebExtension.Port) = discard(this)
     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-        if ((message as? JSONObject)?.optString("type") == "accessRevoked" && current === this) {
-            store.setRevoked(origin, true)
-            discard(this)
+        if (current !== this) return
+        when ((message as? JSONObject)?.optString("type")) {
+            "transportLost" -> transport.disconnected()
+            "accessRevoked" -> {
+                store.setRevoked(transport.origin ?: origin, true)
+                discard(this)
+            }
         }
     }
     override fun onLoadRequest(session: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest) =
@@ -57,9 +62,12 @@ internal class ParkedSession(
         private var current: ParkedSession? = null
         private val expire = Runnable { clear() }
 
+        fun holds(origin: String) = current?.record?.origin == origin
+
         fun take(record: HostRecord?, store: HostStore): ParkedSession? {
             val tab = current ?: return null
-            if (record == null || !record.canResume(tab.record, tab.origin) ||
+            val entry = tab.transport.origin ?: tab.origin
+            if (record == null || !record.canResume(tab.record, entry) || store.isRevoked(entry) ||
                 tab.record.mode != record.mode || store.isRevoked(tab.origin) ||
                 store.isRevoked(record.origin) || !tab.session.isOpen || SystemClock.elapsedRealtime() >= tab.expires) {
                 clear()
@@ -84,6 +92,7 @@ internal class ParkedSession(
             val tab = current ?: return
             current = null
             handler.removeCallbacks(expire)
+            tab.transport.clear()
             runCatching { tab.port.disconnect() }
             runCatching { tab.session.close() }
         }

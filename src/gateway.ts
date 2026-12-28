@@ -9,6 +9,7 @@ import { BOOT_PATH, type BootContext } from './boot.js'
 import { DIRECT_SIGNAL_PATH } from './direct/protocol.js'
 import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
 import { GatewayProxy, immutableAssetCacheControl } from './gateway/proxy.js'
+import { sendRoutePage } from './gateway/route-page.js'
 import { GatewayRoutes } from './gateway/routes.js'
 import type { AndroidApkDownloadHandler } from './host/android-apk.js'
 import { isLoopback, json, sameOrigin } from './http.js'
@@ -24,6 +25,7 @@ import {
 } from './pwa-paths.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
+import { muxAlive } from './remote/mux-probe.js'
 import { MANAGE_PATH, type ManageRequestContext } from './shared/manage-contract.js'
 import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
 
@@ -499,7 +501,19 @@ export class Gateway {
       }
       return this.localRoutes.issueLanCredential(req, res, device.id)
     }
+    if (url.pathname === '/rc/session-transport' && req.method === 'GET') {
+      return sendRoutePage(res, this.localRoutes.hostIdentity()?.fingerprint)
+    }
     if (url.pathname === '/rc/ping' && req.method === 'GET') {
+      if (source === 'cookie' && req.headers['x-dsh-check-mux'] === '1') {
+        const sessions = this.routes.get(device.id)
+        // With several tabs we cannot attribute a missed pong to the requesting page.
+        if (!sessions?.size) res.setHeader('x-dsh-mux', 'lost')
+        else if (sessions.size === 1) {
+          const [socket] = sessions.keys()
+          if (socket) res.setHeader('x-dsh-mux', (await muxAlive(socket)) ? 'alive' : 'lost')
+        }
+      }
       const fingerprint = this.localRoutes.hostIdentity()?.fingerprint
       if (fingerprint) res.setHeader('x-dsh-computer', fingerprint)
       res.writeHead(204, { 'cache-control': 'no-store' })

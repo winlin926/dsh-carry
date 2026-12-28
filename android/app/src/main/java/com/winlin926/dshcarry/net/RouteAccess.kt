@@ -2,8 +2,8 @@ package com.winlin926.dshcarry.net
 
 import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
-import com.winlin926.dshcarry.model.effectiveRoutes
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -15,12 +15,13 @@ internal object RouteAccess {
     private val CREDENTIAL_PATTERN = Regex("^(?:relay-[a-f0-9]{64}|[A-Za-z0-9_-]{1,64})\\.[A-Za-z0-9_-]{16,128}$")
     private val DEVICE_ID_PATTERN = Regex("^[A-Za-z0-9_-]{8,64}$")
 
-    fun candidate(record: HostRecord?, target: String, separate: HostRecord?): Boolean {
-        if (record == null || record.fingerprint.isNullOrBlank() || !record.allows(target)) return false
-        if (separate != null && separate.id != record.id && separate.fingerprintFor(target) != record.fingerprintFor(target)) return false
-        val route = record.effectiveRoutes().firstOrNull { it.origin == target } ?: return false
-        if (target == record.origin || route.type == HostRouteType.LAN || route.type == HostRouteType.PUBLIC) return true
-        return separate?.fingerprint == record.fingerprint && separate.origin == target
+    fun candidate(record: HostRecord?, target: String, separate: HostRecord?): HostRoute? {
+        if (record == null || record.fingerprint.isNullOrBlank()) return null
+        val route = record.allowedRoutes.firstOrNull { it.origin == target } ?: return null
+        if (separate != null && separate.id != record.id && separate.fingerprintFor(target) != record.fingerprintFor(target)) return null
+        if (target != record.origin && route.type == HostRouteType.SELF_HOSTED &&
+            (separate?.fingerprint != record.fingerprint || separate.origin != target)) return null
+        return route
     }
 
     fun validCredential(value: String) = CREDENTIAL_PATTERN.matches(value)
@@ -33,10 +34,23 @@ internal object RouteAccess {
     private fun credentialValue(header: String?, relay: Boolean): String? =
         credential(header, relay)?.substringAfter('=', "")?.takeIf { it.isNotEmpty() }
 
-    enum class AuthCheckResult { AUTHORIZED, UNAUTHORIZED, REVOKED, TRANSIENT_ERROR }
+    fun interface Authorization {
+        fun activate(): AuthCheckResult
+    }
 
-    /** The discovery identity is checked by the caller. Never ask another origin to win this race. */
-    fun authorize(
+    class Redemption(private val redeem: () -> AuthCheckResult) : Authorization {
+        override fun activate() = redeem()
+    }
+
+    enum class AuthCheckResult : Authorization {
+        AUTHORIZED, UNAUTHORIZED, REVOKED, TRANSIENT_ERROR;
+
+        override fun activate() = this
+    }
+
+    /** Read-only until activation. A discarded candidate must never consume a bootstrap key
+     * or install a LAN grant. The caller has already checked this origin's discovery identity. */
+    fun prepare(
         record: HostRecord,
         target: String,
         separate: HostRecord?,
@@ -45,19 +59,22 @@ internal object RouteAccess {
         grant: (HostRecord, String) -> String?,
         verify: (String, String) -> Boolean = { origin, value -> LanGrants.verify(origin, value) },
         check: (String, String) -> AuthCheckResult = ::checkAuthorization,
-    ): AuthCheckResult {
-        if (!candidate(record, target, separate)) return AuthCheckResult.UNAUTHORIZED
-        val type = record.effectiveRoutes().first { it.origin == target }.type
+    ): Authorization {
+        val type = candidate(record, target, separate)?.type ?: return AuthCheckResult.UNAUTHORIZED
         if (type == HostRouteType.PUBLIC && target == record.origin && BootstrapKeyStore.hasPendingKey(target)) {
-            val result = redeemPublicCredentialIfPending(record, target, cookies, setOriginCookie)
-            if (result == AuthCheckResult.AUTHORIZED) return result
+            return Redemption {
+                val result = redeemPublicCredentialIfPending(record, target, cookies, setOriginCookie)
+                if (result == AuthCheckResult.AUTHORIZED) result
+                else credential(cookies(target), false)?.let { check(target, it) } ?: result
+            }
         }
         if (type == HostRouteType.LAN && target != record.origin) {
             val scoped = grant(record, target)
             if (scoped != null) {
                 if (!validCredential(scoped) || !verify(target, scoped)) return AuthCheckResult.UNAUTHORIZED
-                if (!setOriginCookie(target, scoped, 0)) return AuthCheckResult.TRANSIENT_ERROR
-                return AuthCheckResult.AUTHORIZED
+                return Authorization {
+                    if (setOriginCookie(target, scoped, 0)) AuthCheckResult.AUTHORIZED else AuthCheckResult.TRANSIENT_ERROR
+                }
             }
             // A missing key or expired grant must not silently fall back to a stale cookie.
             if (record.computerFingerprint != null) return AuthCheckResult.UNAUTHORIZED
@@ -85,7 +102,7 @@ internal object RouteAccess {
             !publicOrigin.startsWith("https://") || !BootstrapKeyStore.hasPendingKey(publicOrigin)) {
             return AuthCheckResult.UNAUTHORIZED
         }
-        val deviceId = record.effectiveRoutes()
+        val deviceId = record.effectiveRoutes
             .filter { it.type == HostRouteType.LAN || it.origin == publicOrigin }
             .sortedBy { it.origin == publicOrigin }
             .asSequence()
@@ -151,6 +168,30 @@ internal object RouteAccess {
     }
 
     fun checkAuthorization(origin: String, credential: String): AuthCheckResult = checkAuthorization(origin, credential, null)
+
+    /** A paired relay may land on its list even while the selected computer is offline. */
+    fun pairedEntry(link: HostUrlPolicy.PairingUrl, header: String?): Boolean {
+        val origin = link.origin
+        val relay = link.pairToken == null
+        val cookie = credential(header, relay) ?: return false
+        if (!relay) return authorized(origin, cookie)
+        val target = link.relayHostId ?: return false
+        val connection = URL("$origin/v1/hosts").openConnection() as HttpURLConnection
+        return try {
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 3000
+            connection.readTimeout = 5000
+            connection.setRequestProperty("Cookie", cookie)
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
+            val hosts = discoveryDocument(connection)?.optJSONArray("hosts") ?: return false
+            (0 until hosts.length()).any { hosts.optJSONObject(it)?.optString("hostId") == target }
+        } catch (_: Exception) {
+            false
+        } finally {
+            connection.disconnect()
+        }
+    }
 
     private fun checkAuthorization(origin: String, credential: String, computer: String?): AuthCheckResult {
         val connection = URL("$origin/rc/ping").openConnection() as HttpURLConnection

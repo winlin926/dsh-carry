@@ -146,7 +146,7 @@ it('exposes device name and boot reporting, and forwards native network events t
   content.message({ type: 'state', availableAppVersion: '1.4.1' })
   expect(bridge.getAvailableAppVersion()).toBe('1.4.1')
   expect(bridge.getDeviceName()).toBe('Pixel 9 Pro')
-  expect(content.events).toContain('focus')
+  expect(content.events).not.toContain('focus')
   expect(content.events).toContain('dsh-rc-native-ready')
 
   const payload = '{"stage":"updating","progress":0.5,"label":"正在更新界面组件…"}'
@@ -212,7 +212,7 @@ it('forwards replyBack and backPress messages while enforcing origin checks', ()
   expect(content.events).toHaveLength(eventsAfterEvil)
 })
 
-it('pauses LAN retries once on cellular and resumes only when a network is back', () => {
+it('pauses each entry once when its network is unavailable and keeps public access on cellular', () => {
   const content = loadContentScript()
   content.init({ lanEntry: true, networkType: 'wifi' })
   content.message({ type: 'lanUnavailable' })
@@ -226,6 +226,23 @@ it('pauses LAN retries once on cellular and resumes only when a network is back'
   remote.init({ lanEntry: false })
   remote.message({ type: 'networkChanged', networkType: 'cellular' })
   expect(remote.events).not.toContain('offline')
+  for (const networkType of ['none', 'none', 'cellular', 'wifi'])
+    remote.message({ type: 'networkChanged', networkType })
+  expect(remote.events.filter((type) => type === 'online' || type === 'offline')).toEqual(['offline', 'online'])
+})
+
+it('keeps the last confirmed background alert setting until Android replies', () => {
+  const content = loadContentScript()
+  const initial = JSON.stringify({ enabled: false, permissionGranted: true })
+  content.init({ bgNotifyState: initial })
+  const bridge = content.pageWindow.dshCarryNative
+  expect(bridge.setBackgroundNotifyEnabled(true)).toBe(true)
+  expect(content.posted.at(-1)).toEqual({ type: 'setBackgroundNotifyEnabled', enabled: true })
+  expect(bridge.getBackgroundNotifyState()).toBe(initial)
+  const updated = JSON.stringify({ enabled: true, permissionGranted: true })
+  content.message({ type: 'state', bgNotifyState: updated })
+  expect(content.events.at(-1)).toBe('dsh-rc-native-state')
+  expect(bridge.getBackgroundNotifyState()).toBe(updated)
 })
 
 it('offers a public switch only for entries with a paired fallback', () => {
@@ -233,6 +250,13 @@ it('offers a public switch only for entries with a paired fallback', () => {
   content.init({ lanEntry: true, canReturnToPublic: true })
   expect(content.pageWindow.dshCarryNative.requestPublicEntry()).toBe(true)
   expect(content.posted).toEqual([{ type: 'publicEntry' }])
+  const oldButton = content.pageWindow.dshCarryNative.requestPublicEntry
+  content.message({ type: 'state', canReturnToPublic: false })
+  expect(content.events.at(-1)).toBe('dsh-rc-native-state')
+  expect(content.pageWindow.dshCarryNative.requestPublicEntry).toBeUndefined()
+  expect(oldButton()).toBe(false)
+  expect(content.posted).toHaveLength(1)
+  content.message({ type: 'state', canReturnToPublic: true })
   content.window.location.origin = 'https://other.example'
   expect(content.pageWindow.dshCarryNative.requestPublicEntry()).toBe(false)
   expect(content.posted).toHaveLength(1)
@@ -553,6 +577,20 @@ it('inspects and restores composer draft, attachments, uploads, and scroll posit
     state: { sessionId: 'sess-42', draftText: 'should not overwrite', scrollTop: 100, atBottom: true },
   })
   expect(input.value).toBe('already typing')
+  content.message({ type: 'cancelPageStateRestore' })
+
+  input.value = ''
+  const sessionDraft = vi.fn(() => 'blocked')
+  content.pageWindow.__DSH_RC_CONNECTION__ = { sessionDraft }
+  const state = { sessionId: 'sess-42', draftText: 'saved draft' }
+  content.message({ type: 'restorePageState', id: 'blocked', state })
+  expect(sessionDraft).toHaveBeenCalledWith('sess-42', 'saved draft')
+  expect(input.value).toBe('')
+  expect(content.posted.at(-1)).not.toMatchObject({ id: 'blocked', ok: true })
+  sessionDraft.mockReturnValue('restored')
+  content.message({ type: 'restorePageState', id: 'accepted', state })
+  expect(content.posted.at(-1)).toMatchObject({ id: 'accepted', ok: true, draftRestored: true })
+  expect(input.value).toBe('')
 
   // A hidden sidebar has no row to click. Accept DSH's selection request but
   // wait for the matching composer before filling any text.
@@ -650,6 +688,17 @@ it('reports restore results under the native id, never confirms an error page, a
     })
     expect(input.value).toBe('keep me')
     expect(flow.scrollTop).toBe(300)
+
+    // A shorter layout clamps scrollTop. The original session and its draft are still intact.
+    Object.defineProperty(flow, 'scrollTop', { get: () => 10, set: () => {} })
+    content.message({ type: 'restorePageState', id: 'reflow', state })
+    await vi.advanceTimersByTimeAsync(6500)
+    expect(content.posted.at(-1)).toMatchObject({
+      id: 'reflow',
+      ok: true,
+      draftRestored: true,
+      scrollRestored: false,
+    })
 
     // Cancelling stops an in-flight attempt without posting a result for that id.
     workspace = false

@@ -59,26 +59,27 @@ export function useMobileAndroidApp({ nativeBridge, runtime, entry, locale, text
       return null
     }
   }, [nativeBridge])
-  const [backgroundNotify, setBackgroundNotify] = React.useState<NativeBackgroundNotifyUi>({
-    enabled: false,
-    permissionGranted: false,
+  const [backgroundNotify, setBackgroundNotify] = React.useState<NativeBackgroundNotifyUi>(() => ({
+    ...(readNativeBackgroundNotify() ?? { enabled: false, permissionGranted: false }),
     error: '',
-  })
+  }))
   React.useEffect(() => {
     if (!nativeBackgroundNotify) return
     const refresh = () => {
       const state = readNativeBackgroundNotify()
       setBackgroundNotify((previous) =>
-        state ? { ...state, error: '' } : { ...previous, error: backgroundNotifyReadError },
+        state ? { ...state, error: '' } : { ...previous, pending: undefined, error: backgroundNotifyReadError },
       )
     }
     const onVisibility = () => {
       if (!document.hidden) refresh()
     }
     refresh()
+    window.addEventListener('dsh-rc-native-state', refresh)
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
+      window.removeEventListener('dsh-rc-native-state', refresh)
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', onVisibility)
     }
@@ -91,20 +92,22 @@ export function useMobileAndroidApp({ nativeBridge, runtime, entry, locale, text
     } catch {
       // Show the same error as a rejected request.
     }
-    const refreshed = readNativeBackgroundNotify()
-    let error = refreshed ? '' : backgroundNotifyReadError
-    if (!accepted)
-      error = nextEnabled
+    if (!accepted) {
+      const error = nextEnabled
         ? text(
             '无法开启后台消息通知，请检查系统通知权限后重试。',
             'Could not enable background alerts. Check notification permission and try again.',
           )
         : text('关闭后台消息通知失败，请重试。', 'Could not disable background alerts. Please try again.')
+      setBackgroundNotify((previous) => ({ ...previous, error }))
+      return
+    }
+    // Gecko acknowledges dispatch first. Its cached state changes on dsh-rc-native-state.
+    const state = readNativeBackgroundNotify()
     setBackgroundNotify((previous) => ({
-      enabled: accepted ? (refreshed?.enabled ?? nextEnabled) : !nextEnabled && previous.enabled,
-      targetName: refreshed?.targetName ?? previous.targetName,
-      permissionGranted: refreshed?.permissionGranted ?? previous.permissionGranted,
-      error,
+      ...(state ?? previous),
+      pending: state && state.enabled !== nextEnabled ? nextEnabled : undefined,
+      error: state ? '' : backgroundNotifyReadError,
     }))
   }
 
@@ -210,7 +213,7 @@ export function useMobileAndroidApp({ nativeBridge, runtime, entry, locale, text
     if (!info.apkUrl) {
       setAndroidAppNotice({
         tone: 'danger',
-        text: text('无法打开更新，请在 App 设置中重试。', 'Could not open the update. Try again in App settings.'),
+        text: text('无法打开更新，请在「设置」中重试。', 'Could not open the update. Try again in Settings.'),
       })
       return
     }

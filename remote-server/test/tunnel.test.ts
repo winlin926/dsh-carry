@@ -138,6 +138,25 @@ async function waitForQueuedBytes(writer: { writableLength: number }, bytes: num
   }
 }
 
+test('the relay checks an idle browser mux on its own leg and still requires the Host ping', async () => {
+  const node = await startNode()
+  const { paired, host } = await pairAndConnect(node)
+  const { ws } = await openDeviceSocket(node, host, paired.cookie, '/api/remote.mux')
+  try {
+    const check = httpGet(nodePort(node), '/rc/ping', { cookie: paired.cookie, 'x-dsh-check-mux': '1' })
+    const frame = requestFrame(await host.nextOfType('http.request'))
+    assert.equal(frame.path, '/rc/ping')
+    sendResponse(host, frame.id, { status: 204 })
+    const response = await check
+    assert.equal(response.status, 204)
+    assert.equal(response.headers['x-dsh-mux'], 'alive')
+  } finally {
+    ws.terminate()
+    host.close()
+    await node.stop()
+  }
+})
+
 test('host registration accepts the 43-character Base64URL device id derived from its identity key', async () => {
   const node = await startNode()
   try {

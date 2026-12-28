@@ -191,6 +191,11 @@ class RouteSwitchConfirmationTest {
         assertTrue(confirmation.notice!!.rolledBack)
         assertFalse(confirmation.notice!!.offerPublic)
         assertEquals(pub, rollback.pending.fromOrigin)
+        confirmation.onRestoreResult(
+            PageStateRestoreResult(id = rollback.rollbackId, ok = true),
+            canGoBack = false, activeOrigin = pub, publicFallbackFor = ::fallback, nextId = ids(),
+        )
+        assertNull(confirmation.notice)
     }
 
     @Test

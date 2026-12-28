@@ -2,8 +2,10 @@ import { hostDom as dom } from '../shared/host-dom.js'
 import { MANAGE_PATH } from '../shared/manage-contract.js'
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
-import { getNativeBridge, getNativeNetworkState } from '../shared/native-bridge.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
+import { createPromptDelivery, readPrompt } from './prompt-delivery.js'
+import { INVENTORY_PATH } from './direct-transport.js'
 
 import DISCONNECTED_STYLE from './disconnected.css?carry-inline'
 
@@ -25,16 +27,15 @@ export async function isUnpairedResponse(response: Response, fromManagement = fa
 
 export function installRecovery(options: {
   runtime: ReturnType<typeof createRemoteRuntime>
-  originalFetch: typeof fetch
+  entryFetch: typeof fetch
+  unavailable: () => boolean
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   link: ReturnType<typeof remoteDirect> | undefined
-  announceLan: boolean
   say: SayFn
-}): { probeAuthorization: () => void } {
-  const { runtime, originalFetch, routedFetch, link, say } = options
-  let announceLan = options.announceLan
+}) {
+  const { runtime, entryFetch, routedFetch, unavailable, link, say } = options
 
-  function retryConnection(status: HTMLElement, button?: HTMLButtonElement): void {
+  function retryConnection(status: HTMLElement, button: HTMLButtonElement): void {
     const action = runtime.retry()
     if (!action) return
     const message =
@@ -44,10 +45,8 @@ export function installRecovery(options: {
           ? say('正在重新加载页面…', 'Reloading the page…')
           : say('已请求重新连接电脑…', 'Reconnect requested…')
     status.textContent = message
-    if (button) {
-      button.textContent = message
-      button.setAttribute('aria-label', message + say(' 点击重试。', ' Tap to retry.'))
-    }
+    button.textContent = message
+    button.setAttribute('aria-label', message + say(' 点击重试。', ' Tap to retry.'))
     if (action === 'reload') location.reload()
   }
 
@@ -72,7 +71,7 @@ export function installRecovery(options: {
     return false
   }
 
-  function disconnected(title: string, identityMismatch = false, relayDetected = false): void {
+  function disconnected(relayDetected: boolean): void {
     if (document.getElementById('dsh-rc-disconnected')) return
     clearReconnectTimer()
     connectionStatus('')
@@ -90,47 +89,31 @@ export function installRecovery(options: {
     style.textContent = DISCONNECTED_STYLE
     const heading = document.createElement('h2')
     heading.id = 'dsh-rc-disconnected-title'
-    heading.textContent = title
+    heading.textContent = say('设备授权已失效', 'Device access expired')
     const instructions = document.createElement('p')
     instructions.id = 'dsh-rc-disconnected-text'
     dialog.setAttribute('lang', say('zh-CN', 'en'))
-    instructions.textContent = identityMismatch
-      ? say(
-          '请在电脑上核对入口与指纹，从远程控制面板扫描新的二维码。',
-          'Check the entry address and fingerprint on the computer, then scan a new QR code from Remote Control.',
-        )
-      : say(
-          '在电脑上打开 DSH 的「远程控制」，用手机扫描新的二维码，并在电脑上确认。',
-          'Open Remote Control in DSH on the computer, scan a new QR code, and approve the request.',
-        )
+    instructions.textContent = say(
+      '在电脑上打开 DSH 的「远程控制」，用手机扫描新的二维码，并在电脑上确认。',
+      'Open Remote Control in DSH on the computer, scan a new QR code, and approve the request.',
+    )
     dialog.append(style, heading, instructions)
-    if (identityMismatch) {
-      const retry = document.createElement('button')
-      retry.type = 'button'
-      retry.className = 'dsh-rc-primary'
-      retry.textContent = say('重试当前入口', 'Retry this entry')
-      const status = document.createElement('p')
-      status.setAttribute('role', 'status')
-      retry.onclick = () => retryConnection(status)
-      dialog.append(retry, status)
-    } else {
-      const actions = document.createElement('div')
-      actions.className = 'dsh-rc-disconnected-actions'
-      if (hasHostsPage(relayDetected)) {
-        const hosts = document.createElement('a')
-        hosts.className = 'dsh-rc-disconnected-btn'
-        hosts.href = '/hosts'
-        hosts.textContent = say('前往我的电脑 (/hosts)', 'My Computers (/hosts)')
-        actions.append(hosts)
-      }
-      const reload = document.createElement('button')
-      reload.type = 'button'
-      reload.className = 'dsh-rc-primary'
-      reload.textContent = say('重新加载', 'Reload')
-      reload.onclick = () => location.reload()
-      actions.append(reload)
-      dialog.append(actions)
+    const actions = document.createElement('div')
+    actions.className = 'dsh-rc-disconnected-actions'
+    if (hasHostsPage(relayDetected)) {
+      const hosts = document.createElement('a')
+      hosts.className = 'dsh-rc-disconnected-btn'
+      hosts.href = '/hosts'
+      hosts.textContent = say('前往我的电脑 (/hosts)', 'My Computers (/hosts)')
+      actions.append(hosts)
     }
+    const reload = document.createElement('button')
+    reload.type = 'button'
+    reload.className = 'dsh-rc-primary'
+    reload.textContent = say('重新加载', 'Reload')
+    reload.onclick = () => location.reload()
+    actions.append(reload)
+    dialog.append(actions)
     if (getNativeBridge()?.openHostList) {
       const back = document.createElement('button')
       back.type = 'button'
@@ -144,14 +127,7 @@ export function installRecovery(options: {
 
   let reachable = false
   let stopTrackingStatus: (() => void) | undefined
-  const isLanNetworkUnavailable = (): boolean => {
-    if (runtime.api.getSnapshot().entry !== 'lan') return false
-    if (navigator.onLine === false) return true
-    const nativeState = getNativeNetworkState()
-    if (!nativeState) return false
-    return nativeState.physical === 'none' || (nativeState.physical === 'cellular' && !nativeState.vpn)
-  }
-  function connectionStatus(message: string, retry = false, duration = 2600): void {
+  function connectionStatus(message: string, retry = false, acknowledge?: () => void): void {
     stopTrackingStatus?.()
     stopTrackingStatus = undefined
     document.getElementById('dsh-rc-connection-status')?.remove()
@@ -168,7 +144,7 @@ export function installRecovery(options: {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'connection-line'
-      const waiting = isLanNetworkUnavailable()
+      const waiting = runtime.api.getSnapshot().entry === 'lan' && unavailable()
       button.textContent = waiting
         ? say('等待局域网 · 重试', 'Waiting for LAN · Retry')
         : reachable
@@ -191,6 +167,17 @@ export function installRecovery(options: {
       status.className = 'connection-line'
     }
     bar.append(status)
+    if (acknowledge) {
+      const checked = document.createElement('button')
+      checked.className = 'connection-line'
+      checked.type = 'button'
+      checked.textContent = say('已核对', 'Checked')
+      checked.onclick = () => {
+        acknowledge()
+        connectionStatus('')
+      }
+      bar.append(checked)
+    }
     // DSH measures its composer seat. Reserve space there instead of covering chat tabs.
     const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
     const seat =
@@ -199,7 +186,7 @@ export function installRecovery(options: {
         : null
     if (seat?.getClientRects().length) {
       seat.prepend(bar)
-      if (retry) {
+      if (retry || acknowledge) {
         const observer = new MutationObserver(() => {
           if (bar.isConnected) return
           observer.disconnect()
@@ -214,7 +201,7 @@ export function installRecovery(options: {
       message === say('正在重新连接…', 'Reconnecting…')
         ? say('正在重新连接电脑…', 'Reconnecting to the computer…')
         : message
-    if (!retry) setTimeout(() => bar.remove(), duration)
+    if (!retry && !acknowledge) setTimeout(() => bar.remove(), 6000)
   }
 
   const revoke = (response: Response) => {
@@ -223,7 +210,7 @@ export function installRecovery(options: {
     if (runtime.api.getSnapshot().phase === 'blocked') return
     runtime.report('unpaired')
     document.getElementById('dsh-rc-disconnected')?.remove()
-    disconnected(say('设备授权已失效', 'Device access expired'), false, relayDetected)
+    disconnected(relayDetected)
   }
 
   window.addEventListener('dsh-rc-lan-reachable', () => {
@@ -233,10 +220,11 @@ export function installRecovery(options: {
   })
   const refreshNetworkStatus = () => {
     if (runtime.api.getSnapshot().phase !== 'reconnecting') return
-    if (isLanNetworkUnavailable()) reachable = false
+    if (unavailable()) reachable = false
     if (lastMessage) connectionStatus(lastMessage, true)
   }
   window.addEventListener('dsh-rc-network-changed', refreshNetworkStatus)
+  window.addEventListener('dsh-rc-native-state', refreshNetworkStatus)
   window.addEventListener('online', refreshNetworkStatus)
   window.addEventListener('offline', () => {
     reachable = false
@@ -244,19 +232,26 @@ export function installRecovery(options: {
   })
 
   let lastMessage = ''
+  const prompts = createPromptDelivery(
+    say,
+    () => runtime.api.getSnapshot().phase === 'connected' && !unavailable(),
+    (text, acknowledge) => connectionStatus(text, false, acknowledge),
+  )
   let uncertainWrite = false
   let reminderUntil = 0
+  let previousPhase = runtime.api.getSnapshot().phase
   runtime.api.subscribe(() => {
-    const { phase, reason } = runtime.api.getSnapshot()
+    const { phase } = runtime.api.getSnapshot()
+    if (phase === previousPhase) return
+    previousPhase = phase
     if (phase === 'connected' || phase === 'blocked') {
       reachable = false
       clearReconnectTimer()
       if (phase === 'connected') {
         document.getElementById('dsh-rc-disconnected')?.remove()
-        if (uncertainWrite) showWriteReminder()
-        else if (announceLan) connectionStatus(say('已切换到局域网', 'Switched to the local network'))
+        if (prompts.resume()) uncertainWrite = false
+        else if (uncertainWrite) showWriteReminder()
         else if (lastMessage) connectionStatus('')
-        announceLan = false
       }
       lastMessage = ''
       return
@@ -265,31 +260,13 @@ export function installRecovery(options: {
       clearReconnectTimer()
       return
     }
-    if (reason === 'lan-unavailable') {
-      clearReconnectTimer()
-      const message = say('局域网暂不可用，点击重试当前连接', 'LAN unavailable. Retry this connection')
-      if (message !== lastMessage) {
-        lastMessage = message
-        connectionStatus(message, true)
-      }
-      return
-    }
-    const message = say('正在重新连接…', 'Reconnecting…')
-    if (lastMessage === message) return
-    if (lastMessage) {
-      clearReconnectTimer()
-      lastMessage = message
-      connectionStatus(message, true)
-      return
-    }
+    if (lastMessage) return
     if (reconnectTimer === undefined) {
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined
-        const current = runtime.api.getSnapshot()
-        if (current.phase !== 'reconnecting' || current.reason === 'lan-unavailable') return
-        if (lastMessage === message) return
-        lastMessage = message
-        connectionStatus(message, true)
+        if (runtime.api.getSnapshot().phase !== 'reconnecting' || lastMessage) return
+        lastMessage = say('正在重新连接…', 'Reconnecting…')
+        connectionStatus(lastMessage, true)
       }, RECONNECT_BANNER_DELAY_MS)
     }
   })
@@ -308,8 +285,6 @@ export function installRecovery(options: {
     reminderUntil = Date.now() + 6000
     connectionStatus(
       say('提交结果未知，请先核对再重试。', 'Submission status unknown. Check the result before retrying.'),
-      false,
-      6000,
     )
   }
 
@@ -317,7 +292,7 @@ export function installRecovery(options: {
   // Observe the failure without buffering, retrying or altering what the caller reads.
   function watchWriteBody(response: Response, onFailure: () => void): Response {
     const body = response.body
-    if (!body) return response
+    if (!body || [204, 205, 304].includes(response.status)) return response
     const reader = body.getReader()
     let open = true
     let failed = false
@@ -364,10 +339,21 @@ export function installRecovery(options: {
     }
     const local = url?.origin === location.origin
     const method = (args[1]?.method ?? request?.method ?? 'GET').toUpperCase()
+    const body = args[1]?.body
+    const promptPath = url?.pathname === '/api/session/prompt' || url?.pathname === '/api/subagents/prompt'
+    const prompt = local && promptPath && method === 'POST' && typeof body === 'string' && readPrompt(body)
+    if (prompt) {
+      const response = await prompts.submit(prompt, args[1]?.signal ?? request?.signal, (signal) =>
+        routedFetch(args[0], { ...args[1], signal }),
+      )
+      if (await isUnpairedResponse(response)) revoke(response)
+      return response
+    }
     const tracked =
       local &&
       !!url?.pathname.startsWith('/api/') &&
       url.pathname !== MANAGE_PATH &&
+      url.pathname !== INVENTORY_PATH &&
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
     const uncertain = () => {
       if (!tracked || (args[1]?.signal ?? request?.signal)?.aborted) return
@@ -387,25 +373,34 @@ export function installRecovery(options: {
   }
 
   // Failed reconnects can reveal a revoked session after the initial network failure.
-  let probing: Promise<unknown> | undefined
-  const probeAuthorization = (): void => {
-    if (probing || runtime.api.getSnapshot().phase === 'blocked' || isLanNetworkUnavailable()) return
+  let probing: AbortController | undefined
+  window.addEventListener('dsh-rc-entry-changed', () => {
+    probing?.abort()
+    probing = undefined
+  })
+  const probeAuthorization = () => {
+    if (probing || runtime.api.getSnapshot().phase === 'blocked' || unavailable()) return
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    probing = originalFetch(MANAGE_PATH, {
+    probing = controller
+    void entryFetch(MANAGE_PATH, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'status', mobile: true }),
       signal: controller.signal,
     })
       .then(async (response) => {
-        if (await isUnpairedResponse(response, true)) revoke(response)
+        const refused = await isUnpairedResponse(response, true)
+        if (probing !== controller) return
+        if (refused) revoke(response)
         else if ([502, 503, 504].includes(response.status)) runtime.report('host-unavailable')
       })
-      .catch(() => window.dispatchEvent(new Event('dsh-rc-offline')))
+      .catch(() => {
+        if (probing === controller) window.dispatchEvent(new Event('dsh-rc-offline'))
+      })
       .finally(() => {
         clearTimeout(timeout)
-        probing = undefined
+        if (probing === controller) probing = undefined
       })
   }
 

@@ -52,16 +52,13 @@
 
   async function readCookieHeader(origin) {
     const byName = new Map()
-    for (const path of COOKIE_PATHS) {
-      try {
-        const list = await browser.cookies.getAll({ url: origin + path })
-        for (const item of list) {
-          if (item && typeof item.name === 'string' && item.name && !byName.has(item.name)) {
-            byName.set(item.name, typeof item.value === 'string' ? item.value : '')
-          }
+    const paths = await Promise.allSettled(COOKIE_PATHS.map((path) => browser.cookies.getAll({ url: origin + path })))
+    for (const result of paths) {
+      if (result.status === 'rejected') continue
+      for (const item of result.value) {
+        if (item && typeof item.name === 'string' && item.name && !byName.has(item.name)) {
+          byName.set(item.name, typeof item.value === 'string' ? item.value : '')
         }
-      } catch (_err) {
-        // Ignore individual path failures; keep best-effort cookies collected so far.
       }
     }
     const pairs = []

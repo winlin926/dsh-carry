@@ -88,7 +88,7 @@ describe('mobile remote summary latency', () => {
       />,
     )
     expect(screen.getByText('14').closest('[data-tone]')?.getAttribute('data-tone')).toBe('good')
-    expect(screen.getByText('流畅')).toBeTruthy()
+    expect(screen.getByText('14').parentElement?.textContent).toBe('14 ms')
     expect(screen.queryByText('180')).toBeNull()
   })
   it('shows /hosts switch link only on active self-hosted service origin', () => {
@@ -98,6 +98,10 @@ describe('mobile remote summary latency', () => {
       serviceNode: { origin: 'https://relay.example.com', connected: true, pendingPairings: [] },
     }
     expect(canOpenHostsPage(relayState, 'https://relay.example.com')).toBe(true)
+    expect(canOpenHostsPage(relayState, 'https://gateway.example.com')).toBe(false)
+    expect(canOpenHostsPage({ ...relayState, serviceNode: { origin: 'invalid' } }, 'https://relay.example.com')).toBe(
+      false,
+    )
     expect(canOpenHostsPage({ ...relayState, local: true }, 'https://relay.example.com')).toBe(false)
     expect(canOpenHostsPage(mobileStatus(), 'https://gateway.example.com')).toBe(false)
   })

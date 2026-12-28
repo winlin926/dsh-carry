@@ -48,7 +48,7 @@
   color: var(--dsw-alias-label-primary, inherit);
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
-[data-composer-seat] > #dsh-rc-connection-status button + button {
+#dsh-rc-connection-status .connection-line + button.connection-line {
   color: var(--dsw-alias-brand-primary, #3982e5);
   white-space: nowrap;
   flex-shrink: 0;

@@ -20,10 +20,14 @@ data class HostRecord(
     /** The relay node and the computer it currently serves have different identities. */
     val computerFingerprint: String? = null,
 ) {
+    val effectiveRoutes = if (routes.any { it.origin == origin }) routes
+        else listOf(HostRoute(HostRouteType.forHost(kind, origin), origin)) + routes
+    val allowedRoutes = if (mode == ConnectionMode.AUTO) effectiveRoutes else effectiveRoutes.filter { mode.allows(it.type) }
+
     fun fingerprintFor(target: String): String? =
         if (kind == KIND_SERVICE && target == origin) fingerprint else computerFingerprint ?: fingerprint
 
-    fun allows(target: String) = allowedRoutes().any { it.origin == target }
+    fun allows(target: String) = allowedRoutes.any { it.origin == target }
 
     /** A saved workspace belongs to a pairing and its computer, independent of the display name. */
     fun canResume(previous: HostRecord, entry: String) =

@@ -30,7 +30,7 @@ export default function installWorker(
       (!bootVer(url) || /(?:^|,)\s*immutable\s*(?:,|$)/i.test(control))
     )
   }
-  async function notifyClients(type: 'dsh-shell-revoked' | 'dsh-shell-updated') {
+  async function notifyClients(type: 'dsh-shell-revoked' | 'dsh-shell-updated' | 'dsh-check-access') {
     for (const page of await self.clients.matchAll({ type: 'window' })) page.postMessage({ type })
   }
   async function applyShellResponse(response: Response, fromRevalidation = false) {
@@ -39,7 +39,7 @@ export default function installWorker(
         await clearAssetCaches()
       } catch {}
       if (!fromRevalidation) return
-      await notifyClients('dsh-shell-revoked')
+      await notifyClients(response.headers.get('x-dsh-access') === 'revoked' ? 'dsh-shell-revoked' : 'dsh-check-access')
       return
     }
     if (response.status !== 200 || response.headers.get('x-dsh-shell') !== '1') return

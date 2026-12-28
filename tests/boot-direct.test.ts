@@ -194,6 +194,7 @@ async function connectedPhone() {
 
 describe('phone direct client', () => {
   it('opens only after a probe answers, then carries a whole request over the channel', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const peer = fakePeer()
     const created = testLink({ baseUrl: () => 'http://127.0.0.1:18443/', fetch: signalAnswer('s-1'), ...noPolling })
     await created.start()
@@ -219,6 +220,7 @@ describe('phone direct client', () => {
   })
 
   it('goes back to the upstream line when the channel closes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
     const peer = fakePeer()
     const created = testLink({ baseUrl: () => 'http://127.0.0.1:18443/', ...noPolling })
     await created.start()
@@ -1885,7 +1887,7 @@ it('ignores an old offer rejection after a network change starts a replacement p
   }
 })
 
-it('keeps route selection available during a status wait but tracks a real panel write', async () => {
+it('keeps route selection available during status and heartbeat requests but tracks a real panel write', async () => {
   const root = { setAttribute: vi.fn(), removeAttribute: vi.fn() }
   vi.stubGlobal('document', { documentElement: root })
   const pending = Promise.withResolvers<Response>()
@@ -1895,12 +1897,13 @@ it('keeps route selection available during a status wait but tracks a real panel
       method: 'POST',
       body: JSON.stringify({ action, mobile: true }),
     })
-  const read = post('status')
+  const reads = ['status', 'pushHeartbeat', 'androidAppInfo'].map(post)
+  reads.push(routed('api/pluginInventory/list', { method: 'POST' }))
   expect(root.setAttribute).not.toHaveBeenCalled()
   const write = post('keepAwake')
   expect(root.setAttribute).toHaveBeenCalledExactlyOnceWith('data-dsh-rc-writing', '')
   pending.resolve(Response.json({}))
-  await Promise.all([read, write])
+  await Promise.all([...reads, write])
   expect(root.removeAttribute).toHaveBeenCalledExactlyOnceWith('data-dsh-rc-writing')
 })
 

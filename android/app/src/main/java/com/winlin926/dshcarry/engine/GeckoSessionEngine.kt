@@ -22,7 +22,6 @@ import com.winlin926.dshcarry.ui.SessionWebViewActivity
 import com.winlin926.dshcarry.ui.PageStateSnapshot
 import com.winlin926.dshcarry.ui.PageStateRestoreResult
 import com.winlin926.dshcarry.ui.PendingPageStateRestore
-import com.winlin926.dshcarry.ui.SessionLaunchPolicy
 import com.winlin926.dshcarry.ui.SessionPagePolicy
 import com.winlin926.dshcarry.util.DeviceNameResolver
 import org.json.JSONObject
@@ -54,6 +53,7 @@ internal class GeckoSessionEngine(
     private val blobDownloads = BlobDownloads(host)
     private var pageColor = backgroundColor
     private val session: GeckoSession
+    val transport = retained?.transport ?: SessionTransport()
     private var canNavigateBack = retained?.canGoBack ?: false
     private var keepScreenOn = retained?.keepScreenOn ?: false
     private var currentUrl: String? = retained?.url
@@ -78,8 +78,6 @@ internal class GeckoSessionEngine(
     private var pendingPageStateTimeout: Runnable? = null
     private var pendingRestoreId: String? = null
     private var pendingRestoreTimeout: Runnable? = null
-    private var networkChangeEpoch = 0
-    private var lastNetworkState: NetworkState = NetworkState.UNKNOWN
     private var lastLanReachableOverVpn: Boolean? = null
     private val userAgent = GeckoUserAgent.build(Build.VERSION.RELEASE, BuildConfig.VERSION_NAME)
     private val deviceName: String by lazy {
@@ -109,9 +107,7 @@ internal class GeckoSessionEngine(
                 runCatching { port.postMessage(JSONObject().put("type", "lanUnavailable")) }.isSuccess
             } ?: false
         },
-        onChanged = { state ->
-            handleNetworkStateChanged(state)
-        },
+        onChanged = host::onNetworkStateChanged,
     )
 
     private var suspended = false
@@ -135,6 +131,13 @@ internal class GeckoSessionEngine(
             }
             val payload = message as? JSONObject ?: return
             when (payload.optString("type")) {
+                "workspaceTransport" -> if (SessionPagePolicy.isWorkspaceHome(senderUrl, host.expectedOrigin)) {
+                    transport.fingerprint = payload.optString("fingerprint")
+                }
+                "transportLost" -> {
+                    transport.disconnected()
+                    host.onTransportLost()
+                }
                 "setKeepScreenOn" -> {
                     keepScreenOn = payload.optBoolean("enabled", false)
                     host.applyKeepScreenOn(keepScreenOn)
@@ -149,16 +152,15 @@ internal class GeckoSessionEngine(
                 }
                 "publicEntry" -> if (activeBridgePort === port) host.confirmPublicEntry()
                 "accessRevoked" -> if (activeBridgePort === port) host.onAccessRevoked()
+                "entryError" -> host.onEntryError(payload.optString("page") == "revoked")
                 "openHostList" -> if (payload.optBoolean("pick")) host.pickHost() else host.returnToHostList()
                 "directSample" -> host.onDirectSample(payload.optLong("id"), payload.optLong("ms"))
-                "openAppSettings" -> {
-                    host.openAppSettings(routes = payload.optBoolean("routes", false))
-                }
-                "openAppUpdate" -> {
-                    host.openAppUpdate()
-                }
+                "openAppSettings" -> if (payload.optBoolean("routes", false)) host.openRoutes() else host.openSettings()
+                "openAppUpdate" -> host.openSettings(update = true)
                 "setBackgroundNotifyEnabled" -> {
-                    host.setBackgroundNotifyEnabled(payload.optBoolean("enabled", false))
+                    if (!host.setBackgroundNotifyEnabled(payload.optBoolean("enabled", false))) {
+                        Toast.makeText(host, R.string.notify_enable_failed, Toast.LENGTH_SHORT).show()
+                    }
                     pushBridgeState(port)
                 }
                 "reportBootState" -> {
@@ -232,15 +234,16 @@ internal class GeckoSessionEngine(
                 return
             }
             resolvePendingBack(WebBackResult.Unknown)
+            transport.clear()
             bridgeDocument++
             activeBridgePort = port
             networkMonitor.resetPause()
             port.setDelegate(bridgePortDelegate)
             val currentState = networkMonitor.currentState()
-            lastNetworkState = currentState
             val initMsg = JSONObject()
                 .put("type", "init")
                 .put("expectedOrigin", host.expectedOrigin)
+                .put("liveRoutes", true)
                 .put("bridgeVersion", 1)
                 .put("canReturnToPublic", host.canReturnToPublic)
                 .put("lanEntry", host.isLanEntry)
@@ -256,12 +259,9 @@ internal class GeckoSessionEngine(
                 host.pairingBootstrapKey?.let { initMsg.put("pairingBootstrapKey", it) }
             }
             runCatching { port.postMessage(initMsg) }
-            host.pendingPageStateRestore()?.let { restore ->
-                pushRestorePageState(port, restore)
-            }
             if (networkChangePending) {
                 networkChangePending = false
-                pushNetworkChanged(port, lastNetworkState, lastLanReachableOverVpn)
+                pushNetworkChanged(port, currentState, lastLanReachableOverVpn)
             }
         }
     }
@@ -407,6 +407,7 @@ internal class GeckoSessionEngine(
         target.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (url == "about:blank") return
+                cancelPageStateRestore()
                 resolvePendingBack(WebBackResult.Unknown)
                 LaunchTiming.mark("page_started")
                 host.onPageStarted(url)
@@ -656,6 +657,13 @@ internal class GeckoSessionEngine(
         loadSessionUri(url)
     }
 
+    fun moveEntry(target: String, lan: Boolean, current: () -> Boolean, complete: (Boolean) -> Unit) {
+        val extension = attachedExtension ?: return complete(false)
+        val port = activeBridgePort ?: return complete(false)
+        transport.move(runtime, extension, port, target, target == host.expectedOrigin, lan,
+            current = { !destroyed && port === activeBridgePort && current() }, complete = complete)
+    }
+
     fun canGoBack(): Boolean = canNavigateBack
 
     fun goBack() {
@@ -873,17 +881,9 @@ internal class GeckoSessionEngine(
         atBottom = payload.optBoolean("atBottom", true),
     )
 
-    fun restoreCheckpoint(snapshot: PageStateSnapshot): Boolean {
+    fun restorePageState(restore: PendingPageStateRestore): Boolean {
         val port = activeBridgePort ?: return false
-        if (!destroyed && pendingRestoreId == null && HostUrlPolicy.sameOrigin(port.sender.url, host.expectedOrigin)) {
-            pushRestorePageState(port, PendingPageStateRestore("checkpoint", snapshot))
-            return pendingRestoreId != null
-        }
-        return false
-    }
-
-    private fun pushRestorePageState(port: WebExtension.Port, restore: PendingPageStateRestore) {
-        clearPendingRestore()
+        if (destroyed || pendingRestoreId != null || !HostUrlPolicy.sameOrigin(port.sender.url, host.expectedOrigin)) return false
         val snapshot = restore.snapshot
         val stateJson = JSONObject()
             .put("draftText", snapshot.draftText)
@@ -894,19 +894,16 @@ internal class GeckoSessionEngine(
             .put("type", "restorePageState")
             .put("id", restore.id)
             .put("state", stateJson)
-        val sent = runCatching { port.postMessage(msg) }.isSuccess
-        if (!sent) {
-            host.onPageStateRestoreResult(PageStateRestoreResult(id = restore.id, ok = false, workspace = false))
-            return
-        }
+        if (runCatching { port.postMessage(msg) }.isFailure) return false
         pendingRestoreId = restore.id
         val timeout = Runnable {
             if (pendingRestoreId != restore.id) return@Runnable
-            clearPendingRestore()
+            cancelPageStateRestore()
             host.onPageStateRestoreResult(PageStateRestoreResult(id = restore.id, ok = false, timedOut = true))
         }
         pendingRestoreTimeout = timeout
         mainHandler.postDelayed(timeout, RESTORE_RESULT_TIMEOUT_MS)
+        return true
     }
 
     private fun clearPendingRestore() {
@@ -922,32 +919,15 @@ internal class GeckoSessionEngine(
         runCatching { port.postMessage(JSONObject().put("type", "cancelPageStateRestore").put("id", id)) }
     }
 
-    private fun handleNetworkStateChanged(state: NetworkState) {
-        val epoch = ++networkChangeEpoch
-        lastNetworkState = state
-        if (state.needsVpnLanProbe()) {
-            Thread({
-                val reachable = host.probeActiveLanOverVpn(SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS)
-                mainHandler.post {
-                    if (destroyed || epoch != networkChangeEpoch) return@post
-                    lastLanReachableOverVpn = reachable
-                    deliverNetworkChange(state, reachable)
-                }
-            }, "dsh-vpn-lan-probe").apply { isDaemon = true }.start()
-        } else {
-            lastLanReachableOverVpn = null
-            deliverNetworkChange(state, null)
-        }
-    }
-
-    private fun deliverNetworkChange(state: NetworkState, lanReachableOverVpn: Boolean?) {
+    fun deliverNetworkChange(state: NetworkState, lanReachableOverVpn: Boolean? = null) {
+        if (destroyed) return
+        lastLanReachableOverVpn = lanReachableOverVpn
         val port = activeBridgePort
         if (port == null) {
             networkChangePending = true
         } else {
             pushNetworkChanged(port, state, lanReachableOverVpn)
         }
-        host.onNetworkStateChanged(state, lanReachableOverVpn)
     }
 
     fun probeDirect(id: Long) {
@@ -995,7 +975,7 @@ internal class GeckoSessionEngine(
         popupSession?.setActive(true)
         if (suspended) {
             suspended = false
-            handleNetworkStateChanged(networkMonitor.currentState())
+            host.onNetworkStateChanged(networkMonitor.currentState())
         }
     }
 
@@ -1008,13 +988,15 @@ internal class GeckoSessionEngine(
     }
 
     fun destroy(keep: HostRecord? = null) {
+        transport.cancel()
         val url = currentUrl
         val extension = attachedExtension
         val port = activeBridgePort
         val parked = if (keep != null && url != null && extension != null && port != null &&
             pendingFilePrompt == null && popupSession == null && pendingRestoreId == null &&
             SessionPagePolicy.isWorkspaceHome(url, host.expectedOrigin) && session.isOpen) {
-            ParkedSession(HostStore(host.applicationContext), keep, host.expectedOrigin, url, session, extension, port, canNavigateBack, keepScreenOn)
+            ParkedSession(HostStore(host.applicationContext), keep, host.expectedOrigin, url, session, extension, port,
+                canNavigateBack, keepScreenOn, transport)
         } else null
         destroyed = true
         blobDownloads.close()
@@ -1041,6 +1023,7 @@ internal class GeckoSessionEngine(
             if (runCatching { parked.park() }.isSuccess) return
             ParkedSession.clear()
         }
+        transport.clear()
         runCatching {
             session.stop()
             session.close()

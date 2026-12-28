@@ -42,26 +42,17 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
     if (HOST_ID_PATTERN.test(deviceId) && deviceId !== identity.hostId) {
       throw ApiError.badRequest('HOST_DEVICE_ID_MISMATCH', 'deviceId must equal the Host id derived from identityKey.')
     }
-    const existing = repos.findHostByDeviceId(deviceId)
-    if (existing) throw ApiError.conflict('HOST_ALREADY_REGISTERED', 'This device id is already registered.')
-    if (repos.findHostByIdentityKey(identityKey)) {
-      throw ApiError.conflict('IDENTITY_IN_USE', 'This identity key is already registered.')
-    }
     const credential = createToken(48)
-    try {
-      repos.insertHost({
-        hostId: identity.hostId,
-        deviceId,
-        name,
-        identityKey,
-        fingerprint: identity.fingerprint,
-        clientVersion,
-        credentialHash: hashToken(credential.token),
-        createdAt: Date.now(),
-      })
-    } catch {
-      throw ApiError.conflict('HOST_ALREADY_REGISTERED', 'This Host is already registered.')
-    }
+    repos.insertHost({
+      hostId: identity.hostId,
+      deviceId,
+      name,
+      identityKey,
+      fingerprint: identity.fingerprint,
+      clientVersion,
+      credentialHash: hashToken(credential.token),
+      createdAt: Date.now(),
+    })
     logger.info({ event: 'host.registered', hostId: identity.hostId, deviceId })
     sendJson(
       ctx.res,
@@ -76,26 +67,16 @@ export function registerHostRoutes(router: Router, services: AppServices): void 
 
   router.add('GET', NODE_API.hosts.pattern, (ctx) => {
     const context = auth.requireSession(ctx.req, ctx.res)
-    const rows = repos.listRelationshipsForDevice(context.device.device_id)
+    const rows = repos.listPairedHosts(context.device.device_id)
     const bound = context.session.bound_host_id
     const currentHostId =
-      bound && rows.some((row) => row.host_id === bound) ? bound : rows.length === 1 ? (rows[0]?.host_id ?? null) : null
-    const hosts = rows.flatMap((relationship) => {
-      const host = repos.findHostById(relationship.host_id)
-      if (!host) return []
-      return [
-        {
-          hostId: host.host_id,
-          deviceId: host.device_id,
-          name: host.name,
-          fingerprint: host.fingerprint,
-          pairedAt: relationship.created_at,
-          status: 'active' as const,
-          online: tunnel.isHostOnline(host.host_id),
-          current: host.host_id === currentHostId,
-        },
-      ]
-    })
+      bound && rows.some((row) => row.hostId === bound) ? bound : rows.length === 1 ? rows[0]!.hostId : null
+    const hosts = rows.map((host) => ({
+      ...host,
+      status: 'active' as const,
+      online: tunnel.isHostOnline(host.hostId),
+      current: host.hostId === currentHostId,
+    }))
     sendJson(
       ctx.res,
       200,

@@ -1,12 +1,12 @@
 package com.winlin926.dshcarry.ui
 
 import android.app.Activity
+import android.app.ActivityOptions
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.res.Resources
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -72,9 +72,9 @@ import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
+import com.winlin926.dshcarry.engine.ParkedSession
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteView
-import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.net.DiscoveryClient
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.PairingLaunch
@@ -193,6 +193,7 @@ class HostListActivity : ComponentActivity() {
         }
         syncSystemBarIcons()
         store = HostStore(applicationContext)
+        if (!store.isReadable()) Toast.makeText(this, R.string.hostlist_error_read_failed, Toast.LENGTH_LONG).show()
         hosts = store.getAll()
         consumeUpdateIntentFlags(intent)
         // Fresh launch: open the last host before attaching the list UI; render it only if we stay or return.
@@ -241,6 +242,7 @@ class HostListActivity : ComponentActivity() {
                     onRename = { id, name ->
                         val ok = store.rename(id, name)
                         if (ok) reloadHosts()
+                        else Toast.makeText(this, R.string.hostlist_error_rename_failed, Toast.LENGTH_SHORT).show()
                         ok
                     },
                     onSelectMode = { id, mode ->
@@ -248,9 +250,10 @@ class HostListActivity : ComponentActivity() {
                             // The live session checks for drafts and transfers before committing a new mode.
                             setResult(RESULT_OK, SettingsActivity.routeSelection(mode))
                             finish()
-                            true
+                        } else if (store.setConnectionMode(id, mode)) {
+                            refresh()
                         } else {
-                            store.setConnectionMode(id, mode).also { if (it) refresh() }
+                            Toast.makeText(this, R.string.connection_save_failed, Toast.LENGTH_SHORT).show()
                         }
                     },
                     onDelete = { id ->
@@ -259,6 +262,7 @@ class HostListActivity : ComponentActivity() {
                             setResult(RESULT_OK, Intent().putExtra(SettingsActivity.EXTRA_RESULT_ACTION, ACTION_HOST_REMOVED))
                             finish()
                         } else if (ok) refresh()
+                        else Toast.makeText(this, R.string.hostlist_error_delete_failed, Toast.LENGTH_SHORT).show()
                         ok
                     },
                     onOpenOrigin = { origin -> openOrigin(origin) },
@@ -464,47 +468,33 @@ class HostListActivity : ComponentActivity() {
     }
 
     private fun openHostWithView(host: HostRecord, view: HostRouteView) {
-        val canonical = HostUrlPolicy.normalizeHostOrigin(host.origin) ?: return
-        val candidateEntry = if (view.overall == RouteHealth.ONLINE) {
-            HostUrlPolicy.normalizeHostOrigin(view.activeOrigin)?.takeIf { active ->
-                active != canonical &&
-                    !store.isRevoked(active) &&
-                    RouteAccess.candidate(host, active, store.findByOrigin(active))
-            }
-        } else {
-            null
+        val candidateEntry = view.fastest?.route?.origin?.takeIf { active ->
+            active != host.origin && !store.isRevoked(active) &&
+                RouteAccess.candidate(host, active, store.findByOrigin(active)) != null
         }
-        openOrigin(canonical, entryOrigin = candidateEntry)
+        openOrigin(host.origin, entryOrigin = candidateEntry)
     }
 
     private fun openOrigin(origin: String, entryOrigin: String? = null) {
-        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
-        val saved = store.findByOriginOrRoute(normalized)
-        if (pickingFor != null && saved?.id == pickingFor) return finish()
-        val isNewHost = saved == null
-        val host = Uri.parse(normalized).host ?: normalized
-        val defaultKind = if (HostUrlPolicy.isPrivateOrLoopbackHost(host)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
-        if (isNewHost) store.upsertOrigin(normalized, defaultName = host, defaultKind = defaultKind)
-        reloadHosts()
+        if (pickingFor != null && store.findByOriginOrRoute(origin)?.id == pickingFor) return finish()
         val intent = Intent(this, SessionWebViewActivity::class.java)
-            .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, normalized)
-            .putExtra(SessionWebViewActivity.EXTRA_NEW_HOST, isNewHost)
-        if (!entryOrigin.isNullOrBlank() && entryOrigin != normalized) {
-            intent.putExtra(SessionWebViewActivity.EXTRA_ENTRY_ORIGIN, entryOrigin)
-        }
+            .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin)
+        if (entryOrigin != null) intent.putExtra(SessionWebViewActivity.EXTRA_ENTRY_ORIGIN, entryOrigin)
         if (pickingFor != null) {
             // Deliver the selection to the existing singleTop session, removing only the picker.
             intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        startActivity(intent)
+        val reuse = pickingFor != null || ParkedSession.holds(origin)
+        val options = if (reuse) ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle() else null
+        startActivity(intent, options)
     }
 
     private fun updateDiscovery(host: HostRecord, document: JSONObject) {
         lifecycleScope.launch {
             val updated = withContext(Dispatchers.IO) { DiscoveryClient(store).update(host, document) } ?: return@launch
-            if (updated == host || host !in hosts || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@launch
-            hosts = hosts.map { if (it == host) updated else it }
-            probes.extend(listOf(updated))
+            if (updated == host || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@launch
+            reloadHosts()
+            hosts.firstOrNull { it.id == updated.id }?.let { probes.extend(listOf(it)) }
         }
     }
 
@@ -516,16 +506,13 @@ class HostListActivity : ComponentActivity() {
             }
             return
         }
-        AppUpdateManager.checkForUpdates(
-            context = this,
-            manual = manual,
-            preferredOrigin = preferredUpdateHostOrigin,
-        ) { outcome ->
+        if (!manual) return AppUpdateManager.checkForUpdates(this, preferredUpdateHostOrigin)
+        AppUpdateManager.checkForUpdates(this, preferredUpdateHostOrigin) { outcome ->
             if (isDestroyed || isFinishing) return@checkForUpdates
             when (outcome) {
                 is ManualCheckOutcome.UpdateAvailable -> showUpdateSheet = true
                 ManualCheckOutcome.UpToDate -> {
-                    Toast.makeText(this, getString(R.string.update_up_to_date), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, R.string.update_dialog_up_to_date_title, Toast.LENGTH_SHORT).show()
                 }
                 ManualCheckOutcome.NoRelease -> {
                     Toast.makeText(this, getString(R.string.update_dialog_no_release_title), Toast.LENGTH_SHORT).show()
@@ -698,12 +685,6 @@ internal fun ManualConnectScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                Text(
-                    stringResource(R.string.hostlist_manual_hint),
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             Button(
                 onClick = submitInput,
@@ -745,12 +726,11 @@ private fun submitManualInput(
         val link = HostUrlPolicy.parsePairingUrl(raw)
             ?: return resources.getString(R.string.hostlist_error_invalid_pairing)
         onOpenPairing(link.url)
-    return null
+        return null
     }
     val candidate = if (raw.contains("://")) raw else {
-        val guessedHost = runCatching { URI("http://$raw").host }.getOrNull()
-        val guessedPort = runCatching { URI("http://$raw").port }.getOrDefault(-1)
-        val useHttp = guessedHost != null && HostUrlPolicy.isPrivateOrLoopbackHost(guessedHost) && guessedPort != 443
+        val guessed = runCatching { URI("http://$raw") }.getOrNull()
+        val useHttp = guessed?.host != null && HostUrlPolicy.isPrivateOrLoopbackHost(guessed.host) && guessed.port != 443
         if (useHttp) "http://$raw" else "https://$raw"
     }
     val origin = HostUrlPolicy.normalizeHostOrigin(candidate)

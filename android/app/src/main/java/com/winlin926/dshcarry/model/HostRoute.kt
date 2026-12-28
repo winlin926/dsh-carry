@@ -1,6 +1,7 @@
 package com.winlin926.dshcarry.model
 
 import com.winlin926.dshcarry.net.HostUrlPolicy
+import org.json.JSONArray
 
 enum class ConnectionMode(val wire: String) {
     AUTO("auto"), LAN_ONLY("lan-only"), PUBLIC_ONLY("public-only");
@@ -30,13 +31,10 @@ enum class HostRouteType(val wire: String) {
             else -> null
         }
 
-        fun forHost(kind: String, origin: String): HostRouteType {
-            val host = try { java.net.URI(origin).host ?: "" } catch (_: Exception) { "" }
-            return when {
-                kind == HostRecord.KIND_SERVICE -> SELF_HOSTED
-                kind == HostRecord.KIND_LAN || HostUrlPolicy.isPrivateOrLoopbackHost(host) -> LAN
-                else -> PUBLIC
-            }
+        fun forHost(kind: String, origin: String): HostRouteType = when {
+            kind == HostRecord.KIND_SERVICE -> SELF_HOSTED
+            kind == HostRecord.KIND_LAN || HostUrlPolicy.isPrivateOrLoopbackHost(java.net.URI(origin).host) -> LAN
+            else -> PUBLIC
         }
     }
 }
@@ -60,30 +58,26 @@ data class HostRouteView(
     val activeOrigin: String,
 )
 
-fun sanitizeRoutes(routes: List<HostRoute>?): List<HostRoute> {
-    if (routes.isNullOrEmpty()) return emptyList()
-    val seen = LinkedHashSet<String>()
-    val out = ArrayList<HostRoute>()
-    for (route in routes) {
-        val origin = HostUrlPolicy.normalizeHostOrigin(route.origin) ?: continue
-        if (seen.add(origin)) out.add(HostRoute(route.type, origin))
-        if (out.size >= MAX_HOST_ROUTES) break
-    }
-    return out
-}
-
 const val MAX_HOST_ROUTES = 8
 
-fun HostRecord.effectiveRoutes(): List<HostRoute> {
-    val declared = sanitizeRoutes(routes)
-    if (declared.any { it.origin == origin }) return declared
-    return listOf(HostRoute(HostRouteType.forHost(kind, origin), origin)) + declared
+/** Only decoded origins enter a HostRecord. Both disk and discovery use the same wire format. */
+fun parseHostRoutes(array: JSONArray?): List<HostRoute> {
+    if (array == null) return emptyList()
+    val routes = linkedMapOf<String, HostRoute>()
+    for (i in 0 until array.length()) {
+        val item = array.optJSONObject(i) ?: continue
+        val type = HostRouteType.fromWire(item.optString("type")) ?: continue
+        val origin = HostUrlPolicy.normalizeHostOrigin(item.optString("origin")) ?: continue
+        routes.putIfAbsent(origin, HostRoute(type, origin))
+        if (routes.size == MAX_HOST_ROUTES) break
+    }
+    return routes.values.toList()
 }
 
-fun HostRecord.allowedRoutes() = effectiveRoutes().filter { mode.allows(it.type) }
+fun List<HostRoute>.distinctRoutes() = distinctBy { it.origin }.take(MAX_HOST_ROUTES)
 
 fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
-    val states = allowedRoutes().map { route ->
+    val states = allowedRoutes.map { route ->
         val probe = probes[route.origin] ?: RouteProbe()
         val mismatch = probe.fingerprint != null &&
             (fingerprint != null || route.origin != origin) && probe.fingerprint != fingerprintFor(route.origin)
@@ -92,7 +86,7 @@ fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
     }
     val fastest = states
         .filter { it.health == RouteHealth.ONLINE && it.latencyMs != null }
-        .minByOrNull { it.latencyMs ?: Long.MAX_VALUE }
+        .minByOrNull { it.latencyMs!! }
     val ordered = if (fastest != null) {
         listOf(fastest) + states.filter { it.route.origin != fastest.route.origin }
     } else {

@@ -64,6 +64,16 @@ internal object AppUpdateHelper {
         false
     }
 
+    fun openInstallPermissionSettings(activity: Activity, intent: Intent) {
+        try {
+            activity.startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(activity, R.string.update_install_settings_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(activity, R.string.update_install_permission_toast, Toast.LENGTH_LONG).show()
+    }
+
     fun isBatteryOptimizationIgnored(context: Context): Boolean = try {
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true

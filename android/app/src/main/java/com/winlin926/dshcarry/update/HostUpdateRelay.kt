@@ -6,7 +6,6 @@ import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HttpProbeCall
 import com.winlin926.dshcarry.net.RouteAccess
-import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -36,13 +35,13 @@ object HostUpdateRelay {
         preferredOrigin?.let { raw ->
             HostUrlPolicy.normalizeHostOrigin(raw)?.let { normalized ->
                 if (records.any { it.allows(normalized) }) ordered.add(normalized)
-                records.firstOrNull { it.origin == normalized || it.allowedRoutes().any { r -> r.origin == normalized } }
-                    ?.allowedRoutes()
+                records.firstOrNull { it.origin == normalized || it.allowedRoutes.any { r -> r.origin == normalized } }
+                    ?.allowedRoutes
                     ?.forEach { ordered.add(it.origin) }
             }
         }
         for (record in records) {
-            record.allowedRoutes().forEach { ordered.add(it.origin) }
+            record.allowedRoutes.forEach { ordered.add(it.origin) }
         }
         return ordered.asSequence().takeWhile { transfer?.cancelled != true }.filter { origin ->
             val host = runCatching { URI(origin).host }.getOrNull() ?: return@filter false
@@ -52,9 +51,9 @@ object HostUpdateRelay {
             // unverified candidate, including when a cellular VPN exposes a remote LAN.
             val separate = records.firstOrNull { it.origin == origin }
             val record = separate ?: records.firstOrNull { hostRecord ->
-                hostRecord.allowedRoutes().any { it.origin == origin }
+                hostRecord.allowedRoutes.any { it.origin == origin }
             }
-            RouteAccess.candidate(record, origin, separate) &&
+            RouteAccess.candidate(record, origin, separate) != null &&
                 HttpProbeCall(origin, 450, 450).execute().matches(record?.fingerprintFor(origin))
         }
     }

@@ -647,7 +647,8 @@ export function installBootProgress(options: {
     let editable = false
     checkComposer = () => {
       const input = document.querySelector<HTMLElement>(hostDom.seatedInput)
-      if (!input || input.matches(hostDom.disabled) || !input.getClientRects().length) return
+      if (!input || input.matches(hostDom.disabled) || input.closest(hostDom.hidden) || !input.getClientRects().length)
+        return
       if (!editable) timing?.('composer_editable')
       editable = true
       if (!wasConnected) return
@@ -665,7 +666,7 @@ export function installBootProgress(options: {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ['disabled', 'aria-disabled', 'contenteditable'],
+      attributeFilter: ['disabled', 'aria-disabled', 'contenteditable', 'hidden', 'inert', 'aria-hidden'],
     })
     checkComposer()
   }

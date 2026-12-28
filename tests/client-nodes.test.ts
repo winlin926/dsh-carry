@@ -470,24 +470,48 @@ describe('remote panel', () => {
   })
 
   it('restores only a listed session and leaves an already retained main view alone', () => {
-    const page = Object.assign(new EventTarget(), { __DSH_REMOTE_CONTROL__: true, __DSH_RC_CONNECTION__: {} })
+    const runtime: { sessionDraft?: (id: string, text?: string) => string | undefined } = {}
+    const page = Object.assign(new EventTarget(), { __DSH_REMOTE_CONTROL__: true, __DSH_RC_CONNECTION__: runtime })
     vi.stubGlobal('window', page)
     const openSession = vi.fn()
     const row = { id: 'chat', retainedBy: { mainView: 0 } }
-    const sessions = { list: { getSnapshot: () => ({ phase: 'ready', byId: { chat: row } }) } }
+    const binding = { ctx: {} }
+    const sessions = { binding: () => binding, list: { getSnapshot: () => ({ phase: 'ready', byId: { chat: row } }) } }
+    const editor = { draft: '', phase: 'plain', attachmentIds: [], occurrences: [] }
+    const initialize = vi.fn(() => 'applied')
+    const conversation = {
+      input: { for: () => ({ state: { getSnapshot: () => editor } }), requestDraftInitialization: initialize },
+    }
     const effect = vi.fn<Parameters<typeof apply>[0]['effect']>()
     const get = (name: string) =>
-      name === 'sessions' ? sessions : name === 'uiWorkspace' ? { openSession } : undefined
+      name === 'sessions'
+        ? sessions
+        : name === 'uiWorkspace'
+          ? { openSession }
+          : name === 'conversation'
+            ? conversation
+            : undefined
     apply({ effect, get, slots: { inject: vi.fn(), register: vi.fn() } })
     const dispose = effect.mock.calls.find(([, label]) => label === 'remote-control session restore')![0]()
     const request = (detail: string) =>
       page.dispatchEvent(new CustomEvent('dsh-rc-restore-session', { detail, cancelable: true }))
     expect(request('deleted')).toBe(true)
     expect(request('chat')).toBe(false)
+    expect(runtime.sessionDraft?.('chat', 'draft')).toBe('blocked')
+    expect(initialize).not.toHaveBeenCalled()
     row.retainedBy.mainView = 1
     expect(request('chat')).toBe(false)
     expect(openSession).toHaveBeenCalledExactlyOnceWith('chat')
+    expect(runtime.sessionDraft?.('chat', 'draft')).not.toBe('restored')
+    expect(initialize).toHaveBeenCalledWith(binding, { prompt: 'draft', whenDraftExists: 'keep' })
+    editor.draft = 'draft'
+    initialize.mockReturnValue('preserved')
+    expect(runtime.sessionDraft?.('chat', 'other')).toBe('preserved')
+    expect(runtime.sessionDraft?.('chat', 'draft')).toBe('restored')
+    editor.phase = 'sending'
+    expect(JSON.parse(runtime.sessionDraft!('chat')!)).toMatchObject({ draft: 'draft', busy: true })
     dispose?.()
+    expect(runtime.sessionDraft).toBeUndefined()
     expect(request('chat')).toBe(true)
   })
 
@@ -581,12 +605,12 @@ describe('command', () => {
     )
   })
 
-  it('treats null and non-object JSON payloads as empty objects', async () => {
+  it('rejects null and non-object management responses', async () => {
     for (const body of ['null', 'false', '42', '"text"', '[]']) {
       transport.__DSH_TRANSPORT__ = {
         fetch: async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } }),
       }
-      await expect(command({ action: 'status' })).resolves.toEqual({})
+      await expect(command({ action: 'status' })).rejects.toThrow('无法识别的响应')
     }
   })
 })

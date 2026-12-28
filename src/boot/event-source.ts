@@ -33,6 +33,18 @@ export function installEventSource({
     private retry = 3000
     private backoff = 0
     private paused = false
+    private readonly onEntryChanged = () => {
+      clearTimeout(this.timer)
+      this.timer = undefined
+      this.offPriority?.()
+      this.offPriority = undefined
+      this.readyState = this.CONNECTING
+      const previous = this.socket
+      this.socket = undefined
+      previous?.close()
+      this.paused = true
+      this.onResume()
+    }
     private readonly onResume = (): void => {
       if (this.readyState === 2 || document.hidden || unavailable() || (!this.paused && this.timer === undefined))
         return
@@ -48,6 +60,7 @@ export function installEventSource({
       document.addEventListener('visibilitychange', this.onResume)
       window.addEventListener('online', this.onResume)
       window.addEventListener('dsh-rc-network-changed', this.onResume)
+      window.addEventListener('dsh-rc-entry-changed', this.onEntryChanged)
       this.connect()
     }
     private emit(event: Event): void {
@@ -135,7 +148,9 @@ export function installEventSource({
           else if (field === 'retry' && /^\d+$/.test(value)) this.retry = Math.min(30000, Math.max(500, Number(value)))
         }
       }
-      socket.onerror = () => this.emit(new Event('error'))
+      socket.onerror = () => {
+        if (socket === this.socket && this.readyState !== this.CLOSED) this.emit(new Event('error'))
+      }
       // A sleeping computer or a restarting Host comes back in minutes, not in one fixed interval:
       // every failed attempt waits twice as long as the one before, up to 30s, and a live
       // connection resets the wait.
@@ -162,6 +177,7 @@ export function installEventSource({
       document.removeEventListener('visibilitychange', this.onResume)
       window.removeEventListener('online', this.onResume)
       window.removeEventListener('dsh-rc-network-changed', this.onResume)
+      window.removeEventListener('dsh-rc-entry-changed', this.onEntryChanged)
       this.socket?.close()
     }
   }

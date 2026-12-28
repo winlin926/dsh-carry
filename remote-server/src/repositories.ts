@@ -102,10 +102,13 @@ export class Repositories {
     credentialHash: string
     createdAt: number
   }): void {
-    this.db
+    const result = this.db
       .prepare(
         `INSERT INTO hosts (host_id, device_id, name, identity_key, fingerprint, client_version, credential_hash, created_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
+         ON CONFLICT(device_id) DO NOTHING
+         ON CONFLICT(identity_key) DO NOTHING
+         ON CONFLICT(host_id) DO NOTHING`,
       )
       .run(
         host.hostId,
@@ -117,6 +120,10 @@ export class Repositories {
         host.credentialHash,
         host.createdAt,
       )
+    if (Number(result.changes) === 1) return
+    if (this.findHostByDeviceId(host.deviceId))
+      throw ApiError.conflict('HOST_ALREADY_REGISTERED', 'This device id is already registered.')
+    throw ApiError.conflict('IDENTITY_IN_USE', 'This identity key is already registered.')
   }
 
   findHostByDeviceId(deviceId: string): HostRow | undefined {
@@ -384,6 +391,16 @@ export class Repositories {
     return this.db
       .prepare('SELECT * FROM relationships WHERE client_device_id = ? AND revoked_at IS NULL ORDER BY created_at DESC')
       .all(clientDeviceId) as unknown as RelationshipRow[]
+  }
+
+  listPairedHosts(deviceId: string) {
+    return this.db
+      .prepare(
+        `SELECT h.host_id AS hostId, h.device_id AS deviceId, h.name, h.fingerprint, r.created_at AS pairedAt
+       FROM relationships r JOIN hosts h ON h.host_id = r.host_id
+       WHERE r.client_device_id = ? AND r.revoked_at IS NULL ORDER BY r.created_at DESC`,
+      )
+      .all(deviceId) as { hostId: string; deviceId: string; name: string; fingerprint: string; pairedAt: number }[]
   }
 
   listRevokedDevices(hostId: string): string[] {

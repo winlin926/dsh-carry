@@ -132,15 +132,13 @@ export function usePanelNotices(locale?: ClientLocale) {
         }, 1600)
         return
       }
-      if (target === 'diagnostics') confirmAction(target, text('已复制', 'Copied'))
+      if (target === 'diagnostics') return confirmAction(target, text('已复制', 'Copied'))
       const message =
         target === 'fingerprint'
           ? text('已复制安全指纹', 'Fingerprint copied')
-          : target === 'diagnostics'
-            ? text('已复制诊断摘要', 'Diagnostics copied')
-            : target.startsWith('pub-')
-              ? text('已复制外网地址，已配对设备可直接打开', 'Public URL copied. Paired devices can open it directly.')
-              : text('已复制', 'Copied')
+          : target.startsWith('pub-')
+            ? text('已复制外网地址，已配对设备可直接打开', 'Public URL copied. Paired devices can open it directly.')
+            : text('已复制', 'Copied')
       showToast(message, 2200)
       return
     }

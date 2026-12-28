@@ -1,6 +1,7 @@
 import { PWA_WORKER_PATH } from '../../pwa-paths.js'
 import type { RemoteRuntime } from '../../remote-runtime.js'
 import type { MobileStatus } from '../../shared/manage-contract.js'
+import type { DshCarryNativeBridge } from '../../shared/native-bridge.js'
 
 export const WAKELOCK_KEY = 'dsh-rc-wakelock'
 export const PUSH_ENABLED_KEY = 'dsh-rc-push-enabled'
@@ -11,6 +12,15 @@ export const ANDROID_APP_DISMISSED_KEY = 'dsh-rc-android-app-dismissed'
 export const ANDROID_UPDATE_DISMISSED_PREFIX = 'dsh-rc-android-update-dismissed:'
 export const PWA_SW_PATH = PWA_WORKER_PATH
 export const PUSH_WORKER_TIMEOUT_MS = 10_000
+
+export function openNativeSettings(bridge: DshCarryNativeBridge, section?: 'routes'): boolean {
+  try {
+    return bridge.openAppSettings?.(section) === true
+  } catch {
+    // The native bridge can disconnect while the panel stays open.
+    return false
+  }
+}
 
 /** `serviceWorker.ready` never rejects when no worker activates; bound it with a deadline. */
 export async function waitForPushRegistration<T extends { active: unknown }>(
@@ -48,6 +58,7 @@ export interface NativeBackgroundNotifyState {
 
 export interface NativeBackgroundNotifyUi extends NativeBackgroundNotifyState {
   error: string
+  pending?: boolean
 }
 
 export function parseNativeBackgroundNotifyState(raw: unknown): NativeBackgroundNotifyState | null {
@@ -134,14 +145,13 @@ export function triggerAndroidApkDownload(url: string): boolean {
 
 export function canOpenHostsPage(state: MobileStatus, pageOrigin = globalThis.location?.origin): boolean {
   if (state.local) return false
-  if (state.node.kind === 'service') return true
   const relayOrigin = state.serviceNode?.origin
-  if (!relayOrigin) return false
-  if (!pageOrigin) return true
+  if (!relayOrigin) return state.node.kind === 'service'
+  if (!pageOrigin) return false
   try {
     return new URL(relayOrigin).origin === new URL(pageOrigin).origin
   } catch {
-    return true
+    return false
   }
 }
 

@@ -15,16 +15,24 @@ class RouteAccessTest {
         routes = listOf(HostRoute(HostRouteType.LAN, lan), HostRoute(HostRouteType.LAN, tls)))
 
     @Test fun httpNeedsIndependentAccessAndNeverGetsPublicCredentials() {
-        assertTrue(RouteAccess.candidate(host, lan, null))
+        assertNotNull(RouteAccess.candidate(host, lan, null))
         // Discovery-declared LAN route is authorized through its own independent credential.
-        assertFalse(RouteAccess.candidate(host, lan, host.copy(id = "other", origin = lan, fingerprint = "OTHER")))
-        assertTrue(RouteAccess.candidate(host, lan, host.copy(origin = lan)))
-        assertFalse(RouteAccess.candidate(host, "http://192.168.9.99:1234", null))
+        assertNull(RouteAccess.candidate(host, lan, host.copy(id = "other", origin = lan, fingerprint = "OTHER")))
+        assertNotNull(RouteAccess.candidate(host, lan, host.copy(origin = lan)))
+        assertNull(RouteAccess.candidate(host, "http://192.168.9.99:1234", null))
         val relayTarget = "https://relay.example.org"
-        assertFalse(RouteAccess.candidate(host, relayTarget, host.copy(origin = relayTarget, fingerprint = "OTHER")))
+        assertNull(RouteAccess.candidate(host, relayTarget, host.copy(origin = relayTarget, fingerprint = "OTHER")))
         assertNull(RouteAccess.credential("dsh_session=test", false))
         assertNull(RouteAccess.credential("dsh_rc=test", true))
         assertEquals("dsh_rc=local", RouteAccess.credential("other=1; dsh_rc=local", false))
+    }
+
+    @Test fun pairingNeedsTheScannedComputerEvenOnAMultiHostRelay() {
+        val link = HostUrlPolicy.parsePairingUrl("https://relay.example/pair#v=1&ticket=test&key=YWJj")!!
+        assertEquals("ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0", link.relayHostId)
+        assertFalse(RouteAccess.pairedEntry(link, "dsh_rc=wrong"))
+        val gateway = HostUrlPolicy.parsePairingUrl("https://pc.example/pair#pair=test")!!
+        assertFalse(RouteAccess.pairedEntry(gateway, "dsh_session=wrong"))
     }
 
     @Test fun preparedGrantNeedsFreshOriginProofAndNoPublicRequest() {
@@ -33,12 +41,13 @@ class RouteAccessTest {
         val proof = "nl4EwuK-20MyRTr7lZs3dDBDw9Y8a-TURzxgiGlzypQ"
         for (origin in listOf(lan, tls)) {
             val written = mutableListOf<String>()
-            val result = RouteAccess.authorize(host, origin, null,
+            val prepared = RouteAccess.prepare(host, origin, null,
                 cookies = { error("no public cookie lookup") }, grant = { _, _ -> credential },
                 verify = { target, value -> LanGrants.matches(value, target, nonce, proof) },
                 check = { _, _ -> error("do not transmit a cookie for proof") },
                 setOriginCookie = { _, value, _ -> written.add(value); true })
-            assertEquals(if (origin == lan) AuthCheckResult.AUTHORIZED else AuthCheckResult.UNAUTHORIZED, result)
+            assertTrue("the parallel check must not change cookies", written.isEmpty())
+            assertEquals(if (origin == lan) AuthCheckResult.AUTHORIZED else AuthCheckResult.UNAUTHORIZED, prepared.activate())
             assertEquals(if (origin == lan) listOf(credential) else emptyList(), written)
         }
         assertFalse(LanGrants.matches(credential, lan, "c".repeat(32), proof))
@@ -46,10 +55,10 @@ class RouteAccessTest {
 
     @Test fun legacyHostsKeepIndependentLocalCookiesButNeverCopyPrimaryAccess() {
         for (local in listOf(null, "dsh_rc=public", "dsh_rc=independent")) {
-            val result = RouteAccess.authorize(host, lan, null,
+            val result = RouteAccess.prepare(host, lan, null,
                 cookies = { if (it == lan) local else "dsh_rc=public" }, grant = { _, _ -> null },
                 check = { _, value -> assertEquals("dsh_rc=independent", value); AuthCheckResult.AUTHORIZED },
-                setOriginCookie = { _, _, _ -> error("no credential copy") })
+                setOriginCookie = { _, _, _ -> error("no credential copy") }).activate()
             assertEquals(local == "dsh_rc=independent", result == AuthCheckResult.AUTHORIZED)
         }
     }

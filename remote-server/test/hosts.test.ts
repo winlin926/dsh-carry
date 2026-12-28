@@ -128,6 +128,19 @@ test('host registration returns a one-time credential and persists only its hash
   }
 })
 
+test('host registration reports a storage failure without suggesting a pairing reset', async () => {
+  const node = await startNode()
+  try {
+    node.app.db.prepare('PRAGMA query_only = ON').run()
+    const result = await api(node.baseUrl, 'POST', '/v1/hosts', { body: hostRegistration() })
+    assert.equal(result.status, 500)
+    assert.equal(result.json.error.code, 'INTERNAL')
+  } finally {
+    node.app.db.prepare('PRAGMA query_only = OFF').run()
+    await node.stop()
+  }
+})
+
 test('re-registering a device id or identity key fails closed', async () => {
   const node = await startNode()
   try {

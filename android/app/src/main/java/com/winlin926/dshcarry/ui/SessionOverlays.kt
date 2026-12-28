@@ -125,68 +125,7 @@ internal fun SessionActionBanner(
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.update_later_action),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SessionUpdateBanner(
-    versionName: String,
-    hostTriggered: Boolean = false,
-    chinese: Boolean,
-    onUpdate: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val label = when {
-        hostTriggered && chinese -> "电脑插件已升级 · v$versionName"
-        hostTriggered -> "Host updated · v$versionName"
-        chinese -> "发现新版本 v$versionName"
-        else -> "Update v$versionName available"
-    }
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = label,
-                modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            TextButton(
-                onClick = onUpdate,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = if (chinese) "去更新" else "Update",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            TextButton(
-                onClick = onDismiss,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.update_later_action),
+                    text = stringResource(if (actionLabel == null) R.string.action_close else R.string.update_later_action),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

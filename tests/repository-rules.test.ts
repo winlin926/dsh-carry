@@ -13,6 +13,12 @@ it('keeps the plugin locale schemas aligned and both titles present', () => {
   for (const locale of [en, zh]) expect(locale.meta.title.trim()).not.toBe('')
 })
 
+it('keeps the package version aligned with the latest changelog release', () => {
+  const version = JSON.parse(read('package.json')).version as string
+  const latest = /^## v([0-9A-Za-z.+-]+)/m.exec(read('CHANGELOG.md'))?.[1]
+  expect(latest).toBe(version)
+})
+
 it('keeps the same CLI commands in both AI setup guides', () => {
   const commands = (file: string) => [...read(file).matchAll(/`((?:node|dsh) [^`\n]+)`/g)].map((m) => m[1]).sort()
   const english = commands('docs/ai-setup.en.md')

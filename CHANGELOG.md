@@ -1,5 +1,63 @@
 # 更新日志
 
+## v1.5.0
+
+### 中文
+
+DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制连接方式和断网发送提示，优化了会话恢复、线路检测和插件列表加载速度，并修复了线路延迟显示与删除电脑时的登录状态问题。
+
+#### 新增
+
+- 新增了 Android 客户端后台切换线路功能，从 Wi-Fi 切到手机流量时可在原页面继续聊天。
+- 新增了「仅使用局域网」和「仅使用公网」两种连接方式，可在 Android 客户端按电脑设置，也可在手机浏览器中按当前入口设置。
+- 新增了断网时的消息发送提示，方便判断消息是否需要重发。
+
+#### 优化与变更
+
+- 优化了 Android 客户端的会话恢复，两分钟内重新打开同一台电脑时可复用原页面，需要重新加载时也能恢复原对话、纯文本草稿和阅读位置。
+- 重新设计了手机端控制中心，集中显示电脑、当前线路和延迟。防休眠开关会立即响应，重新打开面板也能看到保存进度，失败后会恢复原值。
+- 减少了手机端的重复提示。切换线路、改名和清缓存后可直接查看结果，Android 的可选更新不再打断聊天。
+- 优化了手机端的线路检测，可并行对比各条线路的延迟并标记当前使用的线路，检测过程不会打断当前会话。
+- 优化了 DSH 重启后首次加载插件列表的速度。
+
+#### 修复
+
+- 修复了切换线路后，手机可能仍显示上一条线路延迟的问题。
+- 修复了在 Android 客户端删除一台电脑时，同一域名下的其他电脑可能需要重新登录的问题。
+
+#### 升级与兼容性
+
+- 建议同时更新电脑端插件和 Android 客户端，原有配对会保留；后台切换线路需要两端都更新至 v1.5.0。
+- 旧版的「局域网优先」和「公网优先」会改为「自动选路」，可在「连接方式」中更改。
+
+### English
+
+DSH Carry v1.5.0 adds background route switching on Android, per-computer connection limits, and offline send notices. It improves chat recovery, route checks, and plugin list loading, and fixes stale route latency and sign-in loss when removing a computer.
+
+#### Added
+
+- Added background connection switching on Android so you can keep your chat open when moving from Wi-Fi to mobile data.
+- Added “LAN only” and “Public only” connection modes: set them per computer in the Android app or for the current entry in a mobile browser.
+- Added delivery notices to help you decide whether to resend a message after a connection drops.
+
+#### Improvements and Changes
+
+- Improved chat recovery on Android so you can reuse the page when you reopen the same computer within two minutes, and restore the conversation, plain-text draft, and reading position when a reload is needed.
+- Redesigned the mobile control center to show the computer, active route and latency together. The keep-awake switch responds immediately, shows pending changes across panel reopens and rolls back if the computer rejects the change.
+- Reduced duplicate prompts on mobile. Route changes, renames and cache clears now show results in place. Optional Android updates no longer interrupt chats.
+- Improved mobile connection checks so you can compare latency across routes and see which one is active without leaving the chat.
+- Improved the initial loading speed of the plugin list after DSH restarts.
+
+#### Fixed
+
+- Fixed an issue where your phone could still show the previous route’s latency after switching connections.
+- Fixed an issue where removing a computer on Android could sign you out of other computers sharing the same domain.
+
+#### Upgrade and Compatibility
+
+- We recommend updating both the desktop plugin and Android app. Existing pairings are preserved. Background switching requires both ends on v1.5.0.
+- “Prefer LAN” and “Prefer public” now default to “Automatic”. You can change this under “Connection mode”.
+
 ## v1.4.0
 
 ### 中文

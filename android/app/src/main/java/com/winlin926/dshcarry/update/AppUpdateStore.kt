@@ -29,14 +29,6 @@ class AppUpdateStore(private val preferences: SharedPreferences?) {
         }
     }
 
-    fun clearSkippedVersionCode() {
-        try {
-            preferences?.edit()?.remove(KEY_SKIPPED_VERSION_CODE)?.apply()
-        } catch (_: Exception) {
-            // Best-effort.
-        }
-    }
-
     fun isSkippedForAutoCheck(versionCode: Int): Boolean =
         shouldSkipAutoPrompt(versionCode = versionCode, skippedVersionCode = skippedVersionCode())
 

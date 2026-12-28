@@ -75,13 +75,63 @@ it('opens immediately, shares an old host read across remounts and drops it on r
   expect(request).toHaveBeenCalledOnce()
 })
 
+it('lets the user retry an incomplete phone response without ending the session', async () => {
+  phoneRuntime()
+  const state = makeMobileStatus()
+  transport(
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...state, devices: null }))
+      .mockResolvedValueOnce(Response.json(state)),
+  )
+  render(<RemoteControlPanel manager={() => null} locale={en} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+  await screen.findByText(state.hostAlias!)
+  expect(action('toggle-keep-awake').disabled).toBe(false)
+})
+
 it('rejects status from a different computer without disabling phone controls', async () => {
   phoneRuntime()
   const state = makeMobileStatus()
   panel({ ...state, node: { ...state.node, fingerprint: 'different' } })
   await screen.findByText(/Connection identity changed/)
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   expect(document.querySelector('[data-action="toggle-keep-awake"]')).toBeNull()
   expect(action('choose-browser-route').disabled).toBe(false)
+})
+
+it('rebinds the phone only after an authenticated entry change and keeps the same panel open', async () => {
+  const change = phoneRuntime()
+  const first = makeMobileStatus()
+  const next = makeMobileStatus({ currentDeviceId: first.devices[1]!.id })
+  const unpair = Promise.withResolvers<Response>()
+  const status = Promise.withResolvers<Response>()
+  transport(
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockReturnValueOnce(unpair.promise)
+      .mockReturnValueOnce(status.promise)
+      .mockResolvedValueOnce(Response.json(first)),
+  )
+  render(<RemoteControlPanel manager={() => null} locale={en} />)
+  await screen.findByText(first.devices[0]!.name)
+  const control = action('toggle-keep-awake')
+  fireEvent.click(action('unpair-self'))
+  fireEvent.click(button('Unpair'))
+  change({ entryGeneration: 1, phase: 'reconnecting' })
+  change({ phase: 'connected' })
+  await act(async () => unpair.resolve(Response.json({ revoked: true })))
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  expect(control.disabled).toBe(true)
+  await act(async () => status.resolve(Response.json(next)))
+  expect(screen.getByText(next.devices[1]!.name)).toBeTruthy()
+  expect(action('toggle-keep-awake')).toBe(control)
+  expect(control.disabled).toBe(false)
+  expect(screen.queryByRole('dialog')).toBeNull()
+  change({ phase: 'reconnecting' })
+  change({ phase: 'connected' })
+  await screen.findByText(/Connection identity changed/)
 })
 
 it('cancels change waits on write and close, ignores late reads and never repeats a write', async () => {
@@ -106,11 +156,14 @@ it('cancels change waits on write and close, ignores late reads and never repeat
   first.unmount()
   const next = open()
   expect(action('toggle-keep-awake').disabled).toBe(true)
+  expect(action('toggle-keep-awake').getAttribute('aria-busy')).toBe('true')
+  expect((action('toggle-keep-awake') as HTMLInputElement).checked).toBe(true)
   await act(async () => {
     write.resolve(Response.json({ ...state, keepAwake: true, panelRevision: 2 }))
     read.resolve(Response.json(state))
   })
   expect((action('toggle-keep-awake') as HTMLInputElement).checked).toBe(true)
+  expect(document.querySelector('.dsrc-toast')).toBeNull()
   await act(() => vi.advanceTimersByTimeAsync(1000))
   next.unmount()
   expect(request.mock.calls[3]![1]!.signal!.aborted).toBe(true)
@@ -123,10 +176,34 @@ it('cancels change waits on write and close, ignores late reads and never repeat
   ])
 })
 
+it('rolls back a rejected write and explains it in the reopened panel', async () => {
+  phoneRuntime()
+  const write = Promise.withResolvers<Response>()
+  const state = makeMobileStatus({ keepAwake: false })
+  const request = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json(state)).mockReturnValueOnce(write.promise)
+  transport(request)
+  const open = () => render(<RemoteControlPanel manager={() => null} locale={en} />)
+  const first = open()
+  await screen.findByText(state.hostAlias!)
+  fireEvent.click(action('toggle-keep-awake'))
+  first.unmount()
+  open()
+  const toggle = action('toggle-keep-awake') as HTMLInputElement
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(true)
+  await act(async () => {
+    write.resolve(Response.json({ localized: { zh: '未保存', en: 'Could not save' } }, { status: 503 }))
+  })
+  expect(toggle.checked).toBe(false)
+  expect(toggle.disabled).toBe(false)
+  expect(screen.getByRole('alert').textContent).toContain('Could not save')
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
 it.each([en, zh])('shows only the current phone and omits desktop actions', async (language) => {
   const state = makeMobileStatus({ usage, version: language === en ? undefined : '1.2.2' })
   panel(state, language)
-  const more = (await screen.findByText(language === en ? 'More settings' : '更多设置')).closest('summary')!
+  const more = (await screen.findByText(language === en ? 'More' : '更多')).closest('summary')!
   expect(screen.queryByText(state.devices[1]!.name)).toBeNull()
   expect(screen.queryByRole('tablist')).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
@@ -148,11 +225,10 @@ it.each([en, zh])('shows only the current phone and omits desktop actions', asyn
 
 it('separates latency from connectivity and never carries over a reading from another route', () => {
   const { update } = mobile({ remote: { phase: 'connected', route: 'public', upstreamLatencyMs: 1040 } })
-  expect(screen.getByText('High latency').closest('[data-tone]')?.getAttribute('data-tone')).toBe('poor')
-  expect(screen.getByText('1040').parentElement?.textContent).toContain('1040 ms')
+  expect(screen.getByText('1040').closest('[data-tone]')?.getAttribute('data-tone')).toBe('poor')
+  expect(screen.getByText('1040').parentElement?.textContent).toBe('1040 ms')
   update({ remote: { phase: 'connected', route: 'lan' } })
   expect(document.querySelector('.dsrc-m-latency')).toBeNull()
-  expect(screen.queryByText('Fast')).toBeNull()
   update({ remote: { phase: 'reconnecting', route: 'direct', directLatencyMs: 18 } })
   expect(screen.getByText('Reconnecting…')).toBeTruthy()
   expect(document.querySelector('.dsrc-m-latency')).toBeNull()
@@ -192,7 +268,7 @@ it.each([
 it('renames only this phone and keeps a failed unpair open for retry', async () => {
   const clear = vi.fn()
   const { command, update } = mobile({ onClearError: clear })
-  fireEvent.click(screen.getByText('More settings'))
+  fireEvent.click(screen.getByText('More'))
   fireEvent.click(action('rename-self'))
   const name = screen.getByRole<HTMLInputElement>('textbox', { name: 'Device name' })
   expect(name.maxLength).toBe(40)
@@ -215,7 +291,7 @@ it('renames only this phone and keeps a failed unpair open for retry', async () 
 })
 
 it('stores a browser restriction locally and exposes diagnostics for degraded connections', async () => {
-  const reprobe = vi.fn(async () => 23)
+  const reprobe = vi.fn(async () => 180)
   vi.stubGlobal('__DSH_RC_CONNECTION__', { reprobe })
   const { command, update } = mobile()
   const diagnostic = () => screen.queryByRole('region', { name: 'Connection diagnostics' })
@@ -226,7 +302,7 @@ it('stores a browser restriction locally and exposes diagnostics for degraded co
   expect(command).not.toHaveBeenCalled()
   fireEvent.click(button('Automatic'))
   fireEvent.click(action('reprobe-route'))
-  await screen.findByText('23 ms')
+  expect((await screen.findByText('180')).closest('[data-tone]')?.getAttribute('data-tone')).toBe('fair')
   for (const phase of ['reconnecting', 'blocked'] as const) {
     update({ remote: { phase, reason: 'network' } })
     expect(diagnostic()).toBeTruthy()
@@ -241,17 +317,17 @@ it('shows each new route measurement immediately, without keeping a stale result
   vi.stubGlobal('__DSH_RC_CONNECTION__', { measureRoute })
   mobile({ remote })
   fireEvent.click(action('choose-browser-route'))
-  await screen.findByText('12 ms')
+  expect((await screen.findByText('12')).closest('[data-tone]')?.getAttribute('data-tone')).toBe('good')
   expect(screen.getByText('Direct · Active')).toBeTruthy()
   expect(action('reprobe-route').disabled).toBe(true)
   expect(measureRoute.mock.calls).toEqual([['entry'], ['direct']])
   await act(async () => slow.resolve(1085))
-  expect(screen.getByText('1085 ms')).toBeTruthy()
+  expect(screen.getByText('1085').closest('[data-tone]')?.getAttribute('data-tone')).toBe('poor')
   measureRoute.mockRejectedValueOnce(new Error('offline'))
   fireEvent.click(action('reprobe-route'))
   await screen.findByText('No response')
-  expect(screen.queryByText('1085 ms')).toBeNull()
-  expect(screen.getByText('12 ms')).toBeTruthy()
+  expect(screen.queryByText('1085')).toBeNull()
+  expect(screen.getByText('12').parentElement?.textContent).toBe('12 ms')
 })
 
 it('uses relay switching until the native host list and route picker become available', () => {
@@ -269,7 +345,7 @@ it('uses relay switching until the native host list and route picker become avai
   expect(screen.getByText(/Update the app to enable/)).toBeTruthy()
   fireEvent.click(action('switch-host'))
   expect(openHostList).toHaveBeenCalledExactlyOnceWith('pick')
-  fireEvent.click(screen.getByText('More settings'))
+  fireEvent.click(screen.getByText('More'))
   fireEvent.click(action('open-app-settings'))
   expect(openAppSettings).toHaveBeenCalledOnce()
   fireEvent.click(action('choose-native-route'))
@@ -278,6 +354,34 @@ it('uses relay switching until the native host list and route picker become avai
   vi.stubGlobal('dshCarryNative', undefined)
   update({ state })
   expect(action('switch-host').getAttribute('href')).toBe('/hosts')
+})
+
+it.each(['choose-native-route', 'open-app-settings'])('shows a single error and lets %s retry', (target) => {
+  const openAppSettings = vi.fn(() => true).mockReturnValueOnce(false)
+  native({ openAppSettings, getRoutePreference: () => 'auto' })
+  const { command } = mobile()
+  if (target === 'open-app-settings') fireEvent.click(screen.getByText('More'))
+  fireEvent.click(action(target))
+  expect(screen.getByRole('alert').textContent).toContain('computer list')
+  fireEvent.click(action(target))
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(openAppSettings).toHaveBeenCalledTimes(2)
+  expect(command).not.toHaveBeenCalled()
+})
+
+it('previews a keep-awake change once and restores the confirmed value when the computer rejects it', async () => {
+  const { command } = mobile({ state: makeMobileStatus({ keepAwake: false }) })
+  const pending = Promise.withResolvers<boolean>()
+  command.mockReturnValueOnce(pending.promise)
+  const toggle = action('toggle-keep-awake') as HTMLInputElement
+  fireEvent.click(toggle)
+  expect(toggle.checked).toBe(true)
+  expect(toggle.getAttribute('aria-busy')).toBe('true')
+  expect(toggle.disabled).toBe(true)
+  expect(command).toHaveBeenCalledExactlyOnceWith('keepAwake', { enabled: true })
+  await act(async () => pending.resolve(false))
+  expect(toggle.checked).toBe(false)
+  expect(toggle.disabled).toBe(false)
 })
 
 it('disables host keep-awake when offline or unsupported and localizes the reason', () => {
@@ -373,12 +477,12 @@ function pushBrowser(permission: NotificationPermission = 'default') {
   return { requestPermission, register, subscribe, showNotification, unsubscribe }
 }
 
-it('requests permission before registering and sends the subscription keys', async () => {
+it('requests browser permission once directly from the switch before registering', async () => {
   const { requestPermission, register } = pushBrowser()
   const { command } = mobile()
   fireEvent.click(action('toggle-push'))
-  expect(requestPermission).not.toHaveBeenCalled()
-  fireEvent.click(button('Allow'))
+  expect(requestPermission).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('dialog')).toBeNull()
   await waitFor(() =>
     expect(command).toHaveBeenCalledWith('pushSubscribe', {
       subscription: {
@@ -393,18 +497,23 @@ it('requests permission before registering and sends the subscription keys', asy
   expect(localStorage.getItem('dsh-rc-push-enabled')).toBe('1')
 })
 
-it('distinguishes dismissed from blocked permission', async () => {
+it('leaves a dismissed permission off and shows blocked permission help beside the switch', async () => {
   const { requestPermission, register } = pushBrowser()
   requestPermission.mockResolvedValueOnce('default')
   mobile()
-  fireEvent.click(action('toggle-push'))
-  fireEvent.click(button('Allow'))
-  await screen.findByRole('alert')
-  expect(screen.queryByRole('dialog')).toBeNull()
+  await act(async () => fireEvent.click(action('toggle-push')))
+  expect((action('toggle-push') as HTMLInputElement).checked).toBe(false)
+  expect(screen.queryByRole('alert')).toBeNull()
   vi.stubGlobal('Notification', { permission: 'denied', requestPermission })
   fireEvent.click(action('toggle-push'))
-  expect(button('Retry')).toBeTruthy()
+  expect((await screen.findByRole('alert')).textContent).toContain('site settings')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(requestPermission).toHaveBeenCalledOnce()
   expect(register).not.toHaveBeenCalled()
+  vi.stubGlobal('Notification', { permission: 'granted', requestPermission })
+  fireEvent.click(action('toggle-push'))
+  await waitFor(() => expect(register).toHaveBeenCalledOnce())
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it('falls back to local notifications when the push service is unavailable', async () => {
@@ -412,25 +521,41 @@ it('falls back to local notifications when the push service is unavailable', asy
   subscribe.mockRejectedValueOnce(new Error('Registration failed - push service error'))
   const { command } = mobile()
   fireEvent.click(action('toggle-push'))
-  await waitFor(() => expect(showNotification).toHaveBeenCalledOnce())
+  await screen.findByText('Keep this browser open to receive alerts')
+  expect(showNotification).not.toHaveBeenCalled()
   expect(localStorage.getItem('dsh-rc-local-notify')).toBe('1')
   expect(command).not.toHaveBeenCalled()
 })
 
-it('only unsubscribes locally after the host accepts', async () => {
+it('shows the host failure once and only unsubscribes locally after the host accepts', async () => {
   const { unsubscribe } = pushBrowser('granted')
+  phoneRuntime()
   const state = makeMobileStatus()
   state.push!.subscription!.enabled = true
-  const { command } = mobile({ state })
-  fireEvent.click(action('toggle-push-approvals'))
-  expect(command).toHaveBeenCalledWith('pushPreferences', { approvals: false, taskComplete: true })
-  command.mockResolvedValueOnce(false)
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(Response.json(state))
+    .mockResolvedValueOnce(
+      Response.json({ localized: { zh: '关闭失败', en: 'Could not turn off alerts' } }, { status: 503 }),
+    )
+    .mockResolvedValueOnce(Response.json(makeMobileStatus()))
+  transport(request)
+  render(<RemoteControlPanel manager={() => null} locale={en} />)
+  await screen.findByText(state.hostAlias!)
+  await act(async () => fireEvent.click(action('toggle-push-approvals')))
+  expect(JSON.parse(String(request.mock.calls[1]![1]!.body))).toMatchObject({
+    action: 'pushPreferences',
+    approvals: false,
+    taskComplete: true,
+  })
   fireEvent.click(action('toggle-push'))
-  await screen.findByRole('alert')
+  expect((await screen.findByRole('alert')).textContent).toContain('Could not turn off alerts')
   expect(unsubscribe).not.toHaveBeenCalled()
   fireEvent.click(action('toggle-push'))
   await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce())
-  expect(command).toHaveBeenLastCalledWith('pushUnsubscribe')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(JSON.parse(String(request.mock.calls[3]![1]!.body)).action).toBe('pushUnsubscribe')
   expect(localStorage.getItem('dsh-rc-push-enabled')).toBe('0')
 })
 
@@ -487,6 +612,32 @@ it('refreshes native alerts on foreground changes and detaches on unmount', () =
   expect(getBackgroundNotifyState).not.toHaveBeenCalled()
 })
 
+it('previews native alerts until the app replies and waits for permission before showing them as on', () => {
+  let state = { enabled: true, permissionGranted: true }
+  const send = vi.fn(() => true)
+  native({ getBackgroundNotifyState: () => JSON.stringify(state), setBackgroundNotifyEnabled: send })
+  mobile()
+  const toggle = action('toggle-background-notify') as HTMLInputElement
+  toggle.focus()
+  fireEvent.click(toggle)
+  expect(toggle.checked).toBe(false)
+  expect(toggle.disabled).toBe(true)
+  expect(toggle.getAttribute('aria-busy')).toBe('true')
+  expect(send).toHaveBeenCalledExactlyOnceWith(false)
+  fireEvent(window, new Event('dsh-rc-native-state'))
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(false)
+  state = { enabled: false, permissionGranted: false }
+  fireEvent(window, new Event('dsh-rc-native-state'))
+  fireEvent.click(toggle)
+  expect(toggle.checked).toBe(false)
+  expect(toggle.disabled).toBe(true)
+  state = { enabled: true, permissionGranted: true }
+  fireEvent(window, new Event('dsh-rc-native-state'))
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(false)
+})
+
 it.each(['refused', 'malformed', 'throws'])('shows a recoverable native alert error when %s', (failure) => {
   const getBackgroundNotifyState = () => {
     if (failure === 'throws') throw new Error('bridge gone')
@@ -507,7 +658,7 @@ it('clears only Carry asset caches and offers the fallback to older native versi
   const remove = vi.fn(async () => true)
   vi.stubGlobal('caches', { keys: async () => ['dsh-rc-assets', 'other', 'dsh-rc-assets-v2'], delete: remove })
   update({})
-  fireEvent.click(screen.getByText('More settings'))
+  fireEvent.click(screen.getByText('More'))
   fireEvent.click(action('clear-asset-cache'))
   expect(button('Clear & reload')).toBeTruthy()
   fireEvent.click(button('Cancel'))

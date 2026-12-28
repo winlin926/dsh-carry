@@ -87,15 +87,7 @@ internal object SessionLaunchPolicy {
     fun stallTimeoutMs(stage: BootStage?) = if (stage == BootStage.UPDATING) 25_000L else STALL_TIMEOUT_MS
 
     const val SLOW_HINT_MS = 3_500L
-    // First-packet Wi-Fi power-save latency can be several hundred ms. The probe starts in
-    // onCreate on an IO thread, so a 1s budget is covered by first-frame + Gecko initialization.
-    const val LAN_PROBE_TIMEOUT_MS = 1_000L
-    // Short probe budget for cellular+VPN so local proxies (Clash/AdGuard) fall back quickly
-    // while remote-LAN VPNs (WireGuard/Tailscale) can still confirm reachability.
-    const val VPN_LAN_PROBE_TIMEOUT_MS = 400L
     const val FLIGHT_MS = 180L
-    const val LEGACY_HOST_TIMEOUT_MS = 12_000L
-    const val ACTIVE_BOOT_TIMEOUT_MS = 45_000L
 
     /** Strictly monotonic progress mapped from real boot events into the prototype's 3-tier curve. */
     fun progressTarget(state: SessionBootState?, current: Float): Float {

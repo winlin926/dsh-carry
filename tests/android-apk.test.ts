@@ -80,7 +80,6 @@ function errorCode(run: () => unknown): string {
 interface FakeFetchOptions {
   manifest?: ReturnType<typeof makeManifest>
   primary?: () => Response | Promise<Response>
-  mirror?: () => Response | Promise<Response>
   api?: () => Response | Promise<Response>
   apk?: (url: string, init?: RequestInit) => Response | Promise<Response>
 }
@@ -93,9 +92,6 @@ function fakeReleaseFetch(options: FakeFetchOptions = {}) {
     calls.push(url)
     if (url === ANDROID_RELEASE_INFO_SOURCES.primary) {
       return options.primary ? options.primary() : jsonResponse(manifest)
-    }
-    if (url === ANDROID_RELEASE_INFO_SOURCES.mirror) {
-      return options.mirror ? options.mirror() : new Response('not found', { status: 404 })
     }
     if (url === ANDROID_RELEASE_INFO_SOURCES.releasesApi) {
       return options.api ? options.api() : new Response('not found', { status: 404 })
@@ -136,7 +132,7 @@ function manifestFromApi(assetUrl?: string) {
       {
         name: 'android-update.json',
         browser_download_url:
-          assetUrl ?? 'https://raw.githubusercontent.com/winlin926/dsh-carry/main/android/update-latest.json',
+          assetUrl ?? 'https://github.com/winlin926/dsh-carry/releases/download/v1.2.3/android-update.json',
       },
     ],
   })
@@ -266,17 +262,9 @@ describe('on-demand Android release lookup', () => {
     expect(call[1]).toMatchObject({ method: 'GET', redirect: 'manual' })
   })
 
-  it('falls back to the jsDelivr mirror and then the GitHub Releases API', async () => {
-    const mirror = fakeReleaseFetch({
-      primary: () => new Response('missing', { status: 404 }),
-      mirror: () => jsonResponse(makeManifest()),
-    })
-    const viaMirror = await fetchAndroidReleaseInfo({ fetch: mirror.fetchImpl })
-    expect(viaMirror).toMatchObject({ status: 'available', source: ANDROID_RELEASE_INFO_SOURCES.mirror })
-    expect(mirror.calls).toEqual([ANDROID_RELEASE_INFO_SOURCES.primary, ANDROID_RELEASE_INFO_SOURCES.mirror])
-
+  it('falls back to the release asset returned by the GitHub Releases API', async () => {
     const manifest = makeManifest()
-    const rawManifestUrl = 'https://raw.githubusercontent.com/winlin926/dsh-carry/main/android/update-latest.json'
+    const rawManifestUrl = 'https://github.com/winlin926/dsh-carry/releases/download/v1.2.3/android-update.json'
     const apiCalls: string[] = []
     const apiFetch = vi.fn(async (input: string | URL) => {
       const url = String(input)
@@ -288,11 +276,10 @@ describe('on-demand Android release lookup', () => {
     const viaApi = await fetchAndroidReleaseInfo({ fetch: apiFetch })
     expect(viaApi).toMatchObject({
       status: 'available',
-      source: 'https://raw.githubusercontent.com/winlin926/dsh-carry/main/android/update-latest.json',
+      source: 'https://github.com/winlin926/dsh-carry/releases/download/v1.2.3/android-update.json',
     })
     expect(apiCalls).toEqual([
       ANDROID_RELEASE_INFO_SOURCES.primary,
-      ANDROID_RELEASE_INFO_SOURCES.mirror,
       ANDROID_RELEASE_INFO_SOURCES.releasesApi,
       rawManifestUrl,
     ])
@@ -301,7 +288,6 @@ describe('on-demand Android release lookup', () => {
   it('returns a graceful not-published state when all sources answer 404 or the asset is absent', async () => {
     const missing = fakeReleaseFetch({
       primary: () => new Response('missing', { status: 404 }),
-      mirror: () => new Response('missing', { status: 404 }),
       api: () => new Response('missing', { status: 404 }),
     })
     await expect(fetchAndroidReleaseInfo({ fetch: missing.fetchImpl, now: () => 99 })).resolves.toEqual({
@@ -310,7 +296,6 @@ describe('on-demand Android release lookup', () => {
     })
     const noAsset = fakeReleaseFetch({
       primary: () => new Response('missing', { status: 404 }),
-      mirror: () => new Response('missing', { status: 404 }),
       api: () => jsonResponse({ assets: [{ name: 'other.apk', browser_download_url: 'https://github.com/x' }] }),
     })
     await expect(fetchAndroidReleaseInfo({ fetch: noAsset.fetchImpl })).resolves.toMatchObject({
@@ -321,7 +306,6 @@ describe('on-demand Android release lookup', () => {
   it('rejects an invalid manifest with a readable bilingual error', async () => {
     const invalid = fakeReleaseFetch({
       primary: () => jsonResponse({ schemaVersion: 2 }),
-      mirror: () => jsonResponse({ schemaVersion: 2 }),
       api: () => jsonResponse({ schemaVersion: 2 }),
     })
     await expect(fetchAndroidReleaseInfo({ fetch: invalid.fetchImpl })).rejects.toMatchObject({
@@ -334,18 +318,13 @@ describe('on-demand Android release lookup', () => {
   it('validates every redirect target and refuses HTTP downgrade or foreign hosts', async () => {
     const f = fakeReleaseFetch({
       primary: () => new Response(null, { status: 302, headers: { location: 'http://github.com/a.json' } }),
-      mirror: () => new Response(null, { status: 302, headers: { location: 'https://evil.example/a.json' } }),
       api: () => new Response(null, { status: 302, headers: { location: 'https://evil.example/api.json' } }),
     })
     await expect(fetchAndroidReleaseInfo({ fetch: f.fetchImpl })).rejects.toMatchObject({
       code: 'URL_NOT_ALLOWED',
       localized: { zh: expect.any(String), en: expect.any(String) },
     })
-    expect(f.calls).toEqual([
-      ANDROID_RELEASE_INFO_SOURCES.primary,
-      ANDROID_RELEASE_INFO_SOURCES.mirror,
-      ANDROID_RELEASE_INFO_SOURCES.releasesApi,
-    ])
+    expect(f.calls).toEqual([ANDROID_RELEASE_INFO_SOURCES.primary, ANDROID_RELEASE_INFO_SOURCES.releasesApi])
     expect(f.calls.some((url) => url.includes('evil.example'))).toBe(false)
 
     const allowed = vi.fn(async (input: string | URL) => {
@@ -377,14 +356,14 @@ describe('on-demand Android release lookup', () => {
 
     const failing = fakeReleaseFetch({
       primary: () => new Response('boom', { status: 500 }),
-      mirror: () => new Response('boom', { status: 500 }),
       api: () => new Response('boom', { status: 500 }),
     })
     const { service } = newService(tempDir(), failing.fetchImpl)
+    const sources = [ANDROID_RELEASE_INFO_SOURCES.primary, ANDROID_RELEASE_INFO_SOURCES.releasesApi]
     await expect(service.getReleaseInfo()).rejects.toMatchObject({ code: 'DOWNLOAD_FAILED' })
-    expect(failing.calls).toHaveLength(3)
+    expect(failing.calls).toEqual(sources)
     await expect(service.getReleaseInfo()).rejects.toBeInstanceOf(AndroidApkError)
-    expect(failing.calls).toHaveLength(6)
+    expect(failing.calls).toEqual([...sources, ...sources])
   })
 
   it('caches successful lookups for 10 minutes using the injected clock', async () => {
@@ -709,7 +688,6 @@ describe('APK cache verification, streaming limits and LAN tokens', () => {
     const storage = tempDir()
     const missing = fakeReleaseFetch({
       primary: () => new Response('missing', { status: 404 }),
-      mirror: () => new Response('missing', { status: 404 }),
       api: () => new Response('missing', { status: 404 }),
     })
     const { service } = newService(storage, missing.fetchImpl)

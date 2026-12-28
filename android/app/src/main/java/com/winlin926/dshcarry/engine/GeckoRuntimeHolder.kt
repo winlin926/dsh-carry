@@ -1,7 +1,6 @@
 package com.winlin926.dshcarry.engine
 
 import android.content.Context
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -21,7 +20,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Process-wide GeckoRuntime owner plus the built-in WebExtension cookie port.
@@ -74,12 +72,20 @@ internal object GeckoRuntimeHolder {
             pendingCookieCommands.toList().also { pendingCookieCommands.clear() }
         }
         LaunchTiming.mark("bridge_port_ready")
-        for (message in queued) runCatching { port.postMessage(message) }
-        for (origin in trackedOrigins) sendCookieCommand("trackOrigin", origin, requestId = null)
+        for (message in queued) {
+            val id = message.optString("id")
+            if (id.isNotEmpty() && id !in pendingCookieWaiters.keys && id !in pendingSetOriginWaiters.keys) continue
+            runCatching { port.postMessage(message) }.onFailure {
+                pendingCookieWaiters.remove(id)?.countDown()
+                pendingSetOriginWaiters.remove(id)?.countDown()
+            }
+        }
+        for (origin in trackedOrigins) sendCookieCommand("trackOrigin", origin)
     }
 
     private val cookiePortDelegate = object : WebExtension.PortDelegate {
         override fun onPortMessage(message: Any, port: WebExtension.Port) {
+            if (port !== cookiePort) return
             val json = message as? JSONObject ?: return
             val type = json.optString("type")
             if (type == "setOriginCookieResult") {
@@ -94,6 +100,7 @@ internal object GeckoRuntimeHolder {
             if (type != "cookies") return
             val rawOrigin = json.optString("origin", "")
             val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return
+            if (origin !in trackedOrigins) return
             val cookie = json.optString("cookie", "")
             if (cookie.isNotEmpty()) {
                 cookieCache[origin] = cookie
@@ -237,10 +244,10 @@ internal object GeckoRuntimeHolder {
 
     fun trackOriginCookies(origin: String) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
-        trackedOrigins.add(normalized)
         val ctx = appContext ?: return
+        if (!trackedOrigins.add(normalized)) return
         ensureBridgeExtension(ctx) {
-            sendCookieCommand("trackOrigin", normalized, requestId = null)
+            if (cookiePort != null && normalized in trackedOrigins) sendCookieCommand("trackOrigin", normalized)
         }
     }
 
@@ -254,9 +261,9 @@ internal object GeckoRuntimeHolder {
      * been started yet (e.g. sticky NotificationMonitorService cold restart), returns null without
      * spawning GeckoRuntime in the background.
      */
-    fun getCookieHeader(urlOrOrigin: String, allowRuntimeBoot: Boolean = true): String? {
+    fun getCookieHeader(urlOrOrigin: String, allowRuntimeBoot: Boolean = true, fresh: Boolean = false): String? {
         val origin = HostUrlPolicy.normalizeHostOrigin(urlOrOrigin) ?: return null
-        val cached = getCachedCookieHeader(origin)
+        val cached = if (fresh) null else getCachedCookieHeader(origin)
         if (Looper.myLooper() == Looper.getMainLooper()) {
             if (allowRuntimeBoot || runtime != null) trackOriginCookies(origin)
             return cached
@@ -267,18 +274,13 @@ internal object GeckoRuntimeHolder {
         trackedOrigins.add(origin)
         val requestId = UUID.randomUUID().toString()
         val latch = CountDownLatch(1)
+        val message = JSONObject().put("type", "getCookies").put("origin", origin).put("id", requestId)
         pendingCookieWaiters[requestId] = latch
         val posted = mainHandler.post {
             ensureBridgeExtension(ctx) { ext ->
-                if (ext == null) {
+                if (pendingCookieWaiters[requestId] !== latch) return@ensureBridgeExtension
+                if (ext == null || !postCookieMessage(message)) {
                     pendingCookieWaiters.remove(requestId)?.countDown()
-                } else if (!sendCookieCommand("getCookies", origin, requestId)) {
-                    // Background port is still connecting; retry briefly once ready.
-                    mainHandler.postDelayed({
-                        if (!sendCookieCommand("getCookies", origin, requestId)) {
-                            pendingCookieWaiters.remove(requestId)?.countDown()
-                        }
-                    }, 350L)
                 }
             }
         }
@@ -292,31 +294,31 @@ internal object GeckoRuntimeHolder {
             Thread.currentThread().interrupt()
         } finally {
             pendingCookieWaiters.remove(requestId)
+            synchronized(cookieCommandLock) { pendingCookieCommands.remove(message) }
         }
         val fetched = pendingCookieResults.remove(requestId)
-        return fetched?.takeIf { it.isNotEmpty() } ?: getCachedCookieHeader(origin)
+        return if (fresh || fetched != null) fetched?.takeIf { it.isNotEmpty() } else getCachedCookieHeader(origin)
     }
 
-    fun clearDataForOrigin(origin: String) {
-        val normalized = HostUrlPolicy.normalizeHostOrigin(origin) ?: return
-        cookieCache.remove(normalized)
-        trackedOrigins.remove(normalized)
-        val host = Uri.parse(normalized).host ?: return
+    fun clearDataForOrigin(origin: String, retainedHosts: Set<String>) {
+        cookieCache.remove(origin)
+        trackedOrigins.remove(origin)
+        val host = java.net.URI(origin).host
         val ctx = appContext ?: return
         val clearAction = Runnable {
-            sendCookieCommand("forgetOrigin", normalized, requestId = null)
+            sendCookieCommand("forgetOrigin", origin)
+            // Gecko clears all ports and schemes for a hostname. Keep shared site data.
+            if (host in retainedHosts) return@Runnable
             val rt = runtime ?: getOrCreate(ctx)
             rt.storageController.clearDataFromHost(host, StorageController.ClearFlags.ALL)
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             clearAction.run()
         } else {
-            val done = AtomicReference<Boolean>(false)
             val latch = CountDownLatch(1)
             mainHandler.post {
                 try {
                     clearAction.run()
-                    done.set(true)
                 } finally {
                     latch.countDown()
                 }
@@ -378,13 +380,8 @@ internal object GeckoRuntimeHolder {
         }
     }
 
-    private fun sendCookieCommand(type: String, origin: String, requestId: String?): Boolean {
-        val msg = JSONObject()
-            .put("type", type)
-            .put("origin", origin)
-        if (requestId != null) msg.put("id", requestId)
-        return postCookieMessage(msg)
-    }
+    private fun sendCookieCommand(type: String, origin: String) =
+        postCookieMessage(JSONObject().put("type", type).put("origin", origin))
 
     private fun toGeckoColorScheme(mode: AppThemeMode): Int = when (mode) {
         AppThemeMode.SYSTEM -> GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
@@ -424,25 +421,6 @@ internal object GeckoRuntimeHolder {
     }
 
     /**
-     * Read-only probe for whether any GeckoView origin currently holds Service Worker CacheStorage files.
-     * Never deletes QuotaManager files directly on disk; clearing happens through the Cache API / SW.
-     */
-    fun hasStoredSwCaches(context: Context): Boolean {
-        val ctx = context.applicationContext ?: context
-        val mozillaDir = File(ctx.filesDir, "mozilla")
-        if (!mozillaDir.isDirectory) return false
-        mozillaDir.listFiles()?.forEach { profile ->
-            val defaultStorage = File(profile, "storage/default")
-            if (!defaultStorage.isDirectory) return@forEach
-            defaultStorage.listFiles()?.forEach { originDir ->
-                val cacheDir = File(originDir, "cache")
-                if (cacheDir.isDirectory && directoryBytes(cacheDir) > 0L) return true
-            }
-        }
-        return false
-    }
-
-    /**
      * Clears network and image caches and bumps the Service Worker asset-cache clear epoch
      * while preserving cookies, localStorage, and paired hosts.
      * Invokes [onComplete] on the main thread when finished.
@@ -451,32 +429,34 @@ internal object GeckoRuntimeHolder {
         val ctx = context.applicationContext ?: context
         ParkedSession.clear()
         AppCacheState.bumpClearEpoch(ctx)
-        val clearDiskCaches = {
+        fun clearDiskCaches(engineCleared: Boolean) {
             Thread({
+                var cleared = engineCleared
+                fun removeCache(file: File) {
+                    if (!runCatching { file.deleteRecursively() }.getOrDefault(false)) cleared = false
+                }
                 ctx.cacheDir?.listFiles()?.forEach { child ->
-                    if (child.name !in PRESERVED_CACHE_DIRS) {
-                        runCatching { child.deleteRecursively() }
-                    }
+                    if (child.name !in PRESERVED_CACHE_DIRS) removeCache(child)
                 }
                 findGeckoCacheDirs(ctx).forEach { dir ->
-                    dir.listFiles()?.forEach { child -> runCatching { child.deleteRecursively() } }
+                    dir.listFiles()?.forEach(::removeCache)
                 }
-                mainHandler.post { onComplete(true) }
+                mainHandler.post { onComplete(cleared) }
             }, "dsh-clear-cache").apply { isDaemon = true }.start()
         }
         val active = runtime
         if (active == null) {
-            clearDiskCaches()
+            clearDiskCaches(true)
             return
         }
         val runClear = Runnable {
             try {
                 active.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept(
-                    { clearDiskCaches() },
-                    { clearDiskCaches() },
+                    { clearDiskCaches(true) },
+                    { clearDiskCaches(false) },
                 )
             } catch (_: Throwable) {
-                clearDiskCaches()
+                clearDiskCaches(false)
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) runClear.run()

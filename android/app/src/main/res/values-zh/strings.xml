@@ -31,13 +31,19 @@
     <!-- 全屏设置页 -->
     <string name="settings_hosts_summary">共 %1$d 台 · %2$d 台在线</string>
     <string name="settings_connection_route">连接方式</string>
+    <string name="settings_open_failed">暂时无法打开设置，请从电脑列表进入。</string>
     <string name="settings_route_auto">自动选路</string>
+    <string name="route_auto_hint">网络变化时自动切换可用线路</string>
+    <string name="route_lan_hint">离开局域网后不切换到公网</string>
+    <string name="route_public_hint">即使在同一网络也使用公网入口</string>
+    <string name="route_latency">线路延迟</string>
     <string name="connection_lan_only">仅使用局域网</string>
     <string name="connection_public_only">仅使用公网</string>
-    <string name="connection_active">%1$s · 当前</string>
+    <string name="connection_active">当前</string>
     <string name="connection_direct">直连</string>
     <string name="connection_unavailable">当前连接方式不可用。请检查网络或返回电脑列表更改连接方式。</string>
     <string name="connection_unchanged">所选连接方式不可用，已保留原设置和会话。</string>
+    <string name="connection_save_failed">无法保存连接方式</string>
     <string name="settings_route_reprobe">重新检测</string>
     <string name="settings_section_connection_alerts">连接与提醒</string>
     <string name="settings_footer_connection_alerts">允许后台运行后，锁屏也能稳定收到审批与任务提醒。</string>
@@ -47,7 +53,6 @@
     <string name="settings_battery_allowed">已允许</string>
     <string name="settings_battery_restricted">未放行</string>
     <string name="settings_section_general">通用</string>
-    <string name="settings_footer_general">清除网页缓存仅清理界面资源，不会影响已配对电脑和登录状态。</string>
     <string name="settings_appearance">外观</string>
     <string name="settings_appearance_system">跟随系统</string>
     <string name="settings_appearance_light">浅色</string>
@@ -56,11 +61,9 @@
     <string name="settings_cache_calculating">计算中…</string>
     <string name="settings_cache_clearing">清理中…</string>
     <string name="settings_clear_cache_title">清除网页缓存？</string>
-    <string name="settings_clear_cache_message">将清理约 %1$s 的网页缓存。已配对的电脑与登录状态会被保留。</string>
+    <string name="settings_clear_cache_message">清除后会保留配对和登录状态。</string>
+    <string name="settings_clear_cache_failed">部分缓存未能清除</string>
     <string name="settings_clear_cache_confirm">清除</string>
-    <string name="settings_clear_cache_done">已清理 %1$s 网页缓存</string>
-    <string name="settings_clear_cache_done_generic">已清理网页缓存</string>
-    <string name="settings_clear_cache_already_clean">当前没有可清理的网页缓存</string>
     <string name="settings_section_help_about">帮助与关于</string>
     <string name="settings_update_available_badge">发现 v%1$s</string>
     <string name="settings_about_app">关于 DSH Carry</string>
@@ -90,7 +93,7 @@
     </plurals>
     <string name="hostlist_badge_relay">自建服务器</string>
     <string name="hostlist_badge_lan">局域网</string>
-    <string name="hostlist_badge_public">外网</string>
+    <string name="hostlist_badge_public">公网</string>
     <string name="hostlist_card_menu_description">%1$s 的更多选项</string>
     <string name="hostlist_auto_connect_last_host">启动自动直连上次主机</string>
     <string name="hostlist_check_updates">检查更新</string>
@@ -108,8 +111,8 @@
     <string name="host_detail_label_address">地址</string>
     <string name="host_detail_label_kind">入口类型</string>
     <string name="host_detail_label_fingerprint">指纹</string>
-    <string name="host_detail_saved_toast">已保存名称</string>
-    <string name="host_detail_copied_toast">已复制地址</string>
+    <string name="host_detail_copied">已复制地址</string>
+    <string name="host_detail_copy_failed">无法复制地址</string>
     <string name="session_reconnecting">正在恢复连接…</string>
     <string name="session_resume_conversation">正在恢复上次对话…</string>
     <string name="session_resume_reading">正在恢复阅读位置…</string>
@@ -122,13 +125,14 @@
     <string name="hostlist_manual_dialog_title">连接主机</string>
     <string name="hostlist_manual_dialog_label">配对链接或主机地址</string>
     <string name="hostlist_manual_dialog_placeholder">192.168.1.10:43128</string>
-    <string name="hostlist_manual_hint">支持配对链接或局域网地址</string>
     <string name="hostlist_error_empty">请输入配对链接或主机地址。</string>
     <string name="hostlist_error_invalid_pairing">配对链接无效，请粘贴完整的 /pair 链接后重试。</string>
     <string name="hostlist_error_invalid_address">地址无效，请输入正确的主机地址。</string>
+    <string name="hostlist_error_read_failed">无法读取已保存的电脑，原有数据已保留。</string>
     <string name="hostlist_error_rename_failed">重命名失败，请重试</string>
+    <string name="hostlist_error_delete_failed">删除失败，请重试</string>
     <string name="hostlist_delete_dialog_title">删除主机？</string>
-    <string name="hostlist_delete_dialog_text">将移除「%1$s」并清除该主机的登录 Cookie，之后需要重新扫码或输入地址配对。</string>
+    <string name="hostlist_delete_dialog_text">将删除「%1$s」的本地记录和草稿。其他电脑仍在使用的站点会保留登录状态。</string>
     <string name="hostlist_delete_action">删除主机</string>
 
     <!-- 扫码 -->
@@ -168,9 +172,8 @@
     <string name="session_error_ssl">连接不安全，已阻止访问</string>
     <string name="session_error_load_failed">页面加载失败，请检查网络连接后重试（错误码 %1$d）。</string>
     <string name="session_toast_download_blocked">已阻止不安全的下载链接</string>
-    <string name="session_toast_cross_origin_download">跨源下载已交给系统浏览器</string>
     <string name="session_download_description">DSH Carry</string>
-    <string name="session_toast_download_started">已开始下载：%1$s</string>
+    <string name="session_download_saved">已保存到下载目录</string>
     <string name="session_toast_download_failed">下载失败</string>
     <string name="session_toast_no_app_found">未找到可处理该链接的应用</string>
     <string name="session_toast_external_app_blocked">已拒绝打开外部应用</string>
@@ -198,7 +201,7 @@
     <string name="notify_status_title">DSH Carry 后台提醒运行中 · %1$s</string>
     <string name="notify_status_title_unknown_host">DSH Carry 后台提醒运行中</string>
     <string name="notify_status_stop">停止</string>
-    <string name="notify_permission_denied">未授予通知权限，后台消息通知保持关闭。</string>
+    <string name="notify_permission_denied">请在系统设置中允许通知</string>
     <string name="notify_enable_failed">无法启动后台消息通知，请检查系统通知权限后重试。</string>
     <string name="notify_approval_title">需要你的审批或回答</string>
     <string name="notify_approval_text">有 %1$d 项待审批或提问，点击打开会话处理。</string>
@@ -218,7 +221,6 @@
     <string name="update_available_title">有可用更新</string>
     <string name="update_failed_title">更新失败</string>
     <string name="update_later_action">稍后</string>
-    <string name="update_up_to_date">当前已是最新版本。</string>
     <string name="action_close">关闭</string>
     <string name="action_retry">重试</string>
     <string name="action_ok">知道了</string>
@@ -226,8 +228,8 @@
     <string name="update_dialog_checking_title">检查更新</string>
     <string name="update_dialog_checking_text">正在检查更新…</string>
     <string name="update_dialog_available_text">DSH Carry %1$s（%2$d）已发布。\n大小：%3$s</string>
-    <string name="update_dialog_up_to_date_title">当前已是最新版本</string>
-    <string name="update_dialog_no_release_title">正式签名包尚未发布</string>
+    <string name="update_dialog_up_to_date_title">已是最新</string>
+    <string name="update_dialog_no_release_title">暂无正式版</string>
     <string name="update_dialog_no_release_text">当前暂无已发布的正式签名 Android 安装包，可前往 GitHub Releases 关注后续版本。</string>
     <string name="update_dialog_open_releases">打开 GitHub Releases</string>
     <string name="update_dialog_install_action">安装更新</string>
@@ -239,9 +241,8 @@
     <string name="update_install_progress_title">正在下载更新…</string>
     <string name="update_install_progress_text">正在下载 DSH Carry %1$s… %2$d%%</string>
     <string name="update_install_verifying_text">正在准备安装…</string>
-    <string name="update_install_permission_toast">请允许安装未知应用，返回后再次点「安装更新」。</string>
+    <string name="update_install_permission_toast">允许安装后，请返回重试</string>
     <string name="update_install_settings_unavailable">无法打开安装权限设置。</string>
-    <string name="update_install_started_toast">已打开系统安装器，请按提示完成更新。</string>
     <string name="update_install_error_checksum">更新文件已损坏，请重试</string>
     <string name="update_install_error_signer">更新文件已损坏，请重试</string>
     <string name="update_debug_build_unavailable">调试版不能安装正式签名更新，请安装正式版后再使用应用内更新。</string>
@@ -304,6 +305,5 @@
     <string name="update_check_error_notes">更新清单的中英文说明缺失或过长，每种语言应为 1–20000 个字符。</string>
     <string name="notify_listening_to">正在接收 %1$s 的提醒</string>
     <string name="notify_enable_for">开启后接收 %1$s 的提醒</string>
-    <string name="session_download_saved">已保存 %1$s</string>
     <string name="session_switch_route">切换线路</string>
 </resources>

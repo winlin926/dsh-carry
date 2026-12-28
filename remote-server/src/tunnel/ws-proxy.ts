@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer } from 'ws'
 import type WebSocket from 'ws'
+import { muxAlive } from '../../../src/remote/mux-probe.js'
 import {
   TUNNEL_BACKPRESSURE_HIGH_WATER,
   TUNNEL_BACKPRESSURE_LOW_WATER,
@@ -122,6 +123,22 @@ export class WsTunnelProxy {
       if (exchange.hostId !== hostId || exchange.deviceId !== deviceId) continue
       this.closeExchange(exchange, 4004, 'relationship revoked')
     }
+  }
+
+  async checkMux(hostId: string, deviceId: string): Promise<boolean | undefined> {
+    let current: WebSocket | null = null
+    for (const exchange of this.exchanges.values()) {
+      if (
+        exchange.hostId !== hostId ||
+        exchange.deviceId !== deviceId ||
+        exchange.done ||
+        exchange.req.url?.split('?')[0] !== '/api/remote.mux'
+      )
+        continue
+      if (current || !exchange.client) return undefined
+      current = exchange.client
+    }
+    return current ? muxAlive(current) : false
   }
 
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {

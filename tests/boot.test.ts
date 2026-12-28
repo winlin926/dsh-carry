@@ -448,7 +448,8 @@ function bootPage(
       advance(8000)
       return JSON.parse(requests.filter((request) => request.url === '/rc/boot-report').at(-1)!.body!)
     },
-    pong: () => waiting.shift()?.resolve(new Response(null, { status: 204 })),
+    pong: (mux?: 'lost' | 'alive') =>
+      waiting.shift()?.resolve(new Response(null, { status: 204, headers: mux ? { 'x-dsh-mux': mux } : {} })),
     answer: () =>
       waiting.shift()?.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })),
     heartbeatAnswer: (pendingAttention: object) => {
@@ -843,6 +844,7 @@ it('reports ready only after the official boot DOM is replaced by the applicatio
   f.root.replaceChildren(f.createElement('main'))
   f.mutate()
   expect(f.report()).toMatchObject({ phase: 'ready', result: 'ready', mounted: true })
+  expect(f.window.__DSH_TRANSPORT__.fetch).toBeUndefined()
   expect(f.elements.some((element) => element.id === 'dsh-rc-boot-errors')).toBe(false)
 })
 
@@ -920,6 +922,15 @@ it('never replays a write after the selected line loses its response', async () 
   await expect(write()).rejects.toThrow('lost direct response')
   expect(link.fetch).toHaveBeenCalledTimes(1)
   expect(f.requests.map((row) => row.method)).toEqual(['POST', 'POST'])
+})
+
+it('does not warn about a lost submission when the background inventory read fails', async () => {
+  const f = bootPage()
+  connectionFor(f).ready()
+  const read = f.window.fetch('api/pluginInventory/list', { method: 'POST' })
+  f.answerWith(503, '{}')
+  expect((await read).status).toBe(503)
+  expect(announcement(f)).toBeUndefined()
 })
 
 it('warns that a write outcome is unknown when its response body fails after the headers arrived', async () => {
@@ -1455,6 +1466,31 @@ it('resumes SSE on foreground from the last complete event and discards partial 
   expect(seen).toEqual(['first', 'resumed'])
 })
 
+it('resumes an active event stream once per entry change and ignores late events from the old socket', () => {
+  const f = bootPage()
+  const source = new f.window.EventSource('/api/events')
+  const seen: string[] = []
+  source.onerror = vi.fn()
+  source.onmessage = (event: MessageEvent) => seen.push(event.data)
+  const chunk = (index: number, data: string) =>
+    f.sockets[index]!.onmessage!({ data: JSON.stringify({ type: 'chunk', data }) })
+  f.sockets[0]!.onmessage!({ data: '{"type":"ready"}' })
+  chunk(0, 'id: 7\ndata: first\n\nid: 8\ndata: unfinished')
+  f.fire('dsh-rc-entry-changed', new Event('dsh-rc-entry-changed'))
+  f.sockets[0]!.onerror!()
+  expect(source.onerror).not.toHaveBeenCalled()
+  expect(source.readyState).toBe(source.CONNECTING)
+  expect(new URL(String(f.sockets[1]!.url)).searchParams.get('lastEventId')).toBe('7')
+  chunk(0, '\n\n')
+  f.sockets[1]!.onmessage!({ data: '{"type":"ready"}' })
+  expect(source.readyState).toBe(source.OPEN)
+  chunk(1, 'id: 8\ndata: next\n\n')
+  source.close()
+  f.fire('dsh-rc-entry-changed', new Event('dsh-rc-entry-changed'))
+  expect(f.sockets).toHaveLength(2)
+  expect(seen).toEqual(['first', 'next'])
+})
+
 it('deduplicates authorization probes after the first session opens', async () => {
   const { window, requests, answer } = bootPage()
   const open = (path: string) => {
@@ -1644,7 +1680,80 @@ const connectionStatus = (f: ReturnType<typeof bootPage>) =>
 const announcement = (f: ReturnType<typeof bootPage>) =>
   connectionStatus(f)?.children.find((child) => child.attributes.role === 'status')?.textContent
 
-it('announces the LAN route only after the landing page establishes its Host session', () => {
+function promptSession(f = bootPage()) {
+  const host = connectionFor(f)
+  host.ready()
+  const send = (child = false) => {
+    const request = child ? { childSessionId: 'child' } : { sessionId: 'main' }
+    return f.window.fetch(child ? '/api/subagents/prompt' : '/api/session/prompt', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'client-request', rpcId: 'p', payload: { args: { request } } }),
+    })
+  }
+  const reply = (result: object, rpcId = 'p') =>
+    f.answerWith(200, JSON.stringify({ type: 'server-response', rpcId, result }))
+  return { f, host, send, reply }
+}
+
+it('does not dispatch a public prompt when Android reports no network before the browser goes offline', async () => {
+  let type = 'none'
+  const f = bootPage(
+    undefined,
+    {},
+    { context: { entry: 'public' }, native: nativeBridge({ getNetworkType: () => type }) },
+  )
+  const { send, reply } = promptSession(f)
+  const offline = send()
+  f.rejectRequest()
+  await expect(offline).rejects.toThrow('未发送')
+  expect(f.requests).toHaveLength(0)
+  type = 'cellular'
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  const manual = send()
+  reply({ ok: true, value: { accepted: true } })
+  expect((await manual).ok).toBe(true)
+  expect(f.requests).toHaveLength(1)
+})
+
+it('never queues an offline prompt or replays an unconfirmed send after reconnect or acknowledgement', async () => {
+  const { f, host, send, reply } = promptSession()
+  host.lost()
+  await expect(send()).rejects.toThrow('未发送')
+  host.ready()
+  expect(f.requests).toHaveLength(0)
+  const pending = send()
+  await expect(send()).rejects.toThrow('正在发送')
+  host.lost()
+  f.rejectRequest()
+  await expect(pending).rejects.toThrow('可能已送达')
+  host.ready()
+  f.advance(7000)
+  expect(announcement(f)).toContain('可能已送达')
+  await expect(send()).rejects.toThrow('可能已送达')
+  const other = send(true)
+  reply({ ok: true, value: { messageId: 'm' } })
+  expect((await other).ok).toBe(true)
+  connectionStatus(f)!.children.find((node) => node.textContent === '已核对')!.onclick!()
+  expect(f.requests).toHaveLength(2)
+  const fresh = send()
+  reply({ ok: true, value: { accepted: true } })
+  expect((await (await fresh).json()).result.value.accepted).toBe(true)
+  expect(f.requests).toHaveLength(3)
+})
+
+it('distinguishes a rejected prompt from an unrelated acknowledgement', async () => {
+  const { f, send, reply } = promptSession()
+  const rejected = send()
+  reply({ ok: false, error: { code: 'BUSY' } })
+  expect((await (await rejected).json()).result.ok).toBe(false)
+  const pending = send()
+  reply({ ok: true, value: { accepted: true } }, 'earlier')
+  await expect(pending).rejects.toThrow('可能已送达')
+  await expect(send()).rejects.toThrow('可能已送达')
+  expect(f.requests).toHaveLength(2)
+})
+
+it('consumes the LAN marker without announcing a successful connection', () => {
   const f = bootPage(
     undefined,
     {},
@@ -1655,8 +1764,6 @@ it('announces the LAN route only after the landing page establishes its Host ses
   host.openMux()
   expect(announcement(f)).toBeUndefined()
   host.ready()
-  expect(announcement(f)).toBe('已切换到局域网')
-  f.advance(6000)
   expect(connectionStatus(f)).toBeUndefined()
 })
 
@@ -2192,36 +2299,39 @@ it('measures the public entry and WebRTC independently without fallback or movin
   expect(f.reloads()).toBe(0)
 })
 
-it('detects half-open zombie WS on Wi-Fi roaming even while phase is connected, but spares live sockets', async () => {
+it('reconnects only a confirmed lost mux, ignoring idle chats, old gateways and stale probes', async () => {
   const f = bootPage(undefined, {}, { context: { entry: 'lan' } })
   const host = connectionFor(f)
   const mux = host.openMux()
   host.ready()
   expect(host.runtime.getSnapshot().phase).toBe('connected')
 
-  // Network transition while socket appears connected: probes /rc/ping and replaces silent zombie after grace window.
-  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
-  f.advance(50)
-  expect(f.requests.filter((r) => r.url === '/rc/ping')).toHaveLength(1)
-  f.pong()
+  const change = () => {
+    f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+    f.advance(50)
+    expect(f.requests.at(-1)?.url).toBe('/rc/ping')
+  }
+  for (const status of [undefined, 'alive'] as const) {
+    change()
+    f.pong(status)
+    await settle()
+    f.advance(3000)
+  }
+  change()
+  mux.fire('message')
+  f.pong('lost')
   await settle()
-  f.advance(2899)
-  expect(host.reconnect).not.toHaveBeenCalled()
-  f.advance(1)
-  expect(host.reconnect).toHaveBeenCalledOnce()
-
-  // On a second network change where the socket receives a message, liveness is proven -> do NOT reconnect.
-  const liveMux = host.openMux()
+  change()
+  host.openMux()
   host.ready()
-  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
-  f.advance(50)
-  f.pong()
+  f.pong('lost')
   await settle()
-  f.advance(1000)
-  liveMux.fire('message')
-  f.advance(3000)
+  expect(host.reconnect).not.toHaveBeenCalled()
+  change()
+  f.pong('lost')
+  await settle()
   expect(host.reconnect).toHaveBeenCalledOnce()
-  void mux
+  expect(f.reloads()).toBe(0)
 })
 
 it('keeps public reprobe alive past 2.5s up to 10s and replaces a stuck public mux via wakeCarrier', async () => {
@@ -2312,6 +2422,8 @@ it('handles SW shell revocation and silent shell updates without interrupting dr
   const draft = f.createElement('textarea')
   ;(draft as any).value = 'unfinished message'
   f.document.body.append(draft)
+  emit('dsh-check-access')
+  expect(f.requests.at(-1)?.url).toBe('/api/dsh-remote-connect/manage')
   emit('dsh-shell-updated')
   expect(f.reloads()).toBe(2)
   emit('dsh-shell-revoked')

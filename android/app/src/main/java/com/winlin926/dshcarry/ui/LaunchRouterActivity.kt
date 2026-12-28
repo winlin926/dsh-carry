@@ -9,7 +9,7 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
-import com.winlin926.dshcarry.net.LanPrefetch
+import com.winlin926.dshcarry.net.LanPrefetcher
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 
 /** Pure routing rule kept independent of Activity lifecycle for JVM tests. */
@@ -56,19 +56,14 @@ class LaunchRouterActivity : ComponentActivity() {
             if (origin != null) {
                 LaunchTiming.mark("launch_router_route", mapOf("target" to "session"))
                 val networkState = LaunchTiming.detectNetworkState(applicationContext)
-                val eligibleCandidates = ConnectionPolicy.launchCandidates(recent, origin, networkState, null,
-                        RouteReachabilityCache.shared.get(origin, networkState), store::isRevoked, store::findByOrigin)
-                if (eligibleCandidates.isNotEmpty()) {
-                    val budget = if (networkState.needsVpnLanProbe()) {
-                        SessionLaunchPolicy.VPN_LAN_PROBE_TIMEOUT_MS
-                    } else {
-                        SessionLaunchPolicy.LAN_PROBE_TIMEOUT_MS
-                    }
+                val budgets = ConnectionPolicy.launchProbeBudgets(recent, origin, networkState, null,
+                    RouteReachabilityCache.shared.get(origin, networkState), store::isRevoked, store.hostsByOrigin()::get)
+                if (budgets.isNotEmpty()) {
                     LaunchTiming.mark(
                         "lan_prefetch_start",
-                        mapOf("candidates" to eligibleCandidates.size, "physical" to networkState.physical, "vpn" to networkState.vpn),
+                        mapOf("candidates" to budgets.size, "physical" to networkState.physical, "vpn" to networkState.vpn),
                     )
-                    LanPrefetch.startCandidates(origin, eligibleCandidates, budget)
+                    LanPrefetcher.shared.startCandidates(origin, budgets)
                 }
                 // Overlap discovery with process-wide Gecko and bridge initialization.
                 GeckoRuntimeHolder.getOrCreate(applicationContext)
