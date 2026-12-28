@@ -19,6 +19,7 @@ import {
   type AndroidAppInfoResult,
   type AndroidLanDownloadInfo,
   type ManageRequestContext,
+  type MobileStatus,
   type LocalizedText,
   type PushSubscriptionPayload,
   type Status,
@@ -44,6 +45,7 @@ import { installHints, type QuickPublicProvider } from './quick-public.js'
 import { RouteProbes } from './route-probe.js'
 import { ServiceNodeCoordinator } from './service-node-coordinator.js'
 import {
+  PhonePanelChanges,
   pairingEntryStatus,
   projectStatusDevices,
   resolveActivePublicChannel,
@@ -112,6 +114,7 @@ export class HostController {
   private deferredDisconnect: string | undefined
   private error: LocalizedText | undefined
   private readonly routeProbes = new RouteProbes(() => this.routeTargets())
+  private readonly phonePanels = new PhonePanelChanges()
   private readonly keepAwake: KeepAwakeController
   private readonly androidApk: AndroidApkService
   private readonly pendingPushRemovals = new Set<string>()
@@ -327,6 +330,7 @@ export class HostController {
   }
 
   disposeResources(): void {
+    this.phonePanels.notify()
     this.stopMonitor()
     if (this.pushCleanupTimer) clearTimeout(this.pushCleanupTimer)
     this.pushCleanupTimer = undefined
@@ -1043,6 +1047,7 @@ export class HostController {
 
   renameDevice(id: string, name: string): void {
     this.pairing.rename(id, name)
+    this.phonePanels.notify()
   }
 
   pushSubscribe(deviceId: string, payload: PushSubscriptionPayload): void {
@@ -1055,10 +1060,12 @@ export class HostController {
       )
     }
     this.pushBridge.subscribe(deviceId, payload)
+    this.phonePanels.notify()
   }
 
   pushUnsubscribe(deviceId: string): void {
     this.pushBridge?.unsubscribe(deviceId)
+    this.phonePanels.notify()
   }
 
   pushPreferences(deviceId: string, patch: { enabled?: boolean; approvals?: boolean; taskComplete?: boolean }): void {
@@ -1071,6 +1078,7 @@ export class HostController {
       )
     }
     this.pushBridge.updatePreferences(deviceId, patch)
+    this.phonePanels.notify()
   }
 
   pushHeartbeat(deviceId: string, visible: boolean) {
@@ -1085,6 +1093,7 @@ export class HostController {
       this.preferences = next
     }
     await this.keepAwake.sync(this.preferences.keepAwake && this.enabled)
+    this.phonePanels.notify()
   }
 
   async updatePreferences(input: Record<string, unknown>, local: boolean): Promise<void> {
@@ -1145,6 +1154,7 @@ export class HostController {
       if (input.enablePublic === true && this.enabled && next.mode !== this.activeMode && !this.pairing.outstanding())
         await this.start()
     }
+    if (previous.hostAlias !== next.hostAlias) this.phonePanels.notify()
   }
 
   async checkPublicUrl(rawUrl?: string) {
@@ -1255,6 +1265,42 @@ export class HostController {
     }
   }
 
+  private panelFields(deviceId?: string) {
+    const session = this.transitions.active
+    const plan = session?.plan
+    return {
+      enabled: this.enabled,
+      busy: this.busy,
+      version: this.options.nodeVersion,
+      keepAwake: this.preferences.keepAwake,
+      keepAwakeState: this.keepAwake.status(),
+      push: this.pushBridge?.status(deviceId, Boolean(session?.lanTls || (plan && plan.kind !== 'lan'))),
+    }
+  }
+
+  async mobileStatus(id: string, since?: unknown, signal?: AbortSignal): Promise<MobileStatus> {
+    if (signal) await this.phonePanels.wait(since, signal)
+    const device = this.pairing.panelDevice(id)
+    if (!device) throw new LocalizedManageError('CALLER_DEVICE_REQUIRED', '请重新配对。', 'Pair this phone again.', 403)
+    const session = this.transitions.active
+    const plan = session?.plan
+    return {
+      ...this.panelFields(id),
+      panelRevision: this.phonePanels.revision,
+      local: false,
+      node: {
+        name: this.hostDisplayName(),
+        kind: this.options.discovery.kind,
+        fingerprint: this.options.hostIdentity.fingerprint,
+      },
+      serviceNode: plan?.kind === 'service' ? { origin: plan.origin } : undefined,
+      currentDeviceId: id,
+      devices: [
+        { ...device, online: true, route: session?.gateway.route(id), latencyMs: session?.gateway.latency(id) },
+      ],
+    }
+  }
+
   async status(local: boolean, callerDeviceId?: string): Promise<Status> {
     const record = this.currentNode()
     const session = this.transitions.active
@@ -1302,11 +1348,9 @@ export class HostController {
       ? { zh: IDENTITY_CHANGE_ERROR, en: 'The server identity changed. Check its fingerprint before continuing.' }
       : this.error
     const lastError = errorLocalized?.zh
-    const isSecureContext = Boolean(session?.lanTls || (plan && plan.kind !== 'lan'))
     const activePublicChannel = resolveActivePublicChannel(plan, quick)
     return {
-      enabled: this.enabled,
-      busy: this.busy,
+      ...this.panelFields(callerDeviceId),
       mode: this.preferences.mode,
       line: this.preferences.line,
       entry,
@@ -1314,10 +1358,7 @@ export class HostController {
       activePublicChannel,
       hostAlias: this.hostDisplayName(),
       usage: local ? this.usage.status() : undefined,
-      keepAwake: this.preferences.keepAwake,
-      keepAwakeState: this.keepAwake.status(),
       currentDeviceId: local ? undefined : callerDeviceId,
-      push: this.pushBridge ? this.pushBridge.status(callerDeviceId, isSecureContext) : undefined,
       proxyConfigured: !!this.preferences.proxy,
       proxyMode: this.preferences.proxyMode,
       manualProxy: local ? this.preferences.proxy : undefined,
@@ -1354,7 +1395,6 @@ export class HostController {
       error: lastError,
       errorLocalized,
       lastError,
-      version: this.options.nodeVersion,
       gatewayPort: plan?.port ?? 0,
       local,
       lanAvailable: local ? lanUrls.length > 0 : undefined,

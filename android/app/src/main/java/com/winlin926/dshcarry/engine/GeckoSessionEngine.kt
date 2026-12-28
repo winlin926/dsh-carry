@@ -246,6 +246,7 @@ internal class GeckoSessionEngine(
                 .put("lanEntry", host.isLanEntry)
                 .put("platform", "android")
                 .put("appVersion", host.appVersion)
+                .put("availableAppVersion", host.availableAppVersion)
                 .put("deviceName", deviceName)
                 .put("bgNotifyState", host.getBackgroundNotifyStateJson())
                 .put("routePreference", host.routePreference)
@@ -965,6 +966,7 @@ internal class GeckoSessionEngine(
     private fun pushBridgeState(port: WebExtension.Port) {
         val msg = JSONObject()
             .put("type", "state")
+            .put("availableAppVersion", host.availableAppVersion)
             .put("bgNotifyState", host.getBackgroundNotifyStateJson())
             .put("routePreference", host.routePreference)
             .put("canReturnToPublic", host.canReturnToPublic)

@@ -17,13 +17,14 @@ type TextFn = (zh: string, en: string) => string
 
 export interface UseMobilePushParams {
   push: Status['push']
+  known?: boolean
   disabled: boolean
   secureContext: boolean
   act: (action: string, fields?: Record<string, unknown>) => Promise<boolean>
   text: TextFn
 }
 
-export function useMobilePush({ push, disabled, secureContext, act, text }: UseMobilePushParams) {
+export function useMobilePush({ push, known = true, disabled, secureContext, act, text }: UseMobilePushParams) {
   const [pushBusy, setPushBusy] = React.useState(false)
   const [pushError, setPushError] = React.useState('')
   const [pushGuide, setPushGuide] = React.useState<'ask' | 'blocked' | null>(null)
@@ -52,13 +53,15 @@ export function useMobilePush({ push, disabled, secureContext, act, text }: UseM
 
   // Sync push-enabled flag so boot/entry.ts knows whether to run lightweight foreground heartbeats.
   React.useEffect(() => {
-    writeStorage(PUSH_ENABLED_KEY, pushEnabled ? '1' : '0')
+    const flag = pushEnabled ? '1' : '0'
+    if (!known || readStorage(PUSH_ENABLED_KEY) === flag) return
+    writeStorage(PUSH_ENABLED_KEY, flag)
     try {
       globalThis.window?.dispatchEvent?.(new Event('dsh-rc-push-change'))
     } catch {
       /* optional */
     }
-  }, [pushEnabled])
+  }, [known, pushEnabled])
 
   const subscribePush = async () => {
     if (pushBusy || disabled) return

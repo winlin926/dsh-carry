@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { PublicNodeRecord } from '../public-node-config.js'
 import type { ServiceNodeStatus } from '../service-node.js'
 import type { PublicChannelId, Status } from '../shared/manage-contract.js'
@@ -130,4 +131,27 @@ export function projectStatusDevices(
       }
     })
     .sort((a, b) => Number(b.online) - Number(a.online) || b.lastSeenAt - a.lastSeenAt || b.createdAt - a.createdAt)
+}
+
+/** Each revision wakes the visible phone panels, including any that missed the change between reads. */
+export class PhonePanelChanges {
+  revision = 0
+  private changed = new AbortController()
+
+  notify() {
+    this.revision++
+    this.changed.abort()
+    this.changed = new AbortController()
+  }
+
+  async wait(since: unknown, signal: AbortSignal) {
+    if (since !== this.revision) return
+    const wake = AbortSignal.any([signal, this.changed.signal])
+    try {
+      await sleep(20_000, undefined, { signal: wake, ref: false })
+    } catch (error) {
+      if (!wake.aborted) throw error
+    }
+    signal.throwIfAborted()
+  }
 }

@@ -7,6 +7,7 @@ import { PWA_WORKER_PATH } from '../pwa-paths.js'
 import { ASSET_REV, BOOT_VERSION_PATTERN } from '../shared/asset-patterns.js'
 import versionedAsset from '../shared/versioned-asset.js'
 import { browserMode } from '../shared/connection-mode.js'
+import { MANAGE_PATH } from '../shared/manage-contract.js'
 import { getNativeBridge, getNativeNetworkState, getNativeRoutePreference } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
@@ -15,6 +16,17 @@ import type { BootContext } from './types.js'
 
 function isUnsentDirectError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'directUnsent' in error && error.directUnsent === true
+}
+
+// Management reads use POST too. They must neither pause route selection nor count as uploads.
+function isPanelRead(body: RequestInit['body']) {
+  if (typeof body !== 'string') return false
+  try {
+    const action = JSON.parse(body)?.action
+    return action === 'status' || action === 'androidAppInfo'
+  } catch {
+    return false
+  }
 }
 
 export function createRoutedFetch(
@@ -31,18 +43,19 @@ export function createRoutedFetch(
   /** Every same-origin call the app makes: uploads, streaming and previews take the live line. */
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
-    let sameOrigin = false
+    let target: URL
     try {
-      sameOrigin = new URL(url, page.href).origin === page.origin
+      target = new URL(url, page.href)
     } catch {
       return originalFetch(input, init)
     }
-    if (!sameOrigin) return originalFetch(input, init)
+    if (target.origin !== page.origin) return originalFetch(input, init)
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const safeRead = method === 'GET' || method === 'HEAD'
+    const write = !safeRead && !(target.pathname === MANAGE_PATH && method === 'POST' && isPanelRead(init?.body))
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-    const useDirect = !!link?.ready && (link.line === 'direct' || (!safeRead && (await link.preferDirectForWrite())))
-    if (timing && !safeRead && !firstWriteTimed) {
+    const useDirect = !!link?.ready && (link.line === 'direct' || (write && (await link.preferDirectForWrite())))
+    if (timing && write && !firstWriteTimed) {
       firstWriteTimed = true
       timing('first_write_route', {
         direct: useDirect,
@@ -53,7 +66,7 @@ export function createRoutedFetch(
     }
     const measured = async (line: 'direct' | 'upstream') => {
       const start = performance.now()
-      if (!safeRead && ++writes === 1 && typeof document !== 'undefined') {
+      if (write && ++writes === 1 && typeof document !== 'undefined') {
         document.documentElement?.setAttribute?.('data-dsh-rc-writing', '')
       }
       let failed = true
@@ -62,7 +75,7 @@ export function createRoutedFetch(
         failed = [502, 503, 504].includes(response.status)
         return response
       } finally {
-        if (!safeRead && --writes === 0 && typeof document !== 'undefined') {
+        if (write && --writes === 0 && typeof document !== 'undefined') {
           document.documentElement?.removeAttribute?.('data-dsh-rc-writing')
         }
         if (safeRead && !signal?.aborted) {

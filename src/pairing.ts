@@ -727,6 +727,12 @@ export class PairingService {
     }
     return device
   }
+  panelDevice(id: string) {
+    const device = this.devices.get(id)
+    if (!device || device.requiresRepair) return
+    const { name, createdAt, lastSeenAt } = device
+    return { id, name, createdAt, lastSeenAt }
+  }
   list(): Array<Omit<Device, 'hash' | 'lanHash' | 'relayClientId' | 'publicBootstrapKey'>> {
     this.expire()
     return [...this.devices.values()].map(

@@ -1469,7 +1469,7 @@ it('deduplicates authorization probes after the first session opens', async () =
   open('/api/remote.mux').fire('close')
   open('/api/remote.mux').fire('close')
   expect(requests).toHaveLength(1)
-  expect(JSON.parse(requests[0]!.body!)).toEqual({ action: 'status' })
+  expect(JSON.parse(requests[0]!.body!)).toEqual({ action: 'status', mobile: true })
   answer()
   await new Promise((resolve) => setImmediate(resolve))
   open('/api/remote.mux').fire('close')

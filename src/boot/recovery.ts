@@ -1,4 +1,5 @@
 import { hostDom as dom } from '../shared/host-dom.js'
+import { MANAGE_PATH } from '../shared/manage-contract.js'
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
 import { getNativeBridge, getNativeNetworkState } from '../shared/native-bridge.js'
@@ -366,7 +367,7 @@ export function installRecovery(options: {
     const tracked =
       local &&
       !!url?.pathname.startsWith('/api/') &&
-      url.pathname !== '/api/dsh-remote-connect/manage' &&
+      url.pathname !== MANAGE_PATH &&
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)
     const uncertain = () => {
       if (!tracked || (args[1]?.signal ?? request?.signal)?.aborted) return
@@ -391,10 +392,10 @@ export function installRecovery(options: {
     if (probing || runtime.api.getSnapshot().phase === 'blocked' || isLanNetworkUnavailable()) return
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 5000)
-    probing = originalFetch('/api/dsh-remote-connect/manage', {
+    probing = originalFetch(MANAGE_PATH, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }),
+      body: JSON.stringify({ action: 'status', mobile: true }),
       signal: controller.signal,
     })
       .then(async (response) => {

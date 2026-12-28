@@ -1,5 +1,5 @@
 /** Runs before the remote app and the Host's client modules. No device or Host credential is embedded. */
-import type { PushPendingAttention } from '../shared/manage-contract.js'
+import { MANAGE_PATH, type PushPendingAttention } from '../shared/manage-contract.js'
 import { getNativeBridge } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
 import { CACHE_CLEAR_QUERY, clearMobileAssetCaches } from '../pwa-paths.js'
@@ -162,7 +162,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     timing,
   })
 
-  globals.__DSH_RC_CONNECTION__ = Object.assign(runtime.api, { reprobe })
+  globals.__DSH_RC_CONNECTION__ = Object.assign(runtime.api, { reprobe, fingerprint: context?.fingerprint })
 
   if (!crypto.randomUUID) {
     Object.defineProperty(crypto, 'randomUUID', {
@@ -319,7 +319,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     heartbeat = request
     const timeout = setTimeout(() => request.abort(), 15_000)
     try {
-      const res = await routedFetch('/api/dsh-remote-connect/manage', {
+      const res = await routedFetch(MANAGE_PATH, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },

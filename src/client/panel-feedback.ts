@@ -29,6 +29,26 @@ export function manualCheckRecovered(data: Status, target: string): boolean {
   return data.routeProbes?.domainResults?.[target]?.ok === true
 }
 
+export function keepAwakeFeedback(
+  enabled: boolean,
+  data: Pick<Status, 'enabled' | 'keepAwakeState'>,
+  { text, locale, showToast }: Pick<Parameters<typeof panelFeedback>[4], 'text' | 'locale' | 'showToast'>,
+) {
+  if (enabled) {
+    if (data.keepAwakeState?.error) {
+      showToast(localizedMessage(data.keepAwakeState.errorLocalized, data.keepAwakeState.error, locale) ?? '', 4200)
+    } else {
+      showToast(
+        data.enabled
+          ? text('防休眠已开启', 'Keep awake on')
+          : text('防休眠已待命 · 连接开启后生效', 'Keep awake armed'),
+      )
+    }
+  } else {
+    showToast(text('防休眠已关闭', 'Keep awake off'))
+  }
+}
+
 /** Map successful commands to user feedback independently of polling and revision ownership. */
 export function panelFeedback(
   action: string,
@@ -47,19 +67,7 @@ export function panelFeedback(
   if (action === 'start') {
     showToast(text('远程连接已开启', 'Remote connection enabled'))
   } else if (action === 'keepAwake') {
-    if (fields.enabled === true) {
-      if (data.keepAwakeState?.error) {
-        showToast(localizedMessage(data.keepAwakeState.errorLocalized, data.keepAwakeState.error, locale) ?? '', 4200)
-      } else {
-        showToast(
-          data.enabled
-            ? text('防休眠已开启', 'Keep awake on')
-            : text('防休眠已待命 · 连接开启后生效', 'Keep awake armed'),
-        )
-      }
-    } else {
-      showToast(text('防休眠已关闭', 'Keep awake off'))
-    }
+    keepAwakeFeedback(fields.enabled === true, data, ui)
   } else if (action === 'certificate')
     showToast(
       text('证书申请或续期已开始，状态会自动更新。', 'Certificate request started; status updates automatically.'),

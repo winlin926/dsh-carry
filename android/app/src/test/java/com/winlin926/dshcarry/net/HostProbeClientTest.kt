@@ -120,6 +120,7 @@ class HostProbeClientTest {
             try {
                 val result = client.probe(origin)
                 assertTrue(result.matches("expected"))
+                assertEquals("probe-test", result.discovery?.getString("name"))
                 assertFalse(result.matches("different"))
                 assertFalse(result.matches(null))
                 val latency = result.latencyMs

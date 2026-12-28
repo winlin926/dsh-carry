@@ -4,6 +4,7 @@
  */
 import type { NodeKind, NodePublicIdentity } from '../remote/node-api.js'
 
+export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
 export const HOST_ALIAS_MAX_LENGTH = 64
 export const DEVICE_NAME_MAX_LENGTH = 40
 export const MIN_PUBLIC_PORT = 1024
@@ -133,6 +134,8 @@ export interface AndroidLanDownloadInfo {
 
 /** Trusted transport facts attached by the Gateway; never accepted from a request body. */
 export interface ManageRequestContext {
+  /** Ends a pending phone status read when the authenticated request goes away. */
+  signal?: AbortSignal
   /** True only for an authenticated paired browser request arriving directly over the LAN. */
   lanDirect?: boolean
   /** Canonical origin of that LAN-direct request, used to keep relay links same-origin. */
@@ -306,6 +309,26 @@ export interface Status {
   keepAwakeState?: KeepAwakeStatus
   /** Web Push away-notification capability and current device subscription state. */
   push?: PushStatus
+}
+
+/** Legacy hosts return a full Status. New hosts send only the current phone and its controls. */
+export type MobileStatus = Pick<
+  Status,
+  | 'enabled'
+  | 'busy'
+  | 'local'
+  | 'hostAlias'
+  | 'currentDeviceId'
+  | 'devices'
+  | 'entry'
+  | 'keepAwake'
+  | 'keepAwakeState'
+  | 'push'
+  | 'version'
+> & {
+  node: Pick<Status['node'], 'name' | 'kind' | 'fingerprint'>
+  serviceNode?: { origin: string } | null
+  panelRevision?: number
 }
 
 export interface HostDirectoryEntry {

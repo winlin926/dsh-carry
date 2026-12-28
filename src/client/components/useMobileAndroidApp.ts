@@ -1,10 +1,7 @@
 import * as React from 'react'
 import type { ClientLocale, Status } from '../model.js'
-import type {
-  AndroidAppInfoResult,
-  AndroidLanDownloadInfo,
-  AndroidReleaseManifest,
-} from '../../shared/manage-contract.js'
+import type { RemoteRuntime } from '../../remote-runtime.js'
+import type { AndroidAppInfoResult, AndroidLanDownloadInfo } from '../../shared/manage-contract.js'
 import type { DshCarryNativeBridge } from '../../shared/native-bridge.js'
 import { requestAndroidManage } from './AndroidAppDialog.js'
 import {
@@ -25,13 +22,30 @@ import {
 type TextFn = (zh: string, en: string) => string
 
 export interface UseMobileAndroidAppParams {
+  runtime?: RemoteRuntime
   nativeBridge: DshCarryNativeBridge | null
   entry: Status['entry']
   locale?: ClientLocale
   text: TextFn
 }
 
-export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMobileAndroidAppParams) {
+const manifests = new WeakMap<RemoteRuntime, { expires: number; info: Promise<AndroidAppInfoResult> }>()
+
+function appInfo(runtime?: RemoteRuntime, locale?: ClientLocale) {
+  const cached = runtime && manifests.get(runtime)
+  if (cached && cached.expires > Date.now()) return cached.info
+  const info = requestAndroidManage<AndroidAppInfoResult>('androidAppInfo', locale)
+  if (runtime) {
+    manifests.set(runtime, { expires: Date.now() + 10 * 60_000, info })
+    const forget = () => manifests.delete(runtime)
+    void info.then((result) => {
+      if (!result.ok) forget()
+    }, forget)
+  }
+  return info
+}
+
+export function useMobileAndroidApp({ nativeBridge, runtime, entry, locale, text }: UseMobileAndroidAppParams) {
   const nativeBackgroundNotify = typeof nativeBridge?.setBackgroundNotifyEnabled === 'function'
   const backgroundNotifyReadError = text(
     '无法读取后台通知状态，请稍后重试。',
@@ -101,7 +115,8 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
     () => readStorage(ANDROID_APP_DISMISSED_KEY) === '1',
   )
   const [androidAppInfo, setAndroidAppInfo] = React.useState<{
-    manifest: AndroidReleaseManifest
+    versionName: string
+    apkUrl?: string
     lanAvailable: boolean
   } | null>(null)
   const [androidAppBusy, setAndroidAppBusy] = React.useState(false)
@@ -115,51 +130,47 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
   const installedAppVersion = isNativeAndroid ? nativeBridge.getAppVersion().trim() : ''
   const androidAppEligible = androidBrowser && !nativeBridge && !androidAppDismissed
   const androidUpdateEligible = isNativeAndroid && installedAppVersion.length > 0
-  const shouldFetchAndroidAppInfo = androidAppEligible || androidUpdateEligible
+  const nativeVersion = isNativeAndroid ? nativeBridge.getAvailableAppVersion?.() : undefined
 
   React.useEffect(() => {
     androidDownloadSession.current += 1
     setAndroidAppBusy(false)
     setAndroidAppFallback(false)
-    if (!shouldFetchAndroidAppInfo) {
-      setAndroidAppInfo(null)
-      setAndroidAppNotice(null)
+    setAndroidAppInfo(null)
+    setAndroidAppNotice(null)
+    if (!androidAppEligible && !androidUpdateEligible) return
+    const offer = (versionName: string, lanAvailable: boolean, apkUrl?: string) => {
+      if (
+        androidUpdateEligible &&
+        (readStorage(ANDROID_UPDATE_DISMISSED_PREFIX + versionName) === '1' ||
+          !isOlderAppVersion(installedAppVersion, versionName))
+      )
+        return
+      setAndroidAppInfo({ versionName, lanAvailable, apkUrl })
+    }
+    if (nativeVersion !== undefined) {
+      if (nativeVersion) offer(nativeVersion, false)
       return
     }
     let cancelled = false
-    setAndroidAppInfo(null)
-    setAndroidAppNotice(null)
-    // On-demand only: fetch the release manifest when an Android browser or native Android control center mounts.
-    void requestAndroidManage<AndroidAppInfoResult>('androidAppInfo', locale)
-      .then((result) => {
-        if (cancelled) return
-        if (result.ok && result.status === 'available') {
-          if (androidUpdateEligible) {
-            const latest = result.manifest.versionName
-            const dismissed = readStorage(ANDROID_UPDATE_DISMISSED_PREFIX + latest) === '1'
-            if (dismissed || !isOlderAppVersion(installedAppVersion, latest)) {
-              setAndroidAppInfo(null)
-              return
-            }
-          }
-          setAndroidAppInfo({ manifest: result.manifest, lanAvailable: result.lan?.available === true })
-        } else {
-          setAndroidAppInfo(null)
+    void appInfo(runtime, locale).then(
+      (result) => {
+        if (!cancelled && result.ok && result.status === 'available') {
+          offer(result.manifest.versionName, result.lan?.available === true, result.manifest.apkUrl)
         }
-      })
-      .catch(() => {
-        if (!cancelled) setAndroidAppInfo(null)
-      })
+      },
+      () => {},
+    )
     return () => {
       cancelled = true
       androidDownloadSession.current += 1
     }
-  }, [shouldFetchAndroidAppInfo, androidUpdateEligible, installedAppVersion, locale])
+  }, [runtime, nativeVersion, androidAppEligible, androidUpdateEligible, installedAppVersion, locale])
 
   const handleDismissAndroidApp = () => {
     androidDownloadSession.current += 1
     if (isNativeAndroid && androidAppInfo) {
-      writeStorage(ANDROID_UPDATE_DISMISSED_PREFIX + androidAppInfo.manifest.versionName, '1')
+      writeStorage(ANDROID_UPDATE_DISMISSED_PREFIX + androidAppInfo.versionName, '1')
     } else {
       writeStorage(ANDROID_APP_DISMISSED_KEY, '1')
       setAndroidAppDismissed(true)
@@ -172,10 +183,10 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
 
   const handleGithubAndroidDownload = () => {
     const info = androidAppInfo
-    if (!info) return
+    if (!info?.apkUrl) return
     setAndroidAppNotice(null)
     setAndroidAppFallback(false)
-    if (!triggerAndroidApkDownload(info.manifest.apkUrl)) {
+    if (!triggerAndroidApkDownload(info.apkUrl)) {
       setAndroidAppNotice({
         tone: 'danger',
         text: text('无法打开下载链接，请稍后重试。', 'Could not open the download link. Please try again.'),
@@ -195,6 +206,13 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
       } catch {
         /* fall through to legacy browser/LAN download */
       }
+    }
+    if (!info.apkUrl) {
+      setAndroidAppNotice({
+        tone: 'danger',
+        text: text('无法打开更新，请在 App 设置中重试。', 'Could not open the update. Try again in App settings.'),
+      })
+      return
     }
     if (weChatBrowser) {
       setAndroidAppNotice({
@@ -241,12 +259,7 @@ export function useMobileAndroidApp({ nativeBridge, entry, locale, text }: UseMo
       }
       return
     }
-    if (!triggerAndroidApkDownload(info.manifest.apkUrl)) {
-      setAndroidAppNotice({
-        tone: 'danger',
-        text: text('无法打开下载链接，请稍后重试。', 'Could not open the download link. Please try again.'),
-      })
-    }
+    handleGithubAndroidDownload()
   }
 
   return {

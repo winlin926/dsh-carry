@@ -57,10 +57,15 @@ function parsePushSubscription(value: unknown): PushSubscriptionPayload {
   }
 }
 
+const panelStatus: ManageActionSpec['run'] = (controller, input, local, callerDeviceId, _, context) =>
+  !local && callerDeviceId && input.mobile === true
+    ? controller.mobileStatus(callerDeviceId, input.since, context?.signal)
+    : controller.status(local, callerDeviceId)
+
 const ACTIONS = {
   status: {
     access: 'any',
-    run: (controller, _input, local, callerDeviceId) => controller.status(local, callerDeviceId),
+    run: panelStatus,
   },
   requests: {
     access: 'any',
@@ -152,21 +157,21 @@ const ACTIONS = {
     access: 'device',
     run: (controller, input, local, callerDeviceId) => {
       controller.renameDevice(callerDeviceId!, String(input.name ?? ''))
-      return controller.status(local, callerDeviceId)
+      return panelStatus(controller, input, local, callerDeviceId)
     },
   },
   pushSubscribe: {
     access: 'device',
     run: (controller, input, local, callerDeviceId) => {
       controller.pushSubscribe(callerDeviceId!, parsePushSubscription(input.subscription))
-      return controller.status(local, callerDeviceId)
+      return panelStatus(controller, input, local, callerDeviceId)
     },
   },
   pushUnsubscribe: {
     access: 'device',
-    run: (controller, _input, local, callerDeviceId) => {
+    run: (controller, input, local, callerDeviceId) => {
       controller.pushUnsubscribe(callerDeviceId!)
-      return controller.status(local, callerDeviceId)
+      return panelStatus(controller, input, local, callerDeviceId)
     },
   },
   pushPreferences: {
@@ -177,7 +182,7 @@ const ACTIONS = {
         ...(typeof input.approvals === 'boolean' ? { approvals: input.approvals } : {}),
         ...(typeof input.taskComplete === 'boolean' ? { taskComplete: input.taskComplete } : {}),
       })
-      return controller.status(local, callerDeviceId)
+      return panelStatus(controller, input, local, callerDeviceId)
     },
   },
   pushHeartbeat: {
@@ -203,7 +208,7 @@ const ACTIONS = {
         throw new LocalizedManageError('INVALID_INPUT', '防休眠开关参数无效。', 'Invalid keep-awake flag.', 400)
       }
       await controller.setKeepAwake(input.enabled)
-      return controller.status(local, callerDeviceId)
+      return panelStatus(controller, input, local, callerDeviceId)
     },
   },
   androidAppInfo: {

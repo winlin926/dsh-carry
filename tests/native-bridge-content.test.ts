@@ -142,6 +142,9 @@ it('exposes device name and boot reporting, and forwards native network events t
   expect(bridge.getBridgeVersion()).toBe(1)
   expect(bridge.getPlatform()).toBe('android')
   expect(bridge.getAppVersion()).toBe('1.2.2')
+  expect(bridge.getAvailableAppVersion()).toBe('')
+  content.message({ type: 'state', availableAppVersion: '1.4.1' })
+  expect(bridge.getAvailableAppVersion()).toBe('1.4.1')
   expect(bridge.getDeviceName()).toBe('Pixel 9 Pro')
   expect(content.events).toContain('focus')
   expect(content.events).toContain('dsh-rc-native-ready')
@@ -157,6 +160,7 @@ it('exposes device name and boot reporting, and forwards native network events t
   expect(bridge.openAppSettings('routes')).toBe(true)
   expect(content.posted.at(-1)).toEqual({ type: 'openAppSettings', routes: true })
   content.window.location.origin = 'https://evil.example'
+  expect(bridge.getAvailableAppVersion()).toBe('')
   expect(bridge.openAppSettings()).toBe(false)
   content.window.location.origin = 'https://rc.example'
 

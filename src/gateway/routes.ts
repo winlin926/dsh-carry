@@ -491,12 +491,20 @@ export class GatewayRoutes {
     try {
       const input = await body(req)
       action = input.action
+      if (action === 'status' && input.mobile === true && typeof input.since === 'number') {
+        if (res.destroyed) return
+        const wait = new AbortController()
+        res.once('close', () => wait.abort())
+        context = { ...context, signal: wait.signal }
+      }
       const result = await this.options.manage(input, false, callerDeviceId, afterResponse, context)
+      if (res.destroyed) return
       if (cookies) {
         res.setHeader('set-cookie', action === 'unpairSelf' ? cookies.clear : cookies.renew)
       }
       json(res, 200, result)
     } catch (error) {
+      if (res.destroyed) return
       if (cookies && action !== 'unpairSelf') {
         res.setHeader('set-cookie', cookies.renew)
       }

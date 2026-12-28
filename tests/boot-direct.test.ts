@@ -1885,6 +1885,25 @@ it('ignores an old offer rejection after a network change starts a replacement p
   }
 })
 
+it('keeps route selection available during a status wait but tracks a real panel write', async () => {
+  const root = { setAttribute: vi.fn(), removeAttribute: vi.fn() }
+  vi.stubGlobal('document', { documentElement: root })
+  const pending = Promise.withResolvers<Response>()
+  const routed = createRoutedFetch(undefined, () => pending.promise, new URL('https://phone.test/'))
+  const post = (action: string) =>
+    routed('/api/dsh-remote-connect/manage', {
+      method: 'POST',
+      body: JSON.stringify({ action, mobile: true }),
+    })
+  const read = post('status')
+  expect(root.setAttribute).not.toHaveBeenCalled()
+  const write = post('keepAwake')
+  expect(root.setAttribute).toHaveBeenCalledExactlyOnceWith('data-dsh-rc-writing', '')
+  pending.resolve(Response.json({}))
+  await Promise.all([read, write])
+  expect(root.removeAttribute).toHaveBeenCalledExactlyOnceWith('data-dsh-rc-writing')
+})
+
 describe('manual route preference reprobe', () => {
   /** An open direct peer whose selected line follows `pref`, plus a routed fetch that routes by `link.line`. */
   const phone = async (initial: 'lan' | 'public') => {

@@ -180,6 +180,28 @@ async function createTestHarness() {
 }
 
 describe('manage action permission matrix (local vs remote)', () => {
+  it('limits mobile status to the caller and wakes a waiting panel on a desktop change', async () => {
+    const { manage, pairPhone } = await createTestHarness()
+    const phone = await pairPhone('Android')
+    const other = await pairPhone('iPhone')
+    const input = { action: 'status', mobile: true }
+    const { body } = await phone.call({ ...input, currentDeviceId: other.deviceId })
+    expect(body.devices).toMatchObject([{ id: phone.deviceId }])
+    expect(body.panelRevision).toEqual(expect.any(Number))
+    expect(body).not.toHaveProperty('publicNodes')
+    expect(JSON.stringify(body)).not.toContain(other.deviceId)
+    const legacy = await phone.call({ action: 'status' })
+    expect(legacy.body.devices).toHaveLength(2)
+    expect(legacy.body).not.toHaveProperty('panelRevision')
+    const pending = phone.call({ ...input, since: body.panelRevision })
+    await manage({ action: 'keepAwake', enabled: true }, true)
+    const updated = (await pending).body
+    expect(updated.keepAwake).toBe(true)
+    expect(updated.panelRevision).not.toBe(body.panelRevision)
+    const renamed = await phone.call({ action: 'renameSelf', name: 'My phone', mobile: true })
+    expect(renamed.body.devices).toMatchObject([{ id: phone.deviceId, name: 'My phone' }])
+  })
+
   it('locks start, stop, switch, refresh, revoke, rename, and revokeAll to local-only (403)', async () => {
     const { manage, pairPhone } = await createTestHarness()
     const phoneA = await pairPhone('iPhone')

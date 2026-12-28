@@ -24,13 +24,13 @@ import {
 } from './pwa-paths.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
-import type { ManageRequestContext } from './shared/manage-contract.js'
+import { MANAGE_PATH, type ManageRequestContext } from './shared/manage-contract.js'
 import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
 
 export { closeCode } from './remote/tunnel-protocol.js'
 export { REMOTE_MARK } from './upstream-http.js'
 
-export const MANAGE_PATH = '/api/dsh-remote-connect/manage'
+export { MANAGE_PATH }
 
 type SessionRoute = 'lan' | 'public' | 'direct'
 

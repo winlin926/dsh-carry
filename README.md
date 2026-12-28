@@ -58,7 +58,9 @@ Click **Get the App** on the computer and scan the download code with your camer
 
 Press Back twice within two seconds on the main chat screen to return to the computer list. Reopen the same computer within two minutes to reuse the page when available. If it needs to reload, the app can preview a saved plain-text draft after verifying the computer and try to restore your conversation and reading position. Let uploads finish before leaving.
 
-Open **Remote Control** on your phone to see the current route and latency. Tap the computer name to open the list. Press Back or pick the same computer to return to the original panel. Press Back again to return to the chat. Under **More settings**, you can rename your phone, check the plugin version, or unpair.
+Open **Remote Control** in the mobile browser or app to see the current route and latency and keep your screen on. Computer settings sync in the background. When you reopen the panel, it shows the last confirmed settings first. Under **More settings**, you can rename your phone, check the plugin version, or unpair.
+
+In the app, tap the computer name to open the list. Press Back or pick the same computer to return to the original panel. Press Back again to return to the chat.
 
 Open **Connection mode** or tap **Check again** to measure allowed LAN, public and relay entries in parallel with any established direct connection. Results appear as they arrive. **Active** marks the route in use. Checks respect **LAN only** and **Public only**. Older preferences migrate to Automatic. If a mode is unavailable, change it in the computer’s details in the list.
 

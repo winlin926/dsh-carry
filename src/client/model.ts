@@ -1,4 +1,5 @@
 import type { ConnectionFace, RemoteRuntime, RemoteSnapshot } from '../remote-runtime.js'
+import { MANAGE_PATH } from '../shared/manage-contract.js'
 import type {
   KeepAwakeStatus,
   LocalizedText,
@@ -40,8 +41,6 @@ export type {
   Status,
   Way,
 }
-
-const ROUTE = '/api/dsh-remote-connect/manage'
 
 export function quickPublicFailure(state: QuickPublicState | undefined, locale?: ClientLocale) {
   if (state?.phase !== 'error') return null
@@ -225,6 +224,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 export interface ManageRequestOptions {
+  signal?: AbortSignal
   timeoutMs?: number
   /** Keep HTTP 200 `{ok:false}` payloads for callers with their own result shapes. */
   allowOkFalse?: boolean
@@ -239,6 +239,9 @@ export async function requestManage<T>(
   const transport =
     (globalThis as unknown as { __DSH_TRANSPORT__?: { fetch?: typeof fetch } }).__DSH_TRANSPORT__?.fetch ?? fetch
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined
+  const cancel = () => controller?.abort()
+  if (options.signal?.aborted) cancel()
+  else options.signal?.addEventListener('abort', cancel, { once: true })
   const timeoutText = clientText(
     locale,
     '和电脑的连接超时，请检查网络后重试。',
@@ -254,7 +257,7 @@ export async function requestManage<T>(
   const work = (async (): Promise<T> => {
     let response: Response
     try {
-      response = await transport(ROUTE, {
+      response = await transport(MANAGE_PATH, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
@@ -313,6 +316,7 @@ export async function requestManage<T>(
     return await Promise.race([work, timeout])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    options.signal?.removeEventListener('abort', cancel)
   }
 }
 

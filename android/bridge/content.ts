@@ -93,6 +93,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     bridgeVersion: 1,
     platform: 'android',
     appVersion: '',
+    availableAppVersion: '',
     bgNotifyState: DEFAULT_NOTIFY_STATE,
     deviceName: '',
     pairingBootstrapKey: '',
@@ -1087,6 +1088,9 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       bridge,
       { defineAs: 'getAppVersion' },
     )
+    exportFunction(() => (isAuthorizedOrigin() ? state.availableAppVersion : ''), bridge, {
+      defineAs: 'getAvailableAppVersion',
+    })
     exportFunction(
       function setKeepScreenOn(enabled: unknown) {
         if (!isAuthorizedOrigin()) return false
@@ -1249,6 +1253,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         bridgeVersion: typeof message.bridgeVersion === 'number' ? message.bridgeVersion : 1,
         platform: typeof message.platform === 'string' ? message.platform : 'android',
         appVersion: typeof message.appVersion === 'string' ? message.appVersion : '',
+        availableAppVersion: typeof message.availableAppVersion === 'string' ? message.availableAppVersion : '',
         bgNotifyState: typeof message.bgNotifyState === 'string' ? message.bgNotifyState : DEFAULT_NOTIFY_STATE,
         pairingBootstrapKey: typeof message.pairingBootstrapKey === 'string' ? message.pairingBootstrapKey : '',
         deviceName: typeof message.deviceName === 'string' ? message.deviceName : '',
@@ -1258,6 +1263,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       }
       installBridge()
     } else if (message.type === 'state') {
+      if (typeof message.availableAppVersion === 'string') state.availableAppVersion = message.availableAppVersion
       if (typeof message.routePreference === 'string' && state.routePreference !== message.routePreference) {
         state.routePreference = message.routePreference
         if (installed && isAuthorizedOrigin()) dispatchPageEvent('dsh-rc-route-preference')

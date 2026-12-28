@@ -5,6 +5,8 @@ export interface DshCarryNativeBridge {
   getBridgeVersion(): number
   getPlatform(): NativePlatform
   getAppVersion(): string
+  /** Empty when the app has no pending update. Older bridges leave update checks to the panel. */
+  getAvailableAppVersion?(): string
   setKeepScreenOn(enabled: boolean): boolean
   openPreview?(url: string): boolean
   openHostList?(mode?: 'pick'): void

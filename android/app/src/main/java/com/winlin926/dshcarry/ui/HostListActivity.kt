@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeState
@@ -85,6 +86,10 @@ import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.ManualCheckOutcome
 import com.winlin926.dshcarry.update.UpdateManifest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
 
@@ -131,7 +136,7 @@ internal enum class HostListBack {
 class HostListActivity : ComponentActivity() {
     private val pickingFor get() = intent.getStringExtra(EXTRA_PICK_FOR_HOST)
     private lateinit var store: HostStore
-    private val probes = RouteProbes()
+    private val probes = RouteProbes(::updateDiscovery)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
     private var contentRendered = false
@@ -235,7 +240,7 @@ class HostListActivity : ComponentActivity() {
                     onOpenHost = { host, view -> openHostWithView(host, view) },
                     onRename = { id, name ->
                         val ok = store.rename(id, name)
-                        if (ok) refresh()
+                        if (ok) reloadHosts()
                         ok
                     },
                     onSelectMode = { id, mode ->
@@ -298,6 +303,7 @@ class HostListActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        probes.cancel()
         AppUpdateManager.detachForegroundUi(this)
         AppUpdateManager.removeListener(updateListener)
         super.onStop()
@@ -311,7 +317,6 @@ class HostListActivity : ComponentActivity() {
         if (awaitingSessionReturn) return
         renderHostListContent()
         refresh()
-        refreshDiscoveries()
         scheduleEnginePrewarmIfNeeded()
         if (installReadyUpdateRequested) {
             installReadyUpdateRequested = false
@@ -448,12 +453,10 @@ class HostListActivity : ComponentActivity() {
         }
     }
 
-    /** Reloads hosts and restarts the live probe batch (onResume, pull-to-refresh, rename/delete). */
     private fun refresh(userInitiated: Boolean = false) {
         reloadHosts()
         isRefreshing = userInitiated
         probes.start(hosts)
-        if (userInitiated) refreshDiscoveries()
     }
 
     private fun reloadHosts() {
@@ -496,35 +499,13 @@ class HostListActivity : ComponentActivity() {
         startActivity(intent)
     }
 
-    /** Refreshes optional route hints without delaying the live latency probes. */
-    private fun refreshDiscoveries() {
-        val snapshot = hosts.distinctBy { it.origin }
-        if (snapshot.isEmpty()) return
-        val appContext = applicationContext
-        Thread({
-            try {
-                val store = HostStore(appContext)
-                val discovery = DiscoveryClient(store)
-                val before = store.getAll()
-                for (host in snapshot) {
-                    try {
-                        discovery.discover(host.origin)
-                    } catch (_: Exception) {
-                        // Discovery is best-effort; keep the saved routes on failure.
-                    }
-                }
-                val after = store.getAll()
-                if (after != before) {
-                    mainHandler.post {
-                        if (isDestroyed) return@post
-                        reloadHosts()
-                        probes.start(hosts)
-                    }
-                }
-            } catch (_: Exception) {
-                // Ignore background discovery failures.
-            }
-        }, "dsh-host-discovery").start()
+    private fun updateDiscovery(host: HostRecord, document: JSONObject) {
+        lifecycleScope.launch {
+            val updated = withContext(Dispatchers.IO) { DiscoveryClient(store).update(host, document) } ?: return@launch
+            if (updated == host || host !in hosts || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@launch
+            hosts = hosts.map { if (it == host) updated else it }
+            probes.extend(listOf(updated))
+        }
     }
 
     /** Non-blocking update check: never locks the screen with a modal checking dialog. */

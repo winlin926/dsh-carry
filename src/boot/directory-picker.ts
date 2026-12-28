@@ -1,4 +1,5 @@
 import { createPickerView, ICONS } from './directory-picker-view.js'
+import { MANAGE_PATH } from '../shared/manage-contract.js'
 import type {
   HostDirectoryCreateResult,
   HostDirectoryListing,
@@ -6,7 +7,6 @@ import type {
 } from '../shared/manage-contract.js'
 import type { SayFn } from './types.js'
 
-const MANAGE_ENDPOINT = '/api/dsh-remote-connect/manage'
 const SLOW_LOADING_MS = 250
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -361,7 +361,7 @@ export function openRemoteDirectoryPicker(
       }, SLOW_LOADING_MS)
 
       try {
-        const response = await routedFetch(MANAGE_ENDPOINT, {
+        const response = await routedFetch(MANAGE_PATH, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },
@@ -423,7 +423,7 @@ export function openRemoteDirectoryPicker(
       createSubmitBtn.disabled = true
       setCreateError(null)
       try {
-        const response = await routedFetch(MANAGE_ENDPOINT, {
+        const response = await routedFetch(MANAGE_PATH, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'content-type': 'application/json' },

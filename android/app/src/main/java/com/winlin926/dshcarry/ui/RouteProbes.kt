@@ -11,12 +11,13 @@ import com.winlin926.dshcarry.model.RouteProbe
 import com.winlin926.dshcarry.model.allowedRoutes
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.ProbeOutcome
+import org.json.JSONObject
 
 /** One refresh per visible surface. Only the session has a live WebRTC transport. */
-internal class RouteProbes : AutoCloseable {
+internal class RouteProbes(private val onDiscovery: ((HostRecord, JSONObject) -> Unit)? = null) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val client = HostProbeClient()
-    private var batch: HostProbeClient.ProbeBatch? = null
+    private val batches = mutableListOf<HostProbeClient.ProbeBatch>()
     private var generation = 0L
     var entries by mutableStateOf<Map<String, RouteProbe>>(emptyMap())
         private set
@@ -27,9 +28,20 @@ internal class RouteProbes : AutoCloseable {
     fun start(hosts: List<HostRecord>, requestDirect: ((Long) -> Unit)? = null) {
         cancel()
         val id = generation
-        val origins = hosts.flatMap { host -> host.allowedRoutes().map { it.origin } }.distinct()
-        entries = origins.associateWith { RouteProbe(RouteHealth.CHECKING) }
-        batch = client.probeAll(origins) { origin, result ->
+        extend(hosts)
+        if (requestDirect != null) {
+            direct = RouteProbe(RouteHealth.CHECKING)
+            main.postDelayed({ completeDirect(id, null) }, 3_000L)
+            requestDirect(id)
+        }
+    }
+
+    fun extend(hosts: List<HostRecord>) {
+        val origins = hosts.flatMap { host -> host.allowedRoutes().map { it.origin } }.toSet() - entries.keys
+        if (origins.isEmpty()) return
+        val id = generation
+        entries = entries + origins.associateWith { RouteProbe(RouteHealth.CHECKING) }
+        batches += client.probeAll(origins) { origin, result ->
             main.post {
                 if (generation != id) return@post
                 val probe = when (result.outcome) {
@@ -38,12 +50,12 @@ internal class RouteProbes : AutoCloseable {
                     ProbeOutcome.UNKNOWN -> RouteProbe(RouteHealth.UNKNOWN)
                 }
                 entries = entries + (origin to probe)
+                if (onDiscovery != null && result.discovery != null) {
+                    // An alternate route cannot publish hints for a saved computer.
+                    val host = hosts.firstOrNull { it.origin == origin && it.allows(origin) } ?: return@post
+                    onDiscovery(host, result.discovery)
+                }
             }
-        }
-        if (requestDirect != null) {
-            direct = RouteProbe(RouteHealth.CHECKING)
-            main.postDelayed({ completeDirect(id, null) }, 3_000L)
-            requestDirect(id)
         }
     }
 
@@ -54,8 +66,8 @@ internal class RouteProbes : AutoCloseable {
 
     fun cancel() {
         generation++
-        batch?.cancel()
-        batch = null
+        batches.forEach { it.cancel() }
+        batches.clear()
         main.removeCallbacksAndMessages(null)
         direct = null
         entries = emptyMap()

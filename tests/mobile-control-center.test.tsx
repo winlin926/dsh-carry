@@ -12,7 +12,7 @@ import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
 import { action, button, en, zh, transport } from './fixtures/panel.js'
 import { makeMobileStatus, panelStatus } from './fixtures/panel-status.js'
 import { mobile, native } from './fixtures/mobile-panel.js'
-import type { Status } from '../src/client/model.js'
+import type { RemoteSnapshot, Status } from '../src/client/model.js'
 
 function panel(state: Status, locale = en) {
   const request = vi.fn<typeof fetch>(async () => Response.json(state))
@@ -21,6 +21,107 @@ function panel(state: Status, locale = en) {
   return request
 }
 const usage = { origin: 'https://stats.example.org', browser: false, app: false }
+
+function phoneRuntime() {
+  const listeners = new Set<() => void>()
+  let snapshot: RemoteSnapshot = {
+    phase: 'connected',
+    route: 'public',
+    entry: 'public',
+    upstreamLatencyMs: 1085,
+  }
+  vi.stubGlobal('__DSH_REMOTE_CONTROL__', true)
+  vi.stubGlobal('__DSH_RC_CONNECTION__', {
+    fingerprint: makeMobileStatus().node.fingerprint,
+    getSnapshot: () => snapshot,
+    subscribe(fn: () => void) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+  })
+  return (next: Partial<typeof snapshot>) => {
+    snapshot = { ...snapshot, ...next }
+    act(() => {
+      for (const fn of listeners) fn()
+    })
+  }
+}
+
+it('opens immediately, shares an old host read across remounts and drops it on revocation', async () => {
+  const change = phoneRuntime()
+  const first = Promise.withResolvers<Response>()
+  const request = vi.fn<typeof fetch>().mockReturnValue(first.promise)
+  transport(request)
+  localStorage.setItem('dsh-rc-push-enabled', '1')
+  const open = () => render(<RemoteControlPanel manager={() => null} locale={en} />)
+  const initial = open()
+  expect(screen.getByText('1085')).toBeTruthy()
+  expect(action('choose-browser-route').disabled).toBe(false)
+  expect(document.querySelector('.dsrc-desktop, [data-action="toggle-keep-awake"]')).toBeNull()
+  expect(localStorage.getItem('dsh-rc-push-enabled')).toBe('1')
+  initial.unmount()
+  const second = open()
+  await act(async () => first.resolve(Response.json(makeMobileStatus({ keepAwake: true }))))
+  second.unmount()
+  const third = open()
+  expect((action('toggle-keep-awake') as HTMLInputElement).checked).toBe(true)
+  change({ upstreamLatencyMs: 19 })
+  expect(screen.getByText('19')).toBeTruthy()
+  third.unmount()
+  change({ phase: 'blocked', reason: 'unpaired' })
+  open()
+  expect(screen.getByText('Access blocked')).toBeTruthy()
+  expect(document.querySelector('[data-action="toggle-keep-awake"]')).toBeNull()
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('rejects status from a different computer without disabling phone controls', async () => {
+  phoneRuntime()
+  const state = makeMobileStatus()
+  panel({ ...state, node: { ...state.node, fingerprint: 'different' } })
+  await screen.findByText(/Connection identity changed/)
+  expect(document.querySelector('[data-action="toggle-keep-awake"]')).toBeNull()
+  expect(action('choose-browser-route').disabled).toBe(false)
+})
+
+it('cancels change waits on write and close, ignores late reads and never repeats a write', async () => {
+  vi.useFakeTimers()
+  phoneRuntime()
+  const read = Promise.withResolvers<Response>()
+  const write = Promise.withResolvers<Response>()
+  const state = { ...makeMobileStatus(), panelRevision: 1 }
+  const request = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(state))
+    .mockReturnValueOnce(read.promise)
+    .mockReturnValueOnce(write.promise)
+    .mockReturnValueOnce(Promise.withResolvers<Response>().promise)
+  transport(request)
+  const open = () => render(<RemoteControlPanel manager={() => null} locale={en} />)
+  const first = open()
+  await act(() => vi.advanceTimersByTimeAsync(1000))
+  expect(JSON.parse(String(request.mock.calls[1]![1]!.body)).since).toBe(1)
+  fireEvent.click(action('toggle-keep-awake'))
+  expect(request.mock.calls[1]![1]!.signal!.aborted).toBe(true)
+  first.unmount()
+  const next = open()
+  expect(action('toggle-keep-awake').disabled).toBe(true)
+  await act(async () => {
+    write.resolve(Response.json({ ...state, keepAwake: true, panelRevision: 2 }))
+    read.resolve(Response.json(state))
+  })
+  expect((action('toggle-keep-awake') as HTMLInputElement).checked).toBe(true)
+  await act(() => vi.advanceTimersByTimeAsync(1000))
+  next.unmount()
+  expect(request.mock.calls[3]![1]!.signal!.aborted).toBe(true)
+  await vi.advanceTimersByTimeAsync(31000)
+  expect(request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).action)).toEqual([
+    'status',
+    'status',
+    'keepAwake',
+    'status',
+  ])
+})
 
 it.each([en, zh])('shows only the current phone and omits desktop actions', async (language) => {
   const state = makeMobileStatus({ usage, version: language === en ? undefined : '1.2.2' })

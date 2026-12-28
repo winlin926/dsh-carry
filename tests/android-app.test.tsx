@@ -267,6 +267,16 @@ it.each(['missing', 'offline'])('silently omits the Android offer for %s release
   expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
 })
 
+it('uses the native update result without a second release lookup', async () => {
+  const openAppUpdate = vi.fn(() => true)
+  const request = network()
+  native({ getAppVersion: () => '1.0.0', getAvailableAppVersion: () => manifest.versionName, openAppUpdate })
+  mobile()
+  fireEvent.click(await screen.findByRole('button', { name: 'Update' }))
+  expect(openAppUpdate).toHaveBeenCalledOnce()
+  expect(request).not.toHaveBeenCalled()
+})
+
 it('hands off updates to the native app only when a newer release exists', async () => {
   const openAppUpdate = vi.fn(() => true)
   network()

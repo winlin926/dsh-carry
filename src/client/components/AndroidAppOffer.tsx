@@ -32,7 +32,7 @@ export function AndroidAppOffer({
         <div className="dsrc-m-app-row">
           <img className="dsrc-m-app-logo" src={DSH_CARRY_LOGO_DATA_URL} alt="" aria-hidden="true" />
           <strong className="dsrc-m-app-copy">
-            {androidAppUpdateAvailable ? `Carry v${androidAppInfo.manifest.versionName}` : 'DSH Carry'}
+            {androidAppUpdateAvailable ? `Carry v${androidAppInfo.versionName}` : 'DSH Carry'}
           </strong>
           <button
             type="button"

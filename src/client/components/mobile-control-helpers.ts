@@ -1,6 +1,6 @@
 import { PWA_WORKER_PATH } from '../../pwa-paths.js'
 import type { RemoteRuntime } from '../../remote-runtime.js'
-import type { Status } from '../model.js'
+import type { MobileStatus } from '../../shared/manage-contract.js'
 
 export const WAKELOCK_KEY = 'dsh-rc-wakelock'
 export const PUSH_ENABLED_KEY = 'dsh-rc-push-enabled'
@@ -132,7 +132,7 @@ export function triggerAndroidApkDownload(url: string): boolean {
   }
 }
 
-export function canOpenHostsPage(state: Status, pageOrigin = globalThis.location?.origin): boolean {
+export function canOpenHostsPage(state: MobileStatus, pageOrigin = globalThis.location?.origin): boolean {
   if (state.local) return false
   if (state.node.kind === 'service') return true
   const relayOrigin = state.serviceNode?.origin

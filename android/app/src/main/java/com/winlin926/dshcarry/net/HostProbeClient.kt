@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.net
 
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -24,6 +25,7 @@ data class ProbeResult(
     val latencyMs: Long?,
     val outcome: ProbeOutcome = if (online) ProbeOutcome.ONLINE else ProbeOutcome.OFFLINE,
     val fingerprint: String? = null,
+    val discovery: JSONObject? = null,
 ) {
     fun matches(expected: String?): Boolean = online && !expected.isNullOrBlank() && expected == fingerprint
 
@@ -91,8 +93,9 @@ internal class HttpProbeCall(
             when {
                 cancelled.get() -> ProbeResult.OFFLINE
                 code == HttpURLConnection.HTTP_OK -> {
-                    val identity = discoveryDocument(opened)?.let(::discoveryFingerprint) ?: return ProbeResult.OFFLINE
-                    ProbeResult(online = true, latencyMs = elapsedMs, fingerprint = identity)
+                    val document = discoveryDocument(opened) ?: return ProbeResult.OFFLINE
+                    val identity = discoveryFingerprint(document) ?: return ProbeResult.OFFLINE
+                    ProbeResult(online = true, latencyMs = elapsedMs, fingerprint = identity, discovery = document)
                 }
                 else -> ProbeResult.OFFLINE
             }

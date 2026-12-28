@@ -150,6 +150,7 @@ class HostStore(context: Context) {
         routes: List<HostRoute>? = null,
         minAppVersion: String? = null,
         recommendedAppVersion: String? = null,
+        expected: HostRecord? = null,
     ): HostRecord? {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return null
         val cleanName = cleanName(name)
@@ -168,6 +169,7 @@ class HostStore(context: Context) {
             val index = records.indexOfFirst { it.origin == origin }
             val existing = records.getOrNull(index)
             if (existing == null || (existing.fingerprint != null && existing.fingerprint != cleanFingerprint)) return@synchronized null
+            if (expected != null && (existing != expected || !existing.allows(origin))) return@synchronized null
             val record = existing.copy(
                 name = if (existing.customName) existing.name else cleanName ?: existing.name,
                 kind = cleanKind ?: existing.kind,
@@ -178,8 +180,10 @@ class HostStore(context: Context) {
                 minAppVersion = cleanMinApp ?: existing.minAppVersion,
                 recommendedAppVersion = cleanRecApp ?: existing.recommendedAppVersion,
             )
-            records[index] = record
-            save(records)
+            if (record != existing) {
+                records[index] = record
+                save(records)
+            }
             record
         }
     }

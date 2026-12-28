@@ -1,15 +1,7 @@
 import { manualCheckRecovered, manualCheckTarget, panelFeedback } from './panel-feedback.js'
 import * as React from 'react'
 import { useText } from './components/Primitives.js'
-import {
-  activeAtLabel,
-  checkedAtLabel,
-  command,
-  copyText,
-  remoteRuntime,
-  type ClientLocale,
-  type Status,
-} from './model.js'
+import { activeAtLabel, checkedAtLabel, command, copyText, type ClientLocale, type Status } from './model.js'
 import { PluginUpdate, type PluginManagerFace } from './plugin-update.js'
 
 const PACKAGE_NAME = '@winlin926/dsh-carry'
@@ -91,40 +83,13 @@ export function panelPollIntervalMs(state: Status | null, working: boolean): num
   return 2_000
 }
 
-export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLocale) {
+export function usePanelNotices(locale?: ClientLocale) {
   const text = useText(locale)
-  // Polling belongs to the mount. Replacing the locale must not invalidate an in-flight action.
-  const localeRef = React.useRef(locale)
-  localeRef.current = locale
-  const textRef = React.useRef(text)
-  textRef.current = text
-  const runtime = remoteRuntime()
-  const remote = React.useSyncExternalStore(
-    runtime?.subscribe ?? (() => () => {}),
-    runtime?.getSnapshot ?? (() => null),
-    () => null,
-  )
-  const [panelStatus, setPanelStatus] = React.useState({ state: null as Status | null, statusError: '', key: '' })
-  const { state, statusError } = panelStatus
-  const displayed = React.useRef(panelStatus)
-  const updateStatus = React.useCallback((state: Status | null, statusError = displayed.current.statusError) => {
-    const key = statusSnapshotKey(state)
-    if (displayed.current.key === key && displayed.current.statusError === statusError) return false
-    const next = { state, statusError, key }
-    displayed.current = next
-    setPanelStatus(next)
-    return true
-  }, [])
   const [error, setError] = React.useState('')
-  /** Target of a failed manual public-URL check; its red notice is dropped as soon as status shows it healthy. */
-  const manualCheck = React.useRef<string | null>(null)
-  const [workingAction, setWorkingAction] = React.useState('')
-  const [workingNode, setWorkingNode] = React.useState('')
   const [toast, setToast] = React.useState('')
   const [copyFallback, setCopyFallback] = React.useState<string | null>(null)
   const [copiedMainLink, setCopiedMainLink] = React.useState(false)
   const [feedback, setFeedback] = React.useState<{ target: string; text: string } | null>(null)
-  const [activeTab, setActiveTab] = React.useState<Tab>('connect')
   const toastTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const copiedTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const showToast = React.useCallback((message: string, durationMs = 2600) => {
@@ -140,12 +105,102 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     setFeedback({ target, text: label })
     feedbackTimer.current = setTimeout(() => setFeedback(null), 2200)
   }
-  const pollTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-
   const mounted = React.useRef(true)
   const clearError = React.useCallback(() => {
     if (mounted.current) setError('')
   }, [])
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      clearTimeout(toastTimer.current)
+      clearTimeout(copiedTimer.current)
+      clearTimeout(feedbackTimer.current)
+    }
+  }, [])
+  const copy = async (value: string, target: string) => {
+    setFeedback(null)
+    setCopyFallback(null)
+    const copied = await copyText(value)
+    if (!mounted.current) return
+    if (copied) {
+      if (target === 'main-url') {
+        setCopiedMainLink(true)
+        clearTimeout(copiedTimer.current)
+        copiedTimer.current = setTimeout(() => {
+          if (mounted.current) setCopiedMainLink(false)
+        }, 1600)
+        return
+      }
+      if (target === 'diagnostics') confirmAction(target, text('已复制', 'Copied'))
+      const message =
+        target === 'fingerprint'
+          ? text('已复制安全指纹', 'Fingerprint copied')
+          : target === 'diagnostics'
+            ? text('已复制诊断摘要', 'Diagnostics copied')
+            : target.startsWith('pub-')
+              ? text('已复制外网地址，已配对设备可直接打开', 'Public URL copied. Paired devices can open it directly.')
+              : text('已复制', 'Copied')
+      showToast(message, 2200)
+      return
+    }
+    setCopyFallback(value)
+  }
+
+  return {
+    text,
+    mounted,
+    error,
+    setError,
+    clearError,
+    toast,
+    showToast,
+    copyFallback,
+    setCopyFallback,
+    copiedMainLink,
+    feedback,
+    copy,
+  }
+}
+
+export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLocale) {
+  const {
+    text,
+    mounted,
+    error,
+    setError,
+    clearError,
+    toast,
+    showToast,
+    copyFallback,
+    setCopyFallback,
+    copiedMainLink,
+    feedback,
+    copy,
+  } = usePanelNotices(locale)
+  // Polling belongs to the mount. Replacing the locale must not invalidate an in-flight action.
+  const localeRef = React.useRef(locale)
+  localeRef.current = locale
+  const textRef = React.useRef(text)
+  textRef.current = text
+  const [panelStatus, setPanelStatus] = React.useState({ state: null as Status | null, statusError: '', key: '' })
+  const { state, statusError } = panelStatus
+  const displayed = React.useRef(panelStatus)
+  const updateStatus = React.useCallback((state: Status | null, statusError = displayed.current.statusError) => {
+    const key = statusSnapshotKey(state)
+    if (displayed.current.key === key && displayed.current.statusError === statusError) return false
+    const next = { state, statusError, key }
+    displayed.current = next
+    setPanelStatus(next)
+    return true
+  }, [])
+  /** Target of a failed manual public-URL check; its red notice is dropped as soon as status shows it healthy. */
+  const manualCheck = React.useRef<string | null>(null)
+  const [workingAction, setWorkingAction] = React.useState('')
+  const [workingNode, setWorkingNode] = React.useState('')
+  const [activeTab, setActiveTab] = React.useState<Tab>('connect')
+  const pollTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
   const pending = React.useRef<number | null>(null)
   const revision = React.useRef(0)
   const acting = React.useRef(false)
@@ -179,7 +234,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
           renewing.current = false
         })
     },
-    [updateStatus],
+    [mounted, updateStatus],
   )
 
   const refresh = React.useCallback(async () => {
@@ -213,7 +268,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     } finally {
       if (pending.current === ticket) pending.current = null
     }
-  }, [clearError, renewExpired, updateStatus])
+  }, [clearError, mounted, renewExpired, updateStatus])
 
   const schedulePoll = React.useCallback(
     (delay = panelPollIntervalMs(displayed.current.state, acting.current)) => {
@@ -223,22 +278,17 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       if (delay === 0) poll()
       else pollTimer.current = setTimeout(poll, delay)
     },
-    [refresh],
+    [mounted, refresh],
   )
 
   React.useEffect(() => {
-    mounted.current = true
     setRemotePanelMounted(true)
     const onVisibilityChange = () => schedulePoll(0)
     onVisibilityChange()
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       setRemotePanelMounted(false)
-      mounted.current = false
       revision.current++
-      clearTimeout(toastTimer.current)
-      clearTimeout(copiedTimer.current)
-      clearTimeout(feedbackTimer.current)
       clearTimeout(pollTimer.current)
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
@@ -327,35 +377,6 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     }
   }
 
-  const copy = async (value: string, target: string) => {
-    setFeedback(null)
-    setCopyFallback(null)
-    const copied = await copyText(value)
-    if (!mounted.current) return
-    if (copied) {
-      if (target === 'main-url') {
-        setCopiedMainLink(true)
-        clearTimeout(copiedTimer.current)
-        copiedTimer.current = setTimeout(() => {
-          if (mounted.current) setCopiedMainLink(false)
-        }, 1600)
-        return
-      }
-      if (target === 'diagnostics') confirmAction(target, text('已复制', 'Copied'))
-      const message =
-        target === 'fingerprint'
-          ? text('已复制安全指纹', 'Fingerprint copied')
-          : target === 'diagnostics'
-            ? text('已复制诊断摘要', 'Diagnostics copied')
-            : target.startsWith('pub-')
-              ? text('已复制外网地址，已配对设备可直接打开', 'Public URL copied. Paired devices can open it directly.')
-              : text('已复制', 'Copied')
-      showToast(message, 2200)
-      return
-    }
-    setCopyFallback(value)
-  }
-
   const connectionWorking = isConnectionAction(workingAction)
   const expired = !!state?.expiresAt && Date.now() >= state.expiresAt
   const currentNode = state?.publicNodes?.list.find((entry) => entry.id === state?.publicNodes?.current) ?? null
@@ -392,28 +413,21 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     if (state?.local) void act('stop')
   }
 
-  const connectionState: ConnectionState = remote
-    ? remote.phase === 'connected'
-      ? 'ready'
-      : remote.phase === 'blocked'
-        ? 'blocked'
-        : 'busy'
-    : !state
-      ? 'loading'
-      : state.error
-        ? 'error'
-        : state.busy || connectionWorking
-          ? 'busy'
-          : state.enabled
-            ? 'ready'
-            : domainBlocked
-              ? 'blocked'
-              : 'off'
+  const connectionState: ConnectionState = !state
+    ? 'loading'
+    : state.error
+      ? 'error'
+      : state.busy || connectionWorking
+        ? 'busy'
+        : state.enabled
+          ? 'ready'
+          : domainBlocked
+            ? 'blocked'
+            : 'off'
 
   return {
     text,
     state,
-    remote,
     statusError,
     error,
     clearError,

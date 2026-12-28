@@ -19,6 +19,7 @@ export interface RemoteSnapshot {
 }
 
 export interface RemoteRuntime {
+  fingerprint?: string
   getSnapshot(): RemoteSnapshot
   subscribe(listener: () => void): () => void
   bindConnection(connection: ConnectionFace): () => void

@@ -166,6 +166,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var autoUpdateChecked = false
     private var hostLinkedUpdateChecked = false
     private var availableUpdate by mutableStateOf<UpdateManifest?>(null)
+    internal val availableAppVersion get() = availableUpdate?.versionName.orEmpty()
     private var updateSuggestedByHost by mutableStateOf(false)
     private var requiredUpdateVersion by mutableStateOf<String?>(null)
     private var pendingTargetOrigin: String? = null
@@ -418,6 +419,7 @@ class SessionWebViewActivity : ComponentActivity() {
             withFrameNanos { }
             LaunchTiming.mark("compose_first_frame")
         }
+        LaunchedEffect(availableAppVersion) { engine?.notifyStateChanged() }
         LaunchedEffect(blocking) {
             if (!blocking && engine?.hasPopup() == false) {
                 engine?.view?.requestFocus()

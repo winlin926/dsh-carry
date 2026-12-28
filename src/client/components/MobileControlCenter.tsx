@@ -8,8 +8,9 @@ import {
   when,
   type ClientLocale,
   type RemoteSnapshot,
-  type Status,
 } from '../model.js'
+import type { MobileStatus } from '../../shared/manage-contract.js'
+import type { RemoteRuntime } from '../../remote-runtime.js'
 import { clearMobileAssetCaches } from '../../pwa-paths.js'
 import { browserMode, saveBrowserMode, type ConnectionMode } from '../../shared/connection-mode.js'
 import { getNativeBridge, getNativeRoutePreference } from '../../shared/native-bridge.js'
@@ -44,7 +45,8 @@ import { useMobileAndroidApp } from './useMobileAndroidApp.js'
 import { useMobilePush } from './useMobilePush.js'
 
 export interface MobileControlCenterProps {
-  state: Status
+  state: MobileStatus | null
+  runtime?: RemoteRuntime
   remote: RemoteSnapshot | null
   statusError?: string
   /** Latest panel action error, shown inside the unpair dialog while it is open. */
@@ -71,11 +73,19 @@ function SwitchRow({
   title: string
   note?: string
   action?: string
-  checked: boolean
+  checked?: boolean
   disabled?: boolean
   onChange: (enabled: boolean) => void
   nested?: boolean
 }) {
+  if (checked === undefined) {
+    return (
+      <div className="dsrc-m-row" aria-busy="true">
+        <strong>{title}</strong>
+        <span aria-hidden="true">…</span>
+      </div>
+    )
+  }
   return (
     <label className={nested ? 'dsrc-m-row is-sub' : 'dsrc-m-row'}>
       <span className="dsrc-m-copy">
@@ -96,8 +106,44 @@ function SwitchRow({
   )
 }
 
+const noSubscribe = () => () => {}
+function MobileLatency({
+  runtime,
+  remote,
+  selfDevice,
+  activeRoute,
+  locale,
+}: Pick<MobileControlCenterProps, 'runtime' | 'remote' | 'locale'> & {
+  selfDevice?: MobileStatus['devices'][number]
+  activeRoute: RemoteSnapshot['route']
+}) {
+  const text = useText(locale)
+  const reading = () => {
+    const current = runtime?.getSnapshot() ?? remote
+    return activeRoute === 'direct' ? current?.directLatencyMs : current?.upstreamLatencyMs
+  }
+  const measured = React.useSyncExternalStore(runtime?.subscribe ?? noSubscribe, reading, reading)
+  const latency =
+    measured ?? (selfDevice?.route === activeRoute && selfDevice?.online ? selfDevice.latencyMs : undefined)
+  const tone = latencyTone(latency)
+  const quality =
+    tone &&
+    {
+      good: text('流畅', 'Fast'),
+      fair: text('一般', 'Fair'),
+      poor: text('延迟高', 'High latency'),
+    }[tone]
+  return tone ? (
+    <span className="dsrc-m-latency" data-tone={tone} title={quality}>
+      <strong>{latency}</strong> ms
+      <span>{quality}</span>
+    </span>
+  ) : null
+}
+
 export function MobileControlCenter({
   state,
+  runtime,
   remote,
   statusError = '',
   error = '',
@@ -113,8 +159,8 @@ export function MobileControlCenter({
   const text = useText(locale)
 
   const selfDevice =
-    (state.currentDeviceId ? state.devices.find((entry) => entry.id === state.currentDeviceId) : undefined) ??
-    (state.devices.length === 1 ? state.devices[0] : undefined)
+    (state?.currentDeviceId ? state.devices.find((entry) => entry.id === state.currentDeviceId) : undefined) ??
+    (state?.devices.length === 1 ? state.devices[0] : undefined)
 
   const [readings, setReadings] = React.useState<
     { route: 'lan' | 'public' | 'direct' | 'current'; ms?: number | null }[]
@@ -144,7 +190,6 @@ export function MobileControlCenter({
     globalThis.window?.addEventListener?.('dsh-rc-native-ready', onReady)
     globalThis.window?.addEventListener?.('dsh-rc-route-preference', onReady)
     globalThis.window?.addEventListener?.('storage', onReady)
-    if (getNativeBridge()) onReady()
     return () => {
       globalThis.window?.removeEventListener?.('dsh-rc-native-ready', onReady)
       globalThis.window?.removeEventListener?.('dsh-rc-route-preference', onReady)
@@ -153,7 +198,7 @@ export function MobileControlCenter({
   }, [])
   const nativeBridge = getNativeBridge()
 
-  const app = useMobileAndroidApp({ nativeBridge, entry: state.entry, locale, text })
+  const app = useMobileAndroidApp({ nativeBridge, runtime, entry: remote?.entry ?? state?.entry, locale, text })
   const { backgroundNotify, handleToggleBackgroundNotify, installedAppVersion } = app
   // Android < 1.3.4 native Settings only clears Gecko disk cache, not SW CacheStorage; keep web fallback available.
   const nativeMissingSwCacheClear =
@@ -174,7 +219,7 @@ export function MobileControlCenter({
     subscribePush,
     handleTogglePush,
     handleTogglePushPref,
-  } = useMobilePush({ push: state.push, disabled, secureContext, act, text })
+  } = useMobilePush({ push: state?.push, known: !!state, disabled, secureContext, act, text })
 
   const wakeLockSupported =
     nativeBridge !== null ||
@@ -182,15 +227,15 @@ export function MobileControlCenter({
       typeof (globalThis.navigator as Navigator & { wakeLock?: { request?: unknown } }).wakeLock?.request ===
         'function')
 
-  const hostsAvailable = canOpenHostsPage(state)
+  const hostsAvailable = !!state && canOpenHostsPage(state)
   const nativePreference = getNativeRoutePreference()
   const canOpenAppSettings = typeof nativeBridge?.openAppSettings === 'function'
   const canOpenHostList = typeof nativeBridge?.openHostList === 'function'
-  const isHostOnline = Boolean(state.enabled && !statusError && (remote === null || remote.phase === 'connected'))
-  const keepAwakeOn = Boolean(state.keepAwake)
-  const keepAwakeUnsupported = state.keepAwakeState?.supported === false
-  const keepAwakeError = localizedMessage(state.keepAwakeState?.errorLocalized, state.keepAwakeState?.error, locale)
-  const keepAwakeDisabled = disabled || !isHostOnline || keepAwakeUnsupported
+  const isHostOnline = remote ? remote.phase === 'connected' : !!state?.enabled && !statusError
+  const keepAwakeOn = state ? Boolean(state.keepAwake) : undefined
+  const keepAwakeUnsupported = state?.keepAwakeState?.supported === false
+  const keepAwakeError = localizedMessage(state?.keepAwakeState?.errorLocalized, state?.keepAwakeState?.error, locale)
+  const keepAwakeDisabled = disabled || !!statusError || !isHostOnline || keepAwakeUnsupported
 
   // Remember relay /hosts capability for the boot disconnected modal if authorization is later revoked.
   React.useEffect(() => {
@@ -226,10 +271,11 @@ export function MobileControlCenter({
     return () => win.removeEventListener('dsh-rc-wakelock-state', onState)
   }, [])
 
-  const hostName = state.hostAlias?.trim() || state.node.name
+  const hostName = state?.hostAlias?.trim() || state?.node.name || text('当前电脑', 'This computer')
   const [routeDetails, setRouteDetails] = React.useState(false)
-  const mode = nativePreference ?? browserMode(state.node.fingerprint)
-  const entry = remote?.entry ?? state.entry ?? (remote?.route === 'lan' ? 'lan' : 'public')
+  const fingerprint = runtime?.fingerprint ?? state?.node.fingerprint
+  const mode = nativePreference ?? browserMode(fingerprint)
+  const entry = remote?.entry ?? state?.entry ?? (remote?.route === 'lan' ? 'lan' : 'public')
   const entryMode: ConnectionMode = entry === 'lan' ? 'lan-only' : 'public-only'
   const modeLabel = (value: typeof mode) =>
     ({
@@ -239,18 +285,7 @@ export function MobileControlCenter({
       lan: text('局域网优先', 'Prefer LAN'),
       public: text('公网优先', 'Prefer public'),
     })[value]
-  const activeRoute = remote?.route ?? selfDevice?.route ?? state.entry
-  const measured = activeRoute === 'direct' ? remote?.directLatencyMs : remote?.upstreamLatencyMs
-  const latency =
-    measured ?? (selfDevice?.route === activeRoute && selfDevice?.online ? selfDevice.latencyMs : undefined)
-  const tone = isHostOnline ? latencyTone(latency) : undefined
-  const quality =
-    tone &&
-    {
-      good: text('流畅', 'Fast'),
-      fair: text('一般', 'Fair'),
-      poor: text('延迟高', 'High latency'),
-    }[tone]
+  const activeRoute = remote?.route ?? selfDevice?.route ?? state?.entry
   const connectionLabel =
     remote?.phase === 'blocked'
       ? text('连接受限', 'Access blocked')
@@ -258,14 +293,14 @@ export function MobileControlCenter({
         ? text('正在重连…', 'Reconnecting…')
         : remote?.phase === 'starting'
           ? text('正在连接…', 'Connecting…')
-          : statusError
+          : statusError && !isHostOnline
             ? text('状态未知', 'Status unavailable')
             : isHostOnline
               ? text('已连接', 'Connected')
               : text('未连接', 'Disconnected')
   const routeName = (route: RemoteSnapshot['route']) => {
     if (route === 'direct') return text('直连', 'Direct')
-    if (route === 'public' && state.node.kind === 'service') return text('自建节点', 'Relay')
+    if (route === 'public' && state?.node.kind === 'service') return text('自建节点', 'Relay')
     return shortRouteName(route, locale)
   }
   const routeLabel = isHostOnline ? routeName(activeRoute) : undefined
@@ -277,12 +312,12 @@ export function MobileControlCenter({
       : remoteAdvice['host-unavailable']
 
   const handleSelectMode = (next: ConnectionMode) => {
-    if (disabled || mode === next) return
+    if (!fingerprint || mode === next) return
     if (next !== 'auto' && document.documentElement.hasAttribute('data-dsh-rc-writing')) {
       setReprobeNote(text('请等待传输结束', 'Wait for transfer'))
       return
     }
-    if (!saveBrowserMode(state.node.fingerprint, next)) setReprobeNote(text('无法保存设置', 'Could not save'))
+    if (!saveBrowserMode(fingerprint, next)) setReprobeNote(text('无法保存设置', 'Could not save'))
   }
 
   const nativeRoutes = !!nativePreference && canOpenAppSettings
@@ -356,7 +391,7 @@ export function MobileControlCenter({
       type="button"
       className="dsrc-m-row"
       data-action="copy-diagnostics"
-      onClick={() => void copy(remoteDiagnostics(remote), 'diagnostics')}
+      onClick={() => void copy(remoteDiagnostics(runtime?.getSnapshot() ?? remote), 'diagnostics')}
     >
       <span>{text('复制诊断摘要', 'Copy diagnostics')}</span>
       <ActionFeedback feedback={feedback} target="diagnostics" />
@@ -416,11 +451,14 @@ export function MobileControlCenter({
               {routeLabel && ` · ${routeLabel}`}
             </span>
           </div>
-          {tone && (
-            <span className="dsrc-m-latency" data-tone={tone} title={quality}>
-              <strong>{latency}</strong> ms
-              <span>{quality}</span>
-            </span>
+          {isHostOnline && (
+            <MobileLatency
+              runtime={runtime}
+              remote={remote}
+              selfDevice={selfDevice}
+              activeRoute={activeRoute}
+              locale={locale}
+            />
           )}
         </div>
         {showTopDiagnostics && (
@@ -456,7 +494,7 @@ export function MobileControlCenter({
                       key={value}
                       data-line={value}
                       aria-pressed={mode === value}
-                      disabled={disabled}
+                      disabled={!fingerprint}
                       onClick={() => handleSelectMode(value)}
                     >
                       {modeLabel(value)}
@@ -569,7 +607,7 @@ export function MobileControlCenter({
               <SwitchRow
                 title={text('消息通知', 'Push notifications')}
                 action="toggle-push"
-                checked={effectivePushOn}
+                checked={state ? effectivePushOn : undefined}
                 disabled={disabled || pushBusy || (!effectivePushOn && !webPushApiAvailable)}
                 onChange={(enabled) => void handleTogglePush(enabled)}
               />
@@ -688,7 +726,9 @@ export function MobileControlCenter({
               aria-label="DSH Carry · GitHub"
             >
               <span>DSH Carry</span>
-              {state.version && <span className="dsrc-m-version">v{state.version}</span>}
+              {(state?.version || remote?.version) && (
+                <span className="dsrc-m-version">v{state?.version ?? remote?.version}</span>
+              )}
               <GitHubIcon />
             </a>
             <button
