@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
@@ -12,6 +13,8 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.update.InstallError
 import com.winlin926.dshcarry.update.InstallFailureReason
 import com.winlin926.dshcarry.update.UpdateCheckError
+import com.winlin926.dshcarry.update.UpdateManifest
+import java.util.Locale
 
 /** UI messages, installer launch and system settings shared by update screens. */
 internal object AppUpdateHelper {
@@ -107,4 +110,15 @@ internal object AppUpdateHelper {
             Toast.makeText(context, context.getString(R.string.toast_no_browser), Toast.LENGTH_SHORT).show()
         }
     }
+}
+
+internal fun formatUpdateSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+internal fun releaseNotesForCurrentLocale(resources: Resources, manifest: UpdateManifest): String {
+    val language = resources.configuration.locales[0].language.lowercase(Locale.ROOT)
+    return if (language.startsWith("zh")) manifest.notes.zh else manifest.notes.en
 }

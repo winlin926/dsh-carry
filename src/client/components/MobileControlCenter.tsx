@@ -303,10 +303,11 @@ export function MobileControlCenter({
       <CopyIcon />
     </button>
   )
-  const switchLabel =
-    canOpenHostList && !canOpenAppSettings
-      ? text('主机与设置', 'Hosts & Settings')
-      : text('切换电脑', 'Switch computer')
+  const switchLabel = !canOpenHostList
+    ? text('切换电脑', 'Switch computer')
+    : canOpenAppSettings
+      ? text('切换设备', 'Switch device')
+      : text('主机与设置', 'Hosts & Settings')
   const computer = (
     <>
       <strong title={hostName}>{hostName}</strong>
@@ -582,7 +583,7 @@ export function MobileControlCenter({
           )}
           {canOpenAppSettings && settingsFailed && (
             <p className="dsrc-m-note" role="alert">
-              {text('无法打开设置，请从电脑列表进入。', 'Could not open settings. Try the computer list.')}
+              {text('无法打开设置，请从设备列表进入。', 'Could not open settings. Try the device list.')}
             </p>
           )}
           {remote && !showTopDiagnostics && diagnostics}

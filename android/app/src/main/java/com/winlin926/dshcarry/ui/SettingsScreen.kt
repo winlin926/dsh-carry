@@ -1,1016 +1,330 @@
 package com.winlin926.dshcarry.ui
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeMode
-import com.winlin926.dshcarry.model.ConnectionMode
-import com.winlin926.dshcarry.model.HostRecord
-import com.winlin926.dshcarry.model.HostRouteState
-import com.winlin926.dshcarry.model.HostRouteType
-import com.winlin926.dshcarry.model.RouteHealth
-import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.routeView
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
-import com.winlin926.dshcarry.update.InstallMethod
-import com.winlin926.dshcarry.update.UpdateManifest
 import java.util.Locale
 
-private enum class ActiveSettingsSheet { NONE, ROUTES, APPEARANCE, ABOUT }
+private enum class SettingsDialog { CLEAR_CACHE, ABOUT }
 
 @Composable
 internal fun SettingsScreen(
-    fromSession: Boolean,
-    hosts: List<HostRecord>,
-    currentHost: HostRecord?,
-    activeOrigin: String?,
-    usingDirect: Boolean,
-    probeStates: Map<String, RouteProbe>,
-    probingRoutes: Boolean,
     autoConnectLastHost: Boolean,
     backgroundKeepAlive: Boolean,
     notificationTarget: String?,
-    batteryOptimizationIgnored: Boolean,
+    showBatteryHint: Boolean,
     themeMode: AppThemeMode,
     cacheBytes: Long?,
     clearingCache: Boolean,
     updateSnapshot: AppUpdateSnapshot,
     checkResult: Int?,
-    showUpdateSheet: Boolean,
     onBack: () -> Unit,
-    onSwitchHost: () -> Unit,
-    onSessionRoutes: () -> Unit,
-    onReprobeRoutes: () -> Unit,
-    onSelectRoute: (ConnectionMode) -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
     onBackgroundKeepAliveChange: (Boolean) -> Unit,
     onBatteryOptimizationClick: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onClearCache: () -> Unit,
     onCheckUpdates: () -> Unit,
-    onDismissUpdateSheet: () -> Unit,
-    onStartOrInstallUpdate: (UpdateManifest, InstallMethod?) -> Unit,
-    onMoveUpdateToBackground: () -> Unit,
-    onCancelUpdateDownload: () -> Unit,
-    onSkipUpdateVersion: (UpdateManifest) -> Unit,
-    onOpenReleases: () -> Unit,
     onOpenGithub: () -> Unit,
 ) {
-    var activeSheet by rememberSaveable { mutableStateOf(ActiveSettingsSheet.NONE) }
-    var showGuide by rememberSaveable { mutableStateOf(false) }
-    var showClearCacheConfirm by rememberSaveable { mutableStateOf(false) }
-
-    val isDark = rememberAppDarkTheme()
-    val scrim = if (isDark) Color(0x99000000) else Color(0x5C0F1115)
-
-    BackHandler(enabled = true) {
-        when {
-            showUpdateSheet -> {
-                if (updateSnapshot.phase is AppUpdatePhase.Downloading) {
-                    onMoveUpdateToBackground()
-                }
-                onDismissUpdateSheet()
+    var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().background(pageTint).systemBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.action_back), Modifier.size(23.dp))
             }
-            activeSheet != ActiveSettingsSheet.NONE -> activeSheet = ActiveSettingsSheet.NONE
-            else -> onBack()
+            Text(stringResource(R.string.action_settings), Modifier.semantics { heading() },
+                fontSize = 24.sp, fontWeight = FontWeight.Bold)
         }
-    }
-
-    val currentRoutes = remember(currentHost, probeStates) {
-        currentHost?.routeView(probeStates)?.routes.orEmpty()
-    }
-    val showConnectionMode = (fromSession || hosts.size == 1) && currentHost != null
-    val onlineHostCount = remember(hosts, probeStates) {
-        hosts.count { it.routeView(probeStates).overall == RouteHealth.ONLINE }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .systemBarsPadding(),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            SettingsTopHeader(onBack = onBack)
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                if (hosts.isNotEmpty()) {
-                    SettingsHostCard(
-                        fromSession = fromSession,
-                        hostCount = hosts.size,
-                        onlineCount = onlineHostCount,
-                        currentHost = currentHost,
-                        activeOrigin = activeOrigin,
-                        usingDirect = usingDirect,
-                        routes = currentRoutes,
-                        showConnectionMode = showConnectionMode,
-                        onSwitchHost = onSwitchHost,
-                        onOpenRoutes = {
-                            if (fromSession) onSessionRoutes() else activeSheet = ActiveSettingsSheet.ROUTES
-                        },
-                    )
-                }
-
-                // Section 1: Connection & Alerts
-                SettingsSection(
-                    title = stringResource(R.string.settings_section_connection_alerts),
-                    footer = if (backgroundKeepAlive && !batteryOptimizationIgnored) {
-                        stringResource(R.string.settings_footer_connection_alerts)
-                    } else null,
-                ) {
-                    SettingsSwitchRow(
-                        iconRes = R.drawable.ic_auto_connect,
-                        title = stringResource(R.string.settings_auto_connect),
-                        checked = autoConnectLastHost,
-                        onCheckedChange = onAutoConnectChange,
-                    )
-                    SettingsRowDivider()
-                    SettingsSwitchRow(
-                        iconRes = R.drawable.ic_bell,
-                        title = stringResource(R.string.settings_background_alerts),
-                        subtitle = notificationTarget?.let { stringResource(if (backgroundKeepAlive) R.string.notify_listening_to else R.string.notify_enable_for, it) },
-                        checked = backgroundKeepAlive,
-                        onCheckedChange = onBackgroundKeepAliveChange,
-                    )
-                    SettingsRowDivider()
-                    SettingsActionRow(
-                        iconRes = R.drawable.ic_shield_alert,
-                        title = stringResource(R.string.settings_battery_optimization),
-                        badgeText = stringResource(
-                            if (batteryOptimizationIgnored) {
-                                R.string.settings_battery_allowed
-                            } else {
-                                R.string.settings_battery_restricted
-                            },
-                        ),
-                        badgeContainer = if (batteryOptimizationIgnored) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
-                        badgeContent = if (batteryOptimizationIgnored) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        },
-                        onClick = onBatteryOptimizationClick,
-                    )
-                }
-
-                // Section 2: General
-                SettingsSection(
-                    title = stringResource(R.string.settings_section_general),
-                ) {
-                    SettingsActionRow(
-                        iconRes = R.drawable.ic_palette,
-                        title = stringResource(R.string.settings_appearance),
-                        valueText = appearanceLabel(themeMode),
-                        onClick = { activeSheet = ActiveSettingsSheet.APPEARANCE },
-                    )
-                    SettingsRowDivider()
-                    val cacheLabel = when {
-                        clearingCache -> stringResource(R.string.settings_cache_clearing)
-                        cacheBytes == null -> stringResource(R.string.settings_cache_calculating)
-                        else -> formatCacheSize(cacheBytes)
-                    }
-                    SettingsActionRow(
-                        iconRes = R.drawable.ic_trash,
-                        title = stringResource(R.string.settings_web_cache),
-                        valueText = cacheLabel,
-                        valueMonospace = cacheBytes != null && !clearingCache,
-                        enabled = !clearingCache && cacheBytes != null,
-                        onClick = { showClearCacheConfirm = true },
-                    )
-                }
-
-                // Section 3: Help & About (no noisy footer below)
-                SettingsSection(
-                    title = stringResource(R.string.settings_section_help_about),
-                ) {
-                    SettingsActionRow(
-                        iconRes = R.drawable.ic_guide,
-                        title = stringResource(R.string.hostlist_pairing_guide),
-                        onClick = { showGuide = true },
-                    )
-                    SettingsRowDivider()
-                    val phase = updateSnapshot.phase
-                    val availableManifest = updateSnapshot.activeManifest
-                    val rowLoading = updateSnapshot.checking || phase is AppUpdatePhase.Verifying
-                    val (badgeText, badgeContainer, badgeContent) = when (phase) {
-                        is AppUpdatePhase.Downloading -> Triple(
-                            if (phase.waitingLabel != null) stringResource(R.string.update_preparing_badge)
-                            else stringResource(R.string.update_settings_downloading_badge, phase.percent),
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        is AppUpdatePhase.ReadyToInstall -> Triple(
-                            stringResource(R.string.update_settings_ready_badge),
-                            MaterialTheme.colorScheme.secondaryContainer,
-                            MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
-                        else -> if (availableManifest != null && !rowLoading) {
-                            Triple(
-                                stringResource(R.string.settings_update_available_badge, availableManifest.versionName),
-                                MaterialTheme.colorScheme.primaryContainer,
-                                MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        } else {
-                            Triple(null, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    SettingsActionRow(
-                        iconRes = R.drawable.ic_update,
-                        title = stringResource(R.string.hostlist_check_updates),
-                        valueText = if (!rowLoading && badgeText == null) {
-                            checkResult?.let { stringResource(it) }
-                                ?: stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME)
-                        } else null,
-                        valueMonospace = checkResult == null,
-                        badgeText = if (rowLoading) null else badgeText,
-                        badgeContainer = badgeContainer,
-                        badgeContent = badgeContent,
-                        loading = rowLoading,
-                        onClick = onCheckUpdates,
-                    )
-                    SettingsRowDivider()
-                    SettingsActionRow(
-                        iconRes = R.drawable.ic_info,
-                        title = stringResource(R.string.settings_about_app),
-                        onClick = { activeSheet = ActiveSettingsSheet.ABOUT },
-                    )
-                }
+        Column(
+            Modifier.widthIn(max = 600.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            SettingsGroup(R.string.settings_appearance) {
+                AppearanceSelector(themeMode, onThemeModeChange)
             }
-        }
-
-        // Scrim & Bottom Sheets
-        if (activeSheet == ActiveSettingsSheet.ROUTES) {
-            RoutePickerSheet(
-                mode = currentHost?.mode ?: ConnectionMode.AUTO,
-                routes = currentRoutes,
-                probing = probingRoutes,
-                onReprobe = onReprobeRoutes,
-                onDismiss = { activeSheet = ActiveSettingsSheet.NONE },
-                onPick = { mode ->
-                    activeSheet = ActiveSettingsSheet.NONE
-                    onSelectRoute(mode)
-                },
-            )
-        } else if (activeSheet != ActiveSettingsSheet.NONE) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { activeSheet = ActiveSettingsSheet.NONE },
-                    ),
-            )
-            when (activeSheet) {
-                ActiveSettingsSheet.APPEARANCE -> {
-                    AppearanceSheet(
-                        selected = themeMode,
-                        onSelect = { next ->
-                            activeSheet = ActiveSettingsSheet.NONE
-                            onThemeModeChange(next)
-                        },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-                ActiveSettingsSheet.ABOUT -> {
-                    AboutSheet(
-                        onOpenGithub = {
-                            activeSheet = ActiveSettingsSheet.NONE
-                            onOpenGithub()
-                        },
-                        onClose = { activeSheet = ActiveSettingsSheet.NONE },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-                ActiveSettingsSheet.NONE, ActiveSettingsSheet.ROUTES -> Unit
-            }
-        }
-    }
-
-    if (showGuide) {
-        GuideDialog(onDismiss = { showGuide = false })
-    }
-
-    if (showClearCacheConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearCacheConfirm = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            title = {
-                Text(
-                    stringResource(R.string.settings_clear_cache_title),
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                Text(
-                    stringResource(R.string.settings_clear_cache_message),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    lineHeight = 20.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearCacheConfirm = false
-                        onClearCache()
+            SettingsGroup(R.string.settings_section_connection_alerts) {
+                SwitchRow(R.drawable.ic_auto_connect, R.string.settings_auto_connect, autoConnectLastHost, onAutoConnectChange)
+                SettingsDivider()
+                SwitchRow(R.drawable.ic_bell, R.string.settings_background_alerts, backgroundKeepAlive, onBackgroundKeepAliveChange,
+                    subtitle = notificationTarget?.let {
+                        stringResource(if (backgroundKeepAlive) R.string.notify_listening_to else R.string.notify_enable_for, it)
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text(stringResource(R.string.settings_clear_cache_confirm), fontWeight = FontWeight.SemiBold) }
+                )
+                if (showBatteryHint) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onBatteryOptimizationClick)
+                            .heightIn(min = 48.dp).padding(start = 50.dp, end = 18.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(stringResource(R.string.settings_battery_hint), Modifier.weight(1f),
+                            color = colors.onPrimaryContainer, fontSize = 13.sp, lineHeight = 19.sp)
+                        Icon(painterResource(R.drawable.ic_open_external), null, Modifier.size(16.dp), tint = colors.onPrimaryContainer)
+                    }
+                }
+            }
+            SettingsGroup(R.string.settings_section_general) {
+                val cacheLabel = when {
+                    clearingCache -> stringResource(R.string.settings_cache_clearing)
+                    cacheBytes == null -> stringResource(R.string.settings_cache_calculating)
+                    else -> formatCacheSize(cacheBytes)
+                }
+                ActionRow(R.drawable.ic_trash, R.string.settings_web_cache, cacheLabel,
+                    enabled = cacheBytes != null && !clearingCache) { dialog = SettingsDialog.CLEAR_CACHE }
+                SettingsDivider()
+                UpdateRow(updateSnapshot, checkResult, onCheckUpdates)
+                SettingsDivider()
+                ActionRow(R.drawable.ic_info, R.string.settings_about_app) { dialog = SettingsDialog.ABOUT }
+            }
+            Text(
+                stringResource(R.string.app_name) + "  ·  " + stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME),
+                Modifier.align(Alignment.CenterHorizontally), fontSize = 13.sp, color = colors.onSurfaceVariant,
+            )
+        }
+    }
+    when (dialog) {
+        SettingsDialog.CLEAR_CACHE -> AlertDialog(
+            onDismissRequest = { dialog = null },
+            containerColor = colors.surface,
+            title = { Text(stringResource(R.string.settings_clear_cache_title)) },
+            text = { Text(stringResource(R.string.settings_clear_cache_message)) },
+            confirmButton = {
+                TextButton(onClick = { dialog = null; onClearCache() }) {
+                    Text(stringResource(R.string.settings_clear_cache_confirm), color = colors.error)
+                }
             },
             dismissButton = {
-                TextButton(
-                    onClick = { showClearCacheConfirm = false },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.action_cancel), color = colors.onSurfaceVariant) }
             },
         )
-    }
-
-    if (showUpdateSheet) {
-        AppUpdateBottomSheet(
-            phase = updateSnapshot.phase,
-            onDismiss = onDismissUpdateSheet,
-            onStartOrInstall = onStartOrInstallUpdate,
-            onMoveToBackground = onMoveUpdateToBackground,
-            onCancelDownload = onCancelUpdateDownload,
-            onSkipVersion = onSkipUpdateVersion,
-            onOpenReleases = onOpenReleases,
-        )
+        SettingsDialog.ABOUT -> AboutSheet(onDismiss = { dialog = null }, onOpenGithub = {
+            dialog = null
+            onOpenGithub()
+        })
+        null -> Unit
     }
 }
 
 @Composable
-private fun SettingsTopHeader(onBack: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-    ) {
+private fun SettingsGroup(title: Int, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(stringResource(title), Modifier.padding(start = 4.dp).semantics { heading() },
+            fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Surface(
-            onClick = onBack,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 0.dp,
-            shadowElevation = 2.dp,
-            modifier = Modifier.size(40.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_arrow_back),
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
+            Column(Modifier.fillMaxWidth().animateContentSize(), content = content)
         }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            stringResource(R.string.action_settings),
-            fontSize = 28.sp,
-            lineHeight = 34.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.5).sp,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
     }
 }
 
 @Composable
-private fun SettingsHostCard(
-    fromSession: Boolean,
-    hostCount: Int,
-    onlineCount: Int,
-    currentHost: HostRecord?,
-    activeOrigin: String?,
-    usingDirect: Boolean,
-    routes: List<HostRouteState>,
-    showConnectionMode: Boolean,
-    onSwitchHost: () -> Unit,
-    onOpenRoutes: () -> Unit,
-) {
-    val activeState = routes.firstOrNull { it.route.origin == activeOrigin }
-    val online = if (fromSession) {
-        usingDirect || activeState?.health == RouteHealth.ONLINE || activeState == null
-    } else {
-        onlineCount > 0
-    }
-
-    val titleText = if (fromSession && currentHost != null) {
-        currentHost.name
-    } else {
-        stringResource(R.string.hostlist_title)
-    }
-    val subText = if (usingDirect) {
-        stringResource(R.string.connection_direct)
-    } else if (fromSession && currentHost != null) {
-        val typeLabel = activeState?.let { routeLabel(it.route.type) }
-            ?: routeLabel(HostRouteType.forHost(currentHost.kind, currentHost.origin))
-        val latency = activeState?.latencyMs
-        if (latency != null) "$typeLabel · ${latency} ms" else typeLabel
-    } else {
-        stringResource(R.string.settings_hosts_summary, hostCount, onlineCount)
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
+private fun AppearanceSelector(selected: AppThemeMode, onSelect: (AppThemeMode) -> Unit) {
+    val modes = AppThemeMode.entries
+    val colors = MaterialTheme.colorScheme
+    val position = animateFloatAsState(selected.ordinal.toFloat(), tween(220), label = "appearance")
+    Row(
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(6.dp).selectableGroup().drawBehind {
+            val width = size.width / modes.size
+            val index = if (layoutDirection == LayoutDirection.Rtl) modes.lastIndex - position.value else position.value
+            drawRoundRect(colors.primaryContainer, Offset(width * index, 0f), Size(width, size.height), CornerRadius(15.dp.toPx()))
+        },
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            val rowMod = if (fromSession) {
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button, onClick = onSwitchHost)
-            } else {
-                Modifier.fillMaxWidth()
+        modes.forEach { mode ->
+            val (icon, label) = when (mode) {
+                AppThemeMode.SYSTEM -> R.drawable.ic_theme_system to R.string.settings_appearance_system
+                AppThemeMode.LIGHT -> R.drawable.ic_theme_light to R.string.settings_appearance_light
+                AppThemeMode.DARK -> R.drawable.ic_theme_dark to R.string.settings_appearance_dark
             }
-            Row(
-                modifier = rowMod.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            val checked = mode == selected
+            Column(
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(15.dp))
+                    .selectable(checked, role = Role.RadioButton) { if (!checked) onSelect(mode) }
+                    .padding(horizontal = 4.dp, vertical = 13.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (online) MaterialTheme.colorScheme.secondaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_computer),
-                        contentDescription = null,
-                        tint = if (online) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        titleText,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (online) MaterialTheme.colorScheme.secondary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                ),
-                        )
-                        Text(
-                            subText,
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(fontFeatureSettings = "tnum"),
-                        )
-                    }
-                }
-                if (fromSession) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            stringResource(R.string.update_switch_host_action),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Icon(
-                            painter = painterResource(R.drawable.ic_chevron_right),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                }
-            }
-
-            if (showConnectionMode && currentHost != null) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                val routeSummary = connectionModeLabel(currentHost.mode)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onOpenRoutes)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        stringResource(R.string.settings_connection_route),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        routeSummary,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(fontFeatureSettings = "tnum"),
-                    )
-                    Icon(
-                        painter = painterResource(R.drawable.ic_chevron_right),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
+                Icon(painterResource(icon), null, Modifier.size(24.dp), tint = if (checked) carryAccent else colors.onSurfaceVariant)
+                Text(stringResource(label), fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
+                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (checked) colors.onPrimaryContainer else colors.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
-private fun SettingsSection(
-    title: String,
-    footer: String? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            title,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        )
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
-        }
-        if (footer != null) {
-            Text(
-                footer,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-        }
-    }
+private fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(start = 50.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
-private fun SettingsRowIcon(iconRes: Int) {
-    Box(
-        modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
-@Composable
-private fun SettingsRowDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(start = 58.dp),
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
-    )
-}
-
-@Composable
-private fun SettingsSwitchRow(
-    iconRes: Int,
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    subtitle: String? = null,
+private fun SettingRow(
+    icon: Int, title: Int, modifier: Modifier, subtitle: String? = null,
+    iconColor: Color = MaterialTheme.colorScheme.onSurface,
+    trailing: @Composable () -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SettingsRowIcon(iconRes)
+        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = iconColor)
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
-            if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(stringResource(title), fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
+            if (subtitle != null) Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Switch(checked = checked, onCheckedChange = null, colors = dshSwitchColors())
+        trailing()
     }
 }
 
 @Composable
-private fun SettingsActionRow(
-    iconRes: Int,
-    title: String,
-    valueText: String? = null,
-    valueMonospace: Boolean = false,
-    badgeText: String? = null,
-    badgeContainer: Color = MaterialTheme.colorScheme.surfaceVariant,
-    badgeContent: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    loading: Boolean = false,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        SettingsRowIcon(iconRes)
-        Text(
-            title,
-            modifier = Modifier.weight(1f),
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (loading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        } else if (badgeText != null) {
-            Surface(shape = RoundedCornerShape(50), color = badgeContainer, tonalElevation = 0.dp) {
-                Text(
-                    badgeText,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = badgeContent,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                )
-            }
-        } else if (valueText != null) {
-            Text(
-                valueText,
-                fontSize = 13.sp,
-                fontFamily = if (valueMonospace) FontFamily.Monospace else FontFamily.Default,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
-        }
-        if (!loading) {
-            Icon(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun SettingsSheetContainer(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 0.dp,
-        shadowElevation = 16.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
+private fun SwitchRow(icon: Int, title: Int, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null) {
+    SettingRow(icon, title, Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange), subtitle,
+        iconColor = if (checked) carryAccent else MaterialTheme.colorScheme.onSurface) {
+        Switch(
+            checked, onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = carryAccent, checkedThumbColor = MaterialTheme.colorScheme.surface,
             ),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 22.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(MaterialTheme.colorScheme.outline),
-            )
-            Spacer(Modifier.height(14.dp))
-            content()
-        }
+        )
     }
 }
 
 @Composable
-private fun AppearanceSheet(
-    selected: AppThemeMode,
-    onSelect: (AppThemeMode) -> Unit,
-    modifier: Modifier = Modifier,
+private fun ActionRow(
+    icon: Int, title: Int, value: String? = null, enabled: Boolean = true, onClick: () -> Unit,
 ) {
-    SettingsSheetContainer(modifier = modifier) {
-        Text(
-            stringResource(R.string.settings_appearance),
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        Spacer(Modifier.height(14.dp))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.background,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth(),
+    SettingRow(icon, title, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
+        if (value != null) Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (enabled) Chevron()
+    }
+}
+
+@Composable
+private fun Chevron() {
+    Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun UpdateRow(snapshot: AppUpdateSnapshot, checkResult: Int?, onClick: () -> Unit) {
+    val phase = snapshot.phase
+    val busy = snapshot.checking || phase is AppUpdatePhase.Verifying
+    val status = when (phase) {
+        is AppUpdatePhase.Downloading -> if (phase.waitingLabel != null) stringResource(R.string.update_preparing_badge)
+            else stringResource(R.string.update_settings_downloading_badge, phase.percent)
+        is AppUpdatePhase.ReadyToInstall -> stringResource(R.string.update_settings_ready_badge)
+        is AppUpdatePhase.InstallFailed -> stringResource(R.string.update_failed_title)
+        is AppUpdatePhase.Available -> stringResource(R.string.settings_update_available_badge, phase.manifest.versionName)
+        is AppUpdatePhase.Verifying -> stringResource(R.string.update_install_verifying_title)
+        AppUpdatePhase.Idle -> if (snapshot.checking) null else checkResult?.let { stringResource(it) }
+    }
+    if (!busy && status == null) {
+        ActionRow(R.drawable.ic_update, R.string.hostlist_check_updates,
+            stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME), onClick = onClick)
+        return
+    }
+    val colors = MaterialTheme.colorScheme
+    SettingRow(
+        R.drawable.ic_update, R.string.hostlist_check_updates,
+        Modifier.clickable(enabled = phase !is AppUpdatePhase.Idle || !busy, role = Role.Button, onClick = onClick),
+        subtitle = status,
+        iconColor = when (phase) {
+            is AppUpdatePhase.ReadyToInstall -> colors.secondary
+            is AppUpdatePhase.InstallFailed -> colors.error
+            AppUpdatePhase.Idle -> colors.onSurface
+            else -> carryAccent
+        },
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = carryAccent)
+        else Chevron()
+    }
+}
+
+@Composable
+private fun AboutSheet(onDismiss: () -> Unit, onOpenGithub: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    CarrySheet(onDismiss) { close ->
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                val options = listOf(AppThemeMode.SYSTEM, AppThemeMode.LIGHT, AppThemeMode.DARK)
-                options.forEachIndexed { index, option ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clickable(role = Role.RadioButton, onClick = { onSelect(option) })
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            appearanceLabel(option),
-                            modifier = Modifier.weight(1f),
-                            fontSize = 15.sp,
-                            fontWeight = if (option == selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        if (option == selected) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_check),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+            SheetHeader(stringResource(R.string.settings_about_app), close)
+            Image(painterResource(R.drawable.ic_dsh_logo_clean), null,
+                Modifier.size(68.dp).background(Color.White, RoundedCornerShape(18.dp)).padding(5.dp))
+            Text(stringResource(R.string.hostlist_tagline), textAlign = TextAlign.Center, color = colors.onSurfaceVariant, fontSize = 14.sp)
+            Surface(color = colors.surfaceContainerHigh, shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    AboutValue(R.string.settings_about_version, stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME))
+                    HorizontalDivider()
+                    AboutValue(R.string.settings_about_engine, "GeckoView 150")
+                    HorizontalDivider()
+                    AboutValue(R.string.settings_about_license, "MIT")
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun AboutSheet(
-    onOpenGithub: () -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    SettingsSheetContainer(modifier = modifier) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Surface(
+            FilledTonalButton(
+                onClick = onOpenGithub, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer),
                 shape = RoundedCornerShape(16.dp),
-                color = Color.White,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                tonalElevation = 0.dp,
-                modifier = Modifier.size(56.dp),
             ) {
-                Box(modifier = Modifier.fillMaxSize().padding(4.dp)) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_dsh_logo_clean),
-                        contentDescription = stringResource(R.string.hostlist_logo_content_description),
-                        modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                stringResource(R.string.app_name),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                stringResource(R.string.hostlist_tagline),
-                fontSize = 12.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
-        Spacer(Modifier.height(16.dp))
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.background,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                AboutInfoRow(
-                    label = stringResource(R.string.settings_about_version),
-                    value = stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME),
-                    mono = true,
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                AboutInfoRow(
-                    label = stringResource(R.string.settings_about_engine),
-                    value = "GeckoView 150",
-                    mono = true,
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                AboutInfoRow(
-                    label = stringResource(R.string.settings_about_license),
-                    value = "MIT",
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Button(
-                onClick = onOpenGithub,
-                modifier = Modifier.weight(1f).height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.inverseSurface,
-                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-            ) {
-                Text(stringResource(R.string.hostlist_github_repo), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            }
-            OutlinedButton(
-                onClick = onClose,
-                modifier = Modifier.height(46.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
-                contentPadding = PaddingValues(horizontal = 18.dp),
-            ) {
-                Text(stringResource(R.string.action_close), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Icon(painterResource(R.drawable.ic_github), null, Modifier.size(19.dp))
+                Spacer(Modifier.width(9.dp))
+                Text(stringResource(R.string.hostlist_github_repo), fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
 @Composable
-private fun AboutInfoRow(label: String, value: String, mono: Boolean = false) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(label, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            value,
-            fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
+private fun AboutValue(label: Int, value: String) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(label), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
+        Text(value, fontWeight = FontWeight.Medium, fontSize = 14.sp)
     }
-}
-
-@Composable
-private fun appearanceLabel(mode: AppThemeMode): String = when (mode) {
-    AppThemeMode.SYSTEM -> stringResource(R.string.settings_appearance_system)
-    AppThemeMode.LIGHT -> stringResource(R.string.settings_appearance_light)
-    AppThemeMode.DARK -> stringResource(R.string.settings_appearance_dark)
 }
 
 internal fun formatCacheSize(bytes: Long): String {

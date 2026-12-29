@@ -39,7 +39,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -274,7 +273,6 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private var reserveBannerSpace = false
-    private var nextHostOrigin: String? = null
     private enum class StartupRetry { AVAILABLE, PENDING, USED }
     private var startupRetry = StartupRetry.AVAILABLE
     private val retryStartup = Runnable {
@@ -300,12 +298,15 @@ class SessionWebViewActivity : ComponentActivity() {
         syncSystemBarAppearance()
         refreshBackgroundNotifyUi()
         if (result.resultCode != RESULT_OK) return@registerForActivityResult
-        when (result.data?.getStringExtra(SettingsActivity.EXTRA_RESULT_ACTION)) {
-            SettingsActivity.ACTION_OPEN_HOST_LIST -> pickHost()
-            SettingsActivity.ACTION_OPEN_ROUTES -> openRoutes()
-            HostListActivity.ACTION_HOST_REMOVED -> returnToHostList()
-            SettingsActivity.ACTION_SWITCH_ROUTE -> {
-                changeConnectionMode(ConnectionMode.fromWire(result.data?.getStringExtra(SettingsActivity.EXTRA_CONNECTION_MODE)))
+        val selection = result.data ?: return@registerForActivityResult
+        when (selection.action) {
+            HostPickerActivity.ACTION_CURRENT_HOST -> {
+                // The launch picker doubles as a retry. Never reload a session that has since opened.
+                if (loading?.delay == Delay.STALLED || bootState?.stage == BootStage.FAILED) retryLoad()
+            }
+            HostPickerActivity.ACTION_HOST_REMOVED -> returnToHostList()
+            HostPickerActivity.ACTION_SWITCH_ROUTE -> {
+                changeConnectionMode(ConnectionMode.fromWire(selection.getStringExtra(HostPickerActivity.EXTRA_CONNECTION_MODE)))
             }
         }
     }
@@ -477,7 +478,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 Surface(color = MaterialTheme.colorScheme.surface) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = { returnToHostList() }) {
-                            Text(if (chinese) "切换电脑或重新扫码" else "Switch computer or rescan")
+                            Text(if (chinese) "切换设备或重新扫码" else "Switch device or rescan")
                         }
                         TextButton(onClick = { retryLoad() }) { Text(if (chinese) "重试" else "Retry") }
                     }
@@ -550,11 +551,8 @@ class SessionWebViewActivity : ComponentActivity() {
                         bootState = bootState,
                         stalled = loading?.delay == Delay.STALLED,
                         slow = loading?.delay == Delay.SLOW,
-                        hosts = remember(launchAttempt) { store.getAll() },
-                        currentOrigin = hostOrigin.ifEmpty { expectedOrigin },
                         onRetry = { retryLoad() },
-                        onSelectHost = { host -> switchToHost(host) },
-                        onOpenHostList = { returnToHostList() },
+                        onOpenHostList = ::pickHost,
                         onTransitionStart = { LaunchTiming.mark("launch_transition_start") },
                         onFinished = { hideLoadingImmediately() },
                         modifier = Modifier.fillMaxSize(),
@@ -1375,11 +1373,9 @@ class SessionWebViewActivity : ComponentActivity() {
         try {
             panelLauncher.launch(
                 Intent(this, SettingsActivity::class.java)
-                    .putExtra(SettingsActivity.EXTRA_FROM_SESSION, true)
                     .putExtra(SettingsActivity.EXTRA_OPEN_UPDATE, update)
                     .putExtra(SettingsActivity.EXTRA_HOST_ORIGIN, hostOrigin.ifEmpty { expectedOrigin })
-                    .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, activeOrigin.ifEmpty { hostOrigin })
-                    .putExtra(SettingsActivity.EXTRA_USING_DIRECT, directLatencyMs != null),
+                    .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, activeOrigin.ifEmpty { hostOrigin }),
             )
         } catch (_: Exception) {
             Toast.makeText(this, R.string.settings_open_failed, Toast.LENGTH_SHORT).show()
@@ -1450,11 +1446,7 @@ class SessionWebViewActivity : ComponentActivity() {
 
     internal fun pickHost() {
         val host = store.findByOrigin(hostOrigin) ?: return returnToHostList()
-        panelLauncher.launch(
-            Intent(this, HostListActivity::class.java)
-                .putExtra(HostListActivity.EXTRA_PICK_FOR_HOST, host.id)
-                .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true),
-        )
+        panelLauncher.launch(HostPickerActivity.intent(this, host.id))
     }
 
     internal fun returnToHostList() {
@@ -1509,17 +1501,6 @@ class SessionWebViewActivity : ComponentActivity() {
         requestedEntryOrigin = null
         startEntryProbe(store.findByOrigin(hostOrigin))
         engine?.loadInitial(retry = true)
-    }
-
-    private fun switchToHost(host: HostRecord) {
-        if (host.origin == hostOrigin || host.origin == expectedOrigin) {
-            retryLoad()
-            return
-        }
-        // This is a singleTop activity. Replace its launch intent without finishing the receiver.
-        nextHostOrigin = host.origin
-        setIntent(Intent(this, SessionWebViewActivity::class.java).putExtra(EXTRA_ORIGIN, host.origin))
-        recreate()
     }
 
     override fun onActionModeStarted(mode: ActionMode) {
@@ -1874,7 +1855,8 @@ class SessionWebViewActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         // A relaunch can restore the original singleTop intent. Never persist a pairing URL here.
-        nextHostOrigin?.let { outState.putString(STATE_NEXT_HOST, it) }
+        val savedHost = hostOrigin.takeIf { it.isNotEmpty() && !intent.hasExtra(EXTRA_PAIRING_URL) }
+        savedHost?.let { outState.putString(STATE_NEXT_HOST, it) }
     }
 
     override fun onDestroy() {

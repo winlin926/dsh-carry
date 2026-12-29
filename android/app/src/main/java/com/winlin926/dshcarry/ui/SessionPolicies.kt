@@ -144,7 +144,7 @@ internal object SessionLoadingCopy {
         if (chinese) "再滑一次退到后台" else "Swipe again to run in background"
 
     fun returnToHostsHint(chinese: Boolean): String =
-        if (chinese) "再滑一次返回主机列表" else "Swipe again to return to hosts"
+        if (chinese) "再滑一次返回设备列表" else "Swipe again to return to devices"
 
     /** Non-blocking copy for a route switch whose page-state restore was not confirmed. */
     fun routeRestoreNotice(notice: RouteSwitchConfirmation.Notice, chinese: Boolean): String = when {

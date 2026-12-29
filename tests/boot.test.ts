@@ -1619,7 +1619,7 @@ it('lets Android return to the host list and only pauses an explicitly revoked e
   socket.fire('close')
   f.answerWith(403, JSON.stringify({ code: 'unpaired' }))
   await settle()
-  const back = dialog(f.elements)!.children.find((child) => child.textContent === '切换电脑或重新扫码')!
+  const back = dialog(f.elements)!.children.find((child) => child.textContent === '切换设备或重新扫码')!
   back.onclick!()
   expect(openHostList).toHaveBeenCalledOnce()
   expect(reportAccessRevoked).not.toHaveBeenCalled()

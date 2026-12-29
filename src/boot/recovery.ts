@@ -117,7 +117,7 @@ export function installRecovery(options: {
     if (getNativeBridge()?.openHostList) {
       const back = document.createElement('button')
       back.type = 'button'
-      back.textContent = say('切换电脑或重新扫码', 'Switch computer or rescan')
+      back.textContent = say('切换设备或重新扫码', 'Switch device or rescan')
       back.onclick = () => getNativeBridge()?.openHostList?.()
       dialog.append(back)
     }

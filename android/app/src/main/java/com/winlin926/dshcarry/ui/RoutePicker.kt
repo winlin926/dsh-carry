@@ -74,11 +74,11 @@ internal fun SessionRouteDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RoutePickerSheet(
+private fun RoutePickerSheet(
     mode: ConnectionMode,
-    activeOrigin: String? = null,
-    directActive: Boolean = false,
-    direct: RouteProbe? = null,
+    activeOrigin: String?,
+    directActive: Boolean,
+    direct: RouteProbe?,
     routes: List<HostRouteState>,
     probing: Boolean,
     onReprobe: () -> Unit,
@@ -177,31 +177,42 @@ private fun RouteReading(label: String, active: Boolean, health: RouteHealth?, m
                 )
             }
         }
-        if (health == RouteHealth.ONLINE && ms != null) {
-            // Match latencyTone() in the mobile panel.
-            val tone = when {
-                ms < 100 -> colors.secondary
-                ms <= 300 -> if (rememberAppDarkTheme()) Color(0xFFE4AE75) else Color(0xFFA75D19)
-                else -> colors.error
-            }
-            Text(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(color = tone, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)) {
-                        append(ms.toString())
-                    }
-                    append(" ms")
-                },
-                fontSize = 13.sp, color = colors.onSurfaceVariant, style = TextStyle(fontFeatureSettings = "tnum"),
-            )
-        } else {
-            val status = when (health) {
-                RouteHealth.CHECKING -> R.string.hostlist_status_checking
-                RouteHealth.OFFLINE -> R.string.hostlist_status_offline
-                else -> R.string.hostlist_status_unknown
-            }
-            Text(stringResource(status), fontSize = 14.sp, color = colors.onSurfaceVariant)
-        }
+        RouteStatus(health, ms)
     }
+}
+
+@Composable
+internal fun RouteStatus(health: RouteHealth?, ms: Long?) {
+    if (health == RouteHealth.ONLINE && ms != null) {
+        LatencyText(ms)
+    } else {
+        val status = when (health) {
+            RouteHealth.CHECKING -> R.string.hostlist_status_checking
+            RouteHealth.OFFLINE -> R.string.hostlist_status_offline
+            else -> R.string.hostlist_status_unknown
+        }
+        Text(stringResource(status), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun LatencyText(ms: Long) {
+    val colors = MaterialTheme.colorScheme
+    // Match latencyTone() in the mobile panel.
+    val tone = when {
+        ms < 100 -> colors.secondary
+        ms <= 300 -> if (rememberAppDarkTheme()) Color(0xFFE4AE75) else Color(0xFFA75D19)
+        else -> colors.error
+    }
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = tone, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)) {
+                append(ms.toString())
+            }
+            append(" ms")
+        },
+        fontSize = 13.sp, color = colors.onSurfaceVariant, style = TextStyle(fontFeatureSettings = "tnum"),
+    )
 }
 
 @Composable
@@ -214,7 +225,7 @@ internal fun connectionModeLabel(mode: ConnectionMode) = stringResource(
 )
 
 @Composable
-internal fun ConnectionOptions(selected: ConnectionMode, onPick: (ConnectionMode) -> Unit) {
+private fun ConnectionOptions(selected: ConnectionMode, onPick: (ConnectionMode) -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ConnectionMode.entries.forEach { mode ->

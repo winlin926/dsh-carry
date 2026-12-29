@@ -7,12 +7,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwitchColors
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.core.view.WindowCompat
 import com.winlin926.dshcarry.data.AppThemePolicy
@@ -127,23 +126,14 @@ internal fun Activity.syncSystemBarIcons(darkTheme: Boolean = isNightMode(resour
     }
 }
 
-/**
- * Shared semantic switch colors: checked track/border use secondary (#16845C light / #52C997 dark)
- * with a white thumb in both themes; unchecked states keep the neutral Material gray defaults.
- */
-@Composable
-fun dshSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = Color.White,
-    checkedTrackColor = MaterialTheme.colorScheme.secondary,
-    checkedBorderColor = MaterialTheme.colorScheme.secondary,
-)
+internal val pageTint = Brush.verticalGradient(0f to Color(0x0A4693DF), .32f to Color.Transparent)
 
-/** Self-hosted route badge colors from the host-list design tokens. */
-@Composable
-fun dshSelfHostContainer(): Color = if (rememberAppDarkTheme()) Color(0xFF1B324A) else Color(0xFFE6F1FB)
+internal val carryAccent: Color
+    @Composable get() = if (rememberAppDarkTheme()) Color(0xFFF2997E) else Color(0xFFCC5733)
 
-@Composable
-fun dshOnSelfHostContainer(): Color = if (rememberAppDarkTheme()) Color(0xFF93C5FD) else Color(0xFF1D5C96)
+internal val pairingBlue = Color(0xFF1068C8)
+internal val pairingAccent: Color
+    @Composable get() = if (rememberAppDarkTheme()) Color(0xFF73C2FF) else pairingBlue
 
 /** DSH page canvas behind the edge-to-edge WebView: white in light, matching the pairing page in dark. */
 @Composable

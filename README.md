@@ -24,7 +24,7 @@
 ## Quick start
 
 1. On your computer, open **Plugins → Add Plugin** in DSH, install [`@winlin926/dsh-carry`](https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/), and restart DSH.
-2. Connect both devices to the same Wi-Fi. Open **Remote Control → Connection & Devices** and click **Enable**. When **Same Wi-Fi only** appears, scan with your phone camera to open a browser, or tap **Scan** in the [Android app](#android-app).
+2. Connect both devices to the same Wi-Fi. Open **Remote Control → Connection & Devices** and click **Enable**. When **Same Wi-Fi only** appears, scan with your phone camera to open a browser, or tap **Add device → Scan to add** in the [Android app](#android-app).
 3. Check the device name on the computer and click **Allow**. A paired device shares your DSH permissions. Approve only your own devices and keep pairing codes and links private.
 
 ![](assets/carry-en.png)
@@ -56,7 +56,11 @@ Android 8.0+ (`arm64-v8a`) supports saved computers, automatic reconnection, and
 
 Click **Get the App** on the computer and scan the download code with your camera, or get the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases). Scan the pairing code inside the app and approve it separately. Existing browser pairings stay active.
 
-Press Back twice within two seconds on the main chat screen to return to the computer list. Reopen the same computer within two minutes to reuse the page when available. If it needs to reload, the app can preview a saved plain-text draft after verifying the computer and try to restore your conversation and reading position. Let uploads finish before leaving.
+On **Devices**, tap the computer image to open chat. The icon beside **Other devices** switches between grid and list views. The app remembers your choice. Tap **Add device** in the grid or **+** below the list to scan a code, paste a pairing link or enter an address. Tap the question mark at the top of **Add device** for the pairing guide.
+
+Tap the gear on **Devices** to open **Settings**. Under **Appearance**, tap **System**, **Light** or **Dark** to switch themes. You can also manage auto-connect and background alerts or clear the web cache. Open **Device details** to see each computer’s connection mode and route latency.
+
+Press Back twice within two seconds on the main chat screen to return to **Devices**. Reopen the same computer within two minutes to reuse the page when available. If it needs to reload, the app can preview a saved plain-text draft after verifying the computer and try to restore your conversation and reading position. Let uploads finish before leaving.
 
 Each computer defaults to **Automatic**. When you leave Wi-Fi, the app checks allowed public routes in parallel. If both the app and computer plugin support background switching, your page stays open and the session reconnects automatically. The app compares routes again when Wi-Fi returns. Older versions may reload the page and try to restore your conversation and plain-text draft.
 
@@ -66,9 +70,9 @@ Open **Remote Control** in the mobile browser or app to see your computer, activ
 
 Use the quick controls to keep your computer awake, manage notifications or keep your phone screen on. **Keep computer awake** responds immediately. A dot inside the switch means the computer has yet to confirm the change. The dot stays visible if you reopen the panel while it's saving. If the change fails, the switch returns to its previous state.
 
-In the app, tap the computer name to open the list. Press Back or pick the same computer to return to the original panel. Press Back again to return to the chat.
+In the app, tap the computer name in **Remote Control** to switch devices. Tap the current device, swipe down or press Back to return to the same panel.
 
-In the app, open **Connection mode** or tap **Check again** to measure allowed LAN, public and relay entries in parallel with any established direct connection. Results appear as they arrive. **Active** marks the route in use. Checks respect **LAN only** and **Public only**. Older preferences migrate to Automatic. If a mode is unavailable, change it in the computer’s details in the list.
+In the app, open **Connection mode** or tap **Check again** to measure allowed LAN, public and relay entries in parallel with any established direct connection. Results appear as they arrive. **Active** marks the route in use. Checks respect **LAN only** and **Public only**. Older preferences migrate to Automatic. If a mode is unavailable, change it in **Device details**.
 
 After public HTTPS pairing, compatible computers issue the app separate LAN access. Once prepared, the app can try the LAN even if the public entry goes offline. Use plain HTTP only on trusted networks. Browsers can compare the current entry with an available WebRTC connection. Restrictions apply to the open entry and are saved locally.
 

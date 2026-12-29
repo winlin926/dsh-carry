@@ -125,7 +125,7 @@
   overflow: clip;
   min-height: 110px;
   padding: 11px 22px 11px 21px;
-  background: linear-gradient(112deg, transparent 18%, #d977570e 60%, #d9775719);
+  background: linear-gradient(108deg, transparent 17%, #158bd609 54%, #158bd61d);
   border-radius: var(--m-connection-radius) var(--m-connection-radius) 0 0;
 }
 
@@ -214,23 +214,29 @@
   line-height: 32px;
 }
 
-/* The ripple follows the reading, and settles once when it first appears. */
-.dsrc-m-host .dsrc-m-latency::before {
+/* Offset the two waves so the rings keep expanding behind the reading. */
+.dsrc-m-host .dsrc-m-latency::before,
+.dsrc-m-host .dsrc-m-latency::after {
   content: "";
   position: absolute;
   inset: -125px;
   z-index: -1;
   background: radial-gradient(circle,
-    #d977570d 25px, #d9775724 42px, #d97757b8 45px, #d9775738 46px,
-    #d9775719 59px, #d9775780 62px, #d977571a 63px,
-    #d977570e 79px, #d9775759 83px, #d977570d 84px,
-    #d9775708 103px, #d9775733 109px, #d9775706 110px,
-    transparent 133px, #d9775715 139px, transparent 140px);
+    transparent 35px, #158bd63d 49px, transparent 50px,
+    #158bd610 59px, #158bd68c 69px, transparent 70px,
+    #158bd619 82px, #158bd659 97px, transparent 98px,
+    #158bd610 113px, #158bd633 136px, transparent 137px);
   mask-image: linear-gradient(90deg, transparent, black 36%);
-  animation: var(--rc-motion, dsrc-ripple-in .85s cubic-bezier(.18,.75,.25,1));
+  animation: var(--rc-motion, dsrc-ripple 4.8s linear infinite);
 }
-@keyframes dsrc-ripple-in {
-  from { opacity: 0; transform: scale(.78); }
+.dsrc-m-host .dsrc-m-latency::after {
+  opacity: 0;
+  animation-delay: -2.4s;
+}
+@keyframes dsrc-ripple {
+  from { opacity: 0; transform: scale(.51); }
+  50% { opacity: 1; transform: scale(.714); }
+  to { opacity: 0; transform: scale(1); }
 }
 .dsrc-m-latency[data-tone="good"] { --m-tone: var(--rc-teal); }
 .dsrc-m-latency[data-tone="fair"] { --m-tone: var(--rc-warm); }

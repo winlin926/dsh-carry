@@ -166,8 +166,8 @@ class SessionLoadingPolicyTest {
         assertFalse(SessionLoadingCopy.isChinese(null))
         assertEquals("再滑一次退到后台", SessionLoadingCopy.exitHint(true))
         assertEquals("Swipe again to run in background", SessionLoadingCopy.exitHint(false))
-        assertEquals("再滑一次返回主机列表", SessionLoadingCopy.returnToHostsHint(true))
-        assertEquals("Swipe again to return to hosts", SessionLoadingCopy.returnToHostsHint(false))
+        assertEquals("再滑一次返回设备列表", SessionLoadingCopy.returnToHostsHint(true))
+        assertEquals("Swipe again to return to devices", SessionLoadingCopy.returnToHostsHint(false))
     }
 
     @Test

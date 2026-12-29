@@ -17,9 +17,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,7 +34,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +58,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,7 +69,6 @@ import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.engine.BootStage
 import com.winlin926.dshcarry.engine.SessionBootState
-import com.winlin926.dshcarry.model.HostRecord
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -150,8 +146,6 @@ private data class LaunchPalette(
     val count: Color,
     val card: Color,
     val cardBorder: Color,
-    val surface: Color,
-    val scrim: Color,
     val ripple: Color,
     val glow: Color,
     val primaryButton: Color,
@@ -168,8 +162,6 @@ private fun launchPalette(dark: Boolean): LaunchPalette {
             count = Color(0xFF68CFFF),
             card = Color(0xFF0F1D38),
             cardBorder = Color(0xFF94C5FF).copy(alpha = 0.11f),
-            surface = Color(0xFF081122),
-            scrim = Color(0xFF02060F).copy(alpha = 0.62f),
             ripple = Color(0xFF00D0FE),
             glow = Color(0xFF00D0FE).copy(alpha = 0.22f),
             primaryButton = Color(0xFF00C4FA),
@@ -184,8 +176,6 @@ private fun launchPalette(dark: Boolean): LaunchPalette {
             count = Color(0xFF2055B3),
             card = Color(0xFFFFFFFF),
             cardBorder = Color(0xFF0F1F44).copy(alpha = 0.07f),
-            surface = Color(0xFFF6F9FD),
-            scrim = Color(0xFF0A1224).copy(alpha = 0.34f),
             ripple = Color(0xFF00C4FA),
             glow = Color(0xFF00D0FE).copy(alpha = 0.16f),
             primaryButton = Color(0xFF0E9CE4),
@@ -200,10 +190,7 @@ internal fun SessionLaunchExperience(
     bootState: SessionBootState?,
     stalled: Boolean,
     slow: Boolean,
-    hosts: List<HostRecord>,
-    currentOrigin: String,
     onRetry: () -> Unit,
-    onSelectHost: (HostRecord) -> Unit,
     onOpenHostList: () -> Unit,
     modifier: Modifier = Modifier,
     onTransitionStart: () -> Unit = {},
@@ -228,8 +215,6 @@ internal fun SessionLaunchExperience(
     var progressVisible by remember { mutableStateOf(false) }
     var targetProgress by remember { mutableFloatStateOf(0f) }
     var flying by remember { mutableStateOf(false) }
-    var showHostSheet by remember { mutableStateOf(false) }
-    BackHandler(enabled = showHostSheet) { showHostSheet = false }
 
     val wake = remember { Animatable(if (firstRun) 1f else 0f) }
     val spin = remember { Animatable(0f) }
@@ -544,7 +529,7 @@ internal fun SessionLaunchExperience(
                             Text(
                                 caption,
                                 maxLines = 3,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).alignByBaseline(),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
@@ -589,126 +574,13 @@ internal fun SessionLaunchExperience(
                                     onClick = onRetry,
                                 )
                                 LaunchPillButton(
-                                    label = if (chinese) "切换电脑" else "Switch computer",
+                                    label = stringResource(R.string.update_switch_host_action),
                                     primary = false,
                                     palette = palette,
-                                    onClick = { if (hosts.size > 1) showHostSheet = true else onOpenHostList() },
+                                    onClick = onOpenHostList,
                                 )
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showHostSheet,
-            enter = fadeIn(tween(250)),
-            exit = fadeOut(tween(200)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(palette.scrim)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { showHostSheet = false },
-                    ),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                AnimatedVisibility(
-                    visible = showHostSheet,
-                    enter = slideInVertically(tween(340, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it },
-                    exit = slideOutVertically(tween(220)) { it },
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                            .background(palette.card)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            )
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .padding(bottom = 6.dp)
-                                .size(width = 36.dp, height = 4.dp)
-                                .clip(CircleShape)
-                                .background(palette.textPrimary.copy(alpha = 0.22f)),
-                        )
-                        Text(
-                            if (chinese) "切换桌面主机" else "Switch computer",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.textPrimary,
-                            modifier = Modifier.padding(bottom = 2.dp),
-                        )
-                        hosts.forEach { host ->
-                            val isCurrent = host.origin == currentOrigin
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(palette.surface)
-                                    .border(1.dp, if (isCurrent) palette.primaryButton else palette.cardBorder, RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        showHostSheet = false
-                                        onSelectHost(host)
-                                    }
-                                    .padding(horizontal = 13.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        host.name,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        host.origin.removePrefix("https://").removePrefix("http://"),
-                                        fontSize = 11.sp,
-                                        color = palette.textMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (isCurrent) {
-                                    Text(
-                                        if (chinese) "当前" else "Current",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.primaryButton,
-                                    )
-                                }
-                            }
-                        }
-                        Text(
-                            if (chinese) "管理全部主机" else "Manage all computers",
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .clip(CircleShape)
-                                .clickable {
-                                    showHostSheet = false
-                                    onOpenHostList()
-                                }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.primaryButton,
-                        )
                     }
                 }
             }

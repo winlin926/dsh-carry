@@ -2,13 +2,10 @@ package com.winlin926.dshcarry.ui
 
 import android.app.Activity
 import android.app.ActivityOptions
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.os.Bundle
-import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.SystemClock
@@ -18,53 +15,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
@@ -76,26 +29,17 @@ import com.winlin926.dshcarry.engine.ParkedSession
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteView
 import com.winlin926.dshcarry.net.DiscoveryClient
-import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.PairingLaunch
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.update.ApkInstallPolicy
 import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
-import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.ManualCheckOutcome
-import com.winlin926.dshcarry.update.UpdateManifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.net.URI
-import java.util.Locale
-
-private const val MINUTE_MS = 60_000L
-private const val HOUR_MS = 60L * MINUTE_MS
-private const val DAY_MS = 24L * HOUR_MS
 
 /** Pure duplicate-launcher policy: a non-root HostList started from the home icon must bow out. */
 internal object HostListLaunchPolicy {
@@ -133,11 +77,26 @@ internal enum class HostListBack {
     }
 }
 
-class HostListActivity : ComponentActivity() {
+/** A translucent picker keeps the session visible without moving selection into the browser. */
+class HostPickerActivity : HostListActivity() {
+    companion object {
+        const val ACTION_CURRENT_HOST = "current_host"
+        const val ACTION_HOST_REMOVED = "host_removed"
+        const val ACTION_SWITCH_ROUTE = "switch_route"
+        const val EXTRA_CONNECTION_MODE = "connection_mode"
+
+        fun intent(context: Context, hostId: String) = Intent(context, HostPickerActivity::class.java)
+            .putExtra(HostListActivity.EXTRA_PICK_FOR_HOST, hostId)
+            .putExtra(HostListActivity.EXTRA_SKIP_AUTO_CONNECT, true)
+    }
+}
+
+open class HostListActivity : ComponentActivity() {
     private val pickingFor get() = intent.getStringExtra(EXTRA_PICK_FOR_HOST)
+    private val displayPrefs by lazy { getSharedPreferences("dsh_carry_app_prefs", MODE_PRIVATE) }
+    private var grid by mutableStateOf(true)
     private lateinit var store: HostStore
     private val probes = RouteProbes(::updateDiscovery)
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
     private var contentRendered = false
     private var awaitingSessionReturn = false
@@ -216,6 +175,9 @@ class HostListActivity : ComponentActivity() {
         if (source.getBooleanExtra(EXTRA_INSTALL_READY_UPDATE, false) || source.action == ACTION_INSTALL_READY_UPDATE) {
             installReadyUpdateRequested = true
         }
+        if (source.getBooleanExtra(EXTRA_OPEN_MANUAL, false)) {
+            openManualSignal++
+        }
         source.getStringExtra(EXTRA_UPDATE_HOST_ORIGIN)?.trim()?.takeIf { it.isNotEmpty() }?.let {
             preferredUpdateHostOrigin = it
         }
@@ -225,9 +187,15 @@ class HostListActivity : ComponentActivity() {
         if (contentRendered) return
         contentRendered = true
         setContent {
-            DshCarryTheme {
-                HostListRedesigned(
+            DshOverlayTheme {
+                DeviceScreen(
                     hosts = hosts,
+                    currentId = pickingFor,
+                    grid = grid,
+                    onToggleLayout = {
+                        grid = !grid
+                        displayPrefs.edit().putBoolean(KEY_DEVICE_GRID, grid).apply()
+                    },
                     probeStates = probes.entries,
                     updateSnapshot = updateSnapshot,
                     showUpdateSheet = showUpdateSheet,
@@ -235,10 +203,12 @@ class HostListActivity : ComponentActivity() {
                     openManualSignal = openManualSignal,
                     onRefresh = { refresh(userInitiated = true) },
                     onOpenSettings = {
-                        startActivity(Intent(this@HostListActivity, SettingsActivity::class.java))
+                        val current = pickingFor?.let { id -> hosts.firstOrNull { it.id == id } }
+                        startActivity(Intent(this@HostListActivity, SettingsActivity::class.java)
+                            .putExtra(SettingsActivity.EXTRA_HOST_ORIGIN, current?.origin))
                     },
                     onScan = { qrScanLauncher.launch(Intent(this@HostListActivity, QrScanActivity::class.java)) },
-                    onOpenHost = { host, view -> openHostWithView(host, view) },
+                    onOpenHost = ::openHostWithView,
                     onRename = { id, name ->
                         val ok = store.rename(id, name)
                         if (ok) reloadHosts()
@@ -248,7 +218,8 @@ class HostListActivity : ComponentActivity() {
                     onSelectMode = { id, mode ->
                         if (id == pickingFor) {
                             // The live session checks for drafts and transfers before committing a new mode.
-                            setResult(RESULT_OK, SettingsActivity.routeSelection(mode))
+                            setResult(RESULT_OK, Intent(HostPickerActivity.ACTION_SWITCH_ROUTE)
+                                .putExtra(HostPickerActivity.EXTRA_CONNECTION_MODE, mode.wire))
                             finish()
                         } else if (store.setConnectionMode(id, mode)) {
                             refresh()
@@ -259,18 +230,17 @@ class HostListActivity : ComponentActivity() {
                     onDelete = { id ->
                         val ok = store.delete(id)
                         if (ok && id == pickingFor) {
-                            setResult(RESULT_OK, Intent().putExtra(SettingsActivity.EXTRA_RESULT_ACTION, ACTION_HOST_REMOVED))
+                            setResult(RESULT_OK, Intent(HostPickerActivity.ACTION_HOST_REMOVED))
                             finish()
                         } else if (ok) refresh()
                         else Toast.makeText(this, R.string.hostlist_error_delete_failed, Toast.LENGTH_SHORT).show()
                         ok
                     },
-                    onOpenOrigin = { origin -> openOrigin(origin) },
-                    onOpenPairing = { url ->
-                        HostUrlPolicy.parsePairingUrl(url)?.let { link ->
-                            PairingLaunch.start(this@HostListActivity, link)
-                        }
+                    onOpenOrigin = { origin ->
+                        if (pickingFor != null && store.findByOriginOrRoute(origin)?.id == pickingFor) finish()
+                        else openOrigin(origin)
                     },
+                    onOpenPairing = { PairingLaunch.start(this@HostListActivity, it) },
                     onOpenUpdateSheet = {
                         if (updateSnapshot.phase !is AppUpdatePhase.Idle) {
                             showUpdateSheet = true
@@ -319,6 +289,7 @@ class HostListActivity : ComponentActivity() {
         syncSystemBarIcons()
         // The session we just launched is still in front on the first pass; onPause clears this flag.
         if (awaitingSessionReturn) return
+        grid = displayPrefs.getBoolean(KEY_DEVICE_GRID, true)
         renderHostListContent()
         refresh()
         scheduleEnginePrewarmIfNeeded()
@@ -468,6 +439,11 @@ class HostListActivity : ComponentActivity() {
     }
 
     private fun openHostWithView(host: HostRecord, view: HostRouteView) {
+        if (host.id == pickingFor) {
+            setResult(RESULT_OK, Intent(HostPickerActivity.ACTION_CURRENT_HOST))
+            finish()
+            return
+        }
         val candidateEntry = view.fastest?.route?.origin?.takeIf { active ->
             active != host.origin && !store.isRevoked(active) &&
                 RouteAccess.candidate(host, active, store.findByOrigin(active)) != null
@@ -476,7 +452,6 @@ class HostListActivity : ComponentActivity() {
     }
 
     private fun openOrigin(origin: String, entryOrigin: String? = null) {
-        if (pickingFor != null && store.findByOriginOrRoute(origin)?.id == pickingFor) return finish()
         val intent = Intent(this, SessionWebViewActivity::class.java)
             .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin)
         if (entryOrigin != null) intent.putExtra(SessionWebViewActivity.EXTRA_ENTRY_ORIGIN, entryOrigin)
@@ -527,15 +502,15 @@ class HostListActivity : ComponentActivity() {
     override fun onDestroy() {
         cancelEnginePrewarm()
         probes.close()
-        mainHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     companion object {
+        private const val KEY_DEVICE_GRID = "device_grid"
         const val EXTRA_PICK_FOR_HOST = "pick_for_host"
-        const val ACTION_HOST_REMOVED = "host_removed"
         /** Pass as true when returning to the list from a session so it never auto-opens the host again. */
         const val EXTRA_SKIP_AUTO_CONNECT = "skip_auto_connect"
+        const val EXTRA_OPEN_MANUAL = "open_manual"
         const val EXTRA_OPEN_UPDATE_CHECK = "open_update_check"
         const val EXTRA_OPEN_UPDATE_SHEET = "open_update_sheet"
         const val EXTRA_INSTALL_READY_UPDATE = "install_ready_update"
@@ -543,239 +518,4 @@ class HostListActivity : ComponentActivity() {
         const val ACTION_OPEN_UPDATE_SHEET = "com.winlin926.dshcarry.action.OPEN_UPDATE_SHEET"
         const val ACTION_INSTALL_READY_UPDATE = "com.winlin926.dshcarry.action.INSTALL_READY_UPDATE"
     }
-}
-
-@Composable
-private fun SecondaryPageTopBar(title: String, onBack: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                painter = painterResource(R.drawable.ic_arrow_back),
-                contentDescription = stringResource(R.string.action_back),
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        Text(
-            title,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-    }
-}
-
-@Composable
-internal fun ManualConnectScreen(
-    onBack: () -> Unit,
-    onOpenPairing: (String) -> Unit,
-    onOpenOrigin: (String) -> Unit,
-) {
-    val context = LocalContext.current
-    val resources = context.resources
-    var input by rememberSaveable { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    val submitInput: () -> Unit = {
-        error = submitManualInput(input, onOpenPairing, onOpenOrigin, resources)
-    }
-    Column(
-        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).imePadding(),
-    ) {
-        SecondaryPageTopBar(title = stringResource(R.string.hostlist_manual_dialog_title), onBack = onBack)
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Text(
-                    stringResource(R.string.hostlist_manual_dialog_label),
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BasicTextField(
-                            value = input,
-                            onValueChange = {
-                                input = it
-                                error = null
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { submitInput() }),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
-                            decorationBox = { innerTextField ->
-                                Box {
-                                    if (input.isEmpty()) {
-                                        Text(
-                                            stringResource(R.string.hostlist_manual_dialog_placeholder),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Surface(
-                            onClick = {
-                                try {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    val clip = clipboard?.primaryClip
-                                    if (clip != null && clip.itemCount > 0) {
-                                        val pasted = clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
-                                        if (pasted.isNotEmpty()) {
-                                            input = pasted
-                                            error = null
-                                        }
-                                    }
-                                } catch (_: Exception) {
-                                    // Clipboard access can be unavailable while the app is not in the foreground.
-                                }
-                            },
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            tonalElevation = 0.dp,
-                        ) {
-                            Text(
-                                stringResource(R.string.action_paste),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-                error?.let { message ->
-                    Text(
-                        message,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-            Button(
-                onClick = submitInput,
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(
-                    stringResource(R.string.action_connect),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-    }
-}
-
-internal fun formatUpdateSize(bytes: Long): String = when {
-    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-    else -> "$bytes B"
-}
-
-internal fun releaseNotesForCurrentLocale(resources: Resources, manifest: UpdateManifest): String {
-    val language = resources.configuration.locales[0].language.lowercase(Locale.ROOT)
-    return if (language.startsWith("zh")) manifest.notes.zh else manifest.notes.en
-}
-
-
-/** Returns a localized error message, or null when the input was accepted and dispatched. */
-private fun submitManualInput(
-    rawInput: String,
-    onOpenPairing: (String) -> Unit,
-    onOpenOrigin: (String) -> Unit,
-    resources: Resources,
-): String? {
-    val raw = rawInput.trim()
-    if (raw.isEmpty()) return resources.getString(R.string.hostlist_error_empty)
-    if (looksLikePairingAttempt(raw)) {
-        val link = HostUrlPolicy.parsePairingUrl(raw)
-            ?: return resources.getString(R.string.hostlist_error_invalid_pairing)
-        onOpenPairing(link.url)
-        return null
-    }
-    val candidate = if (raw.contains("://")) raw else {
-        val guessed = runCatching { URI("http://$raw") }.getOrNull()
-        val useHttp = guessed?.host != null && HostUrlPolicy.isPrivateOrLoopbackHost(guessed.host) && guessed.port != 443
-        if (useHttp) "http://$raw" else "https://$raw"
-    }
-    val origin = HostUrlPolicy.normalizeHostOrigin(candidate)
-        ?: return resources.getString(R.string.hostlist_error_invalid_address)
-    onOpenOrigin(origin)
-    return null
-}
-
-private fun looksLikePairingAttempt(raw: String): Boolean {
-    val lower = raw.lowercase(Locale.ROOT)
-    if (lower.startsWith("/pair") || lower.startsWith("#pair") || lower.startsWith("#v=")) return true
-    if (lower.contains("/pair#") || lower.contains("/pair?") || lower.contains("#pair=") || lower.contains("ticket=")) return true
-    return try {
-        val uri = URI(raw)
-        val path = uri.rawPath ?: ""
-        val fragment = uri.rawFragment ?: ""
-        path == "/pair" || path.endsWith("/pair") || fragment.contains("pair=") || fragment.contains("ticket=") || fragment.startsWith("v=")
-    } catch (_: Exception) {
-        false
-    }
-}
-
-@Composable
-internal fun DeleteDialog(host: HostRecord, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        title = { Text(stringResource(R.string.hostlist_delete_dialog_title)) },
-        text = {
-            Text(stringResource(R.string.hostlist_delete_dialog_text, host.name))
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            ) {
-                Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-            ) { Text(stringResource(R.string.action_cancel)) }
-        },
-    )
 }

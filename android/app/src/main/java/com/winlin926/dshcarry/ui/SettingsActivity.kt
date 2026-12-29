@@ -1,29 +1,26 @@
 package com.winlin926.dshcarry.ui
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemeMode
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
-import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.notify.NotificationMonitorService
@@ -32,21 +29,19 @@ import com.winlin926.dshcarry.update.ApkInstallPolicy
 import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
-import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.ManualCheckOutcome
-import com.winlin926.dshcarry.update.UpdateManifest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Full-screen native settings shared by both HostListActivity and SessionWebViewActivity. */
 class SettingsActivity : ComponentActivity() {
     private lateinit var store: HostStore
-    private val probes = RouteProbes()
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    private var fromSession = false
     private var hostOrigin: String? = null
     private var activeOrigin: String? = null
 
-    private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
+    private var notificationHost by mutableStateOf<HostRecord?>(null)
+    private var multipleHosts by mutableStateOf(false)
     private var autoConnectLastHost by mutableStateOf(false)
     private var backgroundKeepAlive by mutableStateOf(false)
     private var notificationTarget by mutableStateOf<String?>(null)
@@ -87,13 +82,10 @@ class SettingsActivity : ComponentActivity() {
         syncSystemBarIcons()
 
         store = HostStore(applicationContext)
-        fromSession = intent?.getBooleanExtra(EXTRA_FROM_SESSION, false) == true
         hostOrigin = intent?.getStringExtra(EXTRA_HOST_ORIGIN)?.let { HostUrlPolicy.normalizeHostOrigin(it) }
         activeOrigin = intent?.getStringExtra(EXTRA_ACTIVE_ORIGIN)?.let { HostUrlPolicy.normalizeHostOrigin(it) }
 
-        reloadState()
         refreshCacheSize()
-        startRouteProbes()
         if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true) {
             handleCheckUpdatesTap()
         } else if (!BuildConfig.DEBUG) {
@@ -102,65 +94,53 @@ class SettingsActivity : ComponentActivity() {
 
         setContent {
             DshCarryTheme {
-                val currentHost = resolveCurrentHost()
                 SettingsScreen(
-                    fromSession = fromSession,
-                    hosts = hosts,
-                    currentHost = currentHost,
-                    activeOrigin = activeOrigin,
-                    usingDirect = intent.getBooleanExtra(EXTRA_USING_DIRECT, false),
-                    probeStates = probes.entries,
-                    probingRoutes = probes.checking,
                     autoConnectLastHost = autoConnectLastHost,
                     backgroundKeepAlive = backgroundKeepAlive,
-                    notificationTarget = if (hosts.size > 1) {
-                        if (backgroundKeepAlive) notificationTarget else currentHost?.name
-                    } else null,
-                    batteryOptimizationIgnored = batteryOptimizationIgnored,
+                    notificationTarget = when {
+                        !multipleHosts -> null
+                        backgroundKeepAlive -> notificationTarget
+                        else -> notificationHost?.name
+                    },
+                    showBatteryHint = backgroundKeepAlive && !batteryOptimizationIgnored,
                     themeMode = AppThemeState.mode,
                     cacheBytes = cacheBytes,
                     clearingCache = clearingCache,
                     updateSnapshot = updateSnapshot,
                     checkResult = checkResult,
-                    showUpdateSheet = showUpdateSheet,
                     onBack = { finish() },
-                    onSwitchHost = {
-                        setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_OPEN_HOST_LIST))
-                        finish()
-                    },
-                    onSessionRoutes = {
-                        setResult(RESULT_OK, Intent().putExtra(EXTRA_RESULT_ACTION, ACTION_OPEN_ROUTES))
-                        finish()
-                    },
-                    onReprobeRoutes = { startRouteProbes() },
-                    onSelectRoute = ::handleSelectRoute,
                     onAutoConnectChange = { enabled ->
                         store.setAutoConnectLastHost(enabled)
                         if (enabled) store.setStayOnHostList(false)
                         autoConnectLastHost = enabled
                     },
-                    onBackgroundKeepAliveChange = { enabled -> updateBackgroundKeepAlive(enabled) },
+                    onBackgroundKeepAliveChange = ::updateBackgroundKeepAlive,
                     onBatteryOptimizationClick = { AppUpdateHelper.openBatteryOptimizationSettings(this) },
-                    onThemeModeChange = { next -> applyThemeMode(next) },
-                    onClearCache = { clearWebCache() },
-                    onCheckUpdates = { handleCheckUpdatesTap() },
-                    onDismissUpdateSheet = { showUpdateSheet = false },
-                    onStartOrInstallUpdate = { manifest, method ->
-                        val chosen = method ?: ApkInstallPolicy.preferredMethod()
-                        showUpdateSheet = true
-                        AppUpdateManager.startOrInstall(
-                            activity = this,
-                            manifest = manifest,
-                            preferredOrigin = activeOrigin ?: hostOrigin,
-                            method = chosen,
-                        )
-                    },
-                    onMoveUpdateToBackground = { AppUpdateManager.moveDownloadToBackground() },
-                    onCancelUpdateDownload = { AppUpdateManager.cancelDownload(this) },
-                    onSkipUpdateVersion = { manifest -> AppUpdateManager.skipVersion(this, manifest.versionCode) },
-                    onOpenReleases = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.RELEASES_URL) },
+                    onThemeModeChange = ::applyThemeMode,
+                    onClearCache = ::clearWebCache,
+                    onCheckUpdates = ::handleCheckUpdatesTap,
                     onOpenGithub = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.REPOSITORY_URL) },
                 )
+                if (showUpdateSheet) {
+                    BackHandler {
+                        if (updateSnapshot.phase is AppUpdatePhase.Downloading) AppUpdateManager.moveDownloadToBackground()
+                        showUpdateSheet = false
+                    }
+                    AppUpdateBottomSheet(
+                        phase = updateSnapshot.phase,
+                        onDismiss = { showUpdateSheet = false },
+                        onStartOrInstall = { manifest, method ->
+                            AppUpdateManager.startOrInstall(
+                                activity = this, manifest = manifest, preferredOrigin = activeOrigin ?: hostOrigin,
+                                method = method ?: ApkInstallPolicy.preferredMethod(),
+                            )
+                        },
+                        onMoveToBackground = { AppUpdateManager.moveDownloadToBackground() },
+                        onCancelDownload = { AppUpdateManager.cancelDownload(this) },
+                        onSkipVersion = { AppUpdateManager.skipVersion(this, it.versionCode) },
+                        onOpenReleases = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.RELEASES_URL) },
+                    )
+                }
             }
         }
     }
@@ -181,7 +161,6 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!::store.isInitialized) return
         syncSystemBarIcons()
         reloadState()
     }
@@ -191,39 +170,17 @@ class SettingsActivity : ComponentActivity() {
         syncSystemBarIcons()
     }
 
-    override fun onDestroy() {
-        probes.close()
-        mainHandler.removeCallbacksAndMessages(null)
-        super.onDestroy()
-    }
-
     private fun reloadState() {
-        hosts = store.getAll()
+        val hosts = store.getAll()
+        fun hostFor(origin: String) = hosts.firstOrNull { it.origin == origin } ?: hosts.firstOrNull { it.allows(origin) }
+        multipleHosts = hosts.size > 1
+        val current = hostOrigin ?: activeOrigin
+        notificationHost = if (current == null) hosts.firstOrNull() else hostFor(current)
         autoConnectLastHost = store.isAutoConnectLastHost()
         val prefs = NotificationPrefs(applicationContext)
-        notificationTarget = hosts.firstOrNull { it.origin == prefs.getHostOrigin() }?.name ?: prefs.getHostName()
+        notificationTarget = prefs.getHostOrigin()?.let(::hostFor)?.name ?: prefs.getHostName()
         backgroundKeepAlive = prefs.getEnabled() && NotificationMonitorService.hasNotificationPermission(applicationContext)
         batteryOptimizationIgnored = AppUpdateHelper.isBatteryOptimizationIgnored(this)
-    }
-
-    private fun resolveCurrentHost(): HostRecord? {
-        val target = hostOrigin ?: activeOrigin
-        if (target != null) return hosts.firstOrNull { it.origin == target } ?: hosts.firstOrNull { it.allows(target) }
-        return hosts.firstOrNull()
-    }
-
-    private fun startRouteProbes() {
-        probes.start(if (fromSession) listOfNotNull(resolveCurrentHost()) else hosts)
-    }
-
-    private fun handleSelectRoute(mode: ConnectionMode) {
-        val current = resolveCurrentHost() ?: return
-        if (store.setConnectionMode(current.id, mode)) {
-            reloadState()
-            startRouteProbes()
-        } else {
-            Toast.makeText(this, R.string.connection_save_failed, Toast.LENGTH_SHORT).show()
-        }
     }
 
     private fun applyThemeMode(mode: AppThemeMode) {
@@ -233,13 +190,9 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private fun refreshCacheSize() {
-        val appContext = applicationContext
-        Thread({
-            val bytes = GeckoRuntimeHolder.calculateWebCacheBytes(appContext)
-            mainHandler.post {
-                if (!isDestroyed) cacheBytes = bytes
-            }
-        }, "dsh-cache-size").apply { isDaemon = true }.start()
+        lifecycleScope.launch {
+            cacheBytes = withContext(Dispatchers.IO) { GeckoRuntimeHolder.calculateWebCacheBytes(applicationContext) }
+        }
     }
 
     private fun clearWebCache() {
@@ -261,7 +214,7 @@ class SettingsActivity : ComponentActivity() {
             backgroundKeepAlive = false
             return
         }
-        val target = resolveCurrentHost() ?: hosts.firstOrNull()
+        val target = notificationHost
         if (target == null) {
             backgroundKeepAlive = false
             Toast.makeText(this, R.string.hostlist_background_keepalive_no_host, Toast.LENGTH_SHORT).show()
@@ -280,11 +233,10 @@ class SettingsActivity : ComponentActivity() {
             }
             return
         }
-        val name = target.name.trim().takeIf { it.isNotEmpty() } ?: Uri.parse(target.origin).host ?: target.origin
         val origin = activeOrigin?.takeIf { target.allows(it) } ?: target.allowedRoutes.firstOrNull()?.origin
-        backgroundKeepAlive = origin != null && NotificationMonitorService.enable(applicationContext, origin, name)
+        backgroundKeepAlive = origin != null && NotificationMonitorService.enable(applicationContext, origin, target.name)
         if (backgroundKeepAlive) {
-            notificationTarget = name
+            notificationTarget = target.name
         } else {
             Toast.makeText(this, getString(R.string.notify_enable_failed), Toast.LENGTH_SHORT).show()
         }
@@ -316,19 +268,8 @@ class SettingsActivity : ComponentActivity() {
     }
 
     companion object {
-        internal fun routeSelection(mode: ConnectionMode) = Intent()
-            .putExtra(EXTRA_RESULT_ACTION, ACTION_SWITCH_ROUTE)
-            .putExtra(EXTRA_CONNECTION_MODE, mode.wire)
-
-        const val ACTION_OPEN_ROUTES = "open_routes"
         const val EXTRA_OPEN_UPDATE = "open_update"
-        const val EXTRA_FROM_SESSION = "from_session"
         const val EXTRA_HOST_ORIGIN = "host_origin"
         const val EXTRA_ACTIVE_ORIGIN = "active_origin"
-        const val EXTRA_RESULT_ACTION = "result_action"
-        const val EXTRA_CONNECTION_MODE = "connection_mode"
-        const val EXTRA_USING_DIRECT = "using_direct"
-        const val ACTION_OPEN_HOST_LIST = "open_host_list"
-        const val ACTION_SWITCH_ROUTE = "switch_route"
     }
 }

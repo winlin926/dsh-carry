@@ -68,7 +68,7 @@ export function MobileRoutePicker({
     setReprobeNote(
       openNativeSettings(nativeBridge, 'routes')
         ? ''
-        : text('无法打开连接方式，请从电脑列表更改。', 'Could not open connection modes. Try the computer list.'),
+        : text('无法打开连接方式，请从设备列表更改。', 'Could not open connection modes. Try the device list.'),
     )
   }
   const checkingRoute = readings.some(({ ms }) => ms === undefined)
