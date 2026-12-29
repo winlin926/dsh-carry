@@ -149,7 +149,7 @@ export class Gateway {
   private lanTls?: LanTlsMaterial
   private readonly sockets = new Set<Duplex>()
   private readonly active = new Map<string, Set<() => void>>()
-  private readonly routes = new Map<string, Map<WebSocket, SessionRoute>>()
+  private readonly routes = new Map<string, Map<WebSocket, { route: SessionRoute; browser: boolean }>>()
   private readonly latencies = new Map<string, number>()
   // `ws` is loaded when the gateway is opened, not when the plugin is: most Host starts never open one.
   private ws!: typeof import('ws')
@@ -304,7 +304,7 @@ export class Gateway {
     return [...this.active.keys()]
   }
   route(id: string): SessionRoute | undefined {
-    return [...(this.routes.get(id)?.values() ?? [])].at(-1)
+    return [...(this.routes.get(id)?.values() ?? [])].at(-1)?.route
   }
   latency(id: string): number | undefined {
     return this.active.has(id) ? this.latencies.get(id) : undefined
@@ -499,19 +499,33 @@ export class Gateway {
         if (!publicRequest) return json(res, 403, { error: 'public entry required' })
         return this.localRoutes.connection(req, res, device)
       }
-      return this.localRoutes.issueLanCredential(req, res, device.id)
+      return this.localRoutes.issueLanCredential(res, device.id)
     }
     if (url.pathname === '/rc/session-transport' && req.method === 'GET') {
       return sendRoutePage(res, this.localRoutes.hostIdentity()?.fingerprint)
     }
     if (url.pathname === '/rc/ping' && req.method === 'GET') {
       if (source === 'cookie' && req.headers['x-dsh-check-mux'] === '1') {
-        const sessions = this.routes.get(device.id)
+        const expectedRoute: SessionRoute = publicRequest ? 'public' : 'lan'
+        const browserMux: WebSocket[] = []
+        for (const [socket, entry] of this.routes.get(device.id) ?? []) {
+          if (entry.browser && entry.route === expectedRoute) browserMux.push(socket)
+        }
         // With several tabs we cannot attribute a missed pong to the requesting page.
-        if (!sessions?.size) res.setHeader('x-dsh-mux', 'lost')
-        else if (sessions.size === 1) {
-          const [socket] = sessions.keys()
-          if (socket) res.setHeader('x-dsh-mux', (await muxAlive(socket)) ? 'alive' : 'lost')
+        if (!browserMux.length) res.setHeader('x-dsh-mux', 'lost')
+        else if (browserMux.length === 1) {
+          const untrack = this.track(device.id, () => {
+            req.destroy()
+            res.destroy()
+          })
+          res.once('close', untrack)
+          const alive = await muxAlive(browserMux[0]!)
+          if (res.destroyed) return
+          if (!this.auth.authenticate(req, false, { allowLanScoped: lanDirect })) {
+            this.localRoutes.deny(req, res, url)
+            return
+          }
+          res.setHeader('x-dsh-mux', alive ? 'alive' : 'lost')
         }
       }
       const fingerprint = this.localRoutes.hostIdentity()?.fingerprint
@@ -595,8 +609,12 @@ export class Gateway {
   }
 
   private async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    if (!this.validHost(req) || !this.sameOrigin(req) || !safePath(req.url ?? '/')) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return
+    }
     const authorization = this.auth.authenticate(req)
-    if (!authorization || !this.validHost(req) || !this.sameOrigin(req) || !safePath(req.url ?? '/')) {
+    if (!authorization) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
@@ -649,7 +667,7 @@ export class Gateway {
         }
         const activeSessions = sessions
         const previousRoute = this.route(device.id)
-        activeSessions.set(ws, route)
+        activeSessions.set(ws, { route, browser: source === 'cookie' })
         if (previousRoute && previousRoute !== route) this.latencies.delete(device.id)
         ws.once('close', () => {
           const routeBeforeClose = this.route(device.id)

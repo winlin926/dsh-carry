@@ -9,7 +9,6 @@ import {
   nodeCheckStatus,
   nodeFingerprintGroups,
   nodeHost,
-  nodeKindLabel,
   parsePublicNodeAddress,
   publicNodeFingerprint,
   publicNodeProtocolLabel,
@@ -114,14 +113,6 @@ describe('nodeHost', () => {
     expect(nodeHost('https://node.example.com')).toBe('node.example.com')
     expect(nodeHost('https://node.example.com:8443')).toBe('node.example.com:8443')
     expect(nodeHost('not a url')).toBe('not a url')
-  })
-})
-
-describe('nodeKindLabel', () => {
-  it('maps the protocol kinds to the panel wording', () => {
-    expect(nodeKindLabel('gateway')).toBe('隧道网关')
-    expect(nodeKindLabel('service')).toBe('自建服务器')
-    expect(nodeKindLabel(null)).toBe('待确认')
   })
 })
 
@@ -663,9 +654,6 @@ describe('client locale localization', () => {
       ok: false,
       error: 'Self-hosted servers must use https://.',
     })
-    expect(nodeKindLabel('gateway', en)).toBe('Tunnel gateway')
-    expect(nodeKindLabel('service', en)).toBe('Self-hosted server')
-    expect(nodeKindLabel(null, en)).toBe('Unverified')
     expect(nodeFingerprintGroups(null, en)).toBe('Not reported')
     expect(publicNodeProtocolLabel(1, en)).toBe('Legacy v1 (single host)')
     expect(publicNodeProtocolLabel(null, en)).toBe('Unknown protocol')

@@ -664,6 +664,107 @@ describe('gateway admission and transport', () => {
     expect(await checkMux()).toBe('lost')
     other.close()
   })
+  it('probes only browser-cookie mux sockets on the matching leg and enforces post-await auth on /rc/ping', async () => {
+    let deviceId = ''
+    const f = await fixture({
+      publicDomain: 'https://dsh.example.com',
+      directResolve: (mark) => (mark === 'direct-1' ? deviceId : undefined),
+      relayDevice: (mark) => (mark === 'relay-1' ? deviceId : undefined),
+    })
+    deviceId = f.pairing.list()[0]!.id
+    const wsBase = f.base.replace('http:', 'ws:')
+    const lanHeaders = { cookie: f.cookie, origin: f.base }
+    const checkLanMux = async () => fetch(`${f.base}/rc/ping`, { headers: { ...lanHeaders, 'x-dsh-check-mux': '1' } })
+
+    // Loopback direct and relay bridge mux sockets must never produce a false browser `alive`.
+    const directWs = new WebSocket(`${wsBase}/api/remote.mux`, {
+      headers: { [DIRECT_MARK]: 'direct-1', origin: f.base },
+    })
+    const relayWs = new WebSocket(`${wsBase}/api/remote.mux`, {
+      headers: { [RELAY_MARK]: 'relay-1', origin: f.base },
+    })
+    cleanup.push(
+      () => directWs.terminate(),
+      () => relayWs.terminate(),
+    )
+    await Promise.all([once(directWs, 'open'), once(relayWs, 'open')])
+    expect((await checkLanMux()).headers.get('x-dsh-mux')).toBe('lost')
+
+    // A browser mux socket on the public leg must not satisfy a LAN mux probe.
+    const publicBrowserWs = new WebSocket(`${wsBase}/api/remote.mux`, {
+      headers: { cookie: f.cookie, host: 'dsh.example.com', origin: 'https://dsh.example.com' },
+    })
+    cleanup.push(() => publicBrowserWs.terminate())
+    await once(publicBrowserWs, 'open')
+    expect((await checkLanMux()).headers.get('x-dsh-mux')).toBe('lost')
+
+    // A single browser mux socket on the matching LAN leg is probed despite bridge sockets existing.
+    const lanBrowserWs = new WebSocket(`${wsBase}/api/remote.mux`, {
+      headers: lanHeaders,
+      autoPong: false,
+    })
+    cleanup.push(() => lanBrowserWs.terminate())
+    await once(lanBrowserWs, 'open')
+    let respondPong = true
+    let onNextPing: (() => void) | undefined
+    lanBrowserWs.on('ping', () => {
+      onNextPing?.()
+      onNextPing = undefined
+      if (respondPong) lanBrowserWs.pong()
+    })
+    // Wait for the initial RTT probe ping to finish before starting the /rc/ping mux probe.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const okRes = await checkLanMux()
+    expect(okRes.status).toBe(204)
+    expect(okRes.headers.get('x-dsh-mux')).toBe('alive')
+
+    // If authorization is invalidated while muxAlive is awaiting pong, /rc/ping must deny instead of 204.
+    const authSpy = vi.spyOn(f.pairing, 'authenticateScoped')
+    const pingReceived = new Promise<void>((resolve) => {
+      onNextPing = () => {
+        authSpy.mockReturnValue(undefined)
+        resolve()
+      }
+    })
+    const revokedPing = checkLanMux()
+    await pingReceived
+    const deniedRes = await revokedPing
+    authSpy.mockRestore()
+    expect(deniedRes.status).toBe(403)
+    expect(deniedRes.headers.get('x-dsh-computer')).toBeNull()
+
+    // Revoking the device mid-probe tears down the tracked /rc/ping request cleanly without hanging.
+    respondPong = false
+    const secondPing = new Promise<void>((resolve) => {
+      onNextPing = resolve
+    })
+    const abortedPing = checkLanMux().catch(() => 'aborted')
+    await secondPing
+    f.pairing.revoke(deviceId)
+    expect(await abortedPing).toBe('aborted')
+  })
+  it('validates Host, Origin, and path on WebSocket upgrade before authenticating', async () => {
+    const f = await fixture()
+    const authSpy = vi.spyOn(f.pairing, 'authenticateScoped')
+    const crossOrigin = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/remote.mux`, {
+      headers: { cookie: f.cookie, origin: 'https://evil.example' },
+    })
+    crossOrigin.on('error', () => {})
+    const [, crossRes] = await once(crossOrigin, 'unexpected-response')
+    expect(crossRes.statusCode).toBe(403)
+    crossOrigin.terminate()
+
+    const badHost = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/remote.mux`, {
+      headers: { cookie: f.cookie, host: 'evil.example', origin: 'http://evil.example' },
+    })
+    badHost.on('error', () => {})
+    const [, hostRes] = await once(badHost, 'unexpected-response')
+    expect(hostRes.statusCode).toBe(403)
+    badHost.terminate()
+
+    expect(authSpy).not.toHaveBeenCalled()
+    authSpy.mockRestore()
+  })
   it('forwards WS text and binary, then closes both legs on revocation', async () => {
     const f = await fixture(),
       ws = new WebSocket(f.base.replace('http:', 'ws:') + '/api/remote.mux', {
@@ -871,6 +972,62 @@ describe('gateway admission and transport', () => {
     expect(f.calls()).toBe(1)
     expect(frames.some((frame) => frame.type === 'error')).toBe(true)
   })
+  it('drops the upstream SSE response without throwing when the WS closes before headers arrive', async () => {
+    const folder = tempDir('dsh-rc-gw-sse-race-')
+    let releaseResponse!: () => void
+    const upstreamReached = new Promise<void>((resolve) => {
+      releaseResponse = resolve
+    })
+    let sendHeaders!: () => void
+    let upstreamClosed!: () => void
+    const responseClosed = new Promise<void>((resolve) => {
+      upstreamClosed = resolve
+    })
+    const upstream = createServer((_req, res) => {
+      releaseResponse()
+      res.once('close', upstreamClosed)
+      sendHeaders = () => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.write('data: late\n\n')
+      }
+    })
+    const upstreamPort = await listenLoopback(upstream)
+    const pairing = new PairingService({ file: join(folder, 'devices.json') })
+    const gateway = new Gateway({
+      pairing,
+      upstreamOrigin: loopbackOrigin(upstreamPort),
+      upstreamCookie: () => 'host=1',
+      manage: async () => ({}),
+      index: async () => '<!doctype html>',
+      boot: () => '',
+    })
+    await gateway.listen('127.0.0.1')
+    cleanup.push(() => gateway.close())
+    const claim = pairing.request(pairing.issue().token, 'Android')
+    pairing.approve(claim.id)
+    const credential = pairing.claim(claim.id, claim.key).credential!
+    const base = `http://127.0.0.1:${gateway.port}`
+
+    const uncaught: unknown[] = []
+    const onUncaught = (error: unknown) => uncaught.push(error)
+    process.on('uncaughtException', onUncaught)
+    cleanup.push(() => process.off('uncaughtException', onUncaught))
+
+    const ws = new WebSocket(`${base.replace('http:', 'ws:')}/rc/sse?path=%2Fapi%2Fslow-sse`, {
+      headers: { cookie: `dsh_rc=${credential}`, origin: base },
+    })
+    await once(ws, 'open')
+    await upstreamReached
+    // Wait until the gateway's WS close listener tears down the client socket, then send upstream headers.
+    const serverWs = [...gateway['wss'].clients][0]!
+    const serverClosed = once(serverWs, 'close')
+    ws.terminate()
+    await serverClosed
+    sendHeaders()
+    await responseClosed
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(uncaught).toEqual([])
+  })
   it('destroys in-flight HTTP and WS when stopping, while keeping authorization', async () => {
     const f = await fixture(),
       controller = new AbortController()
@@ -911,6 +1068,83 @@ describe('gateway admission and transport', () => {
       })
       port.postMessage({ id: 1, op: 'fetch', method: 'GET', path: '/rc/ping' })
       expect(await result).toEqual({ id: 1, status: 204, headers: [], done: true })
+    } finally {
+      port.close()
+    }
+  })
+
+  it('cancels stream readers without emitting failed, sanitizes WS close codes, and preserves CONNECTING sockets on send', async () => {
+    const f = await fixture({ discovery: TEST_DISCOVERY })
+    const response = await fetch(`${f.base}/rc/session-transport`, { headers: { cookie: f.cookie } })
+    const script = (await response.text()).match(/<script>(.*?)<\/script>/s)![1]!
+    const page = { postMessage: vi.fn() }
+    const cancelSpy = vi.fn(async () => {})
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => {})
+      },
+      cancel: cancelSpy,
+    })
+    const mockFetch = vi.fn(async () => ({ status: 200, headers: new Headers(), body: stream }))
+    const closeCalls: Array<unknown[]> = []
+    class MockSocket {
+      static readonly CONNECTING = 0
+      static readonly OPEN = 1
+      static readonly CLOSING = 2
+      static readonly CLOSED = 3
+      readyState = MockSocket.CONNECTING
+      binaryType = ''
+      protocol = 'mux'
+      onopen: (() => void) | null = null
+      onmessage: ((event: { data: unknown }) => void) | null = null
+      onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null = null
+      send = vi.fn()
+      close(...args: unknown[]) {
+        closeCalls.push(args)
+      }
+    }
+    const createdSockets: MockSocket[] = []
+    const WebSocketCtor = Object.assign(
+      function (this: unknown) {
+        const instance = new MockSocket()
+        createdSockets.push(instance)
+        return instance
+      } as unknown as typeof WebSocket,
+      { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 },
+    )
+    new Function('window', 'location', 'fetch', 'WebSocket', script)(page, new URL(f.base), mockFetch, WebSocketCtor)
+    const [port] = page.postMessage.mock.calls[0]![2] as [MessagePort]
+    const replies: Array<Record<string, unknown>> = []
+    port.onmessage = ({ data }) => replies.push(data as Record<string, unknown>)
+    try {
+      // 1. Fetch + pending pull + intentional cancel -> cancels reader and emits no `{ failed: true }`.
+      port.postMessage({ id: 1, op: 'fetch', method: 'GET', path: '/api/stream' })
+      await vi.waitFor(() => expect(replies).toContainEqual({ id: 1, status: 200, headers: [], done: false }))
+      port.postMessage({ id: 1, op: 'pull' })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      port.postMessage({ id: 1, op: 'cancel' })
+      await vi.waitFor(() => expect(cancelSpy).toHaveBeenCalledTimes(1))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(replies.some((item) => item.id === 1 && item.failed === true)).toBe(false)
+
+      // 2. Send on a CONNECTING socket reports `{ failed: true }` without closing it, and onopen still fires.
+      port.postMessage({ id: 2, op: 'socket', path: '/api/remote.mux' })
+      await vi.waitFor(() => expect(createdSockets).toHaveLength(1))
+      const socket = createdSockets[0]!
+      port.postMessage({ id: 2, op: 'send', body: 'early' })
+      await vi.waitFor(() => expect(replies).toContainEqual({ id: 2, failed: true }))
+      expect(closeCalls).toEqual([])
+      socket.readyState = MockSocket.OPEN
+      socket.onopen?.()
+      await vi.waitFor(() => expect(replies).toContainEqual({ id: 2, protocol: 'mux' }))
+
+      // 3. Close sanitizes invalid codes (1005/1006 -> close()) while preserving valid codes (1000/3000..4999).
+      port.postMessage({ id: 2, op: 'close', code: 1005, reason: 'no status' })
+      port.postMessage({ id: 2, op: 'close', code: 1006, reason: 'abnormal' })
+      port.postMessage({ id: 2, op: 'close', code: 1000, reason: 'bye' })
+      port.postMessage({ id: 2, op: 'close', code: 4001 })
+      await vi.waitFor(() => expect(closeCalls).toHaveLength(4))
+      expect(closeCalls).toEqual([[], [], [1000, 'bye'], [4001]])
     } finally {
       port.close()
     }

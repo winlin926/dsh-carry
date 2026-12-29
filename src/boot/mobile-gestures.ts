@@ -124,16 +124,21 @@ function hasHorizontalScrollInDirection(target: EventTarget | null, dx: number):
   return false
 }
 
-function dispatchEscape(doc: Document): void {
-  const target = doc.activeElement instanceof HTMLElement ? doc.activeElement : (doc.body ?? doc.documentElement)
-  target?.dispatchEvent(
+function dispatchEscape(doc: Document, preferredTarget?: Element): boolean {
+  const active = doc.activeElement instanceof HTMLElement ? doc.activeElement : null
+  const insidePreferred = Boolean(
+    preferredTarget && active && typeof preferredTarget.contains === 'function' && preferredTarget.contains(active),
+  )
+  const target = preferredTarget && !insidePreferred ? preferredTarget : (active ?? doc.body ?? doc.documentElement)
+  if (!target) return false
+  return !target.dispatchEvent(
     new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }),
   )
 }
 
 /**
  * Dismisses the topmost mobile web UI layer on Android system back press.
- * Priority: remote dialog -> modal/menu -> left drawer -> right drawer -> global panel.
+ * Priority: attachment sheet -> confirm dialog -> remote dialog -> connection popover -> modal/menu -> left drawer -> right drawer -> global panel.
  */
 export function dismissTopWebLayer(doc: Document = document): boolean {
   const attachments = doc.querySelector<HTMLDialogElement>('#dsh-rc-attachments[open]')
@@ -141,7 +146,20 @@ export function dismissTopWebLayer(doc: Document = document): boolean {
     attachments.close()
     return true
   }
-  // 1. Remote control panel dialog
+  // 1a. Nested confirmation dialog inside remote control panel (must dismiss before parent sheet)
+  const confirmDialog = doc.querySelector<HTMLDialogElement>('.dsrc-confirm-dialog[open]')
+  if (confirmDialog) {
+    const cancelBtn = confirmDialog.querySelector<HTMLButtonElement>('.dsrc-confirm-actions .dsrc-button')
+    if (cancelBtn) {
+      if (!cancelBtn.disabled) cancelBtn.click()
+    } else if (typeof confirmDialog.close === 'function') {
+      confirmDialog.close()
+    } else {
+      confirmDialog.removeAttribute('open')
+    }
+    return true
+  }
+  // 1b. Remote control panel dialog
   const remoteDialog = doc.querySelector<HTMLDialogElement>('.dsrc-dialog[open]')
   if (remoteDialog) {
     const closeBtn = remoteDialog.querySelector<HTMLElement>('.dsrc-close')
@@ -150,14 +168,26 @@ export function dismissTopWebLayer(doc: Document = document): boolean {
     else remoteDialog.removeAttribute('open')
     return true
   }
+  // 1c. Carry top-nav connection popover
+  const connectionPopover = doc.getElementById('dsh-rc-connection-popover')
+  if (connectionPopover && isVisibleElement(connectionPopover)) {
+    const prevented = dispatchEscape(doc, connectionPopover)
+    if (!prevented && isVisibleElement(connectionPopover)) {
+      const backdrop = doc.getElementById('dsh-rc-connection-popover-backdrop')
+      if (backdrop) backdrop.click()
+      else if (typeof connectionPopover.remove === 'function') connectionPopover.remove()
+      else connectionPopover.hidden = true
+    }
+    return true
+  }
 
   // 2. Any open modal dialog, settings overlay, or menu (excluding the left sidebar drawer itself)
   const overlayCandidates = Array.from(doc.querySelectorAll(dom.modalLayer))
   for (let i = overlayCandidates.length - 1; i >= 0; i--) {
     const el = overlayCandidates[i]!
     if (!isNonDrawerOverlay(el) || !isVisibleElement(el)) continue
-    dispatchEscape(doc)
-    if (isVisibleElement(el)) {
+    const prevented = dispatchEscape(doc, el)
+    if (!prevented && isVisibleElement(el)) {
       const closeBtn = el.querySelector<HTMLElement>(dom.closeButton)
       closeBtn?.click()
     }

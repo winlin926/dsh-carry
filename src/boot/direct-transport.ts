@@ -1,15 +1,20 @@
 import { installEventSource } from './event-source.js'
 import { DeferredSocket } from './deferred-socket.js'
 import { createEntryTransport } from './entry-transport.js'
+import { createOfflineCache } from './offline-cache.js'
 import { installRouteProbe, pingRoute } from './route-probe.js'
 import { remoteDirect } from '../boot-direct.js'
-import { PREVIEW_WORKER_PATH } from '../preview-worker.js'
-import { PWA_WORKER_PATH } from '../pwa-paths.js'
+import { PREVIEW_WORKER_PATH, PWA_WORKER_PATH, SHELL_CACHE } from '../pwa-paths.js'
 import { ASSET_REV, BOOT_VERSION_PATTERN } from '../shared/asset-patterns.js'
 import versionedAsset from '../shared/versioned-asset.js'
 import { browserMode } from '../shared/connection-mode.js'
 import { MANAGE_PATH } from '../shared/manage-contract.js'
-import { getNativeBridge, getNativeNetworkState, getNativeRoutePreference } from '../shared/native-bridge.js'
+import {
+  getNativeBridge,
+  getNativeNetworkState,
+  getNativeRoutePreference,
+  isNativeShell,
+} from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { createLocalRouteMemory, networkFingerprint, type NetworkHint } from './route-cache.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
@@ -133,6 +138,7 @@ export function createDirectControl(options: {
   runtime: ReturnType<typeof createRemoteRuntime>
   onMuxLost: () => void
   timing?: LaunchTimingMark
+  skipOfflineLoad?: boolean
 }): {
   link: ReturnType<typeof remoteDirect> | undefined
   entryFetch: typeof fetch
@@ -141,11 +147,13 @@ export function createDirectControl(options: {
   routedFetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
   reprobe: (line?: 'lan' | 'public') => Promise<number | undefined>
 } {
-  const { globals, context, originalFetch, runtime, onMuxLost, timing } = options
+  const { globals, context, originalFetch, runtime, onMuxLost, timing, skipOfflineLoad } = options
   const direct = context?.direct
   let entry = context?.entry
+  let offlineCache: ReturnType<typeof createOfflineCache> | undefined
   const transport = createEntryTransport(context?.fingerprint, (next, resume, generation) => {
     entry = next
+    offlineCache?.discardPending()
     link?.reconcileNetworkPolicy?.()
     runtime.changeEntry(next, resume, generation)
     if (allowDirect()) link?.checkLines(true)
@@ -174,7 +182,7 @@ export function createDirectControl(options: {
 
   const directOverride = globals.__DSH_TEST_DIRECT__ as ReturnType<typeof remoteDirect> | undefined
   const routeMemory = createLocalRouteMemory()
-  const native = /\bDshCarry\//.test(navigator.userAgent ?? '')
+  const native = isNativeShell()
   const mode = (bridge = getNativeBridge()) =>
     getNativeRoutePreference(bridge) ?? (native ? 'auto' : browserMode(context?.fingerprint))
   // Native initialization is asynchronous. Never start ICE speculatively before policy is known.
@@ -211,6 +219,7 @@ export function createDirectControl(options: {
           if (state.ready) {
             for (const wake of directReadyWaiters) wake()
           }
+          if (state.ready && state.line === 'direct') offlineCache?.wakeLiveDial()
           if (timing) {
             // Native entry comparisons also need the live RTT of the in-page direct channel.
             const activeRtt = state.line === 'direct' ? state.directLatencyMs : undefined
@@ -240,9 +249,68 @@ export function createDirectControl(options: {
       }))
     : undefined
 
-  const routedFetch = createRoutedFetch(link, entryFetch, location, networkHint, timing)
+  const baseRoutedFetch = createRoutedFetch(link, entryFetch, location, networkHint, timing)
 
-  const { reprobe, unavailable } = installRouteProbe(link, networkHint, routedFetch, runtime, timing, allowDirect)
+  const { reprobe, unavailable } = installRouteProbe(link, networkHint, baseRoutedFetch, runtime, timing, allowDirect)
+
+  const watchMux = (
+    socket: Pick<WebSocket, 'addEventListener' | 'close'>,
+    route: 'lan' | 'public' | 'direct' | undefined,
+  ) => {
+    const redial = hadMux && route === 'lan'
+    if (redial) timing?.('lan_dial')
+    runtime.observeMux(socket, route, () => {
+      if (hadMux) onMuxLost()
+    })
+    socket.addEventListener('open', () => {
+      if (redial) timing?.('lan_open')
+      hadMux = true
+    })
+    socket.addEventListener('close', () => {
+      if (hadMux && route === 'lan') timing?.('lan_close')
+    })
+  }
+
+  const OriginalSocket = window.WebSocket
+  const openRawMux = (url: string | URL, protocols?: string | string[]) => {
+    const target = new URL(String(url), location.href)
+    if (link?.line === 'direct') {
+      return { socket: link.socket(target.href, protocols) as unknown as WebSocket, route: 'direct' as const }
+    }
+    const socket = transport?.active ? transport.socket(target, protocols) : new OriginalSocket(url, protocols)
+    return { socket, route: entry }
+  }
+  const cache = createOfflineCache({
+    globals,
+    fingerprint: context?.fingerprint,
+    unavailable,
+    liveFetch: baseRoutedFetch,
+    openLiveMux: () => openRawMux(new URL('/api/remote.mux', location.href)),
+    onObserveLiveMux: watchMux,
+    setVirtualHydration: runtime.setVirtualHydration,
+    onCutover: runtime.cutoverVirtual,
+    onRevoked: onMuxLost,
+    skipInitialLoad: skipOfflineLoad,
+  })
+  offlineCache = cache
+
+  const routedFetch: typeof fetch = (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input)
+    let target: URL | undefined
+    try {
+      target = new URL(url, location.href)
+    } catch {}
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+    if (target?.origin === location.origin) {
+      const intercepted = cache.interceptFetch(target.pathname, method, input, init)
+      if (intercepted) return intercepted
+    }
+    const pending = baseRoutedFetch(input, init)
+    if (target?.origin === location.origin && method === 'POST') {
+      void pending.then((response) => cache.observeFetchResponse(target.pathname, method, response)).catch(() => {})
+    }
+    return pending
+  }
   // A comparison must never credit a fallback response to the line that failed.
   runtime.api.measureRoute = (line) => {
     if (line === 'direct' && (!link || !allowDirect() || (!link.ready && (native || !globalThis.RTCPeerConnection))))
@@ -345,6 +413,7 @@ export function createDirectControl(options: {
         if (!port || (source?.scriptURL !== pwaWorkerUrl && source?.scriptURL !== previewWorkerUrl)) return
         const type = event.data?.type
         if (type !== 'dsh-direct-asset' && type !== 'dsh-preview') return
+        let response: Response | undefined
         try {
           const target = new URL(event.data.url, location.href)
           if (!allowDirect()) return port.postMessage(null)
@@ -362,35 +431,53 @@ export function createDirectControl(options: {
             return port.postMessage(null)
           }
           if (link.line !== 'direct') return port.postMessage(null)
-          const { status, headers, body } = await link.fetch(target)
-          if (type === 'dsh-direct-asset' && status !== 200) return port.postMessage(null)
-          port.postMessage({ status, headers: [...headers], body }, body ? [body] : [])
+          response = await link.fetch(target)
+          if (type === 'dsh-direct-asset' && response.status !== 200) {
+            void response.body?.cancel().catch(() => {})
+            return port.postMessage(null)
+          }
+          const headerList = [...response.headers]
+          const { status, body } = response
+          try {
+            port.postMessage({ status, headers: headerList, body }, body ? [body] : [])
+          } catch (error) {
+            if (!body || (error as { name?: string } | null)?.name !== 'DataCloneError') throw error
+            const buffer = await response.arrayBuffer()
+            port.postMessage({ status, headers: headerList, body: buffer }, [buffer])
+          }
         } catch {
+          void response?.body?.cancel().catch(() => {})
           port.postMessage(null)
         }
       })
     }
   }
   if (window.isSecureContext && navigator.serviceWorker) {
+    let shellCached = false
+    const notifyShellCached = () => {
+      shellCached = true
+      window.dispatchEvent(new Event('dsh-rc-shell-cached'))
+    }
+    const checkShellCache = () => {
+      const store = typeof caches !== 'undefined' ? caches : undefined
+      if (!store?.open) return
+      void store
+        .open(SHELL_CACHE)
+        .then((bucket) => bucket.match(`${location.origin}/`, { ignoreVary: true }))
+        .then((hit) => {
+          if (hit) notifyShellCached()
+        })
+        .catch(() => {})
+    }
+    navigator.serviceWorker.addEventListener?.('message', (event) => {
+      if ((event as MessageEvent<{ type?: string } | null>).data?.type === 'dsh-shell-cached') notifyShellCached()
+    })
+    navigator.serviceWorker.addEventListener?.('controllerchange', checkShellCache)
+    window.addEventListener('dsh-rc-native-ready', () => {
+      if (shellCached) window.dispatchEvent(new Event('dsh-rc-shell-cached'))
+    })
+    if (navigator.serviceWorker.controller) checkShellCache()
     void navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' }).catch(() => {})
-  }
-
-  const watchMux = (
-    socket: Pick<WebSocket, 'addEventListener' | 'close'>,
-    route: 'lan' | 'public' | 'direct' | undefined,
-  ) => {
-    const redial = hadMux && route === 'lan'
-    if (redial) timing?.('lan_dial')
-    runtime.observeMux(socket, route, () => {
-      if (hadMux) onMuxLost()
-    })
-    socket.addEventListener('open', () => {
-      if (redial) timing?.('lan_open')
-      hadMux = true
-    })
-    socket.addEventListener('close', () => {
-      if (hadMux && route === 'lan') timing?.('lan_close')
-    })
   }
 
   // Android can report internet access on cellular while the LAN is offline.
@@ -426,7 +513,6 @@ export function createDirectControl(options: {
     return cancel
   }
 
-  const OriginalSocket = window.WebSocket
   globals.WebSocket = new Proxy(OriginalSocket, {
     construct(Target, args: [string | URL, (string | string[])?]) {
       const [url, protocols] = args
@@ -440,19 +526,37 @@ export function createDirectControl(options: {
             : target.origin === location.origin)
       const mux = localSocket && target.pathname === '/api/remote.mux'
       const workspace = localSocket && (target.pathname.startsWith('/api/') || target.pathname === '/rc/sse')
+      if (mux) {
+        const adopted = cache.takeAdoptedMux()
+        if (adopted) {
+          watchMux(adopted.socket, adopted.route)
+          return adopted.socket
+        }
+        if (cache.canServeVirtualGen1()) {
+          return cache.openVirtualMux(target.href)
+        }
+      }
       if (link?.line === 'direct' && localSocket) {
-        const socket = link.socket(String(url), protocols)
-        if (mux) watchMux(socket, 'direct')
-        return socket as unknown as WebSocket
+        const socket = link.socket(String(url), protocols) as unknown as WebSocket
+        if (mux) {
+          const tapped = cache.attachLiveTap(socket)
+          watchMux(tapped, 'direct')
+          return tapped
+        }
+        return socket
       }
       const open = () => {
-        const socket = workspace && transport?.active ? transport.socket(target, protocols) : new Target(url, protocols)
+        const raw = workspace && transport?.active ? transport.socket(target, protocols) : new Target(url, protocols)
         if (localSocket && !mux && entry === 'lan' && hadMux) {
           timing?.('aux_dial')
-          socket.addEventListener('open', () => timing?.('aux_open'), { once: true })
+          raw.addEventListener('open', () => timing?.('aux_open'), { once: true })
         }
-        if (mux) watchMux(socket, entry)
-        return socket
+        if (mux) {
+          const tapped = cache.attachLiveTap(raw)
+          watchMux(tapped, entry)
+          return tapped
+        }
+        return raw
       }
       // Recheck the network at dial time. The session gets the first turn after a loss.
       const recovering = native && hadMux && runtime.api.getSnapshot().phase === 'reconnecting'

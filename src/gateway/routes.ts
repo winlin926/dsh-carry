@@ -320,11 +320,7 @@ export class GatewayRoutes {
   }
 
   /** Issues an independent LAN-scoped credential; the caller must not attach a Set-Cookie header. */
-  issueLanCredential(req: IncomingMessage, res: ServerResponse, deviceId: string): void {
-    if (req.method !== 'POST') {
-      json(res, 405, { error: 'POST only' })
-      return
-    }
+  issueLanCredential(res: ServerResponse, deviceId: string): void {
     const credential = this.options.pairing.issueLanCredential(deviceId)
     if (!credential) {
       json(res, 403, { error: '设备尚未配对或授权已撤销。' })
@@ -335,10 +331,6 @@ export class GatewayRoutes {
 
   /** Redeems the one-time EC P-256 bootstrap key over HTTPS for the primary credential. */
   async redeemPublicCredential(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method !== 'POST') {
-      json(res, 405, { error: 'POST only' })
-      return
-    }
     const fingerprint = this.hostIdentity()?.fingerprint
     let publicOrigin: string
     try {

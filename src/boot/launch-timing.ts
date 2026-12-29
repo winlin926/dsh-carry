@@ -1,4 +1,4 @@
-import { getNativeBridge } from '../shared/native-bridge.js'
+import { getNativeBridge, isNativeShell } from '../shared/native-bridge.js'
 
 export type LaunchTimingMark = (event: string, detail?: Record<string, unknown>) => void
 
@@ -9,10 +9,7 @@ export type LaunchTimingMark = (event: string, detail?: Record<string, unknown>)
  */
 export function createLaunchTiming(): LaunchTimingMark {
   const pending: string[] = []
-  const isNativeShell = (): boolean => {
-    if (typeof navigator === 'undefined') return false
-    return getNativeBridge() !== null || /\bDshCarry\//.test(navigator.userAgent ?? '')
-  }
+  const nativeShell = (): boolean => getNativeBridge() !== null || isNativeShell()
   const flush = (): void => {
     const bridge = getNativeBridge()
     if (!bridge) return
@@ -34,7 +31,7 @@ export function createLaunchTiming(): LaunchTimingMark {
     window.addEventListener('focus', flush)
   }
   return (event, detail = {}) => {
-    if (!isNativeShell()) return
+    if (!nativeShell()) return
     let payload: string
     try {
       payload = JSON.stringify({ ...detail, event, pageMs: Math.round(performance.now()) })

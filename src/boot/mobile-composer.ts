@@ -1,4 +1,5 @@
 import { hostDom as dom } from '../shared/host-dom.js'
+import { isNativeShell } from '../shared/native-bridge.js'
 import type { SayFn } from './types.js'
 
 import css from './mobile-composer.css?carry-inline'
@@ -179,7 +180,7 @@ export function installMobileComposer(say: SayFn) {
   if (typeof MutationObserver === 'function') installMessageActions(say)
   // Browsers and installed PWAs keep their own file picker and selection gestures.
   if (
-    !/\bDshCarry\//.test(navigator.userAgent ?? '') ||
+    !isNativeShell() ||
     typeof HTMLDialogElement === 'undefined' ||
     typeof HTMLDialogElement.prototype.showModal !== 'function'
   )

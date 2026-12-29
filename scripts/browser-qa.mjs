@@ -319,14 +319,15 @@ const layout = async (page, name, width = 1280) => {
       box = panel?.getBoundingClientRect()
     const close = panel?.querySelector('.dsrc-close'),
       style = close && getComputedStyle(close)
-    const luminance = (value) =>
-      value
+    const luminance = (value) => {
+      const scale = value.startsWith('color(') ? 1 : 255
+      return value
         .match(/[\d.]+/g)
         .slice(0, 3)
-        .map(Number)
-        .map((channel) => channel / 255)
+        .map((channel) => Number(channel) / scale)
         .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4))
         .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0)
+    }
     const foreground = style ? luminance(style.color) : 0
     const background = panel ? luminance(getComputedStyle(panel).backgroundColor) : 0
     const body = panel?.querySelector('.dsrc-desktop-body') ?? panel
@@ -702,7 +703,7 @@ try {
   await waitStatus((status) => status.enabled === false, 'connection closed')
   await phone.waitForFunction(
     () =>
-      document.getElementById('dsh-rc-connection-status')?.textContent?.includes('正在重新连接') ||
+      document.getElementById('dsh-rc-connection-status')?.textContent?.includes('连接中') ||
       document.body.innerText.includes('正在重连'),
     undefined,
     { timeout: 15_000 },
@@ -715,11 +716,9 @@ try {
   await waitForPairingQr(desktop)
   const reopened = await waitStatus((status) => status.enabled && status.devices.length === 1, 're-enabled')
   assert.equal(reopened.devices[0].online !== undefined, true)
-  await phone.waitForFunction(
-    () => !document.getElementById('dsh-rc-connection-status')?.textContent?.includes('正在重新连接'),
-    undefined,
-    { timeout: 20_000 },
-  )
+  await phone.waitForFunction(() => !document.getElementById('dsh-rc-connection-status'), undefined, {
+    timeout: 20_000,
+  })
   results.push('closing connection shows phone reconnect notice; re-enabling restores QR and keeps saved device')
 
   await phone.bringToFront()
@@ -775,7 +774,7 @@ try {
   await desktop.waitForFunction(
     () =>
       /无法连接自建服务器|探测超时/.test(
-        document.querySelector('.dsrc-inline-notice[data-tone="danger"]')?.textContent ?? '',
+        document.querySelector('[data-net-row="relay"] .dsrc-error')?.textContent ?? '',
       ),
     undefined,
     { timeout: 30_000 },

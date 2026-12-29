@@ -11,17 +11,23 @@ function serveRoute() {
   port.onmessage = async ({ data }) => {
     const { id, op } = data
     const reply = (fields: object) => port.postMessage({ id, ...fields })
+    let cancelled: AbortController | undefined
     try {
       if (op === 'cancel') {
-        reads.get(id)?.abort()
+        const controller = reads.get(id)
+        const reader = readers.get(id)
         reads.delete(id)
         readers.delete(id)
+        controller?.abort()
+        void reader?.cancel().catch(() => {})
         return
       }
       if (op === 'pull') {
         const reader = readers.get(id)
         if (!reader) return
+        cancelled = reads.get(id)
         const { done, value } = await reader.read()
+        if (cancelled?.signal.aborted) return
         if (done) {
           readers.delete(id)
           reads.delete(id)
@@ -29,10 +35,23 @@ function serveRoute() {
         reply({ done, chunk: value })
         return
       }
-      if (op === 'close') return sockets.get(id)?.close(data.code, data.reason)
+      if (op === 'close') {
+        const socket = sockets.get(id)
+        if (!socket) return
+        const code = data.code
+        if (typeof code === 'number' && (code === 1000 || (code >= 3000 && code <= 4999))) {
+          if (typeof data.reason === 'string') socket.close(code, data.reason)
+          else socket.close(code)
+        } else socket.close()
+        return
+      }
       if (op === 'send') {
         const socket = sockets.get(id)
-        if (socket?.readyState !== WebSocket.OPEN) throw new Error()
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+          if (socket?.readyState !== WebSocket.CONNECTING) sockets.delete(id)
+          reply({ failed: true })
+          return
+        }
         socket.send(data.body)
         return
       }
@@ -56,6 +75,7 @@ function serveRoute() {
       if (op !== 'fetch' || (!api && !/^\/rc\/(?:ping|preview-access|workspace-file)$/.test(url.pathname)))
         throw new Error()
       const controller = new AbortController()
+      cancelled = controller
       reads.set(id, controller)
       const response = await fetch(url, {
         method: data.method,
@@ -73,6 +93,7 @@ function serveRoute() {
       else reads.delete(id)
       reply({ status, headers: [...headers], done: !body })
     } catch {
+      if (cancelled?.signal.aborted) return
       reads.delete(id)
       readers.delete(id)
       sockets.get(id)?.close()

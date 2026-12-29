@@ -37,6 +37,13 @@ class FakeElement extends EventTarget {
     }
   }
 
+  remove(): void {
+    if (this.parentElement) {
+      this.parentElement.children = this.parentElement.children.filter((c) => c !== this)
+      this.parentElement = null
+    }
+  }
+
   setAttribute(name: string, value: string): void {
     this.attrs.set(name, value)
   }
@@ -252,12 +259,19 @@ describe('mobile-gestures', () => {
       getComputedStyle: () => ({ display: 'block', visibility: 'visible', overflowX: 'visible' }),
       getSelection: () => ({ isCollapsed: true, toString: () => '' }),
     })
+    class FakeKeyboardEvent extends Event {
+      readonly key: string | undefined
+      constructor(type: string, init?: KeyboardEventInit) {
+        super(type, init)
+        this.key = init?.key
+      }
+    }
     Object.assign(globalThis, {
       window: fakeWin,
       document: fakeDoc,
       Element: FakeElement,
       HTMLElement: FakeElement,
-      KeyboardEvent: Event,
+      KeyboardEvent: FakeKeyboardEvent,
     })
   })
 
@@ -439,5 +453,110 @@ describe('mobile-gestures', () => {
     expect(onPanelBack).toHaveBeenCalledTimes(1)
     expect(onRightClose).not.toHaveBeenCalled()
     expect(rightPanel.hasAttribute('data-sidebar-right-open')).toBe(true)
+  })
+
+  it('dismisses a nested confirm dialog before its parent remote control dialog and respects busy cancel', () => {
+    mountShell(fakeDoc)
+    const remoteDialog = new FakeElement('dialog', { attrs: { class: 'dsrc-dialog', open: '' } })
+    const closeRemote = new FakeElement('button', { attrs: { class: 'dsrc-close' } })
+    closeRemote.addEventListener('click', () => remoteDialog.removeAttribute('open'))
+    const confirmDialog = new FakeElement('dialog', { attrs: { class: 'dsrc-confirm-dialog', open: '' } })
+    const actions = new FakeElement('div', { attrs: { class: 'dsrc-confirm-actions' } })
+    const cancelBtn = new FakeElement('button', { attrs: { class: 'dsrc-button' } })
+    cancelBtn.disabled = true
+    const onCancel = vi.fn(() => confirmDialog.removeAttribute('open'))
+    cancelBtn.addEventListener('click', onCancel)
+    actions.append(cancelBtn)
+    confirmDialog.append(actions)
+    remoteDialog.append(closeRemote, confirmDialog)
+    fakeDoc.body.append(remoteDialog)
+
+    // Busy confirm dialog consumes back without dismissing either dialog.
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(onCancel).not.toHaveBeenCalled()
+    expect(confirmDialog.hasAttribute('open')).toBe(true)
+    expect(remoteDialog.hasAttribute('open')).toBe(true)
+
+    // Idle confirm dialog dismisses on first back, leaving parent remote sheet open.
+    cancelBtn.disabled = false
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(confirmDialog.hasAttribute('open')).toBe(false)
+    expect(remoteDialog.hasAttribute('open')).toBe(true)
+
+    // Second back closes the parent remote sheet.
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(remoteDialog.hasAttribute('open')).toBe(false)
+  })
+
+  it('does not click a modal close button when Escape was consumed by an inline sub-editor', () => {
+    mountShell(fakeDoc)
+    const modal = new FakeElement('div', { attrs: { role: 'dialog', 'aria-modal': 'true' } })
+    const closeBtn = new FakeElement('button', { attrs: { 'aria-label': '关闭' } })
+    const onClose = vi.fn(() => {
+      modal.hidden = true
+    })
+    closeBtn.addEventListener('click', onClose)
+    modal.append(closeBtn)
+    fakeDoc.body.append(modal)
+
+    let editing = true
+    modal.addEventListener('keydown', (event) => {
+      if ((event as KeyboardEvent).key === 'Escape' && editing) {
+        event.preventDefault()
+        editing = false
+      }
+    })
+
+    // First back closes inline editor only (preventDefault consumed Escape).
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(editing).toBe(false)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(modal.hidden).toBe(false)
+
+    // Second back closes the modal via its close button.
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(modal.hidden).toBe(true)
+  })
+
+  it('dismisses an open connection popover on Back before closing drawers and blocks drawer swipe while open', () => {
+    const { frame, mask, sidebarRoot } = mountShell(fakeDoc, { leftOpen: true })
+    const onLeftClose = vi.fn(() => frame.setAttribute('data-sidebar-collapsed', 'true'))
+    mask.addEventListener('click', onLeftClose)
+
+    const backdrop = new FakeElement('div')
+    backdrop.id = 'dsh-rc-connection-popover-backdrop'
+    const popover = new FakeElement('div', { attrs: { role: 'dialog' } })
+    popover.id = 'dsh-rc-connection-popover'
+    const closePopover = vi.fn(() => {
+      popover.remove()
+      backdrop.remove()
+    })
+    backdrop.addEventListener('click', closePopover)
+    popover.addEventListener('keydown', (event) => {
+      if ((event as KeyboardEvent).key === 'Escape') {
+        event.preventDefault()
+        closePopover()
+      }
+    })
+    fakeDoc.body.append(backdrop, popover)
+
+    // Swipe is blocked while the popover dialog is open.
+    teardown = installMobileGestures()
+    fakeDoc.dispatchEvent(makeTouchEvent('touchstart', 240, 320, sidebarRoot, 100))
+    fakeDoc.dispatchEvent(makeTouchEvent('touchmove', 80, 320, sidebarRoot, 160))
+    fakeDoc.dispatchEvent(makeTouchEvent('touchend', 80, 320, sidebarRoot, 180))
+    expect(onLeftClose).not.toHaveBeenCalled()
+
+    // First Back closes the connection popover, leaving the left drawer intact.
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(closePopover).toHaveBeenCalledTimes(1)
+    expect(fakeDoc.getElementById('dsh-rc-connection-popover')).toBeNull()
+    expect(onLeftClose).not.toHaveBeenCalled()
+
+    // Second Back closes the left drawer.
+    expect(dismissTopWebLayer(fakeDoc as unknown as Document)).toBe(true)
+    expect(onLeftClose).toHaveBeenCalledTimes(1)
   })
 })

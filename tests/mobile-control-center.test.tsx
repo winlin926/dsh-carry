@@ -678,3 +678,15 @@ it('clears only Carry asset caches and offers the fallback to older native versi
   })
   expect(clear()).toBeNull()
 })
+
+it('marks the collapsed browser route picker inert until expanded', () => {
+  phoneRuntime()
+  panel(makeMobileStatus())
+  const toggle = action('choose-browser-route')
+  const reveal = document.getElementById(toggle.getAttribute('aria-controls')!)!
+  expect(reveal.getAttribute('aria-hidden')).toBe('true')
+  expect(reveal.hasAttribute('inert')).toBe(true)
+  fireEvent.click(toggle)
+  expect(reveal.getAttribute('aria-hidden')).toBe('false')
+  expect(reveal.hasAttribute('inert')).toBe(false)
+})

@@ -1864,6 +1864,111 @@ describe('network transition, stale peer teardown, icePaused TTL, and liveness v
     expect(stub.fetch).not.toHaveBeenCalled()
     expect(control.link).toBe(stub)
   })
+
+  it('cancels non-200 direct asset bodies and falls back to ArrayBuffer when ReadableStream transfer throws DataCloneError', async () => {
+    const worker = Object.assign(new EventTarget(), { register: async () => ({}) })
+    const page = Object.assign(new EventTarget(), {
+      WebSocket: class extends EventTarget {
+        close() {}
+      },
+      isSecureContext: true,
+    })
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }))
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('location', new URL('https://example.test/'))
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Safari', onLine: true, serviceWorker: worker })
+
+    const cancel = vi.fn(async () => {})
+    const non200Stream = new ReadableStream<Uint8Array>({ cancel })
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(non200Stream, { status: 503 }))
+      .mockResolvedValueOnce(new Response('safari-asset-bytes', { status: 200, headers: { 'x-test': '1' } }))
+    const stub = {
+      line: 'direct' as const,
+      ready: true,
+      fetch: fetchMock,
+      state: () => ({ ready: true, line: 'direct' }),
+      invalidateUpstream: () => {},
+      checkLines: () => {},
+    }
+    createDirectControl({
+      globals: { __DSH_TEST_DIRECT__: stub, EventSource: class {} },
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      originalFetch: (async () => healthy()) as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+    })
+
+    const assetUrl = 'https://example.test/plugins/??a/client.js&rev=r2'
+    const first = await new Promise<unknown>((resolve) => {
+      worker.dispatchEvent(
+        Object.assign(new Event('message'), {
+          data: { type: 'dsh-direct-asset', url: assetUrl },
+          ports: [{ postMessage: resolve }],
+          source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
+        }),
+      )
+    })
+    expect(first).toBeNull()
+    expect(cancel).toHaveBeenCalledOnce()
+
+    const fallback = await new Promise<{ status: number; body: ArrayBuffer } | null>((resolve) => {
+      let calls = 0
+      worker.dispatchEvent(
+        Object.assign(new Event('message'), {
+          data: { type: 'dsh-direct-asset', url: assetUrl },
+          ports: [
+            {
+              postMessage: (msg: { status: number; body: ArrayBuffer } | null, transfer?: unknown[]) => {
+                calls++
+                if (calls === 1 && transfer?.[0] instanceof ReadableStream) {
+                  throw new DOMException('ReadableStream is not transferable', 'DataCloneError')
+                }
+                resolve(msg)
+              },
+            },
+          ],
+          source: { scriptURL: 'https://example.test/rc/pwa-sw.js' },
+        }),
+      )
+    })
+    expect(fallback?.status).toBe(200)
+    expect(fallback?.body).toBeInstanceOf(ArrayBuffer)
+    expect(new TextDecoder().decode(fallback!.body)).toBe('safari-asset-bytes')
+  })
+  it('dispatches dsh-rc-shell-cached from SW message and from an active SHELL_CACHE hit', async () => {
+    const worker = Object.assign(new EventTarget(), { register: async () => ({}), controller: {} })
+    const page = Object.assign(new EventTarget(), {
+      WebSocket: class extends EventTarget {
+        close() {}
+      },
+      isSecureContext: true,
+    })
+    let fired = 0
+    page.addEventListener('dsh-rc-shell-cached', () => fired++)
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }))
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('location', new URL('https://example.test/'))
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Phone', onLine: true, serviceWorker: worker })
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (url: string) => (url === 'https://example.test/' ? new Response('<html></html>') : undefined),
+      }),
+    })
+    createDirectControl({
+      globals: { EventSource: class {} },
+      context: { entry: 'public' },
+      originalFetch: (async () => healthy()) as typeof fetch,
+      runtime: createRemoteRuntime('public'),
+      onMuxLost: () => {},
+    })
+    await vi.waitFor(() => expect(fired).toBe(1))
+    worker.dispatchEvent(Object.assign(new Event('message'), { data: { type: 'dsh-shell-cached' } }))
+    expect(fired).toBe(2)
+    page.dispatchEvent(new Event('dsh-rc-native-ready'))
+    expect(fired).toBe(3)
+  })
 })
 
 it('ignores an old offer rejection after a network change starts a replacement peer', async () => {

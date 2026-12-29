@@ -3,9 +3,7 @@ import { PWA_ICON_PATH, unifiedWorkerScript } from './pwa-paths.js'
 
 export { APPLE_TOUCH_ICON_PATH, PWA_ICON_PATH, PWA_MANIFEST_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
 
-let cachedLogo: Buffer | undefined
-let cachedBadge: Buffer | undefined
-let cachedTouchIcon: Buffer | undefined
+const cachedAssets = new Map<string, Buffer>()
 
 export function pwaManifestJson(): string {
   return JSON.stringify({
@@ -31,44 +29,19 @@ export function pwaWorkerScript(): string {
   return unifiedWorkerScript()
 }
 
-export function readPwaLogo(): Buffer | undefined {
-  if (cachedLogo) return cachedLogo
-  const candidates = [new URL('../assets/logo.png', import.meta.url), new URL('../../assets/logo.png', import.meta.url)]
-  for (const url of candidates) {
+function readPwaAsset(file: string): Buffer | undefined {
+  const hit = cachedAssets.get(file)
+  if (hit) return hit
+  for (const url of [new URL(`../assets/${file}`, import.meta.url), new URL(`../../assets/${file}`, import.meta.url)]) {
     if (existsSync(url)) {
-      cachedLogo = readFileSync(url)
-      return cachedLogo
+      const data = readFileSync(url)
+      cachedAssets.set(file, data)
+      return data
     }
   }
   return undefined
 }
 
-export function readPwaBadge(): Buffer | undefined {
-  if (cachedBadge) return cachedBadge
-  const candidates = [
-    new URL('../assets/notification-badge.png', import.meta.url),
-    new URL('../../assets/notification-badge.png', import.meta.url),
-  ]
-  for (const url of candidates) {
-    if (existsSync(url)) {
-      cachedBadge = readFileSync(url)
-      return cachedBadge
-    }
-  }
-  return undefined
-}
-
-export function readPwaTouchIcon(): Buffer | undefined {
-  if (cachedTouchIcon) return cachedTouchIcon
-  const candidates = [
-    new URL('../assets/apple-touch-icon.png', import.meta.url),
-    new URL('../../assets/apple-touch-icon.png', import.meta.url),
-  ]
-  for (const url of candidates) {
-    if (existsSync(url)) {
-      cachedTouchIcon = readFileSync(url)
-      return cachedTouchIcon
-    }
-  }
-  return undefined
-}
+export const readPwaLogo = (): Buffer | undefined => readPwaAsset('logo.png')
+export const readPwaBadge = (): Buffer | undefined => readPwaAsset('notification-badge.png')
+export const readPwaTouchIcon = (): Buffer | undefined => readPwaAsset('apple-touch-icon.png')

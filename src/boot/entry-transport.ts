@@ -1,12 +1,12 @@
 import { ChannelSocket } from './channel-socket.js'
-import { getNativeBridge } from '../shared/native-bridge.js'
+import { getNativeBridge, isNativeShell } from '../shared/native-bridge.js'
 
 /** Android chooses the entry. The page passes relative paths, never the target origin or its cookie. */
 export function createEntryTransport(
   fingerprint: string | undefined,
   changed: (entry: 'lan' | 'public', resume: boolean, generation: number) => void,
 ) {
-  if (!fingerprint || !/\bDshCarry\//.test(navigator.userAgent) || typeof MessageChannel === 'undefined') return
+  if (!fingerprint || !isNativeShell() || typeof MessageChannel === 'undefined') return
   const { port1: port, port2 } = new MessageChannel()
   const register = () => window.postMessage({ type: 'dsh-carry-workspace', fingerprint }, location.origin, [port2])
   if (getNativeBridge()) register()

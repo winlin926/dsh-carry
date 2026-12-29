@@ -20,7 +20,7 @@ export default function installWorker(
     return v && BOOT_VERSION.test(v) ? v : null
   }
   const isCacheableAsset = (url: URL) => versionedAsset(url, ASSET_REV, BOOT_VERSION)
-  const loading = new Map<string, Promise<Response>>()
+  const loading = new Map<string, { pending: Promise<Response>; waiters: number }>()
   function reusable(response: Response, url: URL) {
     const control = response.headers.get('cache-control') ?? ''
     return (
@@ -30,7 +30,9 @@ export default function installWorker(
       (!bootVer(url) || /(?:^|,)\s*immutable\s*(?:,|$)/i.test(control))
     )
   }
-  async function notifyClients(type: 'dsh-shell-revoked' | 'dsh-shell-updated' | 'dsh-check-access') {
+  async function notifyClients(
+    type: 'dsh-shell-revoked' | 'dsh-shell-updated' | 'dsh-check-access' | 'dsh-shell-cached',
+  ) {
     for (const page of await self.clients.matchAll({ type: 'window' })) page.postMessage({ type })
   }
   async function applyShellResponse(response: Response, fromRevalidation = false) {
@@ -65,6 +67,7 @@ export default function installWorker(
       }
     }
     await cache.put(key, response)
+    await notifyClients('dsh-shell-cached')
     if (refresh) await notifyClients('dsh-shell-updated')
   }
   type PageResponse = (ResponseInit & { body: BodyInit | null }) | null
@@ -164,15 +167,35 @@ export default function installWorker(
         await self.registration.navigationPreload?.enable().catch(() => {})
         await self.clients.claim()
         // The document that registered this worker was not intercepted. Seed its shell
-        // from the private HTTP cache without sending a second request to the computer.
+        // immediately on visit #1: try HTTP cache first, then fall back to a credentialed
+        // fetch because '/' uses `no-cache, must-revalidate` which misses `only-if-cached`.
         try {
-          const root = self.location.origin + '/'
-          if (
-            !(await store.has(SHELL_CACHE)) &&
-            (await self.clients.matchAll({ type: 'window' })).some((page) => page.url === root)
-          ) {
-            const cached = await fetch(root, { mode: 'same-origin', cache: 'only-if-cached' })
-            if (cached.status === 200) await applyShellResponse(cached)
+          const root = `${self.location.origin}/`
+          const hasRootClient = (await self.clients.matchAll({ type: 'window' })).some((page) => {
+            try {
+              return new URL(page.url).pathname === '/'
+            } catch {
+              return page.url === root
+            }
+          })
+          const hasShell =
+            hasRootClient &&
+            (await store.has(SHELL_CACHE)) &&
+            (await store
+              .open(SHELL_CACHE)
+              .then((cache) => cache.match(root, { ignoreVary: true }))
+              .then(Boolean)
+              .catch(() => false))
+          if (hasRootClient && !hasShell) {
+            let seeded: Response | undefined
+            try {
+              const cached = await fetch(root, { mode: 'same-origin', cache: 'only-if-cached' })
+              if (cached.status === 200 && cached.headers.get('x-dsh-shell') === '1') seeded = cached
+            } catch {}
+            if (!seeded) {
+              seeded = await fetch(root, { mode: 'same-origin', credentials: 'same-origin', cache: 'no-cache' })
+            }
+            await applyShellResponse(seeded)
           }
         } catch {}
       })(),
@@ -267,20 +290,27 @@ export default function installWorker(
         const key = request.url
         const prior = loading.get(key)
         if (prior) {
-          const shared = await prior.catch(() => null)
+          prior.waiters++
+          const shared = await prior.pending.catch(() => null)
+          prior.waiters--
           if (shared && !shared.bodyUsed && reusable(shared, url)) {
-            return shared.clone()
+            try {
+              return prior.waiters === 0 ? shared : shared.clone()
+            } catch {
+              // Fall through to a fresh fetch if the shared stream became unusable.
+            }
           }
         }
-        const pending = raceAssetFetch(event, request, url)
-        loading.set(key, pending)
+        const entry = { pending: raceAssetFetch(event, request, url), waiters: 0 }
+        loading.set(key, entry)
         let response: Response
         try {
-          response = await pending
+          response = await entry.pending
         } finally {
-          if (loading.get(key) === pending) loading.delete(key)
+          if (loading.get(key) === entry) loading.delete(key)
         }
-        if (cache && reusable(response, url)) {
+        const canReuse = reusable(response, url)
+        if (cache && canReuse) {
           event.waitUntil(
             cache
               .put(request, response.clone())
@@ -288,7 +318,7 @@ export default function installWorker(
               .catch(() => {}),
           )
         }
-        return response
+        return canReuse && entry.waiters > 0 ? response.clone() : response
       })(),
     )
   })

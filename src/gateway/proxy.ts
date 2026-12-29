@@ -292,6 +292,10 @@ export class GatewayProxy {
     if (lastId && lastId.length < 4096 && !/[\r\n]/.test(lastId)) headers['last-event-id'] = lastId
     const decoder = new StringDecoder('utf8')
     const upstream = upstreamRequest(this.options.upstreamOrigin, { path, headers }, (response) => {
+      if (ws.readyState !== OPEN) {
+        response.destroy()
+        return
+      }
       if (response.statusCode !== 200 || !response.headers['content-type']?.includes('text/event-stream')) {
         ws.send(
           JSON.stringify({

@@ -9,9 +9,44 @@ export const PWA_WORKER_PATH = '/rc/pwa-sw.js'
 export const PREVIEW_WORKER_PATH = '/rc/preview-worker.js'
 export const ASSET_CACHE_PREFIX = 'dsh-rc-assets'
 export const SHELL_CACHE = ASSET_CACHE_PREFIX + '-shell-v1'
+export const OFFLINE_CACHE_DB = 'dsh-rc-offline-v1'
 export const CACHE_CLEAR_QUERY = 'rc_clear_cache'
 
+export function clearOfflineCache(): Promise<void> {
+  try {
+    ;(globalThis as { __DSH_RC_CLEAR_OFFLINE_CACHE__?: () => void }).__DSH_RC_CLEAR_OFFLINE_CACHE__?.()
+  } catch {
+    /* best-effort in-memory reset */
+  }
+  let idb: IDBFactory | undefined
+  try {
+    idb = globalThis.indexedDB
+  } catch {
+    return Promise.resolve()
+  }
+  if (!idb?.deleteDatabase) return Promise.resolve()
+  return new Promise((resolve) => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(done, 1500)
+    try {
+      const req = idb.deleteDatabase(OFFLINE_CACHE_DB)
+      req.onsuccess = done
+      req.onerror = done
+      req.onblocked = done
+    } catch {
+      done()
+    }
+  })
+}
+
 export async function clearMobileAssetCaches(): Promise<number> {
+  await clearOfflineCache()
   const store = window.caches
   if (!store) return 0
   const names = (await store.keys()).filter((name) => name.startsWith(ASSET_CACHE_PREFIX))

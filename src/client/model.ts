@@ -389,11 +389,6 @@ export function nodeHost(url: string): string {
     return url
   }
 }
-export function nodeKindLabel(kind: PublicNodeKind | null, locale?: Pick<ClientLocale, 'resolveText'>): string {
-  if (kind === 'gateway') return clientText(locale, '隧道网关', 'Tunnel gateway')
-  if (kind === 'service') return clientText(locale, '自建服务器', 'Self-hosted server')
-  return clientText(locale, '待确认', 'Unverified')
-}
 /** The Host shows fingerprints as eight upper-case groups of four digits. */
 export function nodeFingerprintGroups(fingerprint: string | null, locale?: Pick<ClientLocale, 'resolveText'>): string {
   if (!fingerprint) return clientText(locale, '尚未上报', 'Not reported')

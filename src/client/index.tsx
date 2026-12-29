@@ -1,3 +1,4 @@
+import type { ConnectionFace } from '../remote-runtime.js'
 import { RemoteControlPanel, type PanelProps } from './RemoteControlPanel.js'
 import { SidebarEntry, watchLocalPairings } from './components/SidebarEntry.js'
 import { clientText, isConnectionFace, remoteRuntime, resolveClientLocale, type ClientContext } from './model.js'
@@ -11,12 +12,23 @@ export { RemoteControlPanel, watchLocalPairings }
 export const inject = ['slots', 'connection']
 
 interface SessionCatalog {
-  binding?(id: string): { ctx: unknown } | undefined
+  binding?(id: string):
+    | {
+        ctx: unknown
+        session?: {
+          getSnapshot?(): { openState?: string; removed?: boolean }
+          subscribe?(listener: () => void): () => void
+          resync?(): Promise<void>
+        }
+      }
+    | undefined
   list: {
     getSnapshot(): {
       phase: string
-      byId: Record<string, { id: string; retainedBy?: { mainView?: number } }>
+      ids?: string[]
+      byId: Record<string, { id: string; blank?: boolean; updatedAt?: number; retainedBy?: { mainView?: number } }>
     }
+    subscribe?(listener: () => void): () => void
   }
 }
 
@@ -79,9 +91,99 @@ function bindSessionRestore(ctx: ClientContext) {
     }
   }
   window.addEventListener('dsh-rc-restore-session', restore)
+
+  // TRAP #3: when Gen 2 reports a live cursor behind the Gen 1 cached cursor, resync the session cleanly.
+  const onCursorRegression = (event: Event) => {
+    const key = (event as CustomEvent<{ addressKey?: unknown } | null>).detail?.addressKey
+    if (typeof key !== 'string') return
+    const id = key.startsWith('session:') ? key.slice(8) : key.startsWith('subagent:') ? key.slice(9) : ''
+    if (!id) return
+    try {
+      const sessions = ctx.get?.('sessions') as SessionCatalog | undefined
+      const resync = sessions?.binding?.(id)?.session?.resync
+      if (typeof resync !== 'function') return
+      event.preventDefault()
+      void resync.call(sessions!.binding!(id)!.session).catch(() => {})
+    } catch {
+      /* Fall back to boot-level reload when resync is unavailable. */
+    }
+  }
+  window.addEventListener('dsh-rc-cursor-regression', onCursorRegression)
+
+  // TRAP #6: if a cached non-blank session was deleted on Desktop while offline and Gen 2 fails
+  // to open it, smoothly fall back to the newest live session if one exists.
+  let fallbackDone = false
+  let stopWatch: (() => void) | undefined
+  const checkDeletedFallback = () => {
+    if (fallbackDone || runtime.getSnapshot().phase !== 'connected') return
+    const page = window as Window & { __DSH_RC_OFFLINE_HYDRATED__?: boolean }
+    if (page.__DSH_RC_OFFLINE_HYDRATED__ !== true) return
+    try {
+      const sessions = ctx.get?.('sessions') as SessionCatalog | undefined
+      const workspace = ctx.get?.('uiWorkspace') as { openSession?(id: string): void } | undefined
+      if (!sessions?.list || !sessions.binding || typeof workspace?.openSession !== 'function') return
+      const inspect = () => {
+        if (fallbackDone) return
+        const list = sessions.list.getSnapshot()
+        if (list.phase !== 'ready') return
+        const main = Object.values(list.byId).find((row) => row.retainedBy?.mainView)
+        if (!main) return
+        const snap = sessions.binding?.(main.id)?.session?.getSnapshot?.()
+        if (!snap) return
+        const liveIds = Array.isArray(list.ids) ? list.ids : Object.keys(list.byId)
+        if (snap.openState !== 'error' || (!snap.removed && liveIds.includes(main.id))) return
+        const archived = new Set(
+          (
+            ctx.get?.('workspaces') as
+              | { list?: { getSnapshot?(): { archivedSessionIds?: readonly string[] } } }
+              | undefined
+          )?.list?.getSnapshot?.().archivedSessionIds ?? [],
+        )
+        const candidates = liveIds
+          .filter((id) => id !== main.id)
+          .map((id) => list.byId[id])
+          .filter((row): row is NonNullable<typeof row> => Boolean(row))
+        const preferred = candidates
+          .filter((row) => !row.blank && !archived.has(row.id))
+          .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        const target = preferred[0]?.id ?? candidates[0]?.id
+        fallbackDone = true
+        stopWatch?.()
+        if (target) workspace.openSession?.(target)
+      }
+      if (!stopWatch) {
+        const list = sessions.list.getSnapshot()
+        const main = Object.values(list.byId).find((row) => row.retainedBy?.mainView)
+        const offList = sessions.list.subscribe?.(inspect)
+        const offMain = main ? sessions.binding(main.id)?.session?.subscribe?.(inspect) : undefined
+        const timer = setTimeout(() => {
+          fallbackDone = true
+          stopWatch?.()
+        }, 15_000)
+        stopWatch = () => {
+          clearTimeout(timer)
+          offList?.()
+          offMain?.()
+          stopWatch = undefined
+        }
+      }
+      inspect()
+    } catch {
+      /* Older hosts may omit these services. */
+    }
+  }
+  const offRuntime =
+    typeof runtime.subscribe === 'function' && typeof runtime.getSnapshot === 'function'
+      ? runtime.subscribe(checkDeletedFallback)
+      : undefined
+  if (offRuntime) checkDeletedFallback()
+
   return () => {
     if (runtime.sessionDraft === sessionDraft) delete runtime.sessionDraft
     window.removeEventListener('dsh-rc-restore-session', restore)
+    window.removeEventListener('dsh-rc-cursor-regression', onCursorRegression)
+    offRuntime?.()
+    stopWatch?.()
   }
 }
 
@@ -96,18 +198,41 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => {
     const runtime = remoteRuntime()
     if (!runtime) return
+    let face: ConnectionFace | undefined
     try {
-      if (isConnectionFace(ctx.connection)) return runtime.bindConnection(ctx.connection)
+      if (isConnectionFace(ctx.connection)) face = ctx.connection
     } catch {
       /* Use the optional service lookup below. */
     }
-    let connection: unknown
-    try {
-      connection = ctx.get?.('connection')
-    } catch {
-      return
+    if (!face) {
+      try {
+        const resolved = ctx.get?.('connection')
+        if (isConnectionFace(resolved)) face = resolved
+      } catch {
+        return
+      }
     }
-    if (isConnectionFace(connection)) return runtime.bindConnection(connection)
+    if (!face) return
+    const unbind = runtime.bindConnection(face)
+    if (globalThis.navigator?.onLine !== false || typeof window.addEventListener !== 'function') return unbind
+    // TRAP #1 (Airplane Mode): ConnectionController pauses before Gen 1 when offline.
+    // Nudge reconnect() ONCE when cached offline data is ready so Gen 1 hydrates the chat.
+    let offlineNudged = false
+    const maybeBootOffline = () => {
+      if (offlineNudged || navigator.onLine !== false) return
+      if ((window as Window & { __DSH_RC_OFFLINE_READY__?: boolean }).__DSH_RC_OFFLINE_READY__ !== true) return
+      if (face.state.getSnapshot() !== 'disconnected') return
+      offlineNudged = true
+      face.reconnect()
+    }
+    const offState = face.state.subscribe(maybeBootOffline)
+    window.addEventListener('dsh-rc-offline-ready', maybeBootOffline)
+    maybeBootOffline()
+    return () => {
+      offState()
+      window.removeEventListener('dsh-rc-offline-ready', maybeBootOffline)
+      unbind()
+    }
   }, 'remote-control connection')
 
   ctx.effect(() => bindSessionRestore(ctx), 'remote-control session restore')

@@ -91,27 +91,6 @@ button:disabled {
   cursor: default;
 }
 
-label {
-  display: block;
-  font-size: 13px;
-  color: var(--rc-muted);
-  margin-bottom: 8px;
-}
-
-input {
-  width: 100%;
-  height: 48px;
-  margin: 0 0 16px;
-  border: 1px solid var(--rc-line);
-  border-radius: 8px;
-  background: var(--rc-fill);
-  color: var(--rc-ink);
-  text-align: center;
-  font: 500 24px ui-monospace,SFMono-Regular,Menlo,monospace;
-  letter-spacing: .24em;
-}
-
-input:focus-visible,
 button:focus-visible {
   outline: 2px solid var(--rc-accent);
   outline-offset: 2px;

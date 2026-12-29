@@ -1,7 +1,7 @@
 import { createLoaderObserver, readGraph, type Graph } from './host-loader.js'
 import { createBootScreen } from '../boot-screen.js'
 import { hostDom } from '../shared/host-dom.js'
-import { getNativeBridge } from '../shared/native-bridge.js'
+import { getNativeBridge, isNativeShell as isNativeUserAgent } from '../shared/native-bridge.js'
 import type { RemoteRuntime } from '../remote-runtime.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import type { SayFn } from './types.js'
@@ -20,7 +20,7 @@ export function installBootProgress(options: {
   const { globals, transport, connection, originalFetch, language, say, timing } = options
   const started = performance.now()
   // The native shell owns its own launch screen; only ordinary browsers mount the Web boot DOM.
-  const isNativeShell = getNativeBridge() !== null || /\bDshCarry\//.test(navigator.userAgent ?? '')
+  const isNativeShell = getNativeBridge() !== null || isNativeUserAgent()
   const nativeDeviceName = (): string => {
     try {
       const value = getNativeBridge()?.getDeviceName?.()
@@ -123,14 +123,24 @@ export function installBootProgress(options: {
 
   let nativePayload: string | null = null
   let nativeSent: string | null = null
+  const stopNativeFlush = (): void => {
+    if ((result === 'ready' || result === 'failed') && (!nativePayload || nativeSent === nativePayload)) {
+      window.removeEventListener('dsh-rc-native-ready', flushBufferedNative)
+      window.removeEventListener('focus', flushBufferedNative)
+    }
+  }
   const flushNative = (): void => {
-    if (!nativePayload || nativeSent === nativePayload) return
+    if (!nativePayload || nativeSent === nativePayload) {
+      stopNativeFlush()
+      return
+    }
     const bridge = getNativeBridge()
     if (!bridge || typeof bridge.reportBootState !== 'function') return
     try {
       const accepted = (bridge.reportBootState as (payload: string) => unknown)(nativePayload)
       if (accepted === false) return
       nativeSent = nativePayload
+      stopNativeFlush()
     } catch {
       /* the native bridge may still be mounting; keep the latest state buffered */
     }
@@ -154,6 +164,7 @@ export function installBootProgress(options: {
   const flushBufferedNative = (): void => {
     flushNative()
     if (result === 'ready' && reported < 3) scheduleReport(100)
+    stopNativeFlush()
   }
   window.addEventListener('dsh-rc-native-ready', flushBufferedNative)
   window.addEventListener('focus', flushBufferedNative)
@@ -595,6 +606,7 @@ export function installBootProgress(options: {
     rowAt.clear()
     modulesByUrl.clear()
     early.length = 0
+    stopNativeFlush()
     scheduleReport(100)
   }
 

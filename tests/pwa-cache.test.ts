@@ -95,7 +95,8 @@ function createWorker(
   const pages = (options.clients ?? []).map((client) => ({
     ...client,
     postMessage: (data: any, transfer?: any[]) => {
-      if (['dsh-shell-revoked', 'dsh-shell-updated', 'dsh-check-access'].includes(data?.type)) posted.push(data)
+      if (['dsh-shell-revoked', 'dsh-shell-updated', 'dsh-check-access', 'dsh-shell-cached'].includes(data?.type))
+        posted.push(data)
       if (data?.type === 'dsh-direct-asset') {
         Promise.resolve(options.directAsset?.(data.url))
           .then((result) => transfer?.[0]?.postMessage(result ?? null))
@@ -653,18 +654,64 @@ describe('unified service worker versioned asset cache', () => {
     const first = await worker.dispatchFetch(nav('/'))
     expect(await first.response!.text()).toBe(shell('bootVersionOne1234', 'rev1'))
     expect((await storage.open(SHELL_CACHE)).urls()).toEqual([ORIGIN + '/'])
-    expect(worker.posted).toEqual([])
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-cached' }])
 
     html = shell('bootVersionTwo5678', 'rev2')
     gated = true
     const second = await worker.dispatchFetch(nav('/'), { awaitPending: false })
     expect(await second.response!.text()).toBe(shell('bootVersionOne1234', 'rev1'))
     expect(worker.calls).toHaveLength(3)
-    expect(worker.posted).toEqual([])
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-cached' }])
     release()
     await Promise.all(second.pending ?? [])
-    expect(worker.posted).toEqual([{ type: 'dsh-shell-updated' }])
+    expect(worker.posted).toEqual([
+      { type: 'dsh-shell-cached' },
+      { type: 'dsh-shell-cached' },
+      { type: 'dsh-shell-updated' },
+    ])
     expect(await (await storage.open(SHELL_CACHE)).match(ORIGIN + '/').then((r) => r!.text())).toBe(html)
+  })
+
+  it('seeds SHELL_CACHE on visit #1 even when only-if-cached misses against no-cache, and posts dsh-shell-cached', async () => {
+    const storage = new MemoryCacheStorage()
+    const html = shell('bootFirstVisit1234', 'rev1')
+    const initModes: Array<string | undefined> = []
+    const worker = createWorker({
+      storage,
+      clients: [{ id: 'page-1', url: ORIGIN + '/?rc=lan' } as any],
+      fetchImpl: async (_req, init) => {
+        initModes.push(init?.cache)
+        if (init?.cache === 'only-if-cached') throw new TypeError('only-if-cached miss')
+        return shellResponse(html)
+      },
+    })
+    await worker.activate()
+    expect(initModes).toEqual(['only-if-cached', 'no-cache'])
+    expect((await storage.open(SHELL_CACHE)).urls()).toEqual([ORIGIN + '/'])
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-cached' }])
+  })
+
+  it('serves cached shell immediately when offline and never wipes caches on network failure', async () => {
+    const storage = new MemoryCacheStorage()
+    const html = shell('bootOffline123456', 'rev1')
+    await (await storage.open(SHELL_CACHE)).put(ORIGIN + '/', shellResponse(html))
+    await (await storage.open(ASSET_CACHE)).put(
+      ORIGIN + '/assets/index-BX2k3_a9.js',
+      new Response('js', { status: 200 }),
+    )
+    const worker = createWorker({
+      storage,
+      clients: [{ id: 'page-1' }],
+      fetchImpl: async () => {
+        throw new TypeError('Failed to fetch (offline)')
+      },
+    })
+    const offline = await worker.dispatchFetch(nav('/'))
+    expect(offline.response!.status).toBe(200)
+    expect(await offline.response!.text()).toBe(html)
+    expect(await storage.has(SHELL_CACHE)).toBe(true)
+    expect(await storage.has(ASSET_CACHE)).toBe(true)
+    expect(worker.posted).toEqual([])
   })
 
   it('reuses navigation preload for a warm shell and notices changed assets with the same boot version', async () => {
@@ -678,7 +725,7 @@ describe('unified service worker versioned asset cache', () => {
     expect(await warm.response!.text()).toBe(old)
     expect(worker.calls).toEqual([])
     expect(await (await cache.match(ORIGIN + '/'))!.text()).toBe(updated)
-    expect(worker.posted).toEqual([{ type: 'dsh-shell-updated' }])
+    expect(worker.posted).toEqual([{ type: 'dsh-shell-cached' }, { type: 'dsh-shell-updated' }])
   })
 
   it.each([true, false])('clears denied caches and distinguishes explicit revocation (%s)', async (revoked) => {
@@ -767,6 +814,21 @@ describe('unified service worker versioned asset cache', () => {
     const network = await fallback.dispatchFetch(get(path))
     expect(await network.response!.text()).toBe(`network:${ORIGIN}${path}`)
     expect(fallback.storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([ORIGIN + path])
+  })
+
+  it('coalesces concurrent asset misses without Response.clone() bodyUsed races when callers consume immediately', async () => {
+    const gate = Promise.withResolvers<Response>()
+    const worker = createWorker({
+      fetchImpl: () => gate.promise,
+    })
+    const path = '/plugins/??shared/client.js&rev=r9'
+    const first = worker.dispatchFetch(get(path)).then((res) => res.response!.text())
+    const second = worker.dispatchFetch(get(path)).then((res) => res.response!.text())
+    const third = worker.dispatchFetch(get(path)).then((res) => res.response!.text())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    gate.resolve(new Response('coalesced-body', { status: 200 }))
+    expect(await Promise.all([first, second, third])).toEqual(['coalesced-body', 'coalesced-body', 'coalesced-body'])
+    expect(worker.calls).toHaveLength(1)
   })
 })
 

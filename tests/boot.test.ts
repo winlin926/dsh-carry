@@ -105,7 +105,7 @@ class StandInElement {
   children: StandInElement[] = []
   onclick?: () => void
   private text = ''
-  private listeners = new Map<string, Array<() => void>>()
+  private listeners = new Map<string, Array<(event?: any) => void>>()
   constructor(readonly tagName: string) {}
   get firstElementChild(): StandInElement | null {
     return this.children[0] ?? null
@@ -125,6 +125,12 @@ class StandInElement {
   }
   getAttribute(name: string): string | null {
     return this.attributes[name] ?? null
+  }
+  hasAttribute(name: string): boolean {
+    return name in this.attributes
+  }
+  removeAttribute(name: string): void {
+    delete this.attributes[name]
   }
   append(...nodes: StandInElement[]): void {
     for (const node of nodes) {
@@ -146,6 +152,12 @@ class StandInElement {
   }
   focus(): void {
     this.focused = true
+    this.ownerDocument?.setActiveElement(this)
+  }
+  ownerDocument?: { setActiveElement(el: StandInElement): void }
+  contains(target: unknown): boolean {
+    if (target === this) return true
+    return this.children.some((child) => child.contains(target))
   }
   show(): void {
     this.setAttribute('open', '')
@@ -153,23 +165,74 @@ class StandInElement {
   showModal(): void {
     this.setAttribute('open', '')
   }
-  addEventListener(type: string, listener: () => void): void {
+  addEventListener(type: string, listener: (event?: any) => void): void {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener])
   }
-  fire(type: string): void {
-    for (const listener of this.listeners.get(type) ?? []) listener()
+  removeEventListener(type: string, listener: (event?: any) => void): void {
+    this.listeners.set(
+      type,
+      (this.listeners.get(type) ?? []).filter((item) => item !== listener),
+    )
   }
-  querySelector(selector: string): StandInElement | null {
-    const direct = selector.startsWith(':scope > '),
-      attribute = selector.match(/\[([^\]]+)\]/)?.[1]
-    for (const child of this.children) {
-      if (attribute && attribute in child.attributes) return child
-      if (!direct) {
-        const match = child.querySelector(selector)
-        if (match) return match
+  fire(type: string, event?: any): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event)
+  }
+  matches(selector: string): boolean {
+    for (const part of selector.split(',').map((s) => s.trim())) {
+      if (!part) continue
+      if (part.startsWith('.')) {
+        const cls = part.slice(1)
+        if (this.className.split(/\s+/).includes(cls)) return true
+        continue
       }
+      const tagMatch = part.match(/^([a-zA-Z0-9_-]+)/)
+      const tag = tagMatch?.[1]
+      if (tag && this.tagName.toLowerCase() !== tag.toLowerCase()) continue
+      const attrMatches = [...part.matchAll(/\[([^\]=*]+)(\*?=)?(?:["']([^"']*)["'])?\]/g)]
+      if (!tag && attrMatches.length === 0) continue
+      const ok = attrMatches.every(([, attr, op, val]) => {
+        if (!attr) return false
+        const actual = attr === 'class' ? this.className : this.attributes[attr]
+        if (val === undefined) return attr in this.attributes
+        if (actual === undefined) return false
+        return op === '*=' ? actual.includes(val) : actual === val
+      })
+      if (ok) return true
+    }
+    return false
+  }
+  closest(selector: string): StandInElement | null {
+    let cur: StandInElement | null = this
+    while (cur) {
+      if (cur.matches(selector)) return cur
+      cur = cur.parentElement
     }
     return null
+  }
+  querySelectorAll(selector: string): StandInElement[] {
+    const out: StandInElement[] = []
+    for (const branch of selector.split(',').map((s) => s.trim())) {
+      const direct = branch.startsWith(':scope > ')
+      const clean = direct ? branch.slice(':scope > '.length).trim() : branch
+      if (!direct && clean.includes(' ')) {
+        const parts = clean.split(/\s+/)
+        let nodes: StandInElement[] = [this]
+        for (const p of parts) nodes = nodes.flatMap((n) => n.querySelectorAll(p))
+        for (const n of nodes) if (!out.includes(n)) out.push(n)
+        continue
+      }
+      const walk = (node: StandInElement) => {
+        for (const child of node.children) {
+          if (child.matches(clean) && !out.includes(child)) out.push(child)
+          if (!direct) walk(child)
+        }
+      }
+      walk(this)
+    }
+    return out
+  }
+  querySelector(selector: string): StandInElement | null {
+    return this.querySelectorAll(selector)[0] ?? null
   }
 }
 /** One boot graph as the Host composes it: a revision, ordered rows and the initial combos carrying them. */
@@ -281,17 +344,11 @@ function bootPage(
     },
   }
   const elements: StandInElement[] = []
-  const createElement = (tag: string): StandInElement => {
-    const node = new StandInElement(tag.toUpperCase())
-    elements.push(node)
-    return node
-  }
-  const root = createElement('div')
-  root.id = 'root'
-  const network = new EventTarget()
   const document = {
-    documentElement: createElement('html'),
-    head: createElement('head'),
+    documentElement: null as unknown as StandInElement,
+    head: null as unknown as StandInElement,
+    body: null as unknown as StandInElement,
+    activeElement: null as StandInElement | null,
     readyState: 'loading',
     hidden: false,
     addEventListener: window.addEventListener,
@@ -316,9 +373,24 @@ function bootPage(
       return found
     },
     getElementById: (id: string) => elements.find((node) => node.id === id && node.parentElement) ?? null,
-    createElement,
-    body: createElement('body'),
+    createElement: (tag: string): StandInElement => {
+      const node = new StandInElement(tag.toUpperCase())
+      node.ownerDocument = {
+        setActiveElement(el: StandInElement) {
+          document.activeElement = el
+        },
+      }
+      elements.push(node)
+      return node
+    },
   }
+  const createElement = document.createElement
+  document.documentElement = createElement('html')
+  document.head = createElement('head')
+  document.body = createElement('body')
+  const root = createElement('div')
+  root.id = 'root'
+  const network = new EventTarget()
   document.documentElement.append(document.head, document.body)
   document.body.append(root)
   let mutation: (() => void) | undefined
@@ -924,16 +996,7 @@ it('never replays a write after the selected line loses its response', async () 
   expect(f.requests.map((row) => row.method)).toEqual(['POST', 'POST'])
 })
 
-it('does not warn about a lost submission when the background inventory read fails', async () => {
-  const f = bootPage()
-  connectionFor(f).ready()
-  const read = f.window.fetch('api/pluginInventory/list', { method: 'POST' })
-  f.answerWith(503, '{}')
-  expect((await read).status).toBe(503)
-  expect(announcement(f)).toBeUndefined()
-})
-
-it('warns that a write outcome is unknown when its response body fails after the headers arrived', async () => {
+it('returns routed fetch responses untouched without stream wrapping or write popups, while still revoking on local 403 unpaired', async () => {
   const streamed = (fail: boolean) =>
     new Response(
       new ReadableStream<Uint8Array>({
@@ -947,11 +1010,12 @@ it('warns that a write outcome is unknown when its response body fails after the
       }),
       { status: 200 },
     )
+  const rawResponse = streamed(true)
   const link = {
     ready: true,
     line: 'direct',
     preferDirectForWrite: vi.fn(async () => true),
-    fetch: vi.fn(async () => streamed(false)),
+    fetch: vi.fn(async () => rawResponse),
     invalidateUpstream: vi.fn(),
   }
   const f = bootPage(undefined, {}, { context: { direct: { signal: '/rc/direct/signal', preference: 'lan' } }, link })
@@ -959,52 +1023,27 @@ it('warns that a write outcome is unknown when its response body fails after the
   host.ready()
   expect(host.runtime.getSnapshot().phase).toBe('connected')
 
-  // A healthy streamed write and a safe read that fails mid-body keep their behaviour and never warn.
-  const ok = await f.window.fetch('/api/write', { method: 'POST', body: 'a' })
-  expect(await ok.text()).toBe('partial')
-  expect(announcement(f)).toBeUndefined()
-  link.fetch.mockResolvedValueOnce(streamed(true))
-  const read = await f.window.fetch('/api/read')
-  await expect(read.text()).rejects.toThrow('channel lost')
-  expect(announcement(f)).toBeUndefined()
-
-  // 200 headers arrived, then the body died: the write may have landed, so warn once and never resend it.
-  link.fetch.mockResolvedValueOnce(streamed(true))
   const write = await f.window.fetch('/api/write', { method: 'POST', body: 'b' })
-  expect(write.status).toBe(200)
+  expect(write).toBe(rawResponse)
   await expect(write.text()).rejects.toThrow('channel lost')
-  expect(announcement(f)).toBe('提交结果未知，请先核对再重试。')
-  expect(link.fetch).toHaveBeenCalledTimes(3)
-})
+  expect(connectionStatus(f)).toBeUndefined()
 
-it('warns for a write whose unread response body fails after the headers arrived', async () => {
-  let breakBody: (error: Error) => void = () => {}
-  const link = {
-    ready: true,
-    line: 'direct',
-    preferDirectForWrite: vi.fn(async () => true),
-    fetch: vi.fn(
-      async () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              breakBody = (error) => controller.error(error)
-            },
-          }),
-          { status: 200 },
-        ),
-    ),
-    invalidateUpstream: vi.fn(),
-  }
-  const f = bootPage(undefined, {}, { context: { direct: { signal: '/rc/direct/signal', preference: 'lan' } }, link })
-  const host = connectionFor(f)
-  host.ready()
-  const write = await f.window.fetch('/api/write', { method: 'POST', body: 'once' })
-  expect(write.status).toBe(200)
-  breakBody(new Error('channel lost'))
-  await settle()
-  expect(announcement(f)).toBe('提交结果未知，请先核对再重试。')
-  await expect(write.text()).rejects.toThrow('channel lost')
+  // Cross-origin 403 unpaired must never revoke local session.
+  const cross = f.window.fetch('https://other.example/api/write', { method: 'POST', body: 'x' })
+  f.answerWith(403, JSON.stringify({ code: 'unpaired' }))
+  expect((await cross).status).toBe(403)
+  expect(dialog(f.elements)).toBeUndefined()
+
+  // Same-origin 403 unpaired revokes immediately and opens the fatal modal.
+  link.fetch.mockResolvedValueOnce(
+    new Response(JSON.stringify({ code: 'unpaired' }), {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+  const revoked = await f.window.fetch('/api/session/prompt', { method: 'POST', body: '{}' })
+  expect(revoked.status).toBe(403)
+  expect(dialog(f.elements)).toBeDefined()
 })
 
 it('invalidates the entry sample on network changes and when the phone returns to the foreground', () => {
@@ -1201,7 +1240,7 @@ it('reports LAN recovery while waiting for a stalled open socket and only nudges
   f.advance(100)
   f.pong()
   await settle()
-  expect(label()).toContain('正在恢复会话')
+  expect(label()).toContain('恢复会话')
   f.advance(3100)
   expect(host.reconnect).toHaveBeenCalledOnce()
   f.advance(9000)
@@ -1250,10 +1289,13 @@ it('keeps the current page and the reconnect indicator until the Host handshake 
   expect(connectionStatus(f)).toBeUndefined()
   f.advance(1800)
   const banner = connectionStatus(f)!
+  expect(f.document.documentElement.hasAttribute('data-carry-connecting')).toBe(true)
   expect(announcement(f)).toBe('正在重新连接电脑…')
   const retry = banner.children.find((child) => child.tagName === 'BUTTON')!
-  expect(retry.attributes['aria-label']).toBe('正在重新连接，点击重试')
+  expect(retry.textContent).toBe('连接中…')
+  expect(retry.attributes['aria-label']).toBe('连接中…，点击重试')
   retry.onclick!()
+  expect(retry.textContent).toBe('重连中…')
   expect(host.reconnect).toHaveBeenCalledOnce()
   expect(f.reloads()).toBe(0)
   new f.window.WebSocket('wss://other.example/api/remote.mux').fire('open')
@@ -1264,6 +1306,7 @@ it('keeps the current page and the reconnect indicator until the Host handshake 
   expect(connectionStatus(f)).toBe(banner)
   host.setGeneration({})
   expect(connectionStatus(f)).toBeUndefined()
+  expect(f.document.documentElement.hasAttribute('data-carry-connecting')).toBe(false)
   expect(host.runtime.getSnapshot()).toMatchObject({ phase: 'connected', route: 'public' })
 })
 
@@ -1619,7 +1662,11 @@ it('lets Android return to the host list and only pauses an explicitly revoked e
   socket.fire('close')
   f.answerWith(403, JSON.stringify({ code: 'unpaired' }))
   await settle()
-  const back = dialog(f.elements)!.children.find((child) => child.textContent === '切换设备或重新扫码')!
+  const modal = dialog(f.elements)!
+  const actions = modal.children.find((child) => child.className === 'dsh-rc-disconnected-actions')!
+  const back = actions.children.find((child) => child.textContent === '切换设备或重新扫码')!
+  expect(back.className).toBe('dsh-rc-primary')
+  expect(actions.children.find((child) => child.textContent === '重新加载')?.className).toBe('dsh-rc-disconnected-btn')
   back.onclick!()
   expect(openHostList).toHaveBeenCalledOnce()
   expect(reportAccessRevoked).not.toHaveBeenCalled()
@@ -1638,10 +1685,12 @@ it('asks a revoked device to pair again in a modal with a clear reload/rescan ac
   expect(modal.attributes.open).toBe('')
   expect(modal.attributes['aria-labelledby']).toBe('dsh-rc-disconnected-title')
   expect(modal.attributes['aria-describedby']).toBe('dsh-rc-disconnected-text')
+  expect(modal.children.find((child) => child.className === 'dsh-rc-disconnected-icon')).toBeDefined()
   expect(modal.children.find((child) => child.tagName === 'H2')?.textContent).toBe('设备授权已失效')
   expect(modal.children.find((child) => child.tagName === 'P')?.textContent).toContain('扫描新的二维码')
   const actions = modal.children.find((child) => child.className === 'dsh-rc-disconnected-actions')!
   const reload = actions.children.find((child) => child.tagName === 'BUTTON')!
+  expect(reload.className).toBe('dsh-rc-primary')
   expect(reload.textContent).toBe('重新加载')
   reload.onclick!()
   expect(f.reloads()).toBe(1)
@@ -1677,81 +1726,10 @@ const settle = async () => {
 const dialog = (elements: StandInElement[]) => elements.find((node) => node.id === 'dsh-rc-disconnected')
 const connectionStatus = (f: ReturnType<typeof bootPage>) =>
   f.document.getElementById('dsh-rc-connection-status') ?? undefined
+const connectionPopover = (f: ReturnType<typeof bootPage>) =>
+  f.document.getElementById('dsh-rc-connection-popover') ?? undefined
 const announcement = (f: ReturnType<typeof bootPage>) =>
   connectionStatus(f)?.children.find((child) => child.attributes.role === 'status')?.textContent
-
-function promptSession(f = bootPage()) {
-  const host = connectionFor(f)
-  host.ready()
-  const send = (child = false) => {
-    const request = child ? { childSessionId: 'child' } : { sessionId: 'main' }
-    return f.window.fetch(child ? '/api/subagents/prompt' : '/api/session/prompt', {
-      method: 'POST',
-      body: JSON.stringify({ type: 'client-request', rpcId: 'p', payload: { args: { request } } }),
-    })
-  }
-  const reply = (result: object, rpcId = 'p') =>
-    f.answerWith(200, JSON.stringify({ type: 'server-response', rpcId, result }))
-  return { f, host, send, reply }
-}
-
-it('does not dispatch a public prompt when Android reports no network before the browser goes offline', async () => {
-  let type = 'none'
-  const f = bootPage(
-    undefined,
-    {},
-    { context: { entry: 'public' }, native: nativeBridge({ getNetworkType: () => type }) },
-  )
-  const { send, reply } = promptSession(f)
-  const offline = send()
-  f.rejectRequest()
-  await expect(offline).rejects.toThrow('未发送')
-  expect(f.requests).toHaveLength(0)
-  type = 'cellular'
-  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
-  const manual = send()
-  reply({ ok: true, value: { accepted: true } })
-  expect((await manual).ok).toBe(true)
-  expect(f.requests).toHaveLength(1)
-})
-
-it('never queues an offline prompt or replays an unconfirmed send after reconnect or acknowledgement', async () => {
-  const { f, host, send, reply } = promptSession()
-  host.lost()
-  await expect(send()).rejects.toThrow('未发送')
-  host.ready()
-  expect(f.requests).toHaveLength(0)
-  const pending = send()
-  await expect(send()).rejects.toThrow('正在发送')
-  host.lost()
-  f.rejectRequest()
-  await expect(pending).rejects.toThrow('可能已送达')
-  host.ready()
-  f.advance(7000)
-  expect(announcement(f)).toContain('可能已送达')
-  await expect(send()).rejects.toThrow('可能已送达')
-  const other = send(true)
-  reply({ ok: true, value: { messageId: 'm' } })
-  expect((await other).ok).toBe(true)
-  connectionStatus(f)!.children.find((node) => node.textContent === '已核对')!.onclick!()
-  expect(f.requests).toHaveLength(2)
-  const fresh = send()
-  reply({ ok: true, value: { accepted: true } })
-  expect((await (await fresh).json()).result.value.accepted).toBe(true)
-  expect(f.requests).toHaveLength(3)
-})
-
-it('distinguishes a rejected prompt from an unrelated acknowledgement', async () => {
-  const { f, send, reply } = promptSession()
-  const rejected = send()
-  reply({ ok: false, error: { code: 'BUSY' } })
-  expect((await (await rejected).json()).result.ok).toBe(false)
-  const pending = send()
-  reply({ ok: true, value: { accepted: true } }, 'earlier')
-  await expect(pending).rejects.toThrow('可能已送达')
-  await expect(send()).rejects.toThrow('可能已送达')
-  expect(f.requests).toHaveLength(2)
-})
 
 it('consumes the LAN marker without announcing a successful connection', () => {
   const f = bootPage(
@@ -2388,7 +2366,7 @@ it('refreshes Waiting for LAN banner on Wi-Fi return and skips doomed LAN probeA
   stateJson = '{"physical":"wifi","vpn":false}'
   f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
   expect(label()).not.toContain('等待局域网')
-  expect(label()).toContain('正在重新连接')
+  expect(label()).toContain('连接中')
 
   // Cellular + VPN (e.g. WireGuard/Tailscale) is allowed to probe authorization on LAN.
   stateJson = '{"physical":"cellular","vpn":true}'
@@ -2437,4 +2415,356 @@ it('handles SW shell revocation and silent shell updates without interrupting dr
   host.lost()
   emit('dsh-shell-updated')
   expect(f.reloads()).toBe(3)
+})
+
+it('anchors in-place status over the header nav without truncating short titles, hides nav via data-carry-connecting, and falls back cleanly on blank Hero pages', () => {
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'public' },
+      navigator: { userAgent: 'Android DshCarry/1.5' },
+    },
+  )
+  f.window.innerWidth = 390
+  const seat = f.createElement('div')
+  seat.setAttribute('data-composer-seat', '')
+  const header = f.createElement('header')
+  header.setAttribute('data-window-drag', '')
+  let headerWidth = 390
+  ;(header as any).getBoundingClientRect = () => ({
+    left: 0,
+    right: headerWidth,
+    top: 0,
+    bottom: 48,
+    width: headerWidth,
+    height: 48,
+  })
+  const opener = f.createElement('button')
+  opener.setAttribute('data-sidebar-opener', '')
+  ;(opener as any).getBoundingClientRect = () => ({ left: 10, right: 42, top: 8, bottom: 40, width: 32, height: 32 })
+  const nav = f.createElement('nav')
+  // Short title "Hi" is only 16px wide, yet max-width must extend up to the trailing utilities minus 8px.
+  ;(nav as any).getBoundingClientRect = () => ({ left: 46, right: 62, top: 14, bottom: 34, width: 16, height: 20 })
+  const utilities = f.createElement('div')
+  utilities.className = 'wSkVaW_headerUtilities'
+  ;(utilities as any).getBoundingClientRect = () => ({
+    left: headerWidth - 178,
+    right: headerWidth - 46,
+    top: 8,
+    bottom: 40,
+    width: 132,
+    height: 32,
+  })
+  const corner = f.createElement('div')
+  corner.setAttribute('data-conversation-header-corner', '')
+  ;(corner as any).getBoundingClientRect = () => ({
+    left: headerWidth - 42,
+    right: headerWidth - 10,
+    top: 8,
+    bottom: 40,
+    width: 32,
+    height: 32,
+  })
+  header.append(nav, utilities, corner)
+  f.root.append(opener, header, seat)
+
+  const cssVars = new Map<string, string>()
+  const origCreate = f.document.createElement
+  f.document.createElement = (tag: string) => {
+    const el = origCreate(tag)
+    el.style.setProperty = (k: string, v: string) => cssVars.set(k, v)
+    el.style.removeProperty = (k: string) => cssVars.delete(k)
+    return el
+  }
+
+  const host = connectionFor(f)
+  host.openMux()
+  host.ready()
+  host.lost()
+  f.advance(1800)
+
+  const bar = connectionStatus(f)!
+  expect(bar.parentElement).toBe(f.document.body)
+  expect(seat.children).toHaveLength(0)
+  expect(bar.attributes['data-dsh-rc-nonblocking']).toBe('')
+  expect(f.document.documentElement.hasAttribute('data-carry-connecting')).toBe(true)
+  expect(cssVars.get('--carry-nav-left')).toBe('46px')
+  expect(cssVars.get('--carry-nav-top')).toBe('9px')
+  // utilities.left (212) - 8 - nav.left (46) = 158px
+  expect(cssVars.get('--carry-nav-max-width')).toBe('158px')
+
+  // Resize re-measures max-width cleanly; removing nav falls back to opener.right + 10.
+  headerWidth = 320
+  f.window.innerWidth = 320
+  f.fire('resize', new Event('resize'))
+  expect(cssVars.get('--carry-nav-max-width')).toBe('88px')
+
+  nav.remove()
+  f.fire('resize', new Event('resize'))
+  expect(cssVars.get('--carry-nav-left')).toBe('52px')
+  expect(cssVars.get('--carry-nav-top')).toBe('9px')
+  expect(cssVars.get('--carry-nav-max-width')).toBe('82px')
+
+  // Recovery clears data-carry-connecting immediately and cleans up resize tracking.
+  new f.window.WebSocket('wss://rc.example/api/remote.mux')
+  f.advance(0)
+  f.sockets.at(-1)!.fire('open')
+  host.ready()
+  expect(connectionStatus(f)).toBeUndefined()
+  expect(f.document.documentElement.hasAttribute('data-carry-connecting')).toBe(false)
+  cssVars.clear()
+  f.fire('resize', new Event('resize'))
+  expect(cssVars.size).toBe(0)
+})
+
+it('extends reconnect silence once up to 2800ms during a network switch and never extends indefinitely', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public' } })
+  const host = connectionFor(f)
+  host.openMux()
+  host.ready()
+  host.lost()
+  f.advance(800)
+  f.fire('dsh-rc-entry-changed', new Event('dsh-rc-entry-changed'))
+  f.advance(1000)
+  // Still silent at the 1800ms mark while the switch settles.
+  expect(connectionStatus(f)).toBeUndefined()
+  expect(f.document.documentElement.hasAttribute('data-carry-connecting')).toBe(false)
+  // Recovering before 2800ms completes completely silently.
+  host.openMux()
+  host.ready()
+  f.advance(2000)
+  expect(connectionStatus(f)).toBeUndefined()
+
+  // On a sustained failure, repeated switch events cannot defer the indicator past the 2800ms cap.
+  host.lost()
+  f.advance(600)
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(1500)
+  expect(connectionStatus(f)).toBeUndefined()
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  f.advance(699)
+  expect(connectionStatus(f)).toBeUndefined()
+  f.advance(1)
+  expect(connectionStatus(f)).toBeDefined()
+  expect(f.document.documentElement.hasAttribute('data-carry-connecting')).toBe(true)
+})
+
+it('never auto-opens the connection popover, toggles it on tap for LAN-waiting and offline, and dismisses via backdrop, Escape, actions, connected, or revoked', async () => {
+  let stateJson = '{"physical":"cellular","vpn":false}'
+  const requestPublicEntry = vi.fn(() => true)
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'lan' },
+      native: nativeBridge({ getNetworkState: () => stateJson, requestPublicEntry }),
+    },
+  )
+  const host = connectionFor(f)
+  host.openMux()
+  host.ready()
+  host.lost()
+  f.advance(1800)
+
+  // Waiting for LAN with public alternate available: zero auto-popup, shows concise label + caret.
+  const statusBtn = connectionStatus(f)!.children.find((child) => child.tagName === 'BUTTON')!
+  expect(statusBtn.textContent).toBe('等待局域网')
+  expect(statusBtn.attributes['data-state']).toBe('waiting')
+  expect(statusBtn.attributes['aria-haspopup']).toBe('dialog')
+  expect(statusBtn.attributes['aria-expanded']).toBe('false')
+  expect(connectionPopover(f)).toBeUndefined()
+
+  // Tap opens unified anchored popover with Switch to public + Retry LAN.
+  statusBtn.onclick!()
+  const pop1 = connectionPopover(f)!
+  expect(pop1).toBeDefined()
+  expect(pop1.attributes.role).toBe('dialog')
+  expect(statusBtn.attributes['aria-expanded']).toBe('true')
+  expect(pop1.textContent).toContain('局域网暂不可达')
+  expect(pop1.textContent).toContain('改用公网继续')
+  expect(pop1.textContent).toContain('重试局域网')
+
+  // Escape dismisses popover cleanly.
+  f.fire('keydown', { key: 'Escape', preventDefault: vi.fn() })
+  expect(connectionPopover(f)).toBeUndefined()
+  expect(statusBtn.attributes['aria-expanded']).toBe('false')
+
+  // Backdrop click dismisses popover cleanly.
+  statusBtn.onclick!()
+  expect(connectionPopover(f)).toBeDefined()
+  f.document.getElementById('dsh-rc-connection-popover-backdrop')!.onclick!()
+  expect(connectionPopover(f)).toBeUndefined()
+
+  // Primary action calls bridge.requestPublicEntry and closes popover.
+  statusBtn.onclick!()
+  const switchBtn = connectionPopover(f)!
+    .querySelectorAll('button')
+    .find((b) => b.textContent === '改用公网继续')!
+  switchBtn.onclick!()
+  expect(requestPublicEntry).toHaveBeenCalledOnce()
+  expect(connectionPopover(f)).toBeUndefined()
+
+  // Secondary action calls runtime.retry() and closes popover.
+  statusBtn.onclick!()
+  const retryLanBtn = connectionPopover(f)!
+    .querySelectorAll('button')
+    .find((b) => b.textContent === '重试局域网')!
+  retryLanBtn.onclick!()
+  expect(host.reconnect).toHaveBeenCalledOnce()
+  expect(connectionPopover(f)).toBeUndefined()
+
+  // Offline state shows muted Offline status and opens offline popover on tap.
+  f.browser.onLine = false
+  f.fire('offline', new Event('offline'))
+  expect(statusBtn.textContent).toBe('未连接')
+  expect(statusBtn.attributes['data-state']).toBe('offline')
+  expect(statusBtn.attributes['data-tone']).toBe('muted')
+  expect(connectionPopover(f)).toBeUndefined()
+  statusBtn.onclick!()
+  const offPop = connectionPopover(f)!
+  expect(offPop.textContent).toContain('手机未接入网络')
+  expect(offPop.textContent).toContain('立即重试')
+
+  // Connecting clears both popover and status silently.
+  f.browser.onLine = true
+  stateJson = '{"physical":"wifi","vpn":false}'
+  host.openMux()
+  host.ready()
+  expect(connectionPopover(f)).toBeUndefined()
+  expect(connectionStatus(f)).toBeUndefined()
+})
+
+it('uses concise English labels on offline/retry taps, respects split-pane header bounds, and skips popover when no alternate route exists', () => {
+  const f = bootPage(undefined, {}, { context: { entry: 'public' }, language: 'en-US' })
+  f.window.innerWidth = 1024
+  const header = f.createElement('header')
+  header.setAttribute('data-window-drag', '')
+  ;(header as any).getBoundingClientRect = () => ({ left: 0, right: 320, top: 0, bottom: 48, width: 320, height: 48 })
+  const corner = f.createElement('div')
+  corner.setAttribute('data-conversation-header-corner', '')
+  ;(corner as any).getBoundingClientRect = () => ({ left: 280, right: 308, top: 11, bottom: 39, width: 28, height: 28 })
+  header.append(corner)
+  f.root.append(header)
+
+  const cssVars = new Map<string, string>()
+  const origCreate = f.document.createElement
+  f.document.createElement = (tag: string) => {
+    const el = origCreate(tag)
+    el.style.setProperty = (k: string, v: string) => cssVars.set(k, v)
+    el.style.removeProperty = (k: string) => cssVars.delete(k)
+    return el
+  }
+
+  const host = connectionFor(f)
+  host.openMux()
+  host.ready()
+  host.lost()
+  f.advance(1800)
+
+  const bar = connectionStatus(f)!
+  expect(cssVars.get('--carry-nav-left')).toBe('52px')
+  expect(cssVars.get('--carry-nav-top')).toBe('9px')
+  // corner.left (280) - 8 - left (52) = 220px
+  expect(cssVars.get('--carry-nav-max-width')).toBe('220px')
+
+  const retryBtn = bar.children.find((child) => child.tagName === 'BUTTON')!
+  expect(retryBtn.textContent).toBe('Connecting…')
+  expect(retryBtn.attributes['aria-haspopup']).toBeUndefined()
+
+  f.browser.onLine = false
+  retryBtn.onclick!()
+  expect(retryBtn.textContent).toBe('Offline')
+  expect(retryBtn.attributes['data-state']).toBe('offline')
+  expect(retryBtn.attributes['data-tone']).toBe('muted')
+  expect(announcement(f)).toBe('Your phone is offline. Reconnect to the network and retry.')
+  expect(connectionPopover(f)).toBeUndefined()
+
+  // Tapping again while offline opens the offline popover.
+  retryBtn.onclick!()
+  expect(connectionPopover(f)?.textContent).toContain('Phone is offline')
+  f.fire('keydown', { key: 'Escape', preventDefault: vi.fn() })
+  expect(connectionPopover(f)).toBeUndefined()
+
+  // Back online, tapping retries immediately without opening a popover.
+  f.browser.onLine = true
+  retryBtn.onclick!()
+  expect(connectionPopover(f)).toBeUndefined()
+  expect(retryBtn.textContent).toBe('Retrying…')
+  expect(retryBtn.attributes['data-state']).toBe('retrying')
+  expect(announcement(f)).toBe('Reconnect requested…')
+})
+
+it('returns keyboard focus to the status button on Escape, disables popover while reloading, and uses real DSH theme tokens', () => {
+  const script = bootScript()
+  expect(script).toContain('--dsw-alias-bg-module-platform')
+  expect(script).not.toContain('--dsw-alias-bg-subtle')
+  expect(script).toMatch(/html\[data-ds-theme-source=\\?"?light\\?"?\]/)
+  expect(script).toMatch(/html\[data-ds-theme-source=\\?"?dark\\?"?\]/)
+
+  const requestPublicEntry = vi.fn(() => true)
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'lan' },
+      native: nativeBridge({ requestPublicEntry }),
+    },
+  )
+  // Unbound host connection: retry triggers reload.
+  f.fire('dsh-rc-offline', new Event('dsh-rc-offline'))
+  f.advance(1800)
+
+  const statusBtn = connectionStatus(f)!.children.find((child) => child.tagName === 'BUTTON')!
+  expect(statusBtn.attributes['aria-haspopup']).toBe('dialog')
+
+  // Focus a button inside the popover and press Escape -> focus returns to statusBtn.
+  statusBtn.onclick!()
+  const pop = connectionPopover(f)!
+  const switchBtn = pop.querySelectorAll('button')[0]!
+  switchBtn.focus()
+  expect(f.document.activeElement).toBe(switchBtn)
+  f.fire('keydown', { key: 'Escape', preventDefault: vi.fn() })
+  expect(connectionPopover(f)).toBeUndefined()
+  expect(f.document.activeElement).toBe(statusBtn)
+  expect(statusBtn.focused).toBe(true)
+
+  // Triggering reload disables popover caret/attributes and ignores further taps.
+  statusBtn.onclick!()
+  const retryLanBtn = connectionPopover(f)!
+    .querySelectorAll('button')
+    .find((b) => b.textContent === '重试局域网')!
+  retryLanBtn.onclick!()
+  expect(f.reloads()).toBe(1)
+  expect(statusBtn.attributes['data-state']).toBe('reloading')
+  expect(statusBtn.attributes['aria-haspopup']).toBeUndefined()
+  expect(statusBtn.attributes['aria-expanded']).toBeUndefined()
+  expect(statusBtn.querySelector('.carry-caret')).toBeNull()
+  statusBtn.onclick!()
+  expect(connectionPopover(f)).toBeUndefined()
+})
+
+it('wipes offline IndexedDB cache when ?rc_clear_cache=1 loads even with an active SW controller', () => {
+  const deleted: string[] = []
+  vi.stubGlobal('indexedDB', {
+    deleteDatabase: (name: string) => {
+      deleted.push(name)
+      const req: { onsuccess: (() => void) | null } = { onsuccess: null }
+      queueMicrotask(() => req.onsuccess?.())
+      return req
+    },
+  })
+  try {
+    bootPage(
+      undefined,
+      {},
+      {
+        search: '?rc_clear_cache=1',
+        navigator: { serviceWorker: { controller: {}, addEventListener: () => {} } },
+      },
+    )
+    expect(deleted).toEqual(['dsh-rc-offline-v1'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

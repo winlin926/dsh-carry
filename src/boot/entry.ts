@@ -1,8 +1,8 @@
 /** Runs before the remote app and the Host's client modules. No device or Host credential is embedded. */
 import { MANAGE_PATH, type PushPendingAttention } from '../shared/manage-contract.js'
-import { getNativeBridge } from '../shared/native-bridge.js'
+import { getNativeBridge, isNativeShell } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
-import { CACHE_CLEAR_QUERY, clearMobileAssetCaches } from '../pwa-paths.js'
+import { CACHE_CLEAR_QUERY, clearMobileAssetCaches, clearOfflineCache } from '../pwa-paths.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
 import { createDirectControl } from './direct-transport.js'
 import { installDirectoryPicker } from './directory-picker.js'
@@ -146,7 +146,10 @@ export function runRemoteBoot(context: BootContext | null): void {
       /* The marker may stay if the address cannot be rewritten. */
     }
   }
-  if (clearAssetCache && !navigator.serviceWorker?.controller) void clearMobileAssetCaches().catch(() => {})
+  if (clearAssetCache) {
+    if (!navigator.serviceWorker?.controller) void clearMobileAssetCaches().catch(() => {})
+    else void clearOfflineCache().catch(() => {})
+  }
 
   const transport = globals.__DSH_TRANSPORT__ ?? {}
   globals.__DSH_TRANSPORT__ = transport
@@ -160,6 +163,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     runtime,
     onMuxLost: () => probeAuth(),
     timing,
+    skipOfflineLoad: clearAssetCache,
   })
 
   globals.__DSH_RC_CONNECTION__ = Object.assign(runtime.api, { reprobe, fingerprint: context?.fingerprint })
@@ -184,7 +188,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     say,
   }).probeAuthorization
   // A worker cannot see the document's active route.
-  const nativeShell = /\bDshCarry\//.test(navigator.userAgent ?? '')
+  const nativeShell = isNativeShell()
   if (link || (nativeShell && context?.fingerprint) || typeof window.Worker !== 'function')
     globals.__DSH_FILE_UPLOAD__ = { fetch: window.fetch }
 

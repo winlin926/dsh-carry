@@ -122,7 +122,7 @@ export function MobileRoutePicker({
         </div>
       )}
       {!nativeRoutes && (
-        <div className="dsrc-m-route-reveal" id={routesId} aria-hidden={!routeDetails}>
+        <div className="dsrc-m-route-reveal" id={routesId} aria-hidden={!routeDetails} inert={!routeDetails}>
           <div className="dsrc-m-route-block">
             {!nativePreference && (
               <fieldset className="dsrc-m-seg" aria-label={text('连接方式', 'Connection mode')}>

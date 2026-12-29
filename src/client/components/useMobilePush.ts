@@ -1,10 +1,10 @@
 import * as React from 'react'
+import { PWA_WORKER_PATH } from '../../pwa-paths.js'
 import type { Status } from '../model.js'
 import {
   LOCAL_NOTIFY_KEY,
   PUSH_ENABLED_KEY,
   PUSH_WORKER_TIMEOUT_MS,
-  PWA_SW_PATH,
   arrayBufferToBase64Url,
   cleanupLocalPushSubscription,
   isIosBrowser,
@@ -94,7 +94,7 @@ export function useMobilePush({ push, known = true, disabled, secureContext, act
         return
       }
 
-      const registration = await navigator.serviceWorker.register(PWA_SW_PATH, { scope: '/' })
+      const registration = await navigator.serviceWorker.register(PWA_WORKER_PATH, { scope: '/' })
       const reg = await waitForPushRegistration(
         registration,
         PUSH_WORKER_TIMEOUT_MS,
