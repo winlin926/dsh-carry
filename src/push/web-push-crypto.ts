@@ -16,6 +16,7 @@ import { chmodSync, readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { Agent, fetch as undiciFetch } from 'undici'
 import { createOutboundProxy } from '../outbound-proxy.js'
+import { isPrivateHostname } from '../public-url.js'
 import { writeFileAtomicSync } from '../shared/atomic-file.js'
 
 const VAPID_FILE_VERSION = 1
@@ -105,92 +106,8 @@ const TOPIC_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
 const BLOCKED_HOSTNAMES = new Set(['localhost', 'ip6-localhost', 'ip6-loopback'])
 const BLOCKED_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa', '.lan', '.intranet']
 
-function ipv4Octets(address: string): number[] | undefined {
-  if (isIP(address) !== 4) return undefined
-  const parts = address.split('.').map(Number)
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return undefined
-  return parts
-}
-
-function isBlockedIpv4(octets: number[]): boolean {
-  const [a, b, c] = octets as [number, number, number, number]
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
-  if (a === 192 && b === 168) return true
-  if (a === 198 && (b === 18 || b === 19)) return true
-  if (a === 198 && b === 51 && c === 100) return true
-  if (a === 203 && b === 0 && c === 113) return true
-  return a >= 224
-}
-
-function ipv6Bytes(address: string): number[] | undefined {
-  let text = address.toLowerCase()
-  const zone = text.indexOf('%')
-  if (zone >= 0) text = text.slice(0, zone)
-  if (!text.includes(':')) return undefined
-  const lastColon = text.lastIndexOf(':')
-  const tail = text.slice(lastColon + 1)
-  if (tail.includes('.')) {
-    const v4 = ipv4Octets(tail)
-    if (!v4) return undefined
-    const hi = ((v4[0]! << 8) | v4[1]!).toString(16)
-    const lo = ((v4[2]! << 8) | v4[3]!).toString(16)
-    text = `${text.slice(0, lastColon + 1)}${hi}:${lo}`
-  }
-  const halves = text.split('::')
-  if (halves.length > 2) return undefined
-  const left = halves[0] ? halves[0].split(':') : []
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
-  const missing = 8 - left.length - right.length
-  if (halves.length === 1 ? missing !== 0 : missing < 0) return undefined
-  const groups = [...left, ...Array<string>(Math.max(0, missing)).fill('0'), ...right]
-  if (groups.length !== 8) return undefined
-  const bytes: number[] = []
-  for (const group of groups) {
-    if (!/^[0-9a-f]{1,4}$/.test(group)) return undefined
-    const value = Number.parseInt(group, 16)
-    bytes.push(value >> 8, value & 0xff)
-  }
-  return bytes
-}
-
-function isBlockedIpv6(bytes: number[]): boolean {
-  if (bytes.every((value) => value === 0)) return true
-  if (bytes.slice(0, 15).every((value) => value === 0) && bytes[15] === 1) return true
-  const embedded = (start: number): number[] => bytes.slice(start, start + 4)
-  if (bytes.slice(0, 10).every((value) => value === 0) && bytes[10] === 0xff && bytes[11] === 0xff) {
-    return isBlockedIpv4(embedded(12))
-  }
-  if (bytes.slice(0, 12).every((value) => value === 0)) return isBlockedIpv4(embedded(12))
-  if (
-    bytes[0] === 0x00 &&
-    bytes[1] === 0x64 &&
-    bytes[2] === 0xff &&
-    bytes[3] === 0x9b &&
-    bytes.slice(4, 12).every((value) => value === 0)
-  ) {
-    return isBlockedIpv4(embedded(12))
-  }
-  if ((bytes[0]! & 0xfe) === 0xfc) return true
-  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0x80) return true
-  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0xc0) return true
-  if (bytes[0] === 0xff) return true
-  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x0d && bytes[3] === 0xb8) return true
-  if (bytes[0] === 0x01 && bytes[1] === 0x00 && bytes.slice(2, 8).every((value) => value === 0)) return true
-  if (bytes[0] === 0x20 && bytes[1] === 0x02) return isBlockedIpv4(embedded(2))
-  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) return true
-  return false
-}
-
 function isBlockedPushAddress(address: string): boolean {
-  const v4 = ipv4Octets(address)
-  if (v4) return isBlockedIpv4(v4)
-  const v6 = ipv6Bytes(address)
-  if (v6) return isBlockedIpv6(v6)
-  return true
+  return isIP(address) === 0 || isPrivateHostname(address)
 }
 
 function decodeBase64UrlStrict(value: string, label: string): Buffer {
@@ -748,9 +665,11 @@ export class WebPushEngine {
         response = await this.fetchImpl(endpointUrl.href, requestInit, pinnedAddresses)
       }
       if (response.status >= 200 && response.status < 300) {
+        await response.body?.cancel().catch(() => undefined)
         return { ok: true, gone: false, status: response.status }
       }
       if (response.status === 404 || response.status === 410) {
+        await response.body?.cancel().catch(() => undefined)
         return { ok: false, gone: true, status: response.status }
       }
       let detail = ''

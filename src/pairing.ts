@@ -176,7 +176,6 @@ export interface PairingOptions {
   now?: () => number
   onRevoke?: (id: string, relayClientId?: string, fromRelay?: boolean) => void
   onRevokeAll?: () => void
-  onEphemeralCleared?: (ids: string[]) => void
   idleMs?: number
   isOnline?: (id: string) => boolean
 }
@@ -764,10 +763,8 @@ export class PairingService {
   /** Drop every memory-only authorization; used when the temporary public entry closes. */
   clearEphemeral(): number {
     const temporary = [...this.devices.values()].filter((device) => device.ephemeral === true)
-    const ids = temporary.map((device) => device.id)
     for (const device of temporary) this.devices.delete(device.id)
     for (const device of temporary) this.disconnectDevice(device.id, device.relayClientId)
-    if (ids.length) this.options.onEphemeralCleared?.(ids)
     return temporary.length
   }
   private disconnectDevice(id: string, relayClientId?: string, fromRelay = false): void {

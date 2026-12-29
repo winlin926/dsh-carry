@@ -30,7 +30,6 @@ export interface PushBridge {
   updatePreferences(deviceId: string, patch: Partial<PushSubscriptionPreferences>): PushStatus
   heartbeat(deviceId: string, visible: boolean): PushPendingAttention
   onDeviceRevoked(deviceId: string): void
-  onEphemeralCleared(deviceIds: Iterable<string>): void
   attach(ctx: CordisLikeContext): () => void
   dispose(): void
 }
@@ -114,10 +113,6 @@ export class WebPushService implements PushBridge {
 
   onDeviceRevoked(deviceId: string): void {
     this.store.remove(deviceId)
-  }
-
-  onEphemeralCleared(deviceIds: Iterable<string>): void {
-    this.store.removeMany(deviceIds)
   }
 
   attach(ctx: CordisLikeContext): () => void {

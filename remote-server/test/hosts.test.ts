@@ -363,7 +363,7 @@ test('host registration binds host-id-shaped device ids to the identity key and 
     assert.equal(borrowed.status, 400)
     assert.equal(borrowed.json.error.code, 'HOST_DEVICE_ID_MISMATCH')
     assert.equal(node.app.services.repos.findHostByDeviceId(victimHostId), undefined)
-    assert.equal(node.app.services.repos.findHostByIdentityKey(attacker.identityKey), undefined)
+    assert.equal(node.app.services.repos.findHostById(attackerHostId), undefined)
 
     // Missing proof still reports the upgrade-required 426 and a wrong signature still reports 401.
     const unsigned = await api(node.baseUrl, 'POST', '/v1/hosts', {

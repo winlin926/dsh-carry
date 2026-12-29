@@ -157,6 +157,42 @@ test('the relay checks an idle browser mux on its own leg and still requires the
   }
 })
 
+test('the relay strips any renewed Set-Cookie when auth is invalidated during /rc/ping mux probe', async () => {
+  const node = await startNode()
+  const { paired, host } = await pairAndConnect(node)
+  const ws = new WebSocket(`ws://127.0.0.1:${nodePort(node)}/api/remote.mux`, {
+    headers: { cookie: paired.cookie },
+    autoPong: false,
+  })
+  const opened = once(ws, 'open', { signal: AbortSignal.timeout(5_000) })
+  const { frame } = await host.nextOfType('ws.open')
+  assert.equal(frame.t, 'ws.open')
+  host.send({ t: 'ws.ack', id: frame.id, ok: true })
+  await opened
+  try {
+    // Move session expiry inside the 20-day sliding-renewal window so pairedDevice(req, res) emits Set-Cookie.
+    const tokenHash = createHash('sha256').update(paired.sessionToken).digest('hex')
+    node.app.services.repos.extendSession(tokenHash, Date.now() + 10 * 86_400_000, Date.now())
+
+    // Revoke the device relationship while checkMux() is awaiting the browser WS pong.
+    ws.once('ping', () => {
+      node.app.services.repos.revokeRelationship(paired.hostId, paired.client.deviceId, Date.now())
+      ws.pong()
+    })
+    const response = await httpGet(nodePort(node), '/rc/ping', {
+      cookie: paired.cookie,
+      'x-dsh-check-mux': '1',
+    })
+    assert.equal(response.status, 401)
+    assert.equal(JSON.parse(response.body).error.code, 'AUTH_REQUIRED')
+    assert.equal(response.headers['set-cookie'], undefined)
+  } finally {
+    ws.terminate()
+    host.close()
+    await node.stop()
+  }
+})
+
 test('host registration accepts the 43-character Base64URL device id derived from its identity key', async () => {
   const node = await startNode()
   try {

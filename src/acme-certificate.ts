@@ -240,10 +240,12 @@ async function requestCertificate(request: {
   const acme = await import('acme-client')
   const axios = acme.axios
   const defaults = { httpsAgent: axios.defaults.httpsAgent, proxy: axios.defaults.proxy }
+  let proxyAgent: HttpsProxyAgent<string> | undefined
   try {
     const proxyAddress = await request.proxyAddress?.()
     if (proxyAddress) {
-      axios.defaults.httpsAgent = new HttpsProxyAgent(proxyAddress)
+      proxyAgent = new HttpsProxyAgent(proxyAddress)
+      axios.defaults.httpsAgent = proxyAgent
       axios.defaults.proxy = false
     }
     const accountKey = await readOrCreateAccountKey(request.stateDir, request.legacyStateDir)
@@ -271,6 +273,7 @@ async function requestCertificate(request: {
     return { certificate, key: key.toString() }
   } finally {
     Object.assign(axios.defaults, defaults)
+    proxyAgent?.destroy()
   }
 }
 

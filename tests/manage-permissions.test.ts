@@ -97,7 +97,6 @@ async function createTestHarness() {
     prefs: [] as Array<{ deviceId: string; patch: { enabled?: boolean; approvals?: boolean; taskComplete?: boolean } }>,
     heartbeats: [] as Array<{ deviceId: string; visible: boolean }>,
     revoked: [] as string[],
-    ephemeralCleared: [] as string[][],
   }
   const bridge: PushBridge = {
     status: (deviceId, isSecureContext) => ({
@@ -123,7 +122,6 @@ async function createTestHarness() {
       return { approvals: 0, questions: 0 }
     },
     onDeviceRevoked: (deviceId) => pushCalls.revoked.push(deviceId),
-    onEphemeralCleared: (ids) => pushCalls.ephemeralCleared.push([...ids]),
     attach: () => () => {},
     dispose: () => {},
   }
@@ -569,5 +567,17 @@ describe('manage action permission matrix (local vs remote)', () => {
     expect(badList.status).toBe(400)
     const badCreate = await phone.call({ action: 'createHostDirectory', path: tempDir })
     expect(badCreate.status).toBe(400)
+  })
+
+  it('cleans up push subscriptions once via onDeviceRevoked when ephemeral pairings are cleared', async () => {
+    const { controller, pushCalls } = await createTestHarness()
+    const { pairing } = controller as unknown as { pairing: HostController['pairing'] }
+    const claim = pairing.request(pairing.issue().token, 'Ephemeral Phone', undefined, undefined, 'public', true, true)
+    pairing.approve(claim.id)
+    const credential = pairing.claim(claim.id, claim.key).credential!
+    const ephemeralId = credential.split('.')[0]!
+
+    expect(pairing.clearEphemeral()).toBe(1)
+    expect(pushCalls.revoked).toEqual([ephemeralId])
   })
 })

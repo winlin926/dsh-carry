@@ -569,7 +569,7 @@ describe('SessionPushObserver & WebPushService', () => {
     service.dispose()
   })
 
-  it('supports PushBridge lifecycle methods including device revocation and ephemeral cleanup', () => {
+  it('supports PushBridge lifecycle methods including device revocation', () => {
     const clientA = createClientSubscription('https://fcm.googleapis.com/fcm/send/a')
     const clientB = createClientSubscription('https://web.push.apple.com/b')
     const service = new WebPushService({ storageDir: tempDir })
@@ -589,7 +589,7 @@ describe('SessionPushObserver & WebPushService', () => {
     expect(service.status('dev-a').subscription).toBeUndefined()
     expect(service.status('dev-b').subscription).toBeDefined()
 
-    service.onEphemeralCleared(['dev-b'])
+    service.onDeviceRevoked('dev-b')
     expect(service.status('dev-b').subscription).toBeUndefined()
     service.dispose()
   })
@@ -799,12 +799,18 @@ describe('Web Push send-time SSRF protection', () => {
     '100.64.0.1',
     '0.0.0.0',
     '::',
+    '100.64.0.1',
+    '198.18.0.1',
     '224.0.0.1',
     'ff02::1',
     '::ffff:127.0.0.1',
     '::ffff:10.1.2.3',
+    '0:0:0:0:0:ffff:127.0.0.1',
+    '2001::1',
+    '2002:0a00:0001::1',
     'fd00::1',
     'fe80::1',
+    'fe80::1%eth0',
   ]
 
   it('refuses hostnames that resolve to private, loopback, link-local or reserved addresses', async () => {
@@ -937,6 +943,30 @@ describe('Web Push send-time SSRF protection', () => {
     expect(proxyFetch).toHaveBeenCalledTimes(1)
     expect(directFetch).not.toHaveBeenCalled()
     expect(lookup).not.toHaveBeenCalled()
+  })
+
+  it('cancels the response body on 2xx and 404/410 proxy responses to avoid leaking pooled sockets', async () => {
+    const vapid = loadOrCreateVapidKeys(join(tempDir, 'vapid.json'))
+    const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/cancel-body')
+    for (const status of [201, 410]) {
+      const cancel = vi.fn(async () => {})
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('body'))
+        },
+        cancel,
+      })
+      const engine = new WebPushEngine({
+        vapid,
+        proxyFetchImpl: async () => new Response(body, { status }),
+        resolveProxy: async () => 'http://127.0.0.1:7890',
+      })
+      const result = await engine.send({ endpoint: client.endpoint, keys: client.keys }, { hello: 'world' })
+      expect(result.status).toBe(status)
+      expect(result.ok).toBe(status === 201)
+      expect(result.gone).toBe(status === 410)
+      expect(cancel).toHaveBeenCalledTimes(1)
+    }
   })
 
   it('delivers proxied push without local DNS even under DNS poisoning or proxy-only networks', async () => {

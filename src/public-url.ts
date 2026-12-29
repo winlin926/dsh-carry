@@ -28,10 +28,12 @@ for (const [network, prefix] of [
   ['64:ff9b::', 96], // NAT64 well-known prefix
   ['64:ff9b:1::', 48], // local-use NAT64
   ['100::', 64], // discard-only
+  ['2001::', 32], // Teredo
   ['2001:2::', 48], // benchmarking
   ['2001:10::', 28], // ORCHID
   ['2001:20::', 28], // ORCHIDv2
   ['2001:db8::', 32], // documentation
+  ['2002::', 16], // 6to4 (deprecated)
   ['3fff::', 20], // documentation
   ['fc00::', 7], // unique local
   ['fe80::', 10], // link local
@@ -39,15 +41,6 @@ for (const [network, prefix] of [
   ['ff00::', 8], // multicast
 ] as const)
   NON_PUBLIC.addSubnet(network, prefix, 'ipv6')
-
-function mappedIPv4(host: string): string | undefined {
-  const match = /^::ffff:(?:([0-9]{1,3}(?:\.[0-9]{1,3}){3})|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(host)
-  if (!match) return undefined
-  if (match[1]) return match[1]
-  const high = Number.parseInt(match[2]!, 16),
-    low = Number.parseInt(match[3]!, 16)
-  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`
-}
 
 export function isPrivateHostname(hostname: string): boolean {
   const host = hostname
@@ -57,15 +50,7 @@ export function isPrivateHostname(hostname: string): boolean {
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
   const family = isIP(host)
   if (family === 4) return NON_PUBLIC.check(host, 'ipv4')
-  if (family === 6) {
-    if (host.includes('%')) return true
-    // IPv4-mapped addresses are classified by the embedded IPv4 address.
-    if (host.startsWith('::ffff:')) {
-      const mapped = mappedIPv4(host)
-      return !mapped || NON_PUBLIC.check(mapped, 'ipv4')
-    }
-    return NON_PUBLIC.check(host, 'ipv6')
-  }
+  if (family === 6) return host.includes('%') || NON_PUBLIC.check(host, 'ipv6')
   return false
 }
 

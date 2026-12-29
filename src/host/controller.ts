@@ -162,9 +162,6 @@ export class HostController {
       onRevokeAll: () => {
         this.serviceCoordinator?.notifyAllRevoked()
       },
-      onEphemeralCleared: (ids) => {
-        for (const id of ids) this.cleanupRevokedPush(id)
-      },
       isOnline: (id) => this.gateway?.onlineIds().includes(id) ?? false,
     })
 

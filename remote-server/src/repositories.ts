@@ -130,10 +130,6 @@ export class Repositories {
     return this.db.prepare('SELECT * FROM hosts WHERE device_id = ?').get(deviceId) as HostRow | undefined
   }
 
-  findHostByIdentityKey(identityKey: string): HostRow | undefined {
-    return this.db.prepare('SELECT * FROM hosts WHERE identity_key = ?').get(identityKey) as HostRow | undefined
-  }
-
   findHostById(hostId: string): HostRow | undefined {
     return this.db.prepare('SELECT * FROM hosts WHERE host_id = ?').get(hostId) as HostRow | undefined
   }

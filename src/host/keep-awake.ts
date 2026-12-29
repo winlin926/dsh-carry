@@ -336,7 +336,6 @@ export class KeepAwakeController {
   private async releaseCurrent(): Promise<void> {
     const current = this.child
     const useStdin = this.childUsesStdin
-    if (current) this.childClosing = true
     this.child = undefined
     this.active = false
     this.childClosing = false

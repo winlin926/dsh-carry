@@ -42,6 +42,7 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
     | { socket: Carrier; open: boolean; moving: boolean; route: RemoteSnapshot['route']; messages: number }
     | undefined
   let seenMux = false
+  let virtualHydrating = false
   let entryGeneration: number | undefined
   let reason: RemoteSnapshot['reason']
   let directLatencyMs: number | undefined
@@ -51,13 +52,18 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   const listeners = new Set<() => void>()
   const refresh = () => {
     const state = connection?.state.getSnapshot()
-    const ready = state === 'connected' && connection?.generation.getSnapshot() != null && (!seenMux || mux?.open)
+    const ready =
+      !virtualHydrating &&
+      state === 'connected' &&
+      connection?.generation.getSnapshot() != null &&
+      (!seenMux || mux?.open)
     let phase = snapshot.phase
     if (reason === 'unpaired') phase = 'blocked'
     else if (ready) {
       phase = 'connected'
       reason = undefined
-    } else if (reason || phase === 'connected' || (seenMux && !mux) || state === 'disconnected') phase = 'reconnecting'
+    } else if (reason || virtualHydrating || phase === 'connected' || (seenMux && !mux) || state === 'disconnected')
+      phase = 'reconnecting'
     const route = phase === 'connected' ? mux?.route : undefined
     if (
       snapshot.phase === phase &&
@@ -272,5 +278,27 @@ export function createRemoteRuntime(entry?: RemoteSnapshot['entry'], version?: s
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) wakeForeground()
   })
-  return { api, observeMux, moveCarrier, changeEntry, report, reportLatency, retry, wakeCarrier, checkCarrier }
+  const setVirtualHydration = (active: boolean) => {
+    if (virtualHydrating === active) return
+    virtualHydrating = active
+    refresh()
+  }
+  const cutoverVirtual = () => {
+    virtualHydrating = false
+    if (connection && snapshot.phase !== 'blocked') connection.reconnect()
+    refresh()
+  }
+  return {
+    api,
+    observeMux,
+    moveCarrier,
+    changeEntry,
+    report,
+    reportLatency,
+    retry,
+    wakeCarrier,
+    checkCarrier,
+    setVirtualHydration,
+    cutoverVirtual,
+  }
 }
