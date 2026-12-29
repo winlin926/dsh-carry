@@ -42,6 +42,7 @@ internal fun DeviceDetails(
     view: HostRouteView,
     onDismiss: () -> Unit,
     onRename: (String, String) -> Boolean,
+    onWallpaper: () -> Unit,
     onSelectMode: (ConnectionMode) -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -60,6 +61,7 @@ internal fun DeviceDetails(
                 Text(stringResource(R.string.host_detail_rename))
             }
         }
+        WallpaperEntry(host.id, onWallpaper)
         DetailGroup(stringResource(R.string.settings_connection_route)) {
             Column(Modifier.selectableGroup()) {
                 ConnectionMode.entries.forEachIndexed { index, mode ->

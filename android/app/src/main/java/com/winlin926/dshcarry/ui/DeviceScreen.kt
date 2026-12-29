@@ -1,6 +1,7 @@
 package com.winlin926.dshcarry.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -67,12 +68,14 @@ internal fun DeviceScreen(
     onRootBack: () -> Unit,
 ) {
     val picking = currentId != null
-    val scroll = rememberLazyGridState()
+    // A scrolled single card and the list of other devices have different anchors.
+    val scroll = key(hosts.size > 1) { rememberLazyGridState() }
     var add by rememberSaveable(openManualSignal) {
         mutableStateOf(if (openManualSignal > 0) AddEntry.MANUAL else null)
     }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val detail = hosts.firstOrNull { it.id == selected }
+    var editingWallpaper by rememberSaveable(selected) { mutableStateOf(false) }
     val phase = updateSnapshot.phase
     val updating = showUpdateSheet && phase !is AppUpdatePhase.Idle
     val content: @Composable () -> Unit = {
@@ -87,6 +90,7 @@ internal fun DeviceScreen(
                     Modifier.weight(1f), fontSize = if (picking) 21.sp else 24.sp, fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
+                if (hosts.size == 1) LayoutToggle(grid, onToggleLayout, singleCard = !picking)
                 IconButton(onClick = onOpenSettings) {
                     Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.action_settings),
                         Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onBackground)
@@ -138,8 +142,8 @@ internal fun DeviceScreen(
         key(switching) {
             CarrySheet(
                 onDismiss = dismiss,
-                // Let the address field handle Back before closing the sheet and losing its text.
-                dismissOnBackPress = add == null,
+                // Text entry and wallpaper editing handle Back within the sheet.
+                dismissOnBackPress = add == null && !editingWallpaper,
                 containerColor = if (switching) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surface,
             ) { close ->
                 when {
@@ -150,11 +154,25 @@ internal fun DeviceScreen(
                         onOpenPairing = { add = null; onOpenPairing(it) },
                         onOpenOrigin = { add = null; onOpenOrigin(it) },
                     )
-                    detail != null -> DeviceDetails(
-                        detail, detail.routeView(probeStates), close, onRename,
-                        onSelectMode = { onSelectMode(detail.id, it) },
-                        onDelete = { if (onDelete(detail.id)) selected = null },
-                    )
+                    detail != null -> AnimatedContent(
+                        editingWallpaper, label = "device details",
+                        transitionSpec = {
+                            val direction = if (targetState) 1 else -1
+                            (fadeIn() + slideInHorizontally { direction * it / 10 }) togetherWith
+                                (fadeOut() + slideOutHorizontally { -direction * it / 10 })
+                        },
+                    ) { editing ->
+                        if (editing) WallpaperEditor(
+                            detail, duplicate = hosts.any { it.id != detail.id && it.name == detail.name },
+                            onBack = { editingWallpaper = false }, onDone = close,
+                        )
+                        else DeviceDetails(
+                            detail, detail.routeView(probeStates), close, onRename,
+                            onWallpaper = { editingWallpaper = true },
+                            onSelectMode = { onSelectMode(detail.id, it) },
+                            onDelete = { if (onDelete(detail.id)) selected = null },
+                        )
+                    }
                     else -> {
                         val height = when (hosts.size) { 0, 1, 2 -> 460; 3, 4 -> 606; else -> 644 }
                         Box(Modifier.height(height.dp)) { content() }
@@ -162,6 +180,22 @@ internal fun DeviceScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LayoutToggle(grid: Boolean, onToggle: () -> Unit, singleCard: Boolean = false) {
+    val label = when {
+        singleCard -> if (grid) R.string.device_centered else R.string.device_compact
+        grid -> R.string.device_list
+        else -> R.string.device_grid
+    }
+    IconButton(onClick = onToggle) {
+        Icon(
+            painterResource(if (grid) R.drawable.ic_device_list else R.drawable.ic_device_grid),
+            stringResource(label),
+            Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -182,15 +216,19 @@ private fun DeviceBrowser(
     val others = remember(hosts, primary) { hosts.filterNot { it == primary } }
     val counts = remember(hosts) { hosts.groupingBy { it.name }.eachCount() }
     val padding = if (LocalConfiguration.current.screenWidthDp < 350) 12.dp else 16.dp
+    val single = hosts.size == 1
+    val tiled = grid && others.isNotEmpty()
     val heading: @Composable () -> Unit = {
         if (primary != null) {
             val view = remember(primary, probes) { primary.routeView(probes) }
             FeaturedDevice(
-                primary, view, primary.id == currentId, currentId != null, counts.getValue(primary.name) > 1,
+                primary, view, current = primary.id == currentId,
+                centered = single && !grid && currentId == null,
+                duplicate = counts.getValue(primary.name) > 1,
                 onOpen = { onOpen(primary, view) }, onDetails = { onDetails(primary.id) },
             )
         }
-        Row(
+        if (!single) Row(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -199,24 +237,18 @@ private fun DeviceBrowser(
                 Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
-            IconButton(onClick = onToggle) {
-                Icon(
-                    painterResource(if (grid) R.drawable.ic_device_list else R.drawable.ic_device_grid),
-                    stringResource(if (grid) R.string.device_list else R.string.device_grid),
-                    Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            LayoutToggle(grid, onToggle)
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = padding)) {
-        // Keep the primary device and add button reachable even in a short landscape window.
-        val short = maxHeight < 430.dp * LocalDensity.current.fontScale
-        Column(Modifier.fillMaxSize()) {
-            if (!short) heading()
+        // In a short window the header scrolls with the devices. The add action stays reachable.
+        val inlineHeader = single || maxHeight < 430.dp * LocalDensity.current.fontScale
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!inlineHeader) heading()
             val background = MaterialTheme.colorScheme.background
-            val edges = when {
-                short -> Modifier
-                grid -> Modifier.drawWithCache {
+            val edges = if (inlineHeader) Modifier else {
+                val bounds = if (grid) Modifier else Modifier.clip(RoundedCornerShape(19.dp))
+                bounds.drawWithCache {
                     val top = Brush.verticalGradient(listOf(background, Color.Transparent), endY = 16.dp.toPx())
                     val bottom = Brush.verticalGradient(listOf(Color.Transparent, background), startY = size.height - 28.dp.toPx())
                     onDrawWithContent {
@@ -225,15 +257,15 @@ private fun DeviceBrowser(
                         if (scroll.canScrollForward) drawRect(bottom)
                     }
                 }
-                else -> Modifier.clip(RoundedCornerShape(19.dp))
             }
             LazyVerticalGrid(
-                columns = GridCells.Fixed(if (grid) 2 else 1), state = scroll,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom = 10.dp).then(edges),
+                columns = GridCells.Fixed(if (tiled) 2 else 1), state = scroll,
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth().then(edges),
+                contentPadding = PaddingValues(bottom = if (grid) 10.dp else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (grid) 12.dp else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(if (grid) 12.dp else 0.dp),
             ) {
-                if (short) item(span = { GridItemSpan(maxLineSpan) }) { Column { heading() } }
+                if (inlineHeader) item(span = { GridItemSpan(maxLineSpan) }) { Column { heading() } }
                 itemsIndexed(others, key = { _, host -> host.id }) { index, host ->
                     val view = remember(host, probes) { host.routeView(probes) }
                     OtherDevice(
@@ -241,23 +273,12 @@ private fun DeviceBrowser(
                         Modifier.animateItem(), onOpen = { onOpen(host, view) }, onDetails = { onDetails(host.id) },
                     )
                 }
-                if (grid) {
-                    item { AddDeviceTile(onAdd, Modifier.animateItem()) }
-                } else {
-                    if (others.isEmpty()) item {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                stringResource(if (primary == null) R.string.device_first_hint else R.string.device_none),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp,
-                            )
-                        }
-                    }
-                    if (short) item { Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), Alignment.Center) { AddDeviceButton(onAdd) } }
-                }
+                if (grid) item { AddDeviceTile(onAdd, wide = !tiled) }
             }
-            if (!grid && !short) Box(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 18.dp), Alignment.Center) {
-                AddDeviceButton(onAdd)
-            }
+            if (!grid) AddDeviceButton(
+                onClick = onAdd, scroll = scroll.takeIf { others.isNotEmpty() },
+                modifier = Modifier.padding(top = if (single) 24.dp else 20.dp, bottom = 18.dp),
+            )
         }
     }
 }

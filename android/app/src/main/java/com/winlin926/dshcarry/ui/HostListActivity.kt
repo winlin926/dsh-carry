@@ -94,7 +94,7 @@ class HostPickerActivity : HostListActivity() {
 open class HostListActivity : ComponentActivity() {
     private val pickingFor get() = intent.getStringExtra(EXTRA_PICK_FOR_HOST)
     private val displayPrefs by lazy { getSharedPreferences("dsh_carry_app_prefs", MODE_PRIVATE) }
-    private var grid by mutableStateOf(true)
+    private var grid by mutableStateOf(false)
     private lateinit var store: HostStore
     private val probes = RouteProbes(::updateDiscovery)
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
@@ -289,7 +289,7 @@ open class HostListActivity : ComponentActivity() {
         syncSystemBarIcons()
         // The session we just launched is still in front on the first pass; onPause clears this flag.
         if (awaitingSessionReturn) return
-        grid = displayPrefs.getBoolean(KEY_DEVICE_GRID, true)
+        grid = displayPrefs.getBoolean(KEY_DEVICE_GRID, false)
         renderHostListContent()
         refresh()
         scheduleEnginePrewarmIfNeeded()

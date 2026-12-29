@@ -56,7 +56,11 @@ Android 8.0+ (`arm64-v8a`) supports saved computers, automatic reconnection, and
 
 Click **Get the App** on the computer and scan the download code with your camera, or get the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases). Scan the pairing code inside the app and approve it separately. Existing browser pairings stay active.
 
-On **Devices**, tap the computer image to open chat. The icon beside **Other devices** switches between grid and list views. The app remembers your choice. Tap **Add device** in the grid or **+** below the list to scan a code, paste a pairing link or enter an address. Tap the question mark at the top of **Add device** for the pairing guide.
+On **Devices**, tap the computer image to open chat. A single computer appears on a large centered card by default. Tap the layout icon at the top right for a compact card. With multiple computers, use the icon beside **Other devices** to switch between list and grid views. The app remembers your choice.
+
+Give each computer its own **Device wallpaper**. Only the main card shows a wallpaper, which changes when you switch computers. Open **Device details** on the main card or tap **…** beside another computer. Choose a built-in scene or a photo and select a ripple color. Drag and pinch to frame a photo, or choose **Fit** to show it in full. Tap **Done** to save on this phone only. Your computer’s desktop stays unchanged.
+
+Tap **Add device** to scan a code, paste a pairing link or enter an address. The button shrinks to **+** when you swipe up through a long list and expands when you swipe down or pause. Tap the question mark at the top of **Add device** for the pairing guide.
 
 Tap the gear on **Devices** to open **Settings**. Under **Appearance**, tap **System**, **Light** or **Dark** to switch themes. You can also manage auto-connect and background alerts or clear the web cache. Open **Device details** to see each computer’s connection mode and route latency.
 

@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
@@ -25,6 +26,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,61 +71,57 @@ private fun StatusDot(health: RouteHealth, modifier: Modifier = Modifier, badge:
 
 @Composable
 internal fun FeaturedDevice(
-    host: HostRecord, view: HostRouteView, current: Boolean, compact: Boolean, duplicate: Boolean,
+    host: HostRecord, view: HostRouteView, current: Boolean, centered: Boolean, duplicate: Boolean,
     onOpen: () -> Unit, onDetails: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val narrow = LocalConfiguration.current.screenWidthDp < 350
+    val wallpaper = rememberWallpaper(host.id)
+    val tint = wallpaper.tone.color
     Surface(
         shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, colors.outlineVariant),
         color = colors.surface, shadowElevation = 1.dp,
     ) {
         Column {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, Color(0x1D158BD6))))
-                    .clickable(role = Role.Button, onClickLabel = stringResource(
-                        if (current) R.string.preview_action_back_to_session else R.string.device_open,
-                    ), onClick = onOpen)
-                    .heightIn(min = when { compact -> 112.dp; narrow -> 122.dp; else -> 136.dp })
-                    .padding(horizontal = if (narrow) 14.dp else 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(2f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (current) {
-                            Icon(painterResource(R.drawable.ic_check), null,
-                                Modifier.size(15.dp).background(carryAccent, CircleShape).padding(2.dp), tint = colors.surface)
-                            Text(stringResource(R.string.device_current), fontSize = 13.sp, color = carryAccent, fontWeight = FontWeight.SemiBold)
-                        } else {
-                            Icon(painterResource(R.drawable.ic_device_clock), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
-                            val age = relativeTime(host.lastUsedAt)
-                            Text(if (host.lastUsedAt > 0) stringResource(R.string.device_used, age) else age,
-                                fontSize = 13.sp, color = colors.onSurfaceVariant)
-                        }
-                    }
-                    Text(host.name, fontSize = if (narrow) 18.sp else 21.sp, lineHeight = 27.sp,
-                        fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (duplicate) OriginHint(host)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusDot(view.overall)
-                        Text(routeSummary(view), Modifier.weight(1f, fill = false), color = colors.onSurfaceVariant, fontSize = 13.sp)
-                        view.fastest?.latencyMs?.let {
-                            Text("·", color = colors.onSurfaceVariant)
-                            LatencyText(it)
-                        }
-                    }
+            val header = Modifier.fillMaxWidth().clipToBounds()
+                .clickable(role = Role.Button, onClickLabel = stringResource(
+                    if (current) R.string.preview_action_back_to_session else R.string.device_open,
+                ), onClick = onOpen)
+            if (centered) {
+                Column(
+                    header.background(Brush.verticalGradient(
+                        0f to tint.copy(.04f), .35f to tint.copy(.08f), .83f to Color.Transparent,
+                    )).padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DeviceTag(host, current, Modifier.align(Alignment.Start))
+                    DeviceIllustration(wallpaper, view.overall, Modifier.widthIn(max = 332.dp).fillMaxWidth(), centered = true)
+                    DeviceSummary(host, view, centered = true, duplicate = false)
                 }
-                DeviceIllustration(host.id, view.overall == RouteHealth.ONLINE, view.overall == RouteHealth.OFFLINE, Modifier.weight(1f))
+            } else {
+                Row(
+                    header.background(Brush.horizontalGradient(listOf(Color.Transparent, tint.copy(.13f))))
+                        .heightIn(min = when { current -> 112.dp; narrow -> 122.dp; else -> 136.dp })
+                        .padding(horizontal = if (narrow) 14.dp else 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(2f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DeviceTag(host, current)
+                        DeviceSummary(host, view, centered = false, duplicate = duplicate)
+                    }
+                    DeviceIllustration(wallpaper, view.overall, Modifier.weight(1f, fill = false).widthIn(max = 132.dp))
+                }
             }
             HorizontalDivider(color = colors.outlineVariant)
             Row(
                 Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onDetails)
-                    .heightIn(min = 52.dp).padding(horizontal = if (narrow) 12.dp else 18.dp, vertical = 8.dp),
+                    .heightIn(min = if (centered) 56.dp else 52.dp).padding(horizontal = if (narrow) 12.dp else 18.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Icon(painterResource(R.drawable.ic_device_details), null, Modifier.size(18.dp), tint = carryAccent)
-                Text(stringResource(R.string.device_details), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(stringResource(R.string.device_details), Modifier.weight(1f),
+                    fontWeight = FontWeight.SemiBold, fontSize = if (centered) 15.sp else 14.sp)
                 Text(connectionModeLabel(host.mode), fontSize = 13.sp, color = colors.onSurfaceVariant)
                 Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
             }
@@ -132,7 +130,51 @@ internal fun FeaturedDevice(
 }
 
 @Composable
-private fun OriginHint(host: HostRecord) {
+private fun DeviceTag(host: HostRecord, current: Boolean, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (current) {
+            Icon(painterResource(R.drawable.ic_check), null,
+                Modifier.size(15.dp).background(carryAccent, CircleShape).padding(2.dp), tint = colors.surface)
+            Text(stringResource(R.string.device_current), fontSize = 13.sp, color = carryAccent, fontWeight = FontWeight.SemiBold)
+        } else {
+            Icon(painterResource(R.drawable.ic_device_clock), null, Modifier.size(15.dp), tint = colors.onSurfaceVariant)
+            val age = relativeTime(host.lastUsedAt)
+            Text(if (host.lastUsedAt > 0) stringResource(R.string.device_used, age) else age,
+                fontSize = 13.sp, color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun DeviceSummary(host: HostRecord, view: HostRouteView, centered: Boolean, duplicate: Boolean) {
+    val narrow = LocalConfiguration.current.screenWidthDp < 350
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val size = when {
+        centered && narrow -> 20.sp
+        centered -> 22.sp
+        narrow -> 18.sp
+        else -> 21.sp
+    }
+    Text(host.name, fontSize = size, lineHeight = 28.sp, fontWeight = FontWeight.Bold,
+        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+        maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (duplicate) OriginHint(host)
+    Row(
+        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
+    ) {
+        StatusDot(view.overall)
+        Text(routeSummary(view), Modifier.weight(1f, fill = false), color = muted, fontSize = if (centered) 14.sp else 13.sp)
+        view.fastest?.latencyMs?.let {
+            Text("·", color = muted)
+            LatencyText(it)
+        }
+    }
+}
+
+@Composable
+internal fun OriginHint(host: HostRecord) {
     Text(host.origin.substringAfter("://"), color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
@@ -195,20 +237,26 @@ internal fun OtherDevice(
 private fun deviceTileHeight() = if (LocalConfiguration.current.screenWidthDp < 350) 122.dp else 134.dp
 
 @Composable
-internal fun AddDeviceTile(onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun AddDeviceTile(onClick: () -> Unit, wide: Boolean) {
     val dark = rememberAppDarkTheme()
     val border = if (dark) Color(0xFF3876AD) else Color(0xFF83B9ED)
-    Column(
-        modifier.fillMaxWidth().heightIn(min = deviceTileHeight()).clip(RoundedCornerShape(19.dp))
-            .background(if (dark) Color(0xFF163455) else Color(0xFFE8F4FF))
-            .drawWithCache {
-                val stroke = Stroke(2.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
-                onDrawBehind { drawRoundRect(border, cornerRadius = CornerRadius(19.dp.toPx()), style = stroke) }
-            }
-            .clickable(role = Role.Button, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-    ) {
-        Icon(Icons.Default.Add, null, Modifier.size(29.dp), tint = pairingAccent)
+    val tile = Modifier.fillMaxWidth().heightIn(min = if (wide) 60.dp else deviceTileHeight())
+        .clip(RoundedCornerShape(19.dp))
+        .background(if (dark) Color(0xFF163455) else Color(0xFFE8F4FF))
+        .drawWithCache {
+            val stroke = Stroke(2.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+            onDrawBehind { drawRoundRect(border, cornerRadius = CornerRadius(19.dp.toPx()), style = stroke) }
+        }
+        .clickable(role = Role.Button, onClick = onClick)
+    val label: @Composable () -> Unit = {
+        Icon(Icons.Default.Add, null, Modifier.size(if (wide) 22.dp else 29.dp), tint = pairingAccent)
         Text(stringResource(R.string.device_add), color = pairingAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+    if (wide) {
+        Row(tile, verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) { label() }
+    } else {
+        Column(tile, horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)) { label() }
     }
 }

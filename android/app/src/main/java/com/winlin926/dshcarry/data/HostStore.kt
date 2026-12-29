@@ -195,6 +195,7 @@ class HostStore(context: Context) {
         updated[bound.origin] = bound
         if (previous != null) updated.remove(previous.origin)
         save(updated)
+        if (previous != null) WallpaperStore(appContext).remove(current.id, mergedInto = previous.id)
         bound
     }
 
@@ -211,6 +212,7 @@ class HostStore(context: Context) {
             val retained = remaining.values.flatMap { it.effectiveRoutes }.mapTo(hashSetOf()) { it.origin }
             originsToCleanupOnDelete(removed, retained) to retained.mapTo(hashSetOf()) { URI(it).host }
         }
+        WallpaperStore(appContext).remove(id)
         clearPrivateData(id)
         for (origin in cleanupOrigins) {
             com.winlin926.dshcarry.net.BootstrapKeyStore.clear(origin)

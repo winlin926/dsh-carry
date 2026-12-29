@@ -16,6 +16,7 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 
 - 优化了 Android 客户端的会话恢复，两分钟内重新打开同一台电脑时可复用原页面，需要重新加载时也能恢复原对话、纯文本草稿和阅读位置。
 - 重新设计了 Android 的「设备」页。点电脑图片进入聊天，也可在会话中切换设备。网格和列表都支持扫码添加或手动输入地址。
+- 可为每台电脑单独选择设备壁纸和波纹颜色，支持内置风景和本机相册照片。
 - 精简了 Android 的「设置」页，顶部可直接切换外观。打开设置时不再测速，配对指南移至「添加设备」。
 - 重新设计了手机端控制中心，集中显示电脑、当前线路和延迟。防休眠开关会立即响应，重新打开面板也能看到保存进度，失败后会恢复原值。
 - 减少了手机端的重复提示。切换线路、改名和清缓存后可直接查看结果，Android 的可选更新不再打断聊天。
@@ -46,6 +47,7 @@ DSH Carry v1.5.0 adds background route switching on Android, per-computer connec
 
 - Improved chat recovery on Android so you can reuse the page when you reopen the same computer within two minutes, and restore the conversation, plain-text draft, and reading position when a reload is needed.
 - Redesigned the Android Devices screen. Tap the computer image to open chat, switch devices from a session, or add a device by QR code or address in either grid or list view.
+- Each computer can have its own wallpaper and ripple color. Choose a built-in scene or a photo on your phone.
 - Simplified Android Settings with one-tap theme selection at the top. Opening Settings no longer checks route latency. The pairing guide is now in Add device.
 - Redesigned the mobile control center to show the computer, active route and latency together. The keep-awake switch responds immediately, shows pending changes across panel reopens and rolls back if the computer rejects the change.
 - Reduced duplicate prompts on mobile. Route changes, renames and cache clears now show results in place. Optional Android updates no longer interrupt chats.
