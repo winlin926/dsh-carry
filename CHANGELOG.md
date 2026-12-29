@@ -26,6 +26,7 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 
 #### 修复
 
+- 修复了手机浏览器通知小图标和 iOS 主屏幕图标缺失的问题，并更新了旧版 Carry 图标的缓存地址。
 - 修复了切换线路后，手机可能仍显示上一条线路延迟的问题。
 - 修复了在 Android 客户端删除一台电脑时，同一域名下的其他电脑可能需要重新登录的问题。
 - 修复了 Android 客户端在后台切网后下载文件、切换限定连接方式同步后台通知、网络卡顿时探测超时以及系统返回键处理的稳定性问题。
@@ -61,6 +62,7 @@ DSH Carry v1.5.0 adds background route switching on Android, per-computer connec
 
 #### Fixed
 
+- Restored the notification badge and iOS Home Screen icon for mobile browsers and refreshed the cached Carry icon URLs.
 - Fixed an issue where your phone could still show the previous route’s latency after switching connections.
 - Fixed an issue where removing a computer on Android could sign you out of other computers sharing the same domain.
 - Fixed Android stability issues with file downloads after background route switches, syncing background alerts when switching to LAN-only or Public-only modes, probe timeouts on stalled networks, and Back navigation.

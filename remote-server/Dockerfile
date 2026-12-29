@@ -33,6 +33,7 @@ RUN mkdir -p /data && chown node:node /data
 COPY --from=build /build/remote-server/dist ./dist
 COPY --from=build /prod/node_modules ./node_modules
 COPY --from=build /build/remote-server/web ./web
+COPY assets/logo.png assets/apple-touch-icon.png assets/notification-badge.png ./assets/
 COPY --from=build /prod/package.json ./package.json
 
 USER node

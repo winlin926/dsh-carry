@@ -324,10 +324,19 @@ test('serves PWA manifest, icon, service worker, and CSP manifest-src on relay n
     assert.equal(manifest.json.display, 'standalone')
     assert.equal(manifest.json.start_url, '/')
 
-    const icon = await fetch(`${node.baseUrl}/rc/icon-512.png`)
-    assert.equal(icon.status, 200)
-    assert.equal(icon.headers.get('content-type'), 'image/png')
-    assert.ok((await icon.arrayBuffer()).byteLength > 1000)
+    const logo = manifest.json.icons[0].src
+    assert.match(logo, /^\/rc\/icon-512\.png\?v=.+/)
+    for (const [url, file] of [
+      [logo, 'logo.png'],
+      ['/apple-touch-icon.png', 'apple-touch-icon.png'],
+      ['/rc/notification-badge.png', 'notification-badge.png'],
+    ]) {
+      const icon = await fetch(node.baseUrl + url)
+      assert.equal(icon.status, 200)
+      assert.equal(icon.headers.get('content-type'), 'image/png')
+      const expected = await readFile(new URL(`../../assets/${file}`, import.meta.url))
+      assert.ok(Buffer.from(await icon.arrayBuffer()).equals(expected), file)
+    }
 
     const sw = await fetch(`${node.baseUrl}/rc/pwa-sw.js`)
     assert.equal(sw.status, 200)
@@ -338,6 +347,7 @@ test('serves PWA manifest, icon, service worker, and CSP manifest-src on relay n
     assert.match(hostsPage.headers.get('content-security-policy') ?? '', /manifest-src 'self'/)
     const html = await hostsPage.text()
     assert.match(html, /rel="manifest"/)
+    assert.match(html, /rel="apple-touch-icon" href="\/apple-touch-icon\.png\?v=.+"/)
     assert.match(html, /apple-mobile-web-app-capable/)
   } finally {
     await node.stop()

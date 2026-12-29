@@ -2,7 +2,7 @@ import { BOOT_VERSION_PATTERN } from './shared/asset-patterns.js'
 import { createHash } from 'node:crypto'
 import { readBootBundle } from './boot-bundle.js'
 import type { BootContext } from './boot/types.js'
-import { APPLE_TOUCH_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
+import { APPLE_TOUCH_ICON_URL, PWA_MANIFEST_PATH } from './remote/pwa.js'
 
 export type { BootContext, BootDirect } from './boot/types.js'
 
@@ -26,7 +26,7 @@ function pwaHeadTags(html: string): string {
     tags.push(`<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials">`)
   }
   if (!/<link\b[^>]*\brel=["']apple-touch-icon["']/i.test(html)) {
-    tags.push(`<link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_PATH}">`)
+    tags.push(`<link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_URL}">`)
   }
   if (!/<meta\b[^>]*\bname=["']apple-mobile-web-app-capable["']/i.test(html)) {
     tags.push('<meta name="apple-mobile-web-app-capable" content="yes">')

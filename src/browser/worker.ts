@@ -7,6 +7,7 @@ export default function installWorker(
   BOOT_VERSION: RegExp,
   versionedAsset: (url: URL, rev: RegExp, boot: RegExp) => boolean,
   SHELL_CACHE: string,
+  notificationIcons: { icon: string; badge: string },
 ) {
   const ASSET_CACHE_LIMIT = 400
   const store = self.caches
@@ -352,8 +353,7 @@ export default function installWorker(
       self.registration.showNotification(title, {
         body,
         tag,
-        icon: '/rc/icon-512.png',
-        badge: '/rc/notification-badge.png',
+        ...notificationIcons,
         renotify: true,
         data: { url },
       } as NotificationOptions),

@@ -1,10 +1,7 @@
 import worker from './browser/worker.ts?carry-inline'
+import { NOTIFICATION_ICONS } from './remote/pwa.js'
 import { ASSET_REV, BOOT_VERSION_PATTERN } from './shared/asset-patterns.js'
 import versionedAsset from './shared/versioned-asset.ts?carry-inline'
-export const PWA_MANIFEST_PATH = '/rc/manifest.webmanifest'
-export const PWA_ICON_PATH = '/rc/icon-512.png'
-export const PWA_BADGE_PATH = '/rc/notification-badge.png'
-export const APPLE_TOUCH_ICON_PATH = '/apple-touch-icon.png'
 export const PWA_WORKER_PATH = '/rc/pwa-sw.js'
 export const PREVIEW_WORKER_PATH = '/rc/preview-worker.js'
 export const ASSET_CACHE_PREFIX = 'dsh-rc-assets'
@@ -60,5 +57,5 @@ export async function clearMobileAssetCaches(): Promise<number> {
  * remote dismissal, notification click window focusing, and versioned asset caching.
  */
 export function unifiedWorkerScript(): string {
-  return `;(${worker})(self,${JSON.stringify(ASSET_CACHE_PREFIX + '-v1')},${JSON.stringify(ASSET_CACHE_PREFIX)},${JSON.stringify(CACHE_CLEAR_QUERY)},${ASSET_REV},${BOOT_VERSION_PATTERN},${versionedAsset},${JSON.stringify(SHELL_CACHE)})`
+  return `;(${worker})(self,${JSON.stringify(ASSET_CACHE_PREFIX + '-v1')},${JSON.stringify(ASSET_CACHE_PREFIX)},${JSON.stringify(CACHE_CLEAR_QUERY)},${ASSET_REV},${BOOT_VERSION_PATTERN},${versionedAsset},${JSON.stringify(SHELL_CACHE)},${JSON.stringify(NOTIFICATION_ICONS)})`
 }

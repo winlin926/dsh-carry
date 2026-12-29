@@ -1748,17 +1748,20 @@ it('consumes the LAN marker without announcing a successful connection', () => {
 it('injects PWA manifest and mobile web app tags after the boot script without duplicating existing tags', () => {
   const html = injectBoot(page)
   expect(html).toContain('<link rel="manifest" href="/rc/manifest.webmanifest" crossorigin="use-credentials">')
-  expect(html).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
+  expect(html).toMatch(/<link rel="apple-touch-icon" href="\/apple-touch-icon\.png\?v=[^"]+">/)
   expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes">')
   expect(html).toContain('<meta name="mobile-web-app-capable" content="yes">')
   expect(html).toContain('<meta name="apple-mobile-web-app-status-bar-style" content="default">')
   expect(html.indexOf(`<script src="${BOOT_PATH}"></script>`)).toBeLessThan(html.indexOf('rel="manifest"'))
 
   const custom =
-    '<head><meta name="viewport" content="width=device-width"><link rel="manifest" href="/custom.webmanifest"></head>'
+    '<head><meta name="viewport" content="width=device-width"><link rel="manifest" href="/custom.webmanifest"><link rel="icon" href="./favicon.svg"><link rel="apple-touch-icon" href="./apple-touch-icon.png"></head>'
   const injected = injectBoot(custom)
   expect(injected.match(/rel="manifest"/g)).toHaveLength(1)
   expect(injected).toContain('/custom.webmanifest')
+  expect(injected).toContain('<link rel="icon" href="./favicon.svg">')
+  expect(injected.match(/rel="apple-touch-icon"/g)).toHaveLength(1)
+  expect(injected).toContain('href="./apple-touch-icon.png"')
 })
 
 it('notifies the first background task once, with distinct failure and blocked titles', async () => {

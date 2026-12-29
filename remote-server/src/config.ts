@@ -24,6 +24,7 @@ export interface Config {
   dataDir: string
   databasePath: string
   webDir: string
+  assetsDir: string
   publicOrigin: string | null
   /** Derived fallback origin from trusted deployment state when PUBLIC_ORIGIN is unset. */
   fallbackOrigin?: string | null
@@ -142,14 +143,16 @@ function readName(env: NodeJS.ProcessEnv): string {
   return raw
 }
 
-/** Read the single-source version from the nearest ancestor package.json that defines one. */
-function defaultPackageVersion(): string {
+/** The versioned package owns the shared assets in both the checkout and the image. */
+function serverPackage() {
   let directory = dirname(fileURLToPath(import.meta.url))
   for (let depth = 0; depth < 6; depth += 1) {
     const candidate = join(directory, 'package.json')
     if (existsSync(candidate)) {
       const parsed = JSON.parse(readFileSync(candidate, 'utf8')) as { version?: unknown }
-      if (typeof parsed.version === 'string' && parsed.version.trim().length > 0) return parsed.version.trim()
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        return { version: parsed.version.trim(), assetsDir: join(directory, 'assets') }
+      }
     }
     const parent = dirname(directory)
     if (parent === directory) break
@@ -158,8 +161,8 @@ function defaultPackageVersion(): string {
   throw new ConfigError('Could not locate a package.json with a version field.')
 }
 
-function readVersion(env: NodeJS.ProcessEnv): string {
-  const raw = readString(env, 'NODE_VERSION') ?? defaultPackageVersion()
+function readVersion(env: NodeJS.ProcessEnv, version: string): string {
+  const raw = readString(env, 'NODE_VERSION') ?? version
   if (!NODE_VERSION_PATTERN.test(raw)) {
     throw new ConfigError('NODE_VERSION must match ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,31}$.')
   }
@@ -184,6 +187,7 @@ function defaultWebDir(): string {
  * `ConfigError` with an actionable message; the process exits non-zero.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const pkg = serverPackage()
   const dataDir = resolve(readString(env, 'DATA_DIR') ?? './data')
   const configuredWebDir = readString(env, 'WEB_DIR')
   const publicOrigin = readOrigin(env)
@@ -195,11 +199,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir,
     databasePath: resolve(dataDir, 'remote-server.sqlite'),
     webDir: configuredWebDir ? resolve(process.cwd(), configuredWebDir) : defaultWebDir(),
+    assetsDir: pkg.assetsDir,
     publicOrigin,
     allowedOrigins,
     trustProxy: readBoolean(env, 'TRUST_PROXY', false),
     nodeName: readName(env),
-    nodeVersion: readVersion(env),
+    nodeVersion: readVersion(env, pkg.version),
     capabilities: readCapabilities(env),
     pairingTicketTtlMs,
     sessionTtlMs: readInt(env, 'SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,

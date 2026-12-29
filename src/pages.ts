@@ -1,7 +1,7 @@
 import type { PublicNodeKind } from './public-node.js'
 import { pairingScript } from './pages/pairing-script.js'
 import PAGE_CSS from './pages/style.css?carry-inline'
-import { PWA_ICON_PATH, PWA_MANIFEST_PATH } from './pwa-paths.js'
+import { APPLE_TOUCH_ICON_URL, PWA_MANIFEST_PATH } from './remote/pwa.js'
 
 /** The phone paints its own chrome from these, so it matches the page on both themes. */
 const themeColor =
@@ -12,7 +12,7 @@ const head = (title: string, language: PageLanguage, page: 'pair' | 'denied' | '
   `<!doctype html><html lang="${language === 'en' ? 'en' : 'zh-CN'}" data-dsh-carry-page="${page}"><head>
     <meta charset="utf-8">
     <link rel="icon" href="data:,">
-    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark">${themeColor}<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials"><link rel="apple-touch-icon" href="${PWA_ICON_PATH}"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="referrer" content="no-referrer">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark">${themeColor}<link rel="manifest" href="${PWA_MANIFEST_PATH}" crossorigin="use-credentials"><link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_URL}"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="referrer" content="no-referrer">
     <title>${title}</title>
     <style>${PAGE_CSS}</style>
   </head>`

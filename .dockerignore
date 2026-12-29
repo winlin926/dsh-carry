@@ -2,6 +2,10 @@
 !package.json
 !pnpm-workspace.yaml
 !pnpm-lock.yaml
+!assets/
+!assets/logo.png
+!assets/apple-touch-icon.png
+!assets/notification-badge.png
 !src/
 !src/remote/
 !src/remote/**

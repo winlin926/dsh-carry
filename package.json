@@ -31,6 +31,8 @@
     "lib/types/**/*.d.ts",
     "cordis.patch.yml",
     "assets/logo.png",
+    "assets/apple-touch-icon.png",
+    "assets/notification-badge.png",
     "locale/*.json",
     "README.md",
     "LICENSE"

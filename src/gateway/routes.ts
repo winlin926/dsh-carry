@@ -16,8 +16,8 @@ import { DEVICE_MODEL_HEADER, type Device, PairingError } from '../pairing.js'
 import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
-import { pwaManifestJson, pwaWorkerScript, readPwaBadge, readPwaLogo, readPwaTouchIcon } from '../pwa.js'
-import { APPLE_TOUCH_ICON_PATH, PWA_BADGE_PATH } from '../pwa-paths.js'
+import { unifiedWorkerScript } from '../pwa-paths.js'
+import { PWA_MANIFEST, readPwaIcon } from '../remote/pwa-assets.js'
 import { LocalizedManageError, type ManageRequestContext } from '../shared/manage-contract.js'
 import { deviceCookieHeader, deviceCookieMaxAge, type GatewayAuth } from './auth.js'
 
@@ -572,24 +572,21 @@ export class GatewayRoutes {
       json(res, 405, { error: 'GET only' })
       return
     }
-    const payload = pwaManifestJson()
     res.writeHead(200, {
       'content-type': 'application/manifest+json; charset=utf-8',
       'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff',
-      'content-length': Buffer.byteLength(payload),
+      'content-length': Buffer.byteLength(PWA_MANIFEST),
     })
-    res.end(req.method === 'HEAD' ? undefined : payload)
+    res.end(req.method === 'HEAD' ? undefined : PWA_MANIFEST)
   }
 
-  pwaIcon(req: IncomingMessage, res: ServerResponse): void {
+  async pwaIcon(req: IncomingMessage, res: ServerResponse, file: string): Promise<void> {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       json(res, 405, { error: 'GET only' })
       return
     }
-    const path = req.url?.split('?')[0]
-    const logo =
-      path === PWA_BADGE_PATH ? readPwaBadge() : path === APPLE_TOUCH_ICON_PATH ? readPwaTouchIcon() : readPwaLogo()
+    const logo = await readPwaIcon(file)
     if (!logo) {
       json(res, 404, { error: 'not found' })
       return
@@ -614,7 +611,7 @@ export class GatewayRoutes {
       'service-worker-allowed': '/',
       'x-content-type-options': 'nosniff',
     })
-    res.end(req.method === 'HEAD' ? undefined : pwaWorkerScript())
+    res.end(req.method === 'HEAD' ? undefined : unifiedWorkerScript())
   }
 
   previewWorker(req: IncomingMessage, res: ServerResponse): void {

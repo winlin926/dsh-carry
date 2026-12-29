@@ -1,3 +1,5 @@
+import { PWA_ICONS, PWA_MANIFEST_PATH } from '../../../src/remote/pwa.js'
+
 /**
  * Paths that belong to the relay node itself. Everything else — including `/`,
  * which serves the official DSH UI — is proxied to the Host for paired devices.
@@ -5,9 +7,8 @@
 const NODE_OWNED_EXACT = new Set([
   '/healthz',
   '/favicon.ico',
-  '/apple-touch-icon.png',
-  '/rc/manifest.webmanifest',
-  '/rc/icon-512.png',
+  PWA_MANIFEST_PATH,
+  ...PWA_ICONS.keys(),
   '/v1',
   '/.well-known',
   '/pair',

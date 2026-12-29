@@ -2,7 +2,7 @@ import { tempDir, listenLoopback } from './fixtures/resources.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto'
-import { closeSync, ftruncateSync, mkdirSync, openSync, symlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { createServer as createNetServer, type Socket } from 'node:net'
@@ -1391,25 +1391,25 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     const json = (await manifest.json()) as {
       display?: string
       start_url?: string
-      icons?: Array<{ src?: string; sizes?: string }>
+      icons: [{ src: string; sizes: string }]
     }
     expect(json.display).toBe('standalone')
     expect(json.start_url).toBe('/')
-    expect(json.icons?.[0]?.src).toBe('/rc/icon-512.png')
-
-    const icon = await fetch(`${f.base}/rc/icon-512.png`)
-    expect(icon.status).toBe(200)
-    expect(icon.headers.get('content-type')).toBe('image/png')
-    expect((await icon.arrayBuffer()).byteLength).toBeGreaterThan(1000)
-
-    const appleIcon = await fetch(`${f.base}/apple-touch-icon.png`)
-    expect(appleIcon.status).toBe(200)
-    expect(appleIcon.headers.get('content-type')).toBe('image/png')
-
-    const badge = await fetch(`${f.base}/rc/notification-badge.png`)
-    expect(badge.status).toBe(200)
-    expect(badge.headers.get('content-type')).toBe('image/png')
-    expect((await badge.arrayBuffer()).byteLength).toBeGreaterThan(100)
+    const logo = json.icons[0].src
+    expect(logo).toMatch(/^\/rc\/icon-512\.png\?v=.+/)
+    const page = await (await fetch(`${f.base}/pair`)).text()
+    const touch = /rel="apple-touch-icon" href="([^"]+)"/.exec(page)![1]!
+    expect(touch).toMatch(/^\/apple-touch-icon\.png\?v=.+/)
+    for (const [url, file] of [
+      [logo, 'logo.png'],
+      [touch, 'apple-touch-icon.png'],
+      ['/rc/notification-badge.png', 'notification-badge.png'],
+    ]) {
+      const icon = await fetch(f.base + url)
+      expect(icon.status).toBe(200)
+      expect(icon.headers.get('content-type')).toBe('image/png')
+      expect(Buffer.from(await icon.arrayBuffer()).equals(readFileSync(`assets/${file}`))).toBe(true)
+    }
 
     const deniedSw = await fetch(`${f.base}/rc/pwa-sw.js`)
     expect(deniedSw.status).toBe(403)

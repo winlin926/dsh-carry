@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { createServer as createSecureServer, Server as HttpsServer } from 'node:https'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { createSecureContext } from 'node:tls'
 import type { WebSocket, WebSocketServer } from 'ws'
@@ -16,13 +17,8 @@ import { isLoopback, json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import { DEVICE_MODEL_HEADER, type PairingService } from './pairing.js'
 import { PREVIEW_WORKER_PATH } from './preview-worker.js'
-import {
-  APPLE_TOUCH_ICON_PATH,
-  PWA_BADGE_PATH,
-  PWA_ICON_PATH,
-  PWA_MANIFEST_PATH,
-  PWA_WORKER_PATH,
-} from './pwa-paths.js'
+import { PWA_WORKER_PATH } from './pwa-paths.js'
+import { PWA_ICONS, PWA_MANIFEST_PATH } from './remote/pwa.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
 import { muxAlive } from './remote/mux-probe.js'
@@ -398,10 +394,8 @@ export class Gateway {
       this.localRoutes.pwaManifest(req, res)
       return
     }
-    if (url.pathname === PWA_ICON_PATH || url.pathname === APPLE_TOUCH_ICON_PATH || url.pathname === PWA_BADGE_PATH) {
-      this.localRoutes.pwaIcon(req, res)
-      return
-    }
+    const icon = PWA_ICONS.get(url.pathname)
+    if (icon) return this.localRoutes.pwaIcon(req, res, join(import.meta.dirname, '../assets', icon))
     if (url.pathname === '/pair' && req.method === 'GET') {
       this.localRoutes.pairingPage(req, res, publicRequest)
       return

@@ -4,6 +4,7 @@ import { getNativeBridge, isNativeShell } from '../shared/native-bridge.js'
 import { PUSH_HEARTBEAT_INTERVAL_MS } from '../shared/push-timing.js'
 import { CACHE_CLEAR_QUERY, clearMobileAssetCaches, clearOfflineCache } from '../pwa-paths.js'
 import { createRemoteRuntime } from '../remote-runtime.js'
+import { NOTIFICATION_ICONS } from '../remote/pwa.js'
 import { createDirectControl } from './direct-transport.js'
 import { installDirectoryPicker } from './directory-picker.js'
 import { installFileLinkInterceptor } from './file-links.js'
@@ -228,8 +229,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     const opts = {
       body,
       tag,
-      icon: '/rc/icon-512.png',
-      badge: '/rc/notification-badge.png',
+      ...NOTIFICATION_ICONS,
       renotify: true,
       data: { url: '/' },
     }

@@ -27,7 +27,7 @@ import {
   WebPushService,
 } from '../src/push/index.js'
 import { PUSH_FOREGROUND_GRACE_MS, PUSH_HEARTBEAT_INTERVAL_MS } from '../src/shared/push-timing.js'
-import { PWA_WORKER_PATH, pwaWorkerScript } from '../src/pwa.js'
+import { PWA_WORKER_PATH, unifiedWorkerScript } from '../src/pwa-paths.js'
 
 interface TestClientSubscription {
   endpoint: string
@@ -665,7 +665,7 @@ describe('Unified Service Worker (PWA + Preview + Web Push)', () => {
   it('returns identical script for /rc/pwa-sw.js and /rc/preview-worker.js', () => {
     expect(PWA_WORKER_PATH).toBe('/rc/pwa-sw.js')
     expect(PREVIEW_WORKER_PATH).toBe('/rc/preview-worker.js')
-    const pwa = pwaWorkerScript()
+    const pwa = unifiedWorkerScript()
     const preview = previewWorkerScript()
     expect(preview).toBe(pwa)
     expect(pwa).toContain('workspace-preview')
@@ -717,7 +717,7 @@ describe('Unified Service Worker (PWA + Preview + Web Push)', () => {
       },
     }
 
-    const runner = new Function('self', pwaWorkerScript())
+    const runner = new Function('self', unifiedWorkerScript())
     runner(mockSelf)
 
     // 1. Standard notification push
@@ -739,6 +739,8 @@ describe('Unified Service Worker (PWA + Preview + Web Push)', () => {
     expect(shown[0]!.title).toBe('DSH 等待操作确认')
     expect(shown[0]!.options.tag).toBe('dsh-approval:1')
     expect(shown[0]!.options.renotify).toBe(true)
+    expect(shown[0]!.options.icon).toMatch(/^\/rc\/icon-512\.png\?v=.+/)
+    expect(shown[0]!.options.badge).toMatch(/^\/rc\/notification-badge\.png\?v=.+/)
 
     // 2. Dismiss push
     listeners.get('push')!({

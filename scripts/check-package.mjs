@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { PWA_ICONS } from '../src/remote/pwa.ts'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const expected = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -37,12 +38,12 @@ for (const language of ['zh', 'en']) {
   if (typeof description !== 'string' || !description || !expected.description.includes(description))
     throw new Error(`locale/${language}.json meta.description must be included in package.json description`)
 }
-const entries = ['lib/index.js', 'lib/client.js', 'lib/boot.js']
 const bundledResources = {
   'lib/index.js': ['dsh-clear-asset-cache', 'dsh-rc-pending-claim', '--rc-accent-hover'],
   'lib/client.js': ['.dsrc-unified-home', '.dsrc-mobile-root'],
   'lib/boot.js': ['#dsh-rc-dir-picker', 'dsh-rc-sweep', '--carry-settle'],
 }
+const entries = [...Object.keys(bundledResources), ...Array.from(PWA_ICONS.values(), (file) => 'assets/' + file)]
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 function checkFiles(paths) {
@@ -55,7 +56,6 @@ function checkFiles(paths) {
     ...entries,
     'lib/types/index.d.ts',
     'cordis.patch.yml',
-    'assets/logo.png',
     'locale/en.json',
     'locale/zh.json',
     'README.md',
@@ -73,7 +73,8 @@ function checkFiles(paths) {
     )
       throw new Error(`Invalid package path: ${path}`)
     if (
-      !/^(package\.json|LICENSE|README(\.[a-z-]+)?\.md|cordis\.patch\.yml|assets\/logo\.png)$/.test(path) &&
+      !entries.includes(path) &&
+      !/^(package\.json|LICENSE|README(\.[a-z-]+)?\.md|cordis\.patch\.yml)$/.test(path) &&
       !/^locale\/[a-z]{2}(-[A-Z]{2})?\.json$/.test(path) &&
       !/^lib\/[^/]+\.js$/.test(path) &&
       !/^lib\/types\/.+\.d\.ts$/.test(path)

@@ -1,5 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { APPLE_TOUCH_ICON_URL, PWA_ICONS, PWA_MANIFEST_PATH } from '../../../../src/remote/pwa.js'
+import { PWA_MANIFEST, readPwaIcon } from '../../../../src/remote/pwa-assets.js'
 import type { AppServices } from '../../services.js'
 import type { RouteHandler, Router } from '../router.js'
 import { baseHeaders, sendBuffer, sendHtml } from '../util.js'
@@ -51,6 +53,7 @@ async function readInlinePage(
       readWebFile(join(webDir, scriptFile)),
     ])
     return html
+      .replace('<!-- apple-touch-icon -->', `<link rel="apple-touch-icon" href="${APPLE_TOUCH_ICON_URL}" />`)
       .replace(styleSlot, () => `<style>\n${css}</style>`)
       .replace(scriptSlot, () => `<script>\n${script}</script>`)
   } catch {
@@ -89,41 +92,30 @@ export function registerLandingRoutes(router: Router, services: AppServices): vo
     ctx.res.end()
   })
 
-  const manifestPayload = Buffer.from(
-    JSON.stringify({
-      name: 'DeepSeek Harness',
-      short_name: 'DSH',
-      start_url: '/',
-      scope: '/',
-      display: 'standalone',
-      background_color: '#ffffff',
-      theme_color: '#ffffff',
-      icons: [{ src: '/rc/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' }],
-    }),
-  )
-  router.add('GET', '/rc/manifest.webmanifest', (ctx) => {
-    sendBuffer(ctx.res, 200, manifestPayload, {
+  router.add('GET', PWA_MANIFEST_PATH, (ctx) => {
+    sendBuffer(ctx.res, 200, PWA_MANIFEST, {
       contentType: 'application/manifest+json; charset=utf-8',
       cacheControl: 'no-cache',
       head: ctx.head,
     })
   })
 
-  const serveIcon: RouteHandler = async (ctx) => {
-    try {
-      const icon = await readFile(join(config.webDir, 'icon-512.png'))
+  for (const [path, file] of PWA_ICONS) {
+    const image = join(config.assetsDir, file)
+    router.add('GET', path, async (ctx) => {
+      const icon = await readPwaIcon(image)
+      if (!icon) {
+        ctx.res.writeHead(404, baseHeaders())
+        ctx.res.end()
+        return
+      }
       sendBuffer(ctx.res, 200, icon, {
         contentType: 'image/png',
         cacheControl: 'public, max-age=86400',
         head: ctx.head,
       })
-    } catch {
-      ctx.res.writeHead(404, baseHeaders())
-      ctx.res.end()
-    }
+    })
   }
-  router.add('GET', '/rc/icon-512.png', serveIcon)
-  router.add('GET', '/apple-touch-icon.png', serveIcon)
 
   // Unpaired / unbound static SW fallback only; authenticated requests targeting an offline bound Host
   // are answered with 503 no-store in app.ts so an installed unified SW is never overwritten.
