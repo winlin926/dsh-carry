@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.data
 
+import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
@@ -131,5 +132,29 @@ class HostStoreAutoConnectTest {
             "Renamed",
             mergeDiscovery(existing, "Renamed", null, "fp1", null, null, null, false)?.name,
         )
+    }
+
+    @Test
+    fun modeChangeMigratesOrStopsDisallowedMonitoredNotificationOrigin() {
+        val pub = "https://pc.example.com"
+        val lan = "http://192.168.1.10:43128"
+        val host = HostRecord(
+            id = "h1",
+            name = "Home PC",
+            origin = pub,
+            kind = HostRecord.KIND_GATEWAY,
+            fingerprint = "fp1",
+            routes = listOf(HostRoute(HostRouteType.PUBLIC, pub), HostRoute(HostRouteType.LAN, lan)),
+        )
+        val publicOnly = host.copy(mode = ConnectionMode.PUBLIC_ONLY)
+        val lanOnly = host.copy(mode = ConnectionMode.LAN_ONLY)
+        val publicHostLanOnly = host.copy(routes = listOf(HostRoute(HostRouteType.PUBLIC, pub)), mode = ConnectionMode.LAN_ONLY)
+
+        assertEquals(HostStore.NotificationModeAction.Switch(pub), HostStore.notificationActionForModeChange(lan, publicOnly))
+        assertEquals(HostStore.NotificationModeAction.Keep, HostStore.notificationActionForModeChange(pub, publicOnly))
+        assertEquals(HostStore.NotificationModeAction.Switch(lan), HostStore.notificationActionForModeChange(pub, lanOnly))
+        assertEquals(HostStore.NotificationModeAction.Stop, HostStore.notificationActionForModeChange(pub, publicHostLanOnly))
+        assertEquals(HostStore.NotificationModeAction.Keep, HostStore.notificationActionForModeChange("https://other.example.com", publicOnly))
+        assertEquals(HostStore.NotificationModeAction.Keep, HostStore.notificationActionForModeChange(null, publicOnly))
     }
 }

@@ -60,7 +60,7 @@ internal class RouteProbes(private val onDiscovery: ((HostRecord, JSONObject) ->
 
     fun completeDirect(id: Long, ms: Long?) {
         if (id != generation || direct?.health != RouteHealth.CHECKING) return
-        direct = if (ms != null && ms > 0) RouteProbe(RouteHealth.ONLINE, ms) else RouteProbe(RouteHealth.UNKNOWN)
+        direct = if (ms != null && ms >= 0) RouteProbe(RouteHealth.ONLINE, ms.coerceAtLeast(1)) else RouteProbe(RouteHealth.UNKNOWN)
     }
 
     fun cancel() {

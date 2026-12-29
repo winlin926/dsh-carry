@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.net
 
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -12,7 +13,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -23,16 +23,29 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object LanFastProbe {
     suspend fun probe(rawOrigin: String, timeoutMs: Long = 200L): ProbeResult {
         val origin = HostUrlPolicy.normalizeHostOrigin(rawOrigin) ?: return ProbeResult.OFFLINE
-        return withContext(Dispatchers.IO) {
-            val call = HttpProbeCall(origin, timeoutMs.toInt(), timeoutMs.toInt())
-            withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine { result ->
-                    result.invokeOnCancellation { Dispatchers.IO.dispatch(result.context) { call.cancel() } }
-                    result.resume(call.execute())
-                }
-            } ?: ProbeResult.UNKNOWN
-        }
+        val bounded = timeoutMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+        return executeWithDeadline(HttpProbeCall(origin, bounded, bounded), timeoutMs)
     }
+
+    internal suspend fun executeWithDeadline(
+        call: ProbeCall,
+        timeoutMs: Long,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): ProbeResult = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine { result ->
+            result.invokeOnCancellation {
+                dispatcher.dispatch(EmptyCoroutineContext) { call.cancel() }
+            }
+            dispatcher.dispatch(EmptyCoroutineContext) {
+                val outcome = try {
+                    call.execute()
+                } catch (_: Exception) {
+                    ProbeResult.UNKNOWN
+                }
+                if (result.isActive) result.resume(outcome)
+            }
+        }
+    } ?: ProbeResult.UNKNOWN
 
     /**
      * Probes all [candidates] in parallel and returns the first candidate that matches

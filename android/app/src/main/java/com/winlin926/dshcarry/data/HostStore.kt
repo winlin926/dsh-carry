@@ -12,6 +12,7 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
+import com.winlin926.dshcarry.ui.SessionSnapshot
 import java.net.URI
 import java.util.UUID
 
@@ -62,10 +63,15 @@ class HostStore(context: Context) {
         }
         val host = findByOriginOrRoute(origin)
         val edit = prefs.edit().putBoolean(key, true)
+        val toClearShell = linkedSetOf(origin)
         if (host != null) {
-            host.effectiveRoutes.forEach { edit.putBoolean("revoked:${it.origin}", true) }
+            host.effectiveRoutes.forEach {
+                edit.putBoolean("revoked:${it.origin}", true)
+                toClearShell.add(it.origin)
+            }
             clearPrivateData(host.id)
         }
+        AppCacheState.clearShellCachedOrigins(appContext, toClearShell)
         edit.apply()
     }
 
@@ -160,14 +166,34 @@ class HostStore(context: Context) {
         }
     }
 
-    fun setConnectionMode(id: String, mode: ConnectionMode): Boolean = synchronized(lock) {
-        val records = load() ?: return@synchronized false
-        val host = records.values.firstOrNull { it.id == id } ?: return@synchronized false
-        if (host.mode == mode) return@synchronized true
-        ParkedSession.invalidate(id)
-        RouteReachabilityCache.shared.invalidateHost(host.origin)
-        save(records + (host.origin to host.copy(mode = mode)))
-        true
+    fun setConnectionMode(id: String, mode: ConnectionMode): Boolean {
+        val updated = synchronized(lock) {
+            val records = load() ?: return false
+            val host = records.values.firstOrNull { it.id == id } ?: return false
+            if (host.mode == mode) return true
+            ParkedSession.invalidate(id)
+            RouteReachabilityCache.shared.invalidateHost(host.origin)
+            val next = host.copy(mode = mode)
+            save(records + (host.origin to next))
+            next
+        }
+        syncNotificationTarget(updated)
+        return true
+    }
+
+    private fun syncNotificationTarget(updated: HostRecord) {
+        val notifyPrefs = NotificationPrefs(appContext)
+        if (!notifyPrefs.getEnabled()) return
+        when (val action = notificationActionForModeChange(notifyPrefs.getHostOrigin(), updated)) {
+            NotificationModeAction.Keep -> Unit
+            is NotificationModeAction.Switch -> {
+                if (notifyPrefs.setTarget(action.origin, updated.name) &&
+                    NotificationMonitorService.hasNotificationPermission(appContext)) {
+                    NotificationMonitorService.start(appContext)
+                }
+            }
+            NotificationModeAction.Stop -> NotificationMonitorService.stop(appContext)
+        }
     }
 
     /** Accept computer identity and LAN membership only from a paired HTTPS response. */
@@ -214,6 +240,7 @@ class HostStore(context: Context) {
         }
         WallpaperStore(appContext).remove(id)
         clearPrivateData(id)
+        AppCacheState.clearShellCachedOrigins(appContext, cleanupOrigins)
         for (origin in cleanupOrigins) {
             com.winlin926.dshcarry.net.BootstrapKeyStore.clear(origin)
             setRevoked(origin, false)
@@ -230,6 +257,7 @@ class HostStore(context: Context) {
 
     fun clearPrivateData(id: String) {
         ParkedSession.invalidate(id)
+        SessionSnapshot.delete(appContext, id)
         ProtectedStorage(appContext).apply {
             remove("lan:$id")
             remove("page:$id")
@@ -260,6 +288,12 @@ class HostStore(context: Context) {
         cachedHosts = records
     }
 
+    internal sealed interface NotificationModeAction {
+        data object Keep : NotificationModeAction
+        data class Switch(val origin: String) : NotificationModeAction
+        data object Stop : NotificationModeAction
+    }
+
     companion object {
         private val lock = Any()
         private const val PREFS_NAME = "dsh_carry_hosts"
@@ -283,6 +317,17 @@ class HostStore(context: Context) {
         ): Boolean {
             val target = monitoredOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return false
             return target in deletedOrigins
+        }
+
+        internal fun notificationActionForModeChange(
+            monitoredOrigin: String?,
+            updated: HostRecord,
+        ): NotificationModeAction {
+            val current = monitoredOrigin?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: return NotificationModeAction.Keep
+            if (updated.effectiveRoutes.none { it.origin == current }) return NotificationModeAction.Keep
+            if (updated.allows(current)) return NotificationModeAction.Keep
+            val replacement = updated.allowedRoutes.firstOrNull()?.origin
+            return if (replacement != null) NotificationModeAction.Switch(replacement) else NotificationModeAction.Stop
         }
 
         /** Every origin whose revocation marker becomes stale once [origin] is authorized again. */

@@ -1,8 +1,11 @@
 package com.winlin926.dshcarry.ui
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +32,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.R
@@ -43,93 +49,71 @@ internal enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC, ENGINE }
 
 internal data class SessionFailure(val kind: SessionErrorKind, val message: String? = null)
 
+/**
+ * Full-bleed pixel-exact last chat frame with a subtle translucent top-nav waking pill
+ * aligned with Carry's web status indicator slot, eliminating blank-white resume screens.
+ */
 @Composable
-internal fun SessionResumeOverlay(computer: String?, verified: PageStateSnapshot?) {
-    val colors = MaterialTheme.colorScheme
-    Surface(modifier = Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
-            computer?.let {
-                Text(it, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Row(
-                modifier = Modifier.weight(1f).align(Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                val status = when {
-                    computer == null -> R.string.session_reconnecting
-                    verified?.atBottom == false -> R.string.session_resume_reading
-                    else -> R.string.session_resume_conversation
-                }
-                Text(stringResource(status), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            }
-            val draft = verified?.draftText.orEmpty()
-            if (draft.isNotBlank()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth()
-                        .background(colors.surfaceVariant, RoundedCornerShape(18.dp)).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(stringResource(R.string.session_saved_draft), style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                    Text(draft.take(512), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SessionActionBanner(
-    title: String,
-    actionLabel: String?,
-    onAction: (() -> Unit)? = null,
-    onDismiss: () -> Unit,
+internal fun SessionSnapshotOverlay(
+    bitmap: Bitmap,
+    blockTouches: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (actionLabel != null && onAction != null) {
-                TextButton(
-                    onClick = onAction,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = actionLabel,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+    val dark = rememberAppDarkTheme()
+    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+    val pillBg = if (dark) Color(0xE81C1D21) else Color(0xE8FFFFFF)
+    val pillBorder = if (dark) Color(0x28F1F2F6) else Color(0x1A1B1D21)
+    val ink = if (dark) Color(0xFFF1F2F6) else Color(0xFF1B1D21)
+    val brand = if (dark) Color(0xFF6C8CFF) else Color(0xFF4B6BFB)
+    val brandTrack = if (dark) Color(0x386C8CFF) else Color(0x384B6BFB)
+    val shape = RoundedCornerShape(8.dp)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (blockTouches) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
                     )
-                }
-            }
-            TextButton(
-                onClick = onDismiss,
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = stringResource(if (actionLabel == null) R.string.action_close else R.string.update_later_action),
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 52.dp, top = 9.dp)
+                .height(30.dp)
+                .clip(shape)
+                .background(pillBg)
+                .border(0.5.dp, pillBorder, shape)
+                .padding(start = 8.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.6.dp,
+                color = brand,
+                trackColor = brandTrack,
+            )
+            Text(
+                text = stringResource(R.string.session_snapshot_resuming),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = ink,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -252,7 +236,7 @@ internal fun ErrorOverlay(
 internal fun SessionFailureOverlay(
     failure: SessionFailure,
     expectedOrigin: String,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
     when (failure.kind) {

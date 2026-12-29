@@ -131,15 +131,7 @@
     <string name="host_detail_label_fingerprint">指纹</string>
     <string name="host_detail_copied">已复制地址</string>
     <string name="host_detail_copy_failed">无法复制地址</string>
-    <string name="session_reconnecting">正在恢复连接…</string>
-    <string name="session_resume_conversation">正在恢复上次对话…</string>
-    <string name="session_resume_reading">正在恢复阅读位置…</string>
-    <string name="session_saved_draft">已保存的草稿</string>
-    <string name="session_switch_public_button">改用公网</string>
-    <string name="session_unauthorized_route_title">该入口尚未配对授权</string>
-    <string name="session_unauthorized_public_note">公网入口缺少有效授权，已保留当前页面。</string>
-    <string name="session_unauthorized_route_note">该线路缺少有效授权，已保留当前页面。</string>
-    <string name="session_unauthorized_pair_action">扫码配对</string>
+    <string name="session_snapshot_resuming">恢复中…</string>
     <string name="hostlist_manual_dialog_label">配对链接或设备地址</string>
     <string name="hostlist_error_empty">请输入配对链接或设备地址。</string>
     <string name="hostlist_error_invalid_pairing">配对链接无效，请粘贴完整的 /pair 链接后重试。</string>
@@ -161,12 +153,8 @@
     <string name="qr_invalid_message">请扫描电脑端 DSH Carry 插件「连接与设备」中显示的配对二维码。</string>
     <string name="qr_continue_scan">继续扫码</string>
     <string name="qr_scanner_unavailable_title">无法打开相机</string>
-    <string name="qr_permission_required">需要相机权限才能扫码，请在系统设置中开启</string>
     <string name="qr_scan_prompt">扫描电脑上的配对二维码</string>
-    <string name="qr_scanner_hint">将二维码放入取景框内，自动识别</string>
     <string name="qr_scanner_unavailable">无法打开相机，请返回手动输入地址</string>
-    <string name="qr_invalid_pairing_code">二维码无效，请扫描电脑上的配对二维码</string>
-    <string name="qr_error_title">无法连接</string>
     <string name="qr_scan_again">重新扫码</string>
 
     <!-- 预览 -->
@@ -180,12 +168,11 @@
     <string name="preview_error_ssl">连接不安全，已阻止访问</string>
     <string name="preview_error_load_failed">预览文件加载失败（错误码 %1$d），可能是电脑端服务已重启或文件已移除。</string>
 
-    <!-- 会话 WebView（已预先抽取，暂未改 SessionWebViewActivity.kt） -->
+    <!-- 会话 WebView -->
     <string name="session_error_unable_to_open">无法打开页面</string>
     <string name="session_error_invalid_pairing">配对链接无效：请重新扫码或粘贴完整的 /pair 链接。</string>
     <string name="session_error_invalid_origin">主机地址无效，请重新扫码或输入地址。</string>
     <string name="session_error_missing_address">缺少连接地址</string>
-    <string name="session_error_ssl">连接不安全，已阻止访问</string>
     <string name="session_error_load_failed">页面加载失败，请检查网络连接后重试（错误码 %1$d）。</string>
     <string name="session_toast_download_blocked">已阻止不安全的下载链接</string>
     <string name="session_download_description">DSH Carry</string>
@@ -196,8 +183,6 @@
     <string name="session_toast_no_browser">未找到浏览器</string>
     <string name="session_toast_browser_blocked">已拒绝打开浏览器</string>
     <string name="session_error_title">连接遇到问题</string>
-    <string name="session_loading_sub">正在连接会话…</string>
-    <string name="session_loading_back">返回切换其他电脑</string>
     <string name="session_error_offline_title">无法连接到电脑</string>
     <string name="session_error_offline_message">主机未响应，请确认电脑端 DSH Carry 插件正在运行且网络畅通。</string>
     <string name="session_error_ssl_title">安全证书校验未通过</string>
@@ -240,22 +225,14 @@
     <string name="action_close">关闭</string>
     <string name="action_retry">重试</string>
     <string name="action_ok">知道了</string>
-    <string name="update_check_failed_title">检查更新失败</string>
-    <string name="update_dialog_checking_title">检查更新</string>
-    <string name="update_dialog_checking_text">正在检查更新…</string>
-    <string name="update_dialog_available_text">DSH Carry %1$s（%2$d）已发布。\n大小：%3$s</string>
     <string name="update_dialog_up_to_date_title">已是最新</string>
     <string name="update_dialog_no_release_title">暂无正式版</string>
-    <string name="update_dialog_no_release_text">当前暂无已发布的正式签名 Android 安装包，可前往 GitHub Releases 关注后续版本。</string>
-    <string name="update_dialog_open_releases">打开 GitHub Releases</string>
-    <string name="update_dialog_install_action">安装更新</string>
     <string name="update_check_error_network">无法连接更新服务器，请检查网络或代理后重试。</string>
     <string name="update_check_error_timeout">检查更新超时，请稍后重试。</string>
     <string name="update_check_error_http">更新服务器返回错误，请稍后重试。</string>
     <string name="update_check_error_blocked">更新服务器跳转到不受信任的地址，已阻止请求。</string>
     <string name="update_check_error_invalid">更新信息有误，请稍后重试。</string>
     <string name="update_install_progress_title">正在下载更新…</string>
-    <string name="update_install_progress_text">正在下载 DSH Carry %1$s… %2$d%%</string>
     <string name="update_install_verifying_text">正在准备安装…</string>
     <string name="update_install_permission_toast">允许安装后，请返回重试</string>
     <string name="update_install_settings_unavailable">无法打开安装权限设置。</string>
@@ -301,14 +278,11 @@
     <string name="update_notify_channel_ready_name">应用更新就绪提醒</string>
     <string name="update_notify_downloading_title">正在下载 DSH Carry v%1$s</string>
     <string name="update_notify_downloading_detail">%1$s / %2$s · %3$d%%</string>
-    <string name="update_notify_downloading_percent">正在下载… %1$d%%</string>
     <string name="update_notify_verifying_text">正在校验安装包与签名…</string>
     <string name="update_notify_ready_title">DSH Carry v%1$s 已就绪</string>
     <string name="update_notify_ready_text">点击立即安装已校验的更新包。</string>
     <string name="pick_read_failed">有 %1$d 个文件读取失败，请检查存储空间后重新选择。</string>
     <string name="session_engine_error">页面已停止运行，请重新加载。</string>
-    <string name="public_entry_title">切换到公网连接？</string>
-    <string name="public_entry_notice">切换会重新打开工作区。请先保存未发送的文字，附件可能需要重新选择。</string>
     <string name="update_required_title">需要更新客户端</string>
     <string name="update_required_message">电脑端插件需要 DSH Carry v%2$s 或更高版本（当前 v%1$s）。直接原地更新即可保留已配对主机并继续使用。</string>
     <string name="update_required_action">立即更新</string>
@@ -321,5 +295,4 @@
     <string name="update_check_error_notes">更新清单的中英文说明缺失或过长，每种语言应为 1–20000 个字符。</string>
     <string name="notify_listening_to">正在接收 %1$s 的提醒</string>
     <string name="notify_enable_for">开启后接收 %1$s 的提醒</string>
-    <string name="session_switch_route">切换线路</string>
 </resources>

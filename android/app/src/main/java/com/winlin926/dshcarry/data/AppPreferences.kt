@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.ui.SessionSnapshot
 import java.util.Locale
 
 /** User-selectable appearance mode applied consistently across Compose UI and GeckoView. */
@@ -70,6 +73,12 @@ internal object AppCachePolicy {
         return trimmed.startsWith("https://") || LOOPBACK_HTTP.matches(trimmed)
     }
 
+    /** Offline SW shell launches require a canonical HTTPS origin. */
+    fun supportsCachedShell(origin: String?): Boolean {
+        val trimmed = origin?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return trimmed.startsWith("https://")
+    }
+
     fun needsSwCacheClear(origin: String?, globalEpoch: Long, originClearedEpoch: Long): Boolean {
         if (globalEpoch <= 0L) return false
         if (!supportsSwAssetCache(origin)) return false
@@ -77,15 +86,37 @@ internal object AppCachePolicy {
     }
 }
 
+/** Pure policy for choosing a single canonical HTTPS origin with a confirmed SW shell cache. */
+internal object CachedShellLaunchPolicy {
+    fun canonicalOrigin(
+        host: HostRecord?,
+        isRevoked: (String) -> Boolean,
+        hasCachedShell: (String) -> Boolean,
+    ): String? {
+        if (host == null) return null
+        fun eligible(origin: String): Boolean =
+            AppCachePolicy.supportsCachedShell(origin) &&
+                host.allows(origin) &&
+                !isRevoked(origin) &&
+                hasCachedShell(origin)
+        if (eligible(host.origin)) return host.origin
+        val routes = host.allowedRoutes
+        return routes.firstOrNull { it.type == HostRouteType.PUBLIC && eligible(it.origin) }?.origin
+            ?: routes.firstOrNull { it.type == HostRouteType.SELF_HOSTED && eligible(it.origin) }?.origin
+            ?: routes.firstOrNull { eligible(it.origin) }?.origin
+    }
+}
+
 /**
- * Persists a monotonic cache-clear epoch so clearing web cache in Settings also wipes
- * Service Worker `dsh-rc-assets*` caches on active and future HTTPS sessions without
- * touching cookies, paired hosts, or localStorage.
+ * Persists a monotonic cache-clear epoch and confirmed HTTPS SW-shell origins so clearing
+ * web cache in Settings also wipes Service Worker `dsh-rc-assets*` caches, cached-shell
+ * flags, and encrypted frame snapshots without touching cookies, paired hosts, or localStorage.
  */
 object AppCacheState {
     private const val PREFS_NAME = "dsh_carry_app_prefs"
     private const val KEY_CLEAR_EPOCH = "web_cache_clear_epoch"
     private const val KEY_ORIGIN_CLEARED_PREFIX = "web_cache_cleared_origin:"
+    private const val KEY_SHELL_CACHED_ORIGINS = "shell_cached_origins"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -100,8 +131,49 @@ object AppCacheState {
     fun bumpClearEpoch(context: Context): Long {
         val p = prefs(context)
         val next = p.getLong(KEY_CLEAR_EPOCH, 0L) + 1L
-        p.edit().putLong(KEY_CLEAR_EPOCH, next).apply()
+        p.edit()
+            .putLong(KEY_CLEAR_EPOCH, next)
+            .remove(KEY_SHELL_CACHED_ORIGINS)
+            .apply()
+        SessionSnapshot.deleteAll(context)
         return next
+    }
+
+    fun hasCachedShell(context: Context, origin: String?): Boolean {
+        val normalized = normalizeOrigin(origin) ?: return false
+        if (!AppCachePolicy.supportsCachedShell(normalized)) return false
+        if (needsSwCacheClear(context, normalized)) return false
+        val saved = prefs(context).getStringSet(KEY_SHELL_CACHED_ORIGINS, null) ?: return false
+        return normalized in saved
+    }
+
+    fun markShellCached(context: Context, origin: String?) {
+        val normalized = normalizeOrigin(origin) ?: return
+        if (!AppCachePolicy.supportsCachedShell(normalized)) return
+        if (needsSwCacheClear(context, normalized)) return
+        val p = prefs(context)
+        val existing = p.getStringSet(KEY_SHELL_CACHED_ORIGINS, null)
+        if (existing != null && normalized in existing) return
+        val updated = HashSet<String>(existing.orEmpty()).apply { add(normalized) }
+        p.edit().putStringSet(KEY_SHELL_CACHED_ORIGINS, updated).apply()
+    }
+
+    fun clearShellCachedOrigin(context: Context, origin: String?) {
+        val normalized = normalizeOrigin(origin) ?: return
+        clearShellCachedOrigins(context, listOf(normalized))
+    }
+
+    fun clearShellCachedOrigins(context: Context, origins: Collection<String>) {
+        if (origins.isEmpty()) return
+        val targets = origins.mapNotNull(::normalizeOrigin).toSet()
+        if (targets.isEmpty()) return
+        val p = prefs(context)
+        val existing = p.getStringSet(KEY_SHELL_CACHED_ORIGINS, null) ?: return
+        val updated = HashSet<String>(existing)
+        if (updated.removeAll(targets)) {
+            if (updated.isEmpty()) p.edit().remove(KEY_SHELL_CACHED_ORIGINS).apply()
+            else p.edit().putStringSet(KEY_SHELL_CACHED_ORIGINS, updated).apply()
+        }
     }
 
     fun needsSwCacheClear(context: Context, origin: String?): Boolean {

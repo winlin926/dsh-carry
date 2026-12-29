@@ -107,11 +107,28 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
   }
   let networkPaused = false
   let installed = false
+  let shellCachedPending = false
+  let shellCachedReported = false
   let bridgeObject: object | null = null
   let port: NativePort | null = null
   let workspace: MessagePort | undefined
   let route: ReturnType<typeof browser.runtime.connect> | undefined
   let routeGeneration = 0
+
+  function reportShellCached() {
+    if (shellCachedReported || !installed || !isAuthorizedOrigin()) return
+    const origin = window.location.origin
+    if (!origin?.startsWith('https://')) return
+    if (postAction({ type: 'shellCached', origin })) {
+      shellCachedReported = true
+      shellCachedPending = false
+    }
+  }
+
+  function onShellCachedEvent() {
+    shellCachedPending = true
+    reportShellCached()
+  }
 
   function registerWorkspace(event: MessageEvent) {
     if (event.source !== window || event.origin !== state.expectedOrigin || !isAuthorizedOrigin()) return
@@ -346,11 +363,13 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     // A portalled menu can be outside its owning modal. Prefer the menu with
     // focus or an actual top-layer element over an unrelated background popup.
     const focused = layers.find((el) => el.contains(document.activeElement))
+    const popover = document.getElementById('dsh-rc-connection-popover')
     return (
       layers.find((el) => el.matches(':popover-open, :modal') && (!focused || !el.contains(focused))) ||
       layers.find((el) => el.matches(dom.menus)) ||
       focused ||
-      layers[0]
+      layers[0] ||
+      (visible(popover) ? popover : undefined)
     )
   }
 
@@ -561,6 +580,8 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
         'data-conversation-session',
         'data-content-phase',
         'data-phase',
+        'data-chat-turn',
+        'data-chat-flow-key',
         'aria-busy',
         'disabled',
         'aria-disabled',
@@ -587,7 +608,12 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       [0.85, 0.5],
     ] as const) {
       const hit = document.elementFromPoint(rect.left + x * rect.width, rect.top + y * rect.height)
-      if (!hit) continue
+      if (
+        !hit ||
+        (!hit.closest?.('#dsh-rc-connection-popover') &&
+          hit.closest?.('#dsh-rc-connection-status, [data-dsh-rc-nonblocking]'))
+      )
+        continue
       if (!main.contains(hit)) return hit
       for (let node: Element | null = hit; node && node !== main; node = node.parentElement) {
         if (window.getComputedStyle(node).position === 'fixed') return node
@@ -908,6 +934,12 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     const scrollHeight = Math.max(0, Math.round(Number(scroller?.scrollHeight) || 0))
     const clientHeight = Math.max(0, Math.round(Number(scroller?.clientHeight) || 0))
     const atBottom = scrollHeight <= clientHeight + 8 || scrollHeight - scrollTop - clientHeight <= 24
+    let modalOpen = false
+    try {
+      modalOpen = Boolean(topPopup() || visibleControl(document, dom.blockingLayer))
+    } catch (_err) {
+      modalOpen = false
+    }
     return {
       recognized,
       path,
@@ -920,6 +952,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       scrollTop,
       scrollHeight,
       atBottom,
+      modalOpen,
     }
   }
 
@@ -1250,14 +1283,20 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       document.addEventListener('click', trackPluginNavigation, true)
       document.addEventListener('click', rememberActions, true)
     }
+    if (shellCachedPending) reportShellCached()
     dispatchPageEvent('dsh-rc-native-ready')
   }
+
+  const shellEventTarget =
+    typeof window.addEventListener === 'function' ? window : (window as GeckoWindow).wrappedJSObject
+  shellEventTarget?.addEventListener?.('dsh-rc-shell-cached', onShellCachedEvent)
 
   // Only sessions that explicitly register the native delegate (SessionWebViewActivity's main
   // session) will answer this connection; PreviewActivity and popups fail silently with no bridge.
   try {
     port = browser.runtime.connectNative('dshCarryNative')
   } catch (_err) {
+    shellEventTarget?.removeEventListener?.('dsh-rc-shell-cached', onShellCachedEvent)
     return
   }
 
@@ -1385,6 +1424,7 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     ++routeGeneration
     route?.disconnect()
     workspace?.close()
+    shellEventTarget?.removeEventListener?.('dsh-rc-shell-cached', onShellCachedEvent)
     cleanupReveal()
     cleanupRestore()
     pendingBack = null

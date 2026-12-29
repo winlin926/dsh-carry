@@ -7,9 +7,12 @@ import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanPrefetcher
 import com.winlin926.dshcarry.net.LanFastProbe
+import com.winlin926.dshcarry.net.ProbeCall
 import com.winlin926.dshcarry.net.ProbeOutcome
 import com.winlin926.dshcarry.net.ProbeResult
 import com.winlin926.dshcarry.net.RouteAccess
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
@@ -336,5 +339,34 @@ class LaunchRouterPolicyTest {
         assertEquals("http://10.2.2.3/pair#pair=test", match.url)
         val relay = HostUrlPolicy.parsePairingUrl("https://relay.example/pair#v=1&ticket=test&key=k$hints")!!
         assertEquals(relay.url, LanFastProbe.racePairing(relay) { _, _ -> error("relay ticket") }.url)
+    }
+
+    @Test
+    fun lanFastProbeReturnsUnknownAtDeadlineEvenWhenBlockingCallIgnoresCancel() = runBlocking {
+        val release = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val stuckCall = object : ProbeCall {
+            override fun execute(): ProbeResult {
+                release.await(5, TimeUnit.SECONDS)
+                return ProbeResult(online = true, latencyMs = 5_000L)
+            }
+
+            override fun cancel() {
+                cancelled.countDown()
+            }
+        }
+        val startedAt = System.nanoTime()
+        val result = LanFastProbe.executeWithDeadline(stuckCall, timeoutMs = 80L)
+        val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+        assertEquals(ProbeResult.UNKNOWN, result)
+        assertTrue("deadline probe should not wait for stuck socket/DNS, took ${elapsedMs}ms", elapsedMs < 800L)
+        assertTrue("cancel must be invoked on timeout", cancelled.await(1, TimeUnit.SECONDS))
+        release.countDown()
+
+        val fastCall = object : ProbeCall {
+            override fun execute() = ProbeResult(online = true, latencyMs = 7L, fingerprint = "fp")
+            override fun cancel() {}
+        }
+        assertEquals(ProbeResult(online = true, latencyMs = 7L, fingerprint = "fp"), LanFastProbe.executeWithDeadline(fastCall, 500L))
     }
 }

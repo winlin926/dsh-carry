@@ -13,10 +13,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.ActionMode
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
@@ -24,29 +24,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -56,7 +54,9 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.data.AppThemePolicy
 import com.winlin926.dshcarry.data.AppThemeState
+import com.winlin926.dshcarry.data.CachedShellLaunchPolicy
 import com.winlin926.dshcarry.data.HostStore
+import com.winlin926.dshcarry.engine.BlobDownloads
 import com.winlin926.dshcarry.engine.BootStage
 import com.winlin926.dshcarry.engine.EngineSchemes
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
@@ -100,17 +100,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Deferred
 import org.json.JSONObject
 
-private data class PublicSwitchPrompt(
-    val targetOrigin: String,
-    val riskNote: String,
-    val isPublic: Boolean,
-)
-
-private data class UnauthorizedRoutePrompt(
-    val targetOrigin: String,
-    val isPublic: Boolean,
-)
-
 /** Main session lifecycle and GeckoView callbacks. */
 class SessionWebViewActivity : ComponentActivity() {
     private lateinit var store: HostStore
@@ -120,7 +109,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var pauseGeneration = 0
     internal var expectedOrigin: String = ""
         private set
-    private val activeOrigin get() = engine?.transport?.origin ?: expectedOrigin
+    internal val activeOrigin get() = engine?.transport?.origin ?: expectedOrigin
     private var hostOrigin: String = ""
     private var initialUrlValue: String? = null
     internal val initialUrl: String
@@ -133,7 +122,27 @@ class SessionWebViewActivity : ComponentActivity() {
     private var deletedNotificationLaunch = false
     private var requestedEntryOrigin: String? = null
     private var engine: GeckoSessionEngine? = null
-    private var leavingForList = false
+    private var launchValid by mutableStateOf(false)
+    internal var cachedShellOrigin: String? = null
+        private set
+    private var pendingLaunchTransport: Pair<String, Int>? = null
+    private var rootContainer: FrameLayout? = null
+    private var coldEnginePending = false
+    private var coldEngineScheduled = false
+    private val snapshots by lazy {
+        SessionSnapshotController(
+            appContext = applicationContext,
+            mainHandler = mainHandler,
+            scope = sessionScope,
+            currentDark = { isNightMode(resources) },
+            currentPortrait = { isPortrait(resources) },
+            isAlive = { !isDestroyed && !isFinishing },
+            isLoading = { loadingShown },
+            isReadyDocumentOnly = { page.loaded && bootState == null },
+            onSafetyReveal = ::hideLoadingImmediately,
+            onCoverSettled = { if (coldEnginePending) scheduleColdEngineAfterNextFrame() },
+        )
+    }
     private var page by mutableStateOf<SessionPageState>(SessionPageState.Idle)
     private val loading get() = page as? SessionPageState.Loading
     private val pageError get() = (page as? SessionPageState.Failed)?.failure
@@ -146,6 +155,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var launchModeResolved = false
     private var isNewHostLaunch = false
     private var landingPage by mutableStateOf<SessionPagePolicy.Landing?>(null)
+    private var failureDocumentKind by mutableStateOf(SessionErrorKind.OFFLINE)
     private val nonWorkspaceDocument get() = landingPage != null
     private val failureDocument get() = landingPage == SessionPagePolicy.Landing.FAILURE
     private data class ExitHint(val home: WebBackResult.Home, val pressedAt: Long)
@@ -175,7 +185,6 @@ class SessionWebViewActivity : ComponentActivity() {
     private var pairingCheck: Job? = null
     @Volatile private var networkSwitchEpoch = 0
     private val routeConfirmation = RouteSwitchConfirmation()
-    private var routeSwitchNotice by mutableStateOf<RouteSwitchConfirmation.Notice?>(null)
     private var restoreSeq = 0
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -217,7 +226,6 @@ class SessionWebViewActivity : ComponentActivity() {
         ) + if (lostTab && !lostLan) listOf(active) else emptyList()
         if (targets.isEmpty()) return
         scheduleRouteCheck(30_000L)
-        if (publicSwitchPrompt != null || unauthorizedRoutePrompt != null) return
         val epoch = networkSwitchEpoch
         routeCheck = sessionScope.launch {
             val check = coroutineContext.job
@@ -241,10 +249,9 @@ class SessionWebViewActivity : ComponentActivity() {
                 }
                 if (!current()) return@post
                 when (choice.reason) {
-                    ConnectionPolicy.Reason.NEEDS_PAIRING -> onAlternateEntryUnauthorized(choice.origin)
+                    ConnectionPolicy.Reason.NEEDS_PAIRING -> LaunchTiming.mark("alternate_entry_unauthorized")
                     ConnectionPolicy.Reason.FASTER, ConnectionPolicy.Reason.FAILOVER -> switchAuthorizedRoute(
                         choice.origin,
-                        isPublic = !ConnectionPolicy.isLanOrigin(record, choice.origin),
                         optimization = choice.reason == ConnectionPolicy.Reason.FASTER,
                         current = ::current,
                     )
@@ -272,7 +279,6 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
-    private var reserveBannerSpace = false
     private enum class StartupRetry { AVAILABLE, PENDING, USED }
     private var startupRetry = StartupRetry.AVAILABLE
     private val retryStartup = Runnable {
@@ -288,9 +294,8 @@ class SessionWebViewActivity : ComponentActivity() {
             engine?.notifyStateChanged()
         }
     }
-    private var publicSwitchPrompt by mutableStateOf<PublicSwitchPrompt?>(null)
-    private var unauthorizedRoutePrompt by mutableStateOf<UnauthorizedRoutePrompt?>(null)
     private val filePicker = SessionFilePicker(this) { code, data -> engine?.deliverFileChooserResult(code, data) }
+    private val blobDownloads = BlobDownloads(this)
     private val notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         onNotificationPermissionResult(granted)
     }
@@ -338,25 +343,45 @@ class SessionWebViewActivity : ComponentActivity() {
             }
         })
         val validLaunch = expectedOrigin.isNotEmpty() && initialUrlValue != null
+        launchValid = validLaunch
         val savedHost = if (validLaunch && !isNewHostLaunch && !intent.hasExtra(EXTRA_PAIRING_URL)) {
             store.findByOrigin(hostOrigin)
         } else null
         val retained = ParkedSession.take(savedHost, store)
+        val deferColdGecko = validLaunch && retained == null && !GeckoRuntimeHolder.isRuntimeInitialized()
         if (validLaunch) {
             store.setStayOnHostList(false)
             if (retained != null) {
                 expectedOrigin = retained.origin
                 initialUrlValue = retained.url
                 currentPageUrl = retained.url
+                cachedShellOrigin = null
                 page = SessionPageState.Visible(true, SessionBootState(BootStage.READY))
             } else {
-                beginLoading(SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin))
+                cachedShellOrigin = resolveCachedShellOrigin(savedHost)
+                cachedShellOrigin?.let { canonical ->
+                    expectedOrigin = canonical
+                    initialUrlValue = "$canonical/"
+                    currentPageUrl = initialUrlValue
+                }
+                val homeTarget = SessionPagePolicy.isWorkspaceHome(initialUrlValue, expectedOrigin)
+                beginLoading(homeTarget)
+                if (homeTarget && savedHost != null && !intent.hasExtra(EXTRA_PAIRING_URL) &&
+                    !store.isRevoked(savedHost.origin)
+                ) {
+                    snapshots.beginLoad(savedHost.id)
+                }
                 startEntryProbe(savedHost)
-                LaunchTiming.mark("gecko_init_trigger")
-                GeckoRuntimeHolder.getOrCreate(this)
+                if (!deferColdGecko) {
+                    LaunchTiming.mark("gecko_init_trigger")
+                    GeckoRuntimeHolder.getOrCreate(this)
+                } else {
+                    coldEnginePending = true
+                }
             }
         }
         val root = FrameLayout(this)
+        rootContainer = root
         var imeVisible = false
         // Apply the per-edge union once. Both Gecko views and the Compose overlays share
         // this viewport. Keep Gecko's own decor listener intact for keyboard events.
@@ -378,48 +403,70 @@ class SessionWebViewActivity : ComponentActivity() {
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             WindowInsetsCompat.CONSUMED
         }
-        if (validLaunch) {
-            val browser = GeckoSessionEngine(this, pageBackground(isNightMode(resources)).toArgb(), retained)
+        if (validLaunch && !deferColdGecko) {
+            val browser = GeckoSessionEngine(this, pageBackground(isNightMode(resources)).toArgb(), blobDownloads, retained)
             engine = browser
             root.addView(browser.view, MATCH_PARENT, MATCH_PARENT)
         }
         val overlays = ComposeView(this)
-        overlays.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            if (reserveBannerSpace) setBrowserInset(bottom - top)
-        }
         overlays.setContent { SessionOverlays(overlays) }
-        root.addView(overlays, MATCH_PARENT, WRAP_CONTENT)
+        root.addView(overlays, MATCH_PARENT, MATCH_PARENT)
         exitLabel = BackHintView(root)
         setContentView(root)
-        if (retained == null) engine?.loadInitial()
+        if (validLaunch && retained == null) {
+            if (deferColdGecko) {
+                if (!snapshots.isLoadingCover) scheduleColdEngineAfterNextFrame()
+            } else {
+                engine?.loadInitial()
+            }
+        }
     }
 
-    // A measured top inset keeps the DSH title, drawers and plugin controls reachable at any text scale.
-    private fun setBrowserInset(height: Int) {
-        val browser = engine?.view ?: return
-        val params = browser.layoutParams as? FrameLayout.LayoutParams ?: return
-        if (params.topMargin == height) return
-        params.topMargin = height
-        browser.layoutParams = params
+    private fun isPortrait(res: android.content.res.Resources = resources): Boolean =
+        res.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE
+
+    private fun resolveCachedShellOrigin(savedHost: HostRecord?): String? {
+        if (savedHost == null || isNewHostLaunch || intent.hasExtra(EXTRA_PAIRING_URL)) return null
+        return CachedShellLaunchPolicy.canonicalOrigin(
+            host = savedHost,
+            isRevoked = store::isRevoked,
+            hasCachedShell = { AppCacheState.hasCachedShell(applicationContext, it) },
+        )
+    }
+
+    private fun scheduleColdEngineAfterNextFrame() {
+        if (!coldEnginePending || coldEngineScheduled || engine != null || !launchValid || isFinishing || isDestroyed) return
+        coldEngineScheduled = true
+        Choreographer.getInstance().postFrameCallback {
+            mainHandler.post { attachColdEngineIfNeeded(startInitialLoad = true) }
+        }
+    }
+
+    private fun attachColdEngineIfNeeded(startInitialLoad: Boolean) {
+        if (!coldEnginePending || engine != null || !launchValid || isFinishing || isDestroyed) return
+        coldEnginePending = false
+        coldEngineScheduled = false
+        val root = rootContainer ?: return
+        LaunchTiming.mark("gecko_init_trigger")
+        GeckoRuntimeHolder.getOrCreate(this)
+        val browser = GeckoSessionEngine(this, pageBackground(isNightMode(resources)).toArgb(), blobDownloads, null)
+        engine = browser
+        root.addView(browser.view, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        if (foreground) browser.onResume() else browser.onPause()
+        if (startInitialLoad) browser.loadInitial()
     }
 
     @Composable
     private fun SessionOverlays(overlays: ComposeView) {
-        val validLaunch = engine != null
+        val validLaunch = launchValid
         val launch = validLaunch && loading?.home == true
         val requiredVersion = requiredUpdateVersion?.takeIf { validLaunch && !loadingShown && pageError == null }
-        val blocking = !validLaunch || pageError != null || launch || requiredVersion != null
-        val switchPrompt = publicSwitchPrompt?.takeIf { validLaunch && !blocking }
-        val unauthPrompt = unauthorizedRoutePrompt?.takeIf { validLaunch && !blocking }
-        val notice = routeSwitchNotice?.takeIf { validLaunch && !blocking }
-        // The unauthorized prompt already carries the rescan entry; recovery is only for other failures.
-        val showRecovery = failureDocument && !blocking && switchPrompt == null && unauthPrompt == null
-        val visible = blocking || switchPrompt != null || unauthPrompt != null || notice != null || showRecovery
+        val failureFallback = validLaunch && failureDocument && !loadingShown && pageError == null && requiredVersion == null
+        val blocking = !validLaunch || pageError != null || launch || requiredVersion != null || failureFallback
+        val fading = snapshots.fading
+        val overlayVisible = blocking || fading != null
         SideEffect {
-            reserveBannerSpace = visible && !blocking
-            if (!reserveBannerSpace) setBrowserInset(0)
-            else if (overlays.visibility == View.VISIBLE && overlays.height < ((overlays.parent as? View)?.height ?: 0)) setBrowserInset(overlays.height)
-            overlays.visibility = if (visible) View.VISIBLE else View.GONE
+            overlays.visibility = if (overlayVisible) View.VISIBLE else View.GONE
             engine?.view?.importantForAccessibility = if (blocking) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             } else {
@@ -451,8 +498,24 @@ class SessionWebViewActivity : ComponentActivity() {
                 )
             }
         }
-        if (!visible) return
+        if (!overlayVisible) return
         DshOverlayTheme {
+            if (!blocking && fading != null) {
+                val alpha = remember(fading) { Animatable(1f) }
+                LaunchedEffect(fading) {
+                    alpha.animateTo(
+                        0f,
+                        tween(durationMillis = SessionSnapshotController.SNAPSHOT_FADE_MS, easing = FastOutSlowInEasing),
+                    )
+                    snapshots.onFadeComplete(fading)
+                }
+                SessionSnapshotOverlay(
+                    bitmap = fading,
+                    blockTouches = false,
+                    modifier = Modifier.graphicsLayer { this.alpha = alpha.value },
+                )
+                return@DshOverlayTheme
+            }
             val chinese = SessionLoadingCopy.isChinese(LocalConfiguration.current.locales[0].language)
             if (validLaunch) {
                 pageError?.let { failure ->
@@ -464,68 +527,19 @@ class SessionWebViewActivity : ComponentActivity() {
                     )
                 }
             } else {
-                val pairingFailure = invalidLaunchKind == SessionErrorKind.PAIRING
-                ErrorOverlay(
-                    message = if (pairingFailure) stringResource(R.string.session_error_pairing_message) else invalidLaunchMessage ?: stringResource(R.string.session_error_unable_to_open),
+                SessionFailureOverlay(
+                    failure = SessionFailure(invalidLaunchKind, invalidLaunchMessage),
+                    expectedOrigin = expectedOrigin,
                     onRetry = null,
                     onBack = { returnToHostList() },
-                    title = if (pairingFailure) stringResource(R.string.session_error_pairing_title) else stringResource(R.string.session_error_title),
-                    iconRes = if (pairingFailure) R.drawable.ic_link_off else null,
-                    tone = if (pairingFailure) ErrorOverlayTone.WARN else ErrorOverlayTone.ERROR,
                 )
             }
-            if (showRecovery) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(onClick = { returnToHostList() }) {
-                            Text(if (chinese) "切换设备或重新扫码" else "Switch device or rescan")
-                        }
-                        TextButton(onClick = { retryLoad() }) { Text(if (chinese) "重试" else "Retry") }
-                    }
-                }
-            }
-            if (switchPrompt != null && !showRecovery) {
-                SessionActionBanner(
-                    title = switchPrompt.riskNote,
-                    actionLabel = stringResource(if (switchPrompt.isPublic) R.string.session_switch_public_button else R.string.session_switch_route),
-                    onAction = {
-                        publicSwitchPrompt = null
-                        // The user may have edited or saved a draft while reading the warning.
-                        verifyAndSwitchToOrigin(switchPrompt.targetOrigin, switchPrompt.isPublic, acknowledged = true)
-                    },
-                    onDismiss = { publicSwitchPrompt = null },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
-            } else if (unauthPrompt != null) {
-                SessionActionBanner(
-                    title = stringResource(
-                        if (unauthPrompt.isPublic) R.string.session_unauthorized_public_note
-                        else R.string.session_unauthorized_route_note,
-                    ),
-                    actionLabel = stringResource(R.string.session_unauthorized_pair_action),
-                    onAction = {
-                        unauthorizedRoutePrompt = null
-                        openPairingScanner()
-                    },
-                    onDismiss = { unauthorizedRoutePrompt = null },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
-            } else if (notice != null) {
-                SessionActionBanner(
-                    title = SessionLoadingCopy.routeRestoreNotice(notice, chinese),
-                    actionLabel = if (notice.offerPublic) stringResource(R.string.session_switch_public_button) else null,
-                    onAction = {
-                        routeSwitchNotice = null
-                        routeConfirmation.dismissNotice()
-                        currentPublicFallbackOrigin()?.let { target ->
-                            verifyAndSwitchToOrigin(target, isPublicFallback = true, acknowledged = true)
-                        }
-                    },
-                    onDismiss = {
-                        routeSwitchNotice = null
-                        routeConfirmation.dismissNotice()
-                    },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            if (failureFallback) {
+                SessionFailureOverlay(
+                    failure = SessionFailure(failureDocumentKind),
+                    expectedOrigin = expectedOrigin,
+                    onRetry = { retryLoad() },
+                    onBack = { returnToHostList() },
                 )
             }
             if (requiredVersion != null) {
@@ -540,9 +554,15 @@ class SessionWebViewActivity : ComponentActivity() {
                     onBack = { returnToHostList() },
                 )
             }
-            val resume = checkpoint.preview
-            if (launch && (reconnectingPage || resume != null) && loading?.delay != Delay.STALLED && bootState?.stage != BootStage.FAILED) {
-                SessionResumeOverlay(resume?.host?.name, resume?.page)
+            val cover = snapshots.cover
+            val showSnapshot = launch && cover !is SnapshotCoverState.None &&
+                loading?.delay != Delay.STALLED && bootState?.stage != BootStage.FAILED
+            if (showSnapshot) {
+                when (cover) {
+                    is SnapshotCoverState.Ready -> SessionSnapshotOverlay(bitmap = cover.bitmap, blockTouches = true)
+                    SnapshotCoverState.Loading -> Box(Modifier.fillMaxSize().background(dshPageBackground()))
+                    SnapshotCoverState.None -> Unit
+                }
             } else if (launch) {
                 key(launchAttempt) {
                     SessionLaunchExperience(
@@ -571,6 +591,8 @@ class SessionWebViewActivity : ComponentActivity() {
         deletedNotificationLaunch = false
         requestedEntryOrigin = null
         page = SessionPageState.Idle
+        landingPage = null
+        failureDocumentKind = SessionErrorKind.OFFLINE
         isNewHostLaunch = false
         if (!store.isReadable()) {
             invalidLaunchMessage = getString(R.string.hostlist_error_read_failed)
@@ -622,6 +644,7 @@ class SessionWebViewActivity : ComponentActivity() {
 
     private fun startEntryProbe(savedHost: HostRecord?) {
         ++networkSwitchEpoch
+        pendingLaunchTransport = null
         entryProbe?.cancel()
         cancelWorkspaceResume()
         if (loading?.home != true || intent.hasExtra(EXTRA_PAIRING_URL)) return
@@ -630,7 +653,7 @@ class SessionWebViewActivity : ComponentActivity() {
         val probe = sessionScope.async { connection.open(network, requested) }
         entryProbe = probe
         if (savedHost != null && !routeConfirmation.armed) {
-            checkpoint.prepare(sessionScope, savedHost, probe, connection, ::restoreWorkspace)
+            checkpoint.prepare(sessionScope, savedHost, probe, connection, cachedShellOrigin, ::restoreWorkspace)
         }
     }
 
@@ -640,18 +663,23 @@ class SessionWebViewActivity : ComponentActivity() {
             val entry = pending.await()
             if (entryProbe !== pending || isFinishing || isDestroyed) return@launch
             entryProbe = null
-            entry.rejected?.let(::onAlternateEntryUnauthorized)
+            if (entry.rejected != null) LaunchTiming.mark("alternate_entry_unauthorized")
             onResolved(entry.selected)
         }
     }
 
     /** The canonical origin is just another candidate. Never use it as an unrestricted fallback. */
-    internal fun selectEntry(selected: String?): Boolean {
+    internal fun selectEntry(selected: String?, cachedShell: Boolean = false): Boolean {
         if (intent.hasExtra(EXTRA_PAIRING_URL)) return true
         val record = store.findByOrigin(hostOrigin)
         val origin = selected ?: record?.origin
-        if (record == null || origin == null || !record.allows(origin) || store.isRevoked(origin) ||
-            (ConnectionPolicy.isLanOrigin(record, origin) && LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan())) {
+        if (record == null || origin == null || !record.allows(origin) || store.isRevoked(origin)) {
+            failPage(SessionFailure(SessionErrorKind.OFFLINE, getString(R.string.connection_unavailable)))
+            return false
+        }
+        if (!cachedShell && ConnectionPolicy.isLanOrigin(record, origin) &&
+            LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan()
+        ) {
             failPage(SessionFailure(SessionErrorKind.OFFLINE, getString(R.string.connection_unavailable)))
             return false
         }
@@ -660,11 +688,49 @@ class SessionWebViewActivity : ComponentActivity() {
         return true
     }
 
-    private fun onAlternateEntryUnauthorized(origin: String) {
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical)
-        unauthorizedRoutePrompt = UnauthorizedRoutePrompt(origin, isPublic = !ConnectionPolicy.isLanOrigin(record, origin))
-        LaunchTiming.mark("alternate_entry_unauthorized")
+    internal fun onShellCached(origin: String) {
+        if (isFinishing || isDestroyed || origin != expectedOrigin || store.isRevoked(origin)) return
+        AppCacheState.markShellCached(applicationContext, origin)
+    }
+
+    internal fun onParallelRouteResolved(selected: String?) {
+        if (isFinishing || isDestroyed) return
+        val target = selected?.let { HostUrlPolicy.normalizeHostOrigin(it) }
+        if (target == null || target == expectedOrigin || target == activeOrigin) {
+            pendingLaunchTransport = null
+            return
+        }
+        val epoch = networkSwitchEpoch
+        if (engine?.transport?.fingerprint != null) {
+            pendingLaunchTransport = null
+            attachLaunchTransport(target, epoch)
+        } else {
+            pendingLaunchTransport = target to epoch
+        }
+    }
+
+    internal fun onWorkspaceTransportReady() {
+        if (isFinishing || isDestroyed) return
+        val pending = pendingLaunchTransport ?: return
+        pendingLaunchTransport = null
+        attachLaunchTransport(pending.first, pending.second)
+    }
+
+    private fun attachLaunchTransport(target: String, epoch: Int) {
+        if (isFinishing || isDestroyed || epoch != networkSwitchEpoch || target == activeOrigin) return
+        val record = store.findByOrigin(hostOrigin) ?: return
+        if (!record.allows(target) || store.isRevoked(expectedOrigin) || store.isRevoked(target)) return
+        if (ConnectionPolicy.isLanOrigin(record, target) &&
+            LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan()
+        ) return
+        moveLiveEntry(
+            target = target,
+            current = {
+                !isFinishing && !isDestroyed && epoch == networkSwitchEpoch && target != activeOrigin &&
+                    !store.isRevoked(expectedOrigin) && !store.isRevoked(target)
+            },
+            record = record,
+        )
     }
 
     private fun useAlternateEntry(origin: String) {
@@ -676,7 +742,15 @@ class SessionWebViewActivity : ComponentActivity() {
         GeckoRuntimeHolder.trackOriginCookies(normalized)
     }
 
-    private fun currentPublicFallbackOrigin() = publicFallbackFor(activeOrigin)
+    private fun currentPublicFallbackOrigin(): String? {
+        val canonical = hostOrigin.ifEmpty { expectedOrigin }
+        val record = store.findByOriginOrRoute(canonical) ?: return null
+        return ConnectionPolicy.publicFallbackOrigin(
+            record = record,
+            activeOrigin = activeOrigin,
+            isRevoked = store::isRevoked,
+        )
+    }
 
     internal val isLanEntry: Boolean
         get() = ConnectionPolicy.isLanOrigin(store.findByOrigin(hostOrigin), activeOrigin)
@@ -687,12 +761,13 @@ class SessionWebViewActivity : ComponentActivity() {
     internal fun confirmPublicEntry() {
         if (isFinishing || isDestroyed) return
         val target = currentPublicFallbackOrigin() ?: return
-        verifyAndSwitchToOrigin(target, isPublicFallback = true, acknowledged = publicSwitchPrompt?.targetOrigin == target)
+        verifyAndSwitchToOrigin(target)
     }
 
     internal fun onNetworkStateChanged(state: NetworkState) {
         if (isFinishing || isDestroyed) return
         val epoch = ++networkSwitchEpoch
+        pendingLaunchTransport = null
         cancelRouteCheck()
         vpnProbe?.cancel()
         vpnProbe = null
@@ -701,8 +776,6 @@ class SessionWebViewActivity : ComponentActivity() {
         directLatencyMs = null
         directReady = false
         routePicker?.let { checkRoutes(it) }
-        publicSwitchPrompt = null
-        unauthorizedRoutePrompt = null
         val active = activeOrigin
         val host = if (state.needsVpnLanProbe()) store.findByOrigin(hostOrigin) else null
         if (host != null && host.allows(active) && ConnectionPolicy.isLanOrigin(host, active)) {
@@ -723,16 +796,6 @@ class SessionWebViewActivity : ComponentActivity() {
 
     private fun nextRestoreId(): String = "restore-${++restoreSeq}"
 
-    private fun publicFallbackFor(origin: String): String? {
-        val canonical = hostOrigin.ifEmpty { expectedOrigin }
-        val record = store.findByOriginOrRoute(canonical) ?: return null
-        return ConnectionPolicy.publicFallbackOrigin(
-            record = record,
-            activeOrigin = origin,
-            isRevoked = store::isRevoked,
-        )
-    }
-
     internal fun onPageStateRestoreResult(result: PageStateRestoreResult) {
         if (isFinishing || isDestroyed) return
         if (result.id == "checkpoint") {
@@ -747,10 +810,8 @@ class SessionWebViewActivity : ComponentActivity() {
             result = result,
             canGoBack = canRollbackRoute(),
             activeOrigin = expectedOrigin,
-            publicFallbackFor = ::publicFallbackFor,
             nextId = ::nextRestoreId,
         )
-        routeSwitchNotice = routeConfirmation.notice
         when (outcome) {
             is RouteSwitchConfirmation.Outcome.Confirmed -> {
                 if (carriedDraft) checkpoint.switchConfirmed()
@@ -783,10 +844,8 @@ class SessionWebViewActivity : ComponentActivity() {
         val outcome = routeConfirmation.onInterrupted(
             activeOrigin = expectedOrigin,
             canGoBack = canRollbackRoute(),
-            publicFallbackFor = ::publicFallbackFor,
             nextId = ::nextRestoreId,
         )
-        routeSwitchNotice = routeConfirmation.notice
         return when (outcome) {
             is RouteSwitchConfirmation.Outcome.RollBack -> {
                 LaunchTiming.mark("route_switch_unconfirmed", mapOf("ok" to false))
@@ -813,8 +872,7 @@ class SessionWebViewActivity : ComponentActivity() {
         currentPageUrl = pending.fromUrl
         lastTimedBootStage = null
         landingPage = null
-        publicSwitchPrompt = null
-        unauthorizedRoutePrompt = null
+        failureDocumentKind = SessionErrorKind.OFFLINE
         cancelStartupRetry()
         reconnectingPage = true
         beginLoading(SessionPagePolicy.isWorkspaceHome(pending.fromUrl, pending.fromOrigin), restartExperience = false)
@@ -823,11 +881,7 @@ class SessionWebViewActivity : ComponentActivity() {
         engine?.goBack()
     }
 
-    private fun verifyAndSwitchToOrigin(
-        target: String,
-        isPublicFallback: Boolean,
-        acknowledged: Boolean = false,
-    ) {
+    private fun verifyAndSwitchToOrigin(target: String) {
         val normalized = HostUrlPolicy.normalizeHostOrigin(target) ?: return
         if (normalized == activeOrigin) return
         val previous = activeOrigin
@@ -844,14 +898,16 @@ class SessionWebViewActivity : ComponentActivity() {
             mainHandler.post {
                 if (isDestroyed || isFinishing || !current() || hostOrigin != canonical || activeOrigin != previous) return@post
                 when (auth) {
-                    RouteAccess.AuthCheckResult.AUTHORIZED -> switchAuthorizedRoute(normalized, isPublicFallback, acknowledged) {
+                    RouteAccess.AuthCheckResult.AUTHORIZED -> switchAuthorizedRoute(normalized, userInitiated = true) {
                         current() && activeOrigin == previous
                     }
                     RouteAccess.AuthCheckResult.UNAUTHORIZED,
                     RouteAccess.AuthCheckResult.REVOKED,
                     -> {
-                        publicSwitchPrompt = null
-                        unauthorizedRoutePrompt = UnauthorizedRoutePrompt(normalized, isPublic = isPublicFallback)
+                        LaunchTiming.mark("alternate_entry_unauthorized")
+                        val message = if (chineseLocale()) "公网入口缺少有效授权，请在设备列表重新配对。" else
+                            "Public entry lacks authorization. Re-pair from Devices."
+                        Toast.makeText(this@SessionWebViewActivity, message, Toast.LENGTH_SHORT).show()
                     }
                     RouteAccess.AuthCheckResult.TRANSIENT_ERROR -> {
                         val message = if (chineseLocale()) "暂时无法确认这条线路可用，已保留当前会话。" else
@@ -873,8 +929,9 @@ class SessionWebViewActivity : ComponentActivity() {
         val browser = engine ?: return false
         val fingerprint = browser.transport.fingerprint ?: return false
         val computer = record.computerFingerprint ?: record.fingerprint.takeUnless { record.kind == HostRecord.KIND_SERVICE }
+            ?: return false
         if (fingerprint != computer) {
-            onAlternateEntryUnauthorized(target)
+            LaunchTiming.mark("alternate_entry_unauthorized")
             return true
         }
         browser.moveEntry(target, ConnectionPolicy.isLanOrigin(record, target), current = {
@@ -899,13 +956,10 @@ class SessionWebViewActivity : ComponentActivity() {
 
     private fun switchAuthorizedRoute(
         target: String,
-        isPublic: Boolean,
-        acknowledged: Boolean = false,
+        userInitiated: Boolean = false,
         optimization: Boolean = false,
         current: () -> Boolean,
     ) {
-        publicSwitchPrompt = null
-        unauthorizedRoutePrompt = null
         if (!page.loaded) {
             executeVerifiedRouteSwitch(target, null)
             return
@@ -921,12 +975,8 @@ class SessionWebViewActivity : ComponentActivity() {
             }
             val evaluation = RouteSwitchPolicy.evaluate(snapshot)
             LaunchTiming.mark("route_switch_eval", mapOf("lossless" to evaluation.canAutoSwitch))
-            if (acknowledged || evaluation.canAutoSwitch) {
+            if (userInitiated || evaluation.canAutoSwitch) {
                 executeVerifiedRouteSwitch(target, snapshot)
-            } else if (!optimization) {
-                publicSwitchPrompt = PublicSwitchPrompt(
-                    target, RouteSwitchPolicy.riskSummary(evaluation.risks, chineseLocale()), isPublic,
-                )
             }
         }
     }
@@ -941,7 +991,6 @@ class SessionWebViewActivity : ComponentActivity() {
         val restore = snapshot?.takeIf {
             it.draftText.isNotEmpty() || !it.sessionId.isNullOrBlank() || (!it.atBottom && it.scrollTop > 0)
         }
-        routeSwitchNotice = null
         if (restore != null) {
             store.findByOrigin(hostOrigin)?.let { checkpoint.save(it, normalized, restore, transferring = true) }
             // The switch stays unconfirmed until the target workspace reports a successful restore.
@@ -957,8 +1006,6 @@ class SessionWebViewActivity : ComponentActivity() {
         } else {
             routeConfirmation.reset()
         }
-        publicSwitchPrompt = null
-        unauthorizedRoutePrompt = null
         lastTimedBootStage = null
         reconnectingPage = true
         beginLoading(true, restartExperience = false)
@@ -968,12 +1015,6 @@ class SessionWebViewActivity : ComponentActivity() {
         GeckoRuntimeHolder.trackOriginCookies(normalized)
         LaunchTiming.mark("route_switched")
         engine?.loadUrl(targetUrl)
-    }
-
-    private fun openPairingScanner() {
-        runCatching {
-            startActivity(Intent(this, QrScanActivity::class.java))
-        }
     }
 
     private fun followNotificationRoute() {
@@ -1129,6 +1170,8 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun failPage(failure: SessionFailure) {
+        pendingLaunchTransport = null
+        snapshots.clearAll()
         cancelWorkspaceResume()
         cancelStartupRetry()
         hideLoadingImmediately()
@@ -1136,13 +1179,15 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     internal fun onPageError(message: String) {
-        mainHandler.post {
-            if (pageError?.kind == SessionErrorKind.SSL) return@post
-            // A failed target must not surface as a plain offline error: recover the original page instead.
-            if (handleRouteSwitchInterrupted()) return@post
-            if (retryTransientStartup()) return@post
-            failPage(SessionFailure(SessionErrorKind.OFFLINE, message))
+        if (pageError?.kind == SessionErrorKind.SSL) return
+        if (cachedShellOrigin != null && bootState == null && expectedOrigin == cachedShellOrigin) {
+            AppCacheState.clearShellCachedOrigin(applicationContext, expectedOrigin)
+            cachedShellOrigin = null
         }
+        // A failed target must not surface as a plain offline error: recover the original page instead.
+        if (handleRouteSwitchInterrupted()) return
+        if (retryTransientStartup()) return
+        failPage(SessionFailure(SessionErrorKind.OFFLINE, message))
     }
 
     internal fun onEngineStopped() {
@@ -1151,45 +1196,43 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     internal fun onSslError() {
-        mainHandler.post {
-            cancelStartupRetry()
-            if (handleRouteSwitchInterrupted()) return@post
-            failPage(SessionFailure(SessionErrorKind.SSL))
-        }
+        cancelStartupRetry()
+        if (handleRouteSwitchInterrupted()) return
+        failPage(SessionFailure(SessionErrorKind.SSL))
     }
 
     internal fun onPageStarted(url: String) {
         resetBackSequence()
-        mainHandler.post {
-            if (pageError?.kind == SessionErrorKind.ENGINE) return@post
-            cancelStartupRetry()
-            val continuingLaunch = loading?.home == true && bootState == null
-            currentPageUrl = url
-            cancelRouteCheck()
-            directLatencyMs = null
-            directReady = false
-            dismissRoutes()
-            landingPage = null
-            val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
-            if (!home || !continuingLaunch) cancelWorkspaceResume()
-            beginLoading(home, restartExperience = !(continuingLaunch && home))
+        if (pageError?.kind == SessionErrorKind.ENGINE) return
+        cancelStartupRetry()
+        val continuingLaunch = loading?.home == true && bootState == null
+        currentPageUrl = url
+        cancelRouteCheck()
+        directLatencyMs = null
+        directReady = false
+        dismissRoutes()
+        landingPage = null
+        failureDocumentKind = SessionErrorKind.OFFLINE
+        val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
+        if (!home || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) {
+            pendingLaunchTransport = null
         }
+        if (!home || !continuingLaunch) cancelWorkspaceResume()
+        beginLoading(home, restartExperience = !(continuingLaunch && home))
     }
 
     internal fun onPageFinished(success: Boolean) {
-        mainHandler.post {
-            if (success) {
-                cancelStartupRetry()
-                page = page.documentLoaded()
-                val home = loading?.home == true && !nonWorkspaceDocument &&
-                    SessionPagePolicy.isWorkspaceHome(currentPageUrl ?: initialUrlValue, expectedOrigin)
-                // Pairing, host list, 403 and every other non-workspace page reveal immediately.
-                if (!home) hideLoadingImmediately()
-            } else {
-                if (handleRouteSwitchInterrupted()) return@post
-                if (retryTransientStartup()) return@post
-                if (pageError == null) failPage(SessionFailure(SessionErrorKind.OFFLINE))
-            }
+        if (success) {
+            cancelStartupRetry()
+            page = page.documentLoaded()
+            val home = loading?.home == true && !nonWorkspaceDocument &&
+                SessionPagePolicy.isWorkspaceHome(currentPageUrl ?: initialUrlValue, expectedOrigin)
+            // Pairing, host list, 403 and every other non-workspace page reveal immediately.
+            if (!home) hideLoadingImmediately()
+        } else {
+            if (handleRouteSwitchInterrupted()) return
+            if (retryTransientStartup()) return
+            if (pageError == null) failPage(SessionFailure(SessionErrorKind.OFFLINE))
         }
     }
 
@@ -1203,65 +1246,73 @@ class SessionWebViewActivity : ComponentActivity() {
 
     internal fun onPageTitle(title: String?) {
         val hint = SessionPagePolicy.landingTitle(title) ?: return
-        val origin = expectedOrigin
-        mainHandler.post {
-            if (origin != expectedOrigin || bootState != null || nonWorkspaceDocument ||
-                routeConfirmation.armed || checkpoint.pending) return@post
-            landingPage = hint
-            if (page.loaded) hideLoadingImmediately()
+        if (bootState != null || routeConfirmation.armed || checkpoint.pending) return
+        if (nonWorkspaceDocument) {
+            if (failureDocument && hint == SessionPagePolicy.Landing.FAILURE && SessionPagePolicy.isAuthFailureTitle(title)) {
+                failureDocumentKind = SessionErrorKind.PAIRING
+            }
+            return
         }
+        if (hint == SessionPagePolicy.Landing.FAILURE && SessionPagePolicy.isAuthFailureTitle(title)) {
+            failureDocumentKind = SessionErrorKind.PAIRING
+        }
+        landingPage = hint
+        if (page.loaded) hideLoadingImmediately()
     }
 
     internal fun onEntryError(revoked: Boolean) {
         if (revoked) onAccessRevoked()
-        val origin = expectedOrigin
-        mainHandler.post {
-            if (origin != expectedOrigin || bootState != null || handleRouteSwitchInterrupted()) return@post
-            landingPage = SessionPagePolicy.Landing.FAILURE
-            cancelWorkspaceResume()
-            if (page.loaded) hideLoadingImmediately()
-        }
+        if (bootState != null || handleRouteSwitchInterrupted()) return
+        if (revoked) failureDocumentKind = SessionErrorKind.PAIRING
+        landingPage = SessionPagePolicy.Landing.FAILURE
+        cancelWorkspaceResume()
+        if (page.loaded) hideLoadingImmediately()
     }
 
     internal fun onAccessRevoked() {
         pairingCheck?.cancel()
+        pendingLaunchTransport = null
+        cachedShellOrigin = null
+        snapshots.clearAll()
         routeConfirmation.reset()
-        routeSwitchNotice = null
         cancelWorkspaceResume()
         engine?.cancelPageStateRestore()
         cancelRouteCheck()
         if (activeOrigin.isNotEmpty()) store.setRevoked(activeOrigin, true)
+        store.findByOrigin(hostOrigin)?.let { SessionSnapshot.delete(applicationContext, it.id) }
         engine?.transport?.clear()
     }
 
     internal fun onBootState(state: SessionBootState) {
-        mainHandler.post {
-            val current = loading ?: return@post
-            val next = current.progress(state)
-            if (next === current) return@post
-            if (lastTimedBootStage != state.stage) {
-                lastTimedBootStage = state.stage
-                LaunchTiming.mark(
-                    "boot_state_${state.stage.wireName}",
-                    mapOf(
-                        "progress" to state.progress,
-                        "done" to state.done,
-                        "total" to state.total,
-                    ),
-                )
-            }
-            cancelStartupRetry()
-            page = next
-            if (state.stage == BootStage.READY || state.stage == BootStage.FAILED) {
-                if (state.stage == BootStage.READY) {
-                    followNotificationRoute()
-                    if (!isNewHostLaunch || reconnectingPage || checkpoint.preview != null) hideLoadingImmediately()
-                    restoreWorkspace()
+        val current = loading ?: return
+        val next = current.progress(state)
+        if (next === current) return
+        if (lastTimedBootStage != state.stage) {
+            lastTimedBootStage = state.stage
+            LaunchTiming.mark(
+                "boot_state_${state.stage.wireName}",
+                mapOf(
+                    "progress" to state.progress,
+                    "done" to state.done,
+                    "total" to state.total,
+                ),
+            )
+        }
+        cancelStartupRetry()
+        page = next
+        if (state.stage == BootStage.READY || state.stage == BootStage.FAILED) {
+            if (state.stage == BootStage.READY) {
+                followNotificationRoute()
+                if (!isNewHostLaunch || reconnectingPage || checkpoint.preview != null ||
+                    snapshots.hasActiveCover
+                ) {
+                    hideLoadingImmediately()
                 }
-                cancelLoadingTimers()
-            } else {
-                scheduleLoadingTimers(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
+                restoreWorkspace()
             }
+            cancelLoadingTimers()
+        } else {
+            scheduleLoadingTimers(SessionLoadingPolicy.ACTIVE_BOOT_TIMEOUT_MS)
         }
     }
 
@@ -1385,6 +1436,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private fun changeConnectionMode(mode: ConnectionMode) {
         val record = store.findByOrigin(hostOrigin)?.copy(mode = mode) ?: return
         val epoch = ++networkSwitchEpoch
+        pendingLaunchTransport = null
         val active = activeOrigin
         val stay = record.allows(active)
         val leavingDirect = mode == ConnectionMode.PUBLIC_ONLY && directLatencyMs != null
@@ -1392,8 +1444,6 @@ class SessionWebViewActivity : ComponentActivity() {
         fun unchanged() {
             Toast.makeText(this, R.string.connection_unchanged, Toast.LENGTH_LONG).show()
         }
-        publicSwitchPrompt = null
-        unauthorizedRoutePrompt = null
         fun commit() {
             if (!store.setConnectionMode(record.id, mode)) return unchanged()
             engine?.notifyStateChanged()
@@ -1451,7 +1501,6 @@ class SessionWebViewActivity : ComponentActivity() {
 
     internal fun returnToHostList() {
         resetBackSequence()
-        leavingForList = true
         // Persist that the user exited to the host list so killing and relaunching the app stays here.
         if (::store.isInitialized) store.setStayOnHostList(true)
         // Router-launched sessions have no HostListActivity below them; CLEAR_TOP then starts a fresh
@@ -1480,15 +1529,20 @@ class SessionWebViewActivity : ComponentActivity() {
 
     private fun retryLoad() {
         cancelStartupRetry()
+        snapshots.clearAll()
         if (pageError?.kind == SessionErrorKind.ENGINE) {
             recreate()
             return
         }
+        if (coldEnginePending) attachColdEngineIfNeeded(startInitialLoad = false)
         lastTimedBootStage = null
+        landingPage = null
+        failureDocumentKind = SessionErrorKind.OFFLINE
+        cachedShellOrigin = null
+        pendingLaunchTransport = null
         LaunchTiming.mark("launch_retry")
         // A manual retry abandons the unconfirmed switch but keeps its snapshot armed for the next page.
         routeConfirmation.abandonForRetry(::nextRestoreId)
-        routeSwitchNotice = routeConfirmation.notice
         val pairingLaunch = intent?.getStringExtra(EXTRA_PAIRING_URL)?.isNotBlank() == true
         if (pairingLaunch) {
             val target = currentPageUrl ?: initialUrlValue
@@ -1530,7 +1584,12 @@ class SessionWebViewActivity : ComponentActivity() {
         }
         // A tap between Back presses starts a new interaction, even if the user
         // has already closed the resulting panel using its own controls.
-        if (event.actionMasked == MotionEvent.ACTION_UP) resetBackSequence()
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            resetBackSequence()
+            if (canCaptureSnapshot()) {
+                snapshots.scheduleIdleCapture(SessionSnapshotController.IDLE_TOUCH_MS) { captureSnapshot(immediate = false) }
+            }
+        }
         return super.dispatchTouchEvent(event)
     }
 
@@ -1550,6 +1609,10 @@ class SessionWebViewActivity : ComponentActivity() {
         val pressedAt = SystemClock.elapsedRealtime()
         val previous = exitHint
         resetBackSequence()
+        if (requiredUpdateVersion != null && !loadingShown && pageError == null) {
+            returnToHostList()
+            return
+        }
         val epoch = backEpoch
         val hasError = pageError != null || bootState?.stage == BootStage.FAILED
         val invalidLaunch = expectedOrigin.isEmpty() || initialUrlValue == null
@@ -1565,7 +1628,7 @@ class SessionWebViewActivity : ComponentActivity() {
             }
             active.dispatchBackToWeb { result ->
                 if (isDestroyed || isFinishing || epoch != backEpoch || engine !== active) return@dispatchBackToWeb
-                if (loadingShown || pageError != null || bootState?.stage == BootStage.FAILED ||
+                if (loadingShown || pageError != null || requiredUpdateVersion != null || bootState?.stage == BootStage.FAILED ||
                     active.hasPopup() || actionMode != null || !hasWindowFocus() || keyboardVisible()
                 ) return@dispatchBackToWeb
                 if (result is WebBackResult.Home && !nonWorkspaceDocument &&
@@ -1655,11 +1718,15 @@ class SessionWebViewActivity : ComponentActivity() {
 
     private fun hideLoadingImmediately() {
         reconnectingPage = false
+        snapshots.finishReveal(allowFade = pageError == null)
         val wasHomeOverlay = loading?.home == true
         cancelLoadingTimers()
         page = page.reveal()
         if (wasHomeOverlay) LaunchTiming.mark("launch_overlay_hidden")
         scheduleRouteCheck(5_000L)
+        if (page.loaded && bootState?.stage == BootStage.READY) {
+            snapshots.scheduleIdleCapture(SessionSnapshotController.IDLE_INITIAL_MS) { captureSnapshot(immediate = false) }
+        }
     }
 
     private fun chineseLocale(): Boolean =
@@ -1681,7 +1748,10 @@ class SessionWebViewActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val systemDark = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        syncSystemBarAppearance(AppThemePolicy.resolveDarkTheme(AppThemeState.mode, systemDark))
+        val dark = AppThemePolicy.resolveDarkTheme(AppThemeState.mode, systemDark)
+        val portrait = newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE
+        snapshots.invalidateIfMismatched(dark, portrait)
+        syncSystemBarAppearance(dark)
     }
 
     internal val pairingBootstrapKey: String?
@@ -1729,7 +1799,6 @@ class SessionWebViewActivity : ComponentActivity() {
         intent.removeExtra(EXTRA_PAIRING_FINGERPRINT)
         intent.putExtra(EXTRA_ORIGIN, origin)
         store.clearRevokedForHost(origin)
-        unauthorizedRoutePrompt = null
     }
 
     private fun refreshLanding(path: String, allowFingerprintChange: Boolean = false) {
@@ -1783,7 +1852,36 @@ class SessionWebViewActivity : ComponentActivity() {
         }
     }
 
+    private fun canCaptureSnapshot(): Boolean {
+        if (isDestroyed || isFinishing || engine == null || engine?.hasPopup() == true) return false
+        if (!page.loaded || bootState?.stage != BootStage.READY || loadingShown) return false
+        if (pageError != null || requiredUpdateVersion != null || nonWorkspaceDocument) return false
+        if (routeConfirmation.armed || checkpoint.pending || routePicker != null || actionMode != null) return false
+        if (intent.hasExtra(EXTRA_PAIRING_URL) || keyboardVisible()) return false
+        if (!SessionPagePolicy.isWorkspaceHome(currentPageUrl ?: initialUrlValue, expectedOrigin)) return false
+        return !store.isRevoked(activeOrigin) && !store.isRevoked(expectedOrigin)
+    }
+
+    private fun captureSnapshot(immediate: Boolean) {
+        val record = store.findByOrigin(hostOrigin) ?: return
+        val browser = engine ?: return
+        snapshots.capture(
+            immediate = immediate,
+            hostId = record.id,
+            browser = browser,
+            busy = routeCheck?.isActive == true,
+            canCapture = ::canCaptureSnapshot,
+        )
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        captureSnapshot(immediate = true)
+    }
+
     override fun onPause() {
+        snapshots.cancelIdleCapture()
+        captureSnapshot(immediate = true)
         saveWorkspace()
         foreground = false
         cancelRouteCheck()
@@ -1802,9 +1900,17 @@ class SessionWebViewActivity : ComponentActivity() {
             store.findByOrigin(hostOrigin)?.let { checkpoint.resumed(it.id) }
         }
         foreground = true
+        if (coldEnginePending && !snapshots.isLoadingCover) {
+            scheduleColdEngineAfterNextFrame()
+        }
         if (intent.hasExtra(EXTRA_PAIRING_URL)) handleLanding(currentPageUrl)
-        scheduleRouteCheck(500L)
+        val immediateFailover = engine?.transport?.lost == true ||
+            (isLanEntry && LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan())
+        scheduleRouteCheck(if (immediateFailover) 0L else 500L)
         engine?.onResume()
+        if (canCaptureSnapshot()) {
+            snapshots.scheduleIdleCapture(SessionSnapshotController.IDLE_INITIAL_MS) { captureSnapshot(immediate = false) }
+        }
         AppUpdateManager.addListener(sessionUpdateListener)
         syncPendingAssetCacheClear()
         NotificationMonitorService.setAppVisible(true)
@@ -1863,13 +1969,15 @@ class SessionWebViewActivity : ComponentActivity() {
         routeProbes.close()
         mainHandler.removeCallbacksAndMessages(null)
         sessionScope.cancel()
-        val keep = if (leavingForList && page.loaded && bootState?.stage == BootStage.READY &&
-            !nonWorkspaceDocument && pageError == null && !routeConfirmation.armed &&
-            !store.isRevoked(activeOrigin)) {
+        val keep = if (page.loaded && bootState?.stage == BootStage.READY &&
+            !nonWorkspaceDocument && pageError == null && requiredUpdateVersion == null &&
+            !routeConfirmation.armed && !intent.hasExtra(EXTRA_PAIRING_URL) &&
+            !store.isRevoked(activeOrigin) && !store.isRevoked(expectedOrigin)) {
             store.findByOrigin(hostOrigin)?.takeIf { it.fingerprint != null && it.allows(activeOrigin) }
         } else null
         engine?.destroy(keep)
         engine = null
+        rootContainer = null
         super.onDestroy()
     }
 

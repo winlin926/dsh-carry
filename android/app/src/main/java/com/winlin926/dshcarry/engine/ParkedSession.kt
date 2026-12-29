@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.engine
 
+import android.content.ComponentCallbacks2
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -52,15 +53,21 @@ internal class ParkedSession(
         session.promptDelegate = null
         session.selectionActionDelegate = null
         port.setDelegate(this)
+        session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
         session.setActive(false)
         handler.postDelayed(expire, RETENTION_MS)
     }
 
     companion object {
-        private const val RETENTION_MS = 120_000L
+        internal const val RETENTION_MS = 20 * 60_000L
         private val handler by lazy { Handler(Looper.getMainLooper()) }
         private var current: ParkedSession? = null
         private val expire = Runnable { clear() }
+
+        @Suppress("DEPRECATION")
+        internal fun shouldClearOnTrimMemory(level: Int): Boolean =
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
         fun holds(origin: String) = current?.record?.origin == origin
 

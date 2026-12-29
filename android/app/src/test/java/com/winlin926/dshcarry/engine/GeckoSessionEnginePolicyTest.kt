@@ -1,5 +1,6 @@
 package com.winlin926.dshcarry.engine
 
+import android.content.ComponentCallbacks2
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
@@ -131,6 +132,58 @@ class GeckoSessionEnginePolicyTest {
         cache.invalidateHost(host)
         assertNull(cache.get(host, wifi))
         assertNull(cache.get(host, cellularVpn))
+    }
+
+    @Test
+    fun cachedShellNavigationLoadsImmediatelyOnBridgeReadyAndDeliversParallelRoute() {
+        val canonical = "https://pc.example.com"
+        val fastLan = "http://192.168.1.10:43128"
+
+        // Bridge finishes first -> loads canonical immediately without waiting for routeReady().
+        val loads1 = mutableListOf<String?>()
+        val parallel1 = mutableListOf<String?>()
+        val nav1 = InitialNavigation(cachedShellOrigin = canonical, onRouteResolved = parallel1::add) { loads1.add(it) }
+        nav1.bridgeReady()
+        assertEquals(listOf(canonical), loads1)
+        assertTrue(parallel1.isEmpty())
+        nav1.routeReady(fastLan)
+        assertEquals(listOf(canonical), loads1)
+        assertEquals(listOf(fastLan), parallel1)
+
+        // Route finishes first -> delivered to parallel callback, bridgeReady still loads canonical once.
+        val loads2 = mutableListOf<String?>()
+        val parallel2 = mutableListOf<String?>()
+        val nav2 = InitialNavigation(cachedShellOrigin = canonical, onRouteResolved = parallel2::add) { loads2.add(it) }
+        nav2.routeReady(fastLan)
+        assertTrue(loads2.isEmpty())
+        assertEquals(listOf(fastLan), parallel2)
+        nav2.bridgeReady()
+        assertEquals(listOf(canonical), loads2)
+    }
+
+    @Test
+    fun parkedSessionRetains20MinutesAndOnlyClearsOnCriticalOrCompleteTrim() {
+        assertEquals(20 * 60_000L, ParkedSession.RETENTION_MS)
+        @Suppress("DEPRECATION")
+        val keepLevels = listOf(
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+        )
+        for (level in keepLevels) {
+            assertFalse("level $level must not wipe ParkedSession", ParkedSession.shouldClearOnTrimMemory(level))
+        }
+        @Suppress("DEPRECATION")
+        val clearLevels = listOf(
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE + 20,
+        )
+        for (level in clearLevels) {
+            assertTrue("level $level must wipe ParkedSession", ParkedSession.shouldClearOnTrimMemory(level))
+        }
     }
 
     @Test

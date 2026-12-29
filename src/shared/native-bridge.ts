@@ -99,6 +99,10 @@ export function getNativeNetworkState(
   return null
 }
 
+export function isNativeShell(): boolean {
+  return typeof navigator !== 'undefined' && /\bDshCarry\//.test(navigator.userAgent ?? '')
+}
+
 export function getNativeBridge(): DshCarryNativeBridge | null {
   if (typeof window === 'undefined') return null
   try {

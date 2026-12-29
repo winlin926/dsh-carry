@@ -64,15 +64,17 @@ function loadContentScript(env?: { document?: unknown; MutationObserver?: unknow
     if (value && typeof value === 'object') return structuredClone(value)
     return value
   }
-  new Function('window', 'browser', 'exportFunction', 'cloneInto', 'Event', 'document', 'MutationObserver', source)(
-    window,
-    browser,
-    exportFunction,
-    cloneInto,
-    FakeEvent,
-    env?.document,
-    env?.MutationObserver,
-  )
+  new Function(
+    'window',
+    'browser',
+    'exportFunction',
+    'cloneInto',
+    'Event',
+    'KeyboardEvent',
+    'document',
+    'MutationObserver',
+    source,
+  )(window, browser, exportFunction, cloneInto, FakeEvent, FakeEvent, env?.document, env?.MutationObserver)
   return {
     window,
     pageWindow,
@@ -726,4 +728,178 @@ it('restricts the native bootstrap key to the active pairing page', () => {
   expect(bridge.getPairingBootstrapKey()).toBe('key')
   content.window.location.pathname = '/'
   expect(bridge.getPairingBootstrapKey()).toBe('')
+})
+
+it('ignores non-blocking reconnect indicator in coveringLayer while keeping real overlays blocking on backPress', () => {
+  const input = { matches: () => false, getClientRects: () => [{}], closest: () => null }
+  const composer: Record<string, any> = {
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ left: 0, top: 700, width: 400, height: 60 }),
+    closest: (sel: string) => (sel.includes('[data-conversation-content]') ? main : null),
+    contains: (node: unknown) => node === composer || node === input,
+    querySelectorAll: () => [input],
+  }
+  const row: Record<string, any> = {
+    closest: (sel: string) => (sel.includes('[data-conversation-content]') ? main : null),
+  }
+  const flow: Record<string, any> = {
+    getClientRects: () => [{}],
+    closest: (sel: string) => (sel.includes('[data-conversation-content]') ? main : null),
+    querySelector: () => row,
+  }
+  const frame: Record<string, any> = {
+    getAttribute: (name: string) => (name === 'data-phase' ? 'active' : null),
+    querySelector: (sel: string) => (sel.includes('header') || sel.includes('sidebar') ? {} : null),
+    querySelectorAll: () => [],
+  }
+  const main: Record<string, any> = {
+    getAttribute: (name: string) =>
+      name === 'data-conversation-session' ? 'sess-1' : name === 'data-content-phase' ? 'active' : null,
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 800 }),
+    closest: (sel: string) => (sel.includes('[data-phase]') ? frame : null),
+    contains: (node: unknown) => node === main || node === composer || node === flow || node === input,
+    querySelectorAll: (sel: string) => {
+      if (sel.includes('[data-chat-flow]')) return [flow]
+      if (sel.includes('[data-composer')) return [composer]
+      return []
+    },
+  }
+  const statusButton = {
+    closest: (sel: string) =>
+      sel.includes('#dsh-rc-connection-status') || sel.includes('[data-dsh-rc-nonblocking]') ? {} : null,
+  }
+  const modalBack = {
+    closest: () => null,
+    getClientRects: () => [{}],
+    click: vi.fn(),
+  }
+  const blockingModal = {
+    closest: () => null,
+    querySelectorAll: (sel: string) => (sel.includes('data-back') ? [modalBack] : []),
+  }
+  const popoverDispatched: FakeEvent[] = []
+  let popoverOpen = false
+  const connectionPopover: Record<string, any> = {
+    id: 'dsh-rc-connection-popover',
+    matches: () => false,
+    closest: (sel: string) =>
+      sel.includes('#dsh-rc-connection-popover') ||
+      sel.includes('#dsh-rc-connection-status') ||
+      sel.includes('[data-dsh-rc-nonblocking]')
+        ? connectionPopover
+        : null,
+    getClientRects: () => (popoverOpen ? [{}] : []),
+    getRootNode: () => doc,
+    contains: () => false,
+    querySelectorAll: () => [],
+    dispatchEvent: (event: FakeEvent) => {
+      popoverDispatched.push(event)
+      return true
+    },
+  }
+  let topHit: unknown = statusButton
+  const doc = {
+    hidden: false,
+    fullscreenElement: null,
+    readyState: 'complete',
+    activeElement: null,
+    hasFocus: () => false,
+    body: { nodeName: 'BODY', hasAttribute: () => false },
+    head: { appendChild: () => {} },
+    documentElement: { nodeName: 'HTML' },
+    getElementById: (id: string) => (id === 'dsh-rc-connection-popover' && popoverOpen ? connectionPopover : null),
+    createElement: () => ({ id: '', textContent: '' }),
+    addEventListener: () => {},
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => (sel.includes('[data-conversation-content]') ? [main] : []),
+    elementFromPoint: (_x: number, y: number) => {
+      if (y > 700) return composer
+      if (y === 80) return topHit
+      return main
+    },
+  }
+
+  const content = loadContentScript({ document: doc })
+  content.window.location = { origin: 'https://rc.example', pathname: '/', href: 'https://rc.example/' }
+  content.window.getComputedStyle = () => ({ visibility: 'visible', position: 'static' })
+  content.window.getSelection = () => ({ isCollapsed: true, rangeCount: 0 })
+  content.init()
+
+  // Reconnect status pill at (0.5, 0.1) is ignored by coveringLayer: backPress confirms chatHome.
+  content.message({ type: 'backPress', id: 'back-nonblocking' })
+  expect(content.posted.at(-1)).toMatchObject({
+    type: 'backResult',
+    id: 'back-nonblocking',
+    consumed: false,
+    chatHome: 1,
+  })
+
+  // An open connection popover is NOT ignored (even if under #dsh-rc-connection-status / nonblocking):
+  // Back dismisses it with Escape instead of falling through to chatHome.
+  popoverOpen = true
+  topHit = connectionPopover
+  content.message({ type: 'backPress', id: 'back-popover' })
+  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-popover', consumed: true })
+  expect(popoverDispatched).toHaveLength(1)
+  expect(popoverDispatched[0]?.type).toBe('keydown')
+  popoverOpen = false
+
+  // Even when only hit-tested via coveringLayer, a #dsh-rc-connection-popover node is never skipped as nonblocking.
+  topHit = connectionPopover
+  content.message({ type: 'backPress', id: 'back-popover-hit' })
+  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-popover-hit', consumed: true })
+  expect(popoverDispatched).toHaveLength(2)
+
+  // A genuine blocking overlay at (0.5, 0.1) still consumes Back via coveringLayer.
+  topHit = blockingModal
+  content.message({ type: 'backPress', id: 'back-blocking' })
+  expect(content.posted.at(-1)).toEqual({ type: 'backResult', id: 'back-blocking', consumed: true })
+  expect(modalBack.click).toHaveBeenCalledTimes(1)
+})
+
+it('forwards dsh-rc-shell-cached for authorized HTTPS origins before or after init and rejects HTTP or drift', () => {
+  const afterInit = loadContentScript()
+  afterInit.init()
+  afterInit.pageWindow.dispatchEvent(new FakeEvent('dsh-rc-shell-cached'))
+  afterInit.pageWindow.dispatchEvent(new FakeEvent('dsh-rc-shell-cached'))
+  expect(afterInit.posted).toEqual([{ type: 'shellCached', origin: 'https://rc.example' }])
+
+  // Event fired before native init arrives is buffered and flushed immediately on init.
+  const beforeInit = loadContentScript()
+  beforeInit.pageWindow.dispatchEvent(new FakeEvent('dsh-rc-shell-cached'))
+  expect(beforeInit.posted).toEqual([])
+  beforeInit.init()
+  expect(beforeInit.posted).toEqual([{ type: 'shellCached', origin: 'https://rc.example' }])
+
+  // Plain HTTP LAN origin never reports shellCached.
+  const httpLan = loadContentScript()
+  httpLan.window.location.origin = 'http://192.168.1.10:43128'
+  httpLan.init({ expectedOrigin: 'http://192.168.1.10:43128' })
+  httpLan.pageWindow.dispatchEvent(new FakeEvent('dsh-rc-shell-cached'))
+  expect(httpLan.posted).toEqual([])
+
+  // Origin drift blocks shellCached forwarding.
+  const drifted = loadContentScript()
+  drifted.init()
+  drifted.window.location.origin = 'https://evil.example'
+  drifted.pageWindow.dispatchEvent(new FakeEvent('dsh-rc-shell-cached'))
+  expect(drifted.posted).toEqual([])
+})
+
+it('promotes ready boot state immediately with zero hold when hydrated turns are already in chat flow', () => {
+  const stub = createBootDomStub()
+  stub.markReady()
+  const content = loadContentScript({
+    document: stub.doc,
+    MutationObserver: stub.FakeMutationObserver,
+  })
+  content.window.getComputedStyle = () => ({ visibility: 'visible' })
+  content.init()
+  const bridge = content.pageWindow.dshCarryNative
+
+  const readyPayload = '{"stage":"ready"}'
+  expect(bridge.reportBootState(readyPayload)).toBe(true)
+  expect(content.posted).toEqual([{ type: 'reportBootState', payload: readyPayload }])
+  expect(stub.observers).toHaveLength(0)
 })

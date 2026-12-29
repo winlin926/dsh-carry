@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import com.winlin926.dshcarry.data.HostStore
-import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanPrefetcher
@@ -65,8 +64,6 @@ class LaunchRouterActivity : ComponentActivity() {
                     )
                     LanPrefetcher.shared.startCandidates(origin, budgets)
                 }
-                // Overlap discovery with process-wide Gecko and bridge initialization.
-                GeckoRuntimeHolder.getOrCreate(applicationContext)
                 startActivity(
                     Intent(this, SessionWebViewActivity::class.java)
                         .putExtra(SessionWebViewActivity.EXTRA_ORIGIN, origin),

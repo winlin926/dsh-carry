@@ -61,18 +61,24 @@ internal object SessionPagePolicy {
         }
     }
 
+    fun isAuthFailureTitle(title: String?): Boolean =
+        title?.trim()?.lowercase(Locale.ROOT) in AUTH_FAILURE_TITLES
+
     private val SERVICE_TITLES = setOf(
         "连接 deepseek harness", "connect to deepseek harness", "dsh remote 配对", "pair with dsh remote",
         "dsh remote", "我的电脑 · dsh-carry", "my computers · dsh-carry",
     )
 
-    private val FAILURE_TITLES = setOf(
+    private val AUTH_FAILURE_TITLES = setOf(
         "设备尚未授权",
         "设备授权已撤销",
         "device access revoked",
         "device not authorized",
         "需要重新连接",
         "connect again",
+    )
+
+    private val FAILURE_TITLES = AUTH_FAILURE_TITLES + setOf(
         "电脑暂时没有响应",
         "your computer is not responding",
         "bad request",
@@ -145,18 +151,6 @@ internal object SessionLoadingCopy {
 
     fun returnToHostsHint(chinese: Boolean): String =
         if (chinese) "再滑一次返回设备列表" else "Swipe again to return to devices"
-
-    /** Non-blocking copy for a route switch whose page-state restore was not confirmed. */
-    fun routeRestoreNotice(notice: RouteSwitchConfirmation.Notice, chinese: Boolean): String = when {
-        notice.originalRestored == false ->
-            if (chinese) "未能完整恢复，请检查草稿。" else "Couldn’t restore everything. Check your draft."
-        notice.originalRestored == null ->
-            if (chinese) "正在恢复对话…" else "Restoring chat…"
-        notice.rolledBack ->
-            if (chinese) "已返回原线路，对话已恢复。" else "Chat restored on the previous route."
-        else ->
-            if (chinese) "对话已恢复。" else "Chat restored."
-    }
 }
 
 /** Snapshot of active conversation UI state reported by the WebExtension bridge before a route reload. */
@@ -266,20 +260,12 @@ internal class RouteSwitchConfirmation {
         val snapshot: PageStateSnapshot,
     )
 
-    /** Non-blocking hint shown while the original page restores, or after the outcome is known. */
-    data class Notice(
-        val rolledBack: Boolean,
-        val offerPublic: Boolean,
-        /** Null while the original/current page is still restoring, otherwise whether it succeeded. */
-        val originalRestored: Boolean? = null,
-    )
-
     sealed interface Outcome {
         data object None : Outcome
         data class Confirmed(val pending: Pending) : Outcome
-        data class RollBack(val pending: Pending, val rollbackId: String, val notice: Notice) : Outcome
-        data class Stay(val pending: Pending, val retryId: String, val notice: Notice) : Outcome
-        data class OriginalRestored(val restored: Boolean, val notice: Notice) : Outcome
+        data class RollBack(val pending: Pending, val rollbackId: String) : Outcome
+        data class Stay(val pending: Pending, val retryId: String) : Outcome
+        data class OriginalRestored(val restored: Boolean) : Outcome
     }
 
     private sealed interface Restore {
@@ -298,22 +284,13 @@ internal class RouteSwitchConfirmation {
         null -> null
     }
 
-    var notice: Notice? = null
-        private set
-
     /** Arms a new switch. Any previous unconfirmed switch is superseded. */
     fun begin(pending: Pending) {
         restore = Restore.Switching(pending)
-        notice = null
     }
 
     fun reset() {
         restore = null
-        notice = null
-    }
-
-    fun dismissNotice() {
-        notice = null
     }
 
     /**
@@ -322,12 +299,6 @@ internal class RouteSwitchConfirmation {
      */
     fun abandonForRetry(nextId: () -> String): String? {
         pending?.let { restore = Restore.Recovering(PendingPageStateRestore(nextId(), it.snapshot)) }
-        if (rollbackId != null) {
-            // The retry may pick another origin; the hint now describes the page that receives the snapshot.
-            notice = Notice(rolledBack = false, offerPublic = false, originalRestored = null)
-        } else {
-            notice = null
-        }
         return rollbackId
     }
 
@@ -335,7 +306,6 @@ internal class RouteSwitchConfirmation {
         result: PageStateRestoreResult,
         canGoBack: Boolean,
         activeOrigin: String,
-        publicFallbackFor: (String) -> String?,
         nextId: () -> String,
     ): Outcome {
         val current = pending
@@ -346,14 +316,12 @@ internal class RouteSwitchConfirmation {
                 reset()
                 return Outcome.Confirmed(current)
             }
-            return fail(current, canGoBack, activeOrigin, publicFallbackFor, nextId)
+            return fail(current, canGoBack, activeOrigin, nextId)
         }
         val rollback = rollbackId
         if (rollback != null && result.id == rollback) {
             restore = null
-            val updated = (notice ?: Notice(rolledBack = false, offerPublic = false)).copy(originalRestored = result.ok && result.workspace)
-            notice = updated.takeUnless { it.originalRestored == true && !it.offerPublic }
-            return Outcome.OriginalRestored(result.ok && result.workspace, updated)
+            return Outcome.OriginalRestored(result.ok && result.workspace)
         }
         return Outcome.None
     }
@@ -362,32 +330,24 @@ internal class RouteSwitchConfirmation {
     fun onInterrupted(
         activeOrigin: String,
         canGoBack: Boolean,
-        publicFallbackFor: (String) -> String?,
         nextId: () -> String,
     ): Outcome {
         val current = pending ?: return Outcome.None
-        return fail(current, canGoBack, activeOrigin, publicFallbackFor, nextId)
+        return fail(current, canGoBack, activeOrigin, nextId)
     }
 
     private fun fail(
         current: Pending,
         canGoBack: Boolean,
         activeOrigin: String,
-        publicFallbackFor: (String) -> String?,
         nextId: () -> String,
     ): Outcome {
         val id = nextId()
         restore = Restore.Recovering(PendingPageStateRestore(id, current.snapshot))
         if (activeOrigin == current.toOrigin && canGoBack && current.fromOrigin != current.toOrigin) {
-            val offer = publicFallbackFor(current.fromOrigin)?.let { it != current.fromOrigin } == true
-            val notice = Notice(rolledBack = true, offerPublic = offer, originalRestored = null)
-            this.notice = notice
-            return Outcome.RollBack(current, id, notice)
+            return Outcome.RollBack(current, id)
         }
-        val offer = publicFallbackFor(activeOrigin)?.let { it != activeOrigin } == true
-        val notice = Notice(rolledBack = false, offerPublic = offer, originalRestored = null)
-        this.notice = notice
-        return Outcome.Stay(current, id, notice)
+        return Outcome.Stay(current, id)
     }
 }
 

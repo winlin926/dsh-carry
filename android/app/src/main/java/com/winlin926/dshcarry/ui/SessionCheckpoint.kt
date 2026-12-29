@@ -39,16 +39,24 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
         host: HostRecord,
         probe: Deferred<HostConnection.Entry>,
         connection: HostConnection,
+        cachedOrigin: String? = null,
         onPrepared: () -> Unit,
     ) {
         preparation = scope.launch(Dispatchers.Main.immediate) {
             val saved = withContext(io) { read(host) }
             if (saved != null && !store.isRevoked(host.origin)) {
                 if (saved.draftText.isNotEmpty()) unconfirmed = host.id
-                preview = WorkspaceResume(host)
-                val active = withContext(Dispatchers.IO) { connection.restoreOrigin(host, probe.await()) }
-                preview = active?.let { origin ->
-                    WorkspaceResume(host, origin, saved).takeIf { current(it, origin) }
+                val localOrigin = cachedOrigin?.takeIf {
+                    canRestoreLocally(host, it, store.isRevoked(host.origin), store.isRevoked(it))
+                }
+                if (localOrigin != null) {
+                    preview = WorkspaceResume(host, localOrigin, saved).takeIf { current(it, localOrigin) }
+                } else {
+                    preview = WorkspaceResume(host)
+                    val active = withContext(Dispatchers.IO) { connection.restoreOrigin(host, probe.await()) }
+                    preview = active?.let { origin ->
+                        WorkspaceResume(host, origin, saved).takeIf { current(it, origin) }
+                    }
                 }
             }
             preparation = null
@@ -127,5 +135,18 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
         // Returning to the list may destroy the Activity before its last save completes.
         private val io = Dispatchers.IO.limitedParallelism(1)
         private val writer = CoroutineScope(SupervisorJob() + io)
+
+        /** Same non-revoked HTTPS canonical origin can apply saved draft/scroll without a live network RTT. */
+        internal fun canRestoreLocally(
+            host: HostRecord,
+            canonicalOrigin: String?,
+            hostRevoked: Boolean,
+            originRevoked: Boolean,
+        ): Boolean {
+            if (canonicalOrigin == null || !canonicalOrigin.startsWith("https://")) return false
+            if (hostRevoked || originRevoked || !host.allows(canonicalOrigin)) return false
+            if (host.kind == HostRecord.KIND_SERVICE && host.computerFingerprint == null) return false
+            return true
+        }
     }
 }

@@ -1,11 +1,11 @@
 package com.winlin926.dshcarry.engine
 
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
@@ -44,13 +44,13 @@ import java.util.concurrent.Executors
 internal class GeckoSessionEngine(
     private val host: SessionWebViewActivity,
     backgroundColor: Int,
+    private val blobDownloads: BlobDownloads,
     retained: ParkedSession? = null,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val runtime = GeckoRuntimeHolder.getOrCreate(host)
     // Keep the default SurfaceView so its display rebinds when resuming.
     private val geckoView = GeckoView(host)
-    private val blobDownloads = BlobDownloads(host)
     private var pageColor = backgroundColor
     private val session: GeckoSession
     val transport = retained?.transport ?: SessionTransport()
@@ -74,7 +74,7 @@ internal class GeckoSessionEngine(
     private var pendingCacheClearTimeout: Runnable? = null
     private var pageStateSeq = 0
     private var pendingPageStateId: String? = null
-    private var pendingPageStateCallback: ((PageStateSnapshot?) -> Unit)? = null
+    private var pendingPageStateCallback: ((PageStateSnapshot?, Boolean) -> Unit)? = null
     private var pendingPageStateTimeout: Runnable? = null
     private var pendingRestoreId: String? = null
     private var pendingRestoreTimeout: Runnable? = null
@@ -114,6 +114,7 @@ internal class GeckoSessionEngine(
     private val suspendSessionRunnable = Runnable {
         if (destroyed) return@Runnable
         suspended = true
+        session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
         session.setActive(false)
         popupSession?.setActive(false)
     }
@@ -133,6 +134,13 @@ internal class GeckoSessionEngine(
             when (payload.optString("type")) {
                 "workspaceTransport" -> if (SessionPagePolicy.isWorkspaceHome(senderUrl, host.expectedOrigin)) {
                     transport.fingerprint = payload.optString("fingerprint")
+                    host.onWorkspaceTransportReady()
+                }
+                "shellCached" -> {
+                    val origin = HostUrlPolicy.normalizeHostOrigin(payload.optString("origin", ""))
+                    if (origin != null && origin == host.expectedOrigin) {
+                        host.onShellCached(origin)
+                    }
                 }
                 "transportLost" -> {
                     transport.disconnected()
@@ -154,7 +162,10 @@ internal class GeckoSessionEngine(
                 "accessRevoked" -> if (activeBridgePort === port) host.onAccessRevoked()
                 "entryError" -> host.onEntryError(payload.optString("page") == "revoked")
                 "openHostList" -> if (payload.optBoolean("pick")) host.pickHost() else host.returnToHostList()
-                "directSample" -> host.onDirectSample(payload.optLong("id"), payload.optLong("ms"))
+                "directSample" -> host.onDirectSample(
+                    payload.optLong("id"),
+                    if (payload.isNull("ms")) null else payload.optLong("ms"),
+                )
                 "openAppSettings" -> if (payload.optBoolean("routes", false)) host.openRoutes() else host.openSettings()
                 "openAppUpdate" -> host.openSettings(update = true)
                 "setBackgroundNotifyEnabled" -> {
@@ -193,7 +204,7 @@ internal class GeckoSessionEngine(
                 "pageStateResult" -> {
                     val id = payload.optString("id", "")
                     if (port !== activeBridgePort || id.isEmpty() || id != pendingPageStateId) return
-                    resolvePendingPageState(parsePageStateSnapshot(payload))
+                    resolvePendingPageState(parsePageStateSnapshot(payload), payload.optBoolean("modalOpen", false))
                 }
                 "restorePageStateResult" -> {
                     val id = payload.optString("id", "")
@@ -217,7 +228,7 @@ internal class GeckoSessionEngine(
                 activeBridgePort = null
                 resolvePendingBack(WebBackResult.Unknown)
                 resolvePendingCacheClear(false)
-                resolvePendingPageState(null)
+                resolvePendingPageState(null, false)
             }
         }
     }
@@ -274,6 +285,7 @@ internal class GeckoSessionEngine(
         if (retained == null) {
             LaunchTiming.mark("session_open_start")
             session.open(runtime)
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
             LaunchTiming.mark("session_open")
         } else {
             attachedExtension = retained.extension
@@ -281,6 +293,7 @@ internal class GeckoSessionEngine(
             activeBridgePort = retained.port
             retained.port.setDelegate(bridgePortDelegate)
             host.applyKeepScreenOn(keepScreenOn)
+            session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
             suspended = true
             LaunchTiming.mark("session_reused")
         }
@@ -593,11 +606,15 @@ internal class GeckoSessionEngine(
     fun loadInitial(retry: Boolean = false) {
         if (destroyed || (!retry && initialNavigation != null)) return
         LaunchTiming.mark("load_initial")
-        // Discovery, cookie lookup and bridge installation overlap. Only the chosen
-        // page is loaded, once both the extension and the route decision are ready.
-        val navigation = InitialNavigation { selected ->
-            if (!host.selectEntry(selected)) return@InitialNavigation
-            val target = if (host.isLanEntry) "lan" else "upstream"
+        val cachedOrigin = host.cachedShellOrigin
+        // Discovery, cookie lookup and bridge installation overlap. When a canonical HTTPS
+        // SW shell is cached, load it immediately once the bridge is ready while racing routes in parallel.
+        val navigation = InitialNavigation(
+            cachedShellOrigin = cachedOrigin,
+            onRouteResolved = { selected -> host.onParallelRouteResolved(selected) },
+        ) { selected ->
+            if (!host.selectEntry(selected, cachedShell = cachedOrigin != null)) return@InitialNavigation
+            val target = if (cachedOrigin != null) "cached_shell" else if (host.isLanEntry) "lan" else "upstream"
             LaunchTiming.mark("load_uri", mapOf("target" to target))
             loadSessionUri(host.initialUrl)
         }
@@ -830,18 +847,37 @@ internal class GeckoSessionEngine(
         cb(ok)
     }
 
-    fun inspectPageState(timeoutMs: Long, onResult: (PageStateSnapshot?) -> Unit) {
-        val port = activeBridgePort
-        if (destroyed || port == null) {
+    fun captureFrame(onResult: (Bitmap?) -> Unit) {
+        if (destroyed || hasPopup()) {
             onResult(null)
             return
         }
-        resolvePendingPageState(null)
+        runCatching {
+            geckoView.capturePixels().accept(
+                { bitmap -> onResult(bitmap) },
+                { onResult(null) },
+            )
+        }.onFailure { onResult(null) }
+    }
+
+    val hasPendingPageStateInspection: Boolean
+        get() = pendingPageStateId != null
+
+    fun inspectPageState(timeoutMs: Long, onResult: (PageStateSnapshot?) -> Unit) =
+        inspectPageStateWithModal(timeoutMs) { snapshot, _ -> onResult(snapshot) }
+
+    fun inspectPageStateWithModal(timeoutMs: Long, onResult: (PageStateSnapshot?, Boolean) -> Unit) {
+        val port = activeBridgePort
+        if (destroyed || port == null) {
+            onResult(null, false)
+            return
+        }
+        resolvePendingPageState(null, false)
         val id = "page-state-${++pageStateSeq}"
         pendingPageStateId = id
         pendingPageStateCallback = onResult
         val timeout = Runnable {
-            if (pendingPageStateId == id) resolvePendingPageState(null)
+            if (pendingPageStateId == id) resolvePendingPageState(null, false)
         }
         pendingPageStateTimeout = timeout
         mainHandler.postDelayed(timeout, timeoutMs.coerceIn(200L, 3_000L))
@@ -850,7 +886,7 @@ internal class GeckoSessionEngine(
             true
         }.getOrDefault(false)
         if (!sent && pendingPageStateId == id) {
-            resolvePendingPageState(null)
+            resolvePendingPageState(null, false)
         }
     }
 
@@ -861,10 +897,10 @@ internal class GeckoSessionEngine(
         pendingPageStateCallback = null
     }
 
-    private fun resolvePendingPageState(snapshot: PageStateSnapshot?) {
+    private fun resolvePendingPageState(snapshot: PageStateSnapshot?, modalOpen: Boolean) {
         val cb = pendingPageStateCallback ?: return
         clearPendingPageState()
-        cb(snapshot)
+        cb(snapshot, modalOpen)
     }
 
     private fun parsePageStateSnapshot(payload: JSONObject): PageStateSnapshot = PageStateSnapshot(
@@ -971,6 +1007,7 @@ internal class GeckoSessionEngine(
     fun onResume() {
         mainHandler.removeCallbacks(suspendSessionRunnable)
         if (destroyed) return
+        session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
         session.setActive(true)
         popupSession?.setActive(true)
         if (suspended) {
@@ -1035,30 +1072,51 @@ internal class GeckoSessionEngine(
 
     companion object {
         private const val BRIDGE_NAME = "dshCarryNative"
-        private const val TAG = "DshCarryGecko"
         internal const val SUSPEND_DELAY_MS = 180_000L
         // The content script gives up after 6s; allow its result to arrive before failing closed.
         private const val RESTORE_RESULT_TIMEOUT_MS = 7_000L
     }
 }
 
-/** Both callbacks arrive on the UI thread. A null route means the original host won. */
-internal class InitialNavigation(private val navigate: (String?) -> Unit) {
+/**
+ * Both callbacks arrive on the UI thread. A null route means the original host won.
+ * When [cachedShellOrigin] is non-null, navigation fires immediately once the bridge is ready
+ * without waiting for network route probing; a winning route is delivered to [onRouteResolved].
+ */
+internal class InitialNavigation(
+    private val cachedShellOrigin: String? = null,
+    private val onRouteResolved: ((String?) -> Unit)? = null,
+    private val navigate: (String?) -> Unit,
+) {
     private var bridgeInstalled = false
     private var routeResolved = false
+    private var navigated = false
     private var origin: String? = null
 
     fun bridgeReady() {
         if (bridgeInstalled) return
         bridgeInstalled = true
-        if (routeResolved) navigate(origin)
+        if (cachedShellOrigin != null) {
+            if (!navigated) {
+                navigated = true
+                navigate(cachedShellOrigin)
+            }
+        } else if (routeResolved && !navigated) {
+            navigated = true
+            navigate(origin)
+        }
     }
 
     fun routeReady(lan: String?) {
         if (routeResolved) return
         routeResolved = true
         origin = lan
-        if (bridgeInstalled) navigate(lan)
+        if (cachedShellOrigin != null) {
+            onRouteResolved?.invoke(lan)
+        } else if (bridgeInstalled && !navigated) {
+            navigated = true
+            navigate(lan)
+        }
     }
 }
 

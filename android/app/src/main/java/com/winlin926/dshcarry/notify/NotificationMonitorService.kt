@@ -90,16 +90,27 @@ class NotificationMonitorService : Service() {
             stopMonitoringAndSelf()
             return START_NOT_STICKY
         }
-        val origin = prefs.getHostOrigin()
-        if (!prefs.getEnabled() || origin == null) {
+        val savedOrigin = prefs.getHostOrigin()
+        if (!prefs.getEnabled() || savedOrigin == null) {
             if (prefs.getEnabled()) prefs.setEnabled(false)
             stopMonitoringAndSelf()
             return START_NOT_STICKY
         }
-        if (HostStore(applicationContext).findByOriginOrRoute(origin) == null) {
+        val record = HostStore(applicationContext).findByOriginOrRoute(savedOrigin)
+        if (record == null) {
             prefs.clear()
             stopMonitoringAndSelf(clearPausedNotice = true)
             return START_NOT_STICKY
+        }
+        val origin = if (record.allows(savedOrigin)) savedOrigin else {
+            val replacement = record.allowedRoutes.firstOrNull()?.origin
+            if (replacement != null && prefs.setTarget(replacement, record.name)) {
+                replacement
+            } else {
+                prefs.setEnabled(false)
+                stopMonitoringAndSelf(clearPausedNotice = true)
+                return START_NOT_STICKY
+            }
         }
         val name = prefs.getHostName()
 
@@ -257,9 +268,19 @@ class NotificationMonitorService : Service() {
         val origin = activeOrigin ?: return
         val store = HostStore(applicationContext)
         val record = store.findByOriginOrRoute(origin)
-        if (record == null || store.isRevoked(origin) || !record.allows(origin)) {
-            if (record == null || store.isRevoked(origin)) prefs.clear()
+        if (record == null || store.isRevoked(origin)) {
+            prefs.clear()
             stopMonitoringAndSelf(clearPausedNotice = true)
+            return
+        }
+        if (!record.allows(origin)) {
+            val replacement = record.allowedRoutes.firstOrNull()?.origin
+            if (replacement != null && prefs.setTarget(replacement, record.name)) {
+                startOrRefreshMonitoring()
+            } else {
+                prefs.setEnabled(false)
+                stopMonitoringAndSelf(clearPausedNotice = true)
+            }
             return
         }
         val exec = executor ?: return
@@ -720,8 +741,5 @@ class NotificationMonitorService : Service() {
             } catch (_: RuntimeException) {
             }
         }
-
-        @JvmStatic
-        fun disable(context: Context) = stop(context)
     }
 }

@@ -75,6 +75,13 @@ class SessionLoadingPolicyTest {
         assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("403 Forbidden"))
         assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Error 522"))
         assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Bad Gateway"))
+        assertTrue(SessionPagePolicy.isAuthFailureTitle("设备尚未授权"))
+        assertTrue(SessionPagePolicy.isAuthFailureTitle("Device access revoked"))
+        assertTrue(SessionPagePolicy.isAuthFailureTitle("  Connect again  "))
+        assertFalse(SessionPagePolicy.isAuthFailureTitle("502 Bad Gateway"))
+        assertFalse(SessionPagePolicy.isAuthFailureTitle("电脑暂时没有响应"))
+        assertFalse(SessionPagePolicy.isAuthFailureTitle("DeepSeek Harness"))
+        assertFalse(SessionPagePolicy.isAuthFailureTitle(null))
         assertNull(SessionPagePolicy.landingTitle("DeepSeek Harness"))
         assertNull(SessionPagePolicy.landingTitle("502.example.com"))
         assertNull(SessionPagePolicy.landingTitle("5020"))
@@ -365,5 +372,20 @@ class SessionLoadingPolicyTest {
                 incomingHostId = "host-1",
             ),
         )
+    }
+
+    @Test
+    fun resolveDownloadUrlRewritesSameOriginToActiveRouteAndStripsFragment() {
+        val lan = "http://192.168.1.10:43128"
+        val pub = "https://pc.example.com"
+        assertEquals(
+            "https://pc.example.com/rc/workspace-file?p=a%20b",
+            resolveDownloadUrl("http://192.168.1.10:43128/rc/workspace-file?p=a%20b#frag", lan, pub),
+        )
+        assertEquals(
+            "https://pc.example.com/api/export",
+            resolveDownloadUrl("https://pc.example.com/api/export#top", pub, pub),
+        )
+        assertNull(resolveDownloadUrl("https://other.example.com/file.zip", lan, pub))
     }
 }

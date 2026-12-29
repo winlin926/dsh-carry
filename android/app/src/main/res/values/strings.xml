@@ -134,15 +134,7 @@
     <string name="host_detail_label_fingerprint">Fingerprint</string>
     <string name="host_detail_copied">Address copied</string>
     <string name="host_detail_copy_failed">Could not copy the address</string>
-    <string name="session_reconnecting">Reconnecting…</string>
-    <string name="session_resume_conversation">Restoring your last conversation…</string>
-    <string name="session_resume_reading">Restoring your reading position…</string>
-    <string name="session_saved_draft">Saved draft</string>
-    <string name="session_switch_public_button">Switch to public</string>
-    <string name="session_unauthorized_route_title">This route is not paired yet</string>
-    <string name="session_unauthorized_public_note">Public entry lacks authorization. Your current page stays open.</string>
-    <string name="session_unauthorized_route_note">This connection lacks authorization. Your current page stays open.</string>
-    <string name="session_unauthorized_pair_action">Scan to pair</string>
+    <string name="session_snapshot_resuming">Resuming…</string>
     <string name="hostlist_manual_dialog_label">Pairing link or device address</string>
     <string name="hostlist_error_empty">Enter a pairing link or device address.</string>
     <string name="hostlist_error_invalid_pairing">Invalid pairing link. Paste the complete /pair link and try again.</string>
@@ -164,12 +156,8 @@
     <string name="qr_invalid_message">Scan the pairing QR code shown under Connection &amp; Devices in the DSH Carry plugin on your computer.</string>
     <string name="qr_continue_scan">Continue scanning</string>
     <string name="qr_scanner_unavailable_title">Couldn’t open camera</string>
-    <string name="qr_permission_required">Allow camera access in Settings to scan QR codes</string>
     <string name="qr_scan_prompt">Scan the pairing QR code on your computer</string>
-    <string name="qr_scanner_hint">Align the QR code inside the frame to scan automatically</string>
     <string name="qr_scanner_unavailable">Could not open camera. Go back to enter the address manually.</string>
-    <string name="qr_invalid_pairing_code">Invalid QR code. Scan the pairing code on your computer.</string>
-    <string name="qr_error_title">Unable to connect</string>
     <string name="qr_scan_again">Scan again</string>
 
     <!-- Preview -->
@@ -183,12 +171,11 @@
     <string name="preview_error_ssl">Unsecure connection blocked</string>
     <string name="preview_error_load_failed">Could not load the preview file (error %1$d). The service on your computer may have restarted or the file may have been removed.</string>
 
-    <!-- Session WebView (pre-extracted; SessionWebViewActivity.kt not modified yet) -->
+    <!-- Session WebView -->
     <string name="session_error_unable_to_open">Unable to open page</string>
     <string name="session_error_invalid_pairing">Invalid pairing link. Scan the QR code again or paste the complete /pair link.</string>
     <string name="session_error_invalid_origin">Invalid host address. Scan the code or enter the address again.</string>
     <string name="session_error_missing_address">Missing pairing URL or origin</string>
-    <string name="session_error_ssl">Unsecure connection blocked</string>
     <string name="session_error_load_failed">Page failed to load (%1$d). Check your network connection and try again.</string>
     <string name="session_toast_download_blocked">Download blocked</string>
     <string name="session_download_description">DSH Carry</string>
@@ -199,8 +186,6 @@
     <string name="session_toast_no_browser">No browser found</string>
     <string name="session_toast_browser_blocked">Blocked</string>
     <string name="session_error_title">Connection problem</string>
-    <string name="session_loading_sub">Connecting to session…</string>
-    <string name="session_loading_back">Back to My Computers</string>
     <string name="session_error_offline_title">Can’t reach computer</string>
     <string name="session_error_offline_message">The computer isn’t responding. Make sure the DSH Carry plugin is running and the network is reachable.</string>
     <string name="session_error_ssl_title">Certificate verification failed</string>
@@ -243,22 +228,14 @@
     <string name="action_close">Close</string>
     <string name="action_retry">Retry</string>
     <string name="action_ok">OK</string>
-    <string name="update_check_failed_title">Update check failed</string>
-    <string name="update_dialog_checking_title">Check for updates</string>
-    <string name="update_dialog_checking_text">Checking for updates…</string>
-    <string name="update_dialog_available_text">DSH Carry %1$s (%2$d) is available.\nSize: %3$s</string>
     <string name="update_dialog_up_to_date_title">Up to date</string>
     <string name="update_dialog_no_release_title">No release yet</string>
-    <string name="update_dialog_no_release_text">No official signed Android package has been published yet. Check GitHub Releases for future builds.</string>
-    <string name="update_dialog_open_releases">Open GitHub Releases</string>
-    <string name="update_dialog_install_action">Install update</string>
     <string name="update_check_error_network">Could not reach the update server. Check your network or proxy and try again.</string>
     <string name="update_check_error_timeout">The update check timed out. Please try again.</string>
     <string name="update_check_error_http">The update server returned an error. Please try again later.</string>
     <string name="update_check_error_blocked">The update server redirected to an untrusted address; the request was blocked.</string>
     <string name="update_check_error_invalid">The update information is invalid. Please try again later.</string>
     <string name="update_install_progress_title">Downloading update…</string>
-    <string name="update_install_progress_text">Downloading DSH Carry %1$s… %2$d%%</string>
     <string name="update_install_verifying_text">Preparing to install…</string>
     <string name="update_install_permission_toast">Allow installs, then return and try again.</string>
     <string name="update_install_settings_unavailable">Could not open the install permission settings.</string>
@@ -304,14 +281,11 @@
     <string name="update_notify_channel_ready_name">Update ready to install</string>
     <string name="update_notify_downloading_title">Downloading DSH Carry v%1$s</string>
     <string name="update_notify_downloading_detail">%1$s / %2$s · %3$d%%</string>
-    <string name="update_notify_downloading_percent">Downloading… %1$d%%</string>
     <string name="update_notify_verifying_text">Verifying package signature…</string>
     <string name="update_notify_ready_title">DSH Carry v%1$s is ready</string>
     <string name="update_notify_ready_text">Tap to install the verified update.</string>
     <string name="pick_read_failed">Could not read %1$d file(s). Check storage and try again.</string>
     <string name="session_engine_error">The page stopped responding. Reload to reopen it.</string>
-    <string name="public_entry_title">Switch to the public connection?</string>
-    <string name="public_entry_notice">This reloads the workspace. Save unsent text first. You may need to select attachments again.</string>
     <string name="update_required_title">App update required</string>
     <string name="update_required_message">The computer plugin requires DSH Carry v%2$s or newer (installed: v%1$s). Update in place to keep your paired hosts and continue.</string>
     <string name="update_required_action">Update now</string>
@@ -324,5 +298,4 @@
     <string name="update_check_error_notes">Release notes are missing or too long. Both languages must have 1–20,000 characters.</string>
     <string name="notify_listening_to">Receiving alerts from %1$s</string>
     <string name="notify_enable_for">Enable for %1$s</string>
-    <string name="session_switch_route">Switch route</string>
 </resources>
