@@ -32,11 +32,14 @@
 - [连接管理](../android/app/src/main/java/com/winlin926/dshcarry/ui/HostConnection.kt)并行验证候选入口，与 Gecko 和本地状态初始化重叠。已认证的 HTTPS 入口通过 `POST /rc/connection` 提供电脑指纹、地址和设备独立的局域网凭据。多个网卡共用一次授权。局域网地址须通过新鲜随机挑战，再写入专用 Cookie。旧版宿主可沿用独立配对，App 不再复制公网 Cookie。中继节点和目标电脑分别校验。合并公网地址还要求验证电脑对新域名的 Ed25519 签名，不支持验证时保留独立记录。
 - 前台有备选线路时每 30 秒复查，恢复前台或请求连续变慢时提前检查。切回自动选路后，App 先比较已保存的线路，后台发现新线路后再复查。Android 报告新网络后立即并行探测。各入口先匹配指纹，再独立验权。优先使用已有授权，其他候选都不可用时才在选路中兑换一次性公网凭据。VPN 下，页面和选路共用首次局域网探测。
 - 原线路可用时，跨入口通常须连续两次快至少 3 毫秒且改善至少 10%。从 500 毫秒以上降至 50 毫秒以内可跳过第二轮。[页面内选路](../src/boot/line-selector.ts)参考实际请求延迟、失败、抖动和传输速度。只有确定未发出的写入才允许换路重试。
-- 同一页面切换公网与 WebRTC 时，[连接管理](../src/remote-runtime.ts)只迁移 DSH 的主连接，其他插件自行管理连接。切网后，网关或中继可通过 WebSocket Ping/Pong 核实唯一的浏览器主连接。旧端或多个标签页无法确定时，继续由 DSH 管理重连。普通 401/403 会触发授权复核，只有明确撤销才强制刷新缓存页面。
+- 同一页面切换公网与 WebRTC 时，[连接管理](../src/remote-runtime.ts)只迁移 DSH 的主连接，其他插件自行管理连接。切网后，网关或中继可通过 WebSocket Ping/Pong 核实同线路上唯一的浏览器主连接。旧端或多个标签页无法确定时，继续由 DSH 管理重连。普通 401/403 会触发授权复核，只有明确撤销才强制刷新缓存页面。
 - DSH 负责跟随会话事件和重连后补齐历史。启动结束后，Carry 解除对[插件加载器](../src/boot/host-loader.ts)的观察。重连期间收到的首页更新留到下次打开。
 - Android [会话传输](../android/app/src/main/java/com/winlin926/dshcarry/engine/SessionTransport.kt)把页面地址与网络入口分开。切换到已验证的其他入口时，后台 Gecko 会话用该站点的 Cookie 打开受保护的 `/rc/session-transport`。核对电脑指纹后，内置扩展用一次性标识连接两个页面的消息端口，转发工作区请求和套接字。返回原入口时释放后台会话。旧版页面没有注册通道时沿用换页恢复，传输页加载失败时保留当前页面。
-- [消息发送](../src/boot/prompt-delivery.ts)区分未发出和回执未知。离线时保留 DSH 原编辑器，恢复后不会自动发送。当前页面按对话限制重复提交，收不到匹配的回执时，用户核对后才能再次发送。限制随页面释放，不能跨进程去重。换线不会重放已发出的请求，进行中的上传仍可能中断。
-- 返回列表最多保留一个停用的 Gecko 主会话两分钟，换电脑、删除、撤销和内存压力会释放它。App 暂停时用 Android Keystore 加密保存会话标识、可恢复纯文本草稿和阅读位置，最长一天。[本地恢复](../android/app/src/main/java/com/winlin926/dshcarry/ui/SessionCheckpoint.kt)与选路并行。验证电脑后可预览草稿，工作区就绪后优先用 DSH 的 `uiWorkspace.openSession` 打开已列出的会话，旧版可通过侧栏恢复。只向匹配会话的空输入框回填。手机不另存聊天历史。
+- [恢复与状态提示](../src/boot/recovery.ts)在正常切网期间保持静默（有上限宽限），仅在持续重连时通过 `html[data-carry-connecting]` 与顶栏 `<nav>` 原地交叉淡显连接状态，恢复后淡出；点击状态可直接重试，或在等待局域网、离线及可切公网时按需展开统一连接气泡（支持重试与切至公网，绝不自动弹出或占用输入区），授权失效时展示居中的失效弹窗。Android 原生层不再在会话页叠放顶部横幅。
+- **后台热会话保留（L1）**：[ParkedSession](../android/app/src/main/java/com/winlin926/dshcarry/engine/ParkedSession.kt) 在所有健康退出（非撤销、非错误/配对页且未触发最低版本强制更新）的 `onDestroy` 时保留一个停用的 Gecko 主会话，最长 20 分钟；前台活动与恢复时提升为 `PRIORITY_HIGH`，挂起或停放时恢复 `PRIORITY_DEFAULT`。仅在严重内存压力（`TRIM_MEMORY_COMPLETE` 或 `TRIM_MEMORY_RUNNING_CRITICAL`）、切换电脑、删除或撤销时释放。
+- **加密末帧瞬时衔接（L2）**：[SessionSnapshot](../android/app/src/main/java/com/winlin926/dshcarry/ui/SessionSnapshot.kt) 在会话稳定空闲（避开弹层、输入法和线路检查）及离开前（`onUserLeaveHint` / `onPause`）截取缩放 WebP 末帧，使用 Android Keystore AES-GCM（绑定 `hostId` AAD）连同深浅色、屏幕方向和时间戳（24 小时有效）原子写入 `noBackupFilesDir/session_snapshots/`。冷启动时直接展示带半透明顶栏「恢复中」胶囊的全屏末帧遮罩替代白屏转圈（读取上限 280 ms，冷启动 `GeckoRuntime` 延后至末帧绘制后创建，同时立即发起入口探测；就绪后 150 ms 交叉淡出，并设 5 秒兜底释放）。主题/方向不匹配、撤销、删除电脑或清除缓存时立即失效并删除。
+- **规范 HTTPS 零等待冷启与并行挂接（L3）**：Service Worker 首次访问即把 `/` 写入 `SHELL_CACHE` 并经桥接上报 `dsh-rc-shell-cached`；[CachedShellLaunchPolicy](../android/app/src/main/java/com/winlin926/dshcarry/data/AppPreferences.kt) 为未撤销电脑选定单一已缓存的规范 HTTPS 源（优先主地址，其次允许的公网、中继或局域网 HTTPS 入口），让 Gecko 在桥接就绪后以 0 ms 等待直接加载缓存壳页（飞行模式下也不短路到离线错误页），同时并行竞争局域网预探测与连接鉴权，胜出的更优线路（如局域网）在传输端口就绪后经 [SessionTransport](../android/app/src/main/java/com/winlin926/dshcarry/engine/SessionTransport.kt) 无重载热挂接。未缓存首次启动与纯 HTTP 局域网主机仍沿用先探测后加载路径。同源未撤销场景下，[本地恢复](../android/app/src/main/java/com/winlin926/dshcarry/ui/SessionCheckpoint.kt)（Android Keystore 加密保存会话标识、纯文本草稿和阅读位置，最长 1 天）可免网络往返直接本地生效，优先经 `uiWorkspace.openSession` 恢复并仅回填匹配会话的空输入框。
+- **IndexedDB 离线回填与实时续接（L4）**：[offline-cache.ts](../src/boot/offline-cache.ts) 与 [offline-protocol.ts](../src/boot/offline-protocol.ts) 在传输层被动录制 `/api/remote.mux` 实时帧、`/api/session/list` 和 `/api/models/catalog` 到同源 IndexedDB（`dsh-rc-offline-v1`，LRU 保留最近 4 个会话、单会话最多 120 条连续事件并按需标记 `hasMore`，且强制归一化 `running: false`）。离线冷启时 0 ms 立即提供 Virtual Gen 1 回填；在线冷启时先与真实实时 WebSocket 竞速 200 ms，快网直接以单次握手进入实时通道，避免双次水合抖动与额外 RPC；慢网或离线则先展示 Gen 1 缓存，并在后台真实连接连通、预取 `/api/session/list` 后无缝切入 Gen 2 实时同步（防御游标回退、主机/指纹不匹配与桌面已删会话）。收到 401/403 授权撤销、删除电脑或清除缓存（含 `?rc_clear_cache=1`、控制中心与 Android 设置）时，立即清空 IndexedDB 与加密末帧并停止后台重连。
 - [自建服务器](self-host.md)通过电脑主动建立的 [WSS 隧道](../src/service-node.ts)转发请求。节点身份与主机身份的区别见[节点协议](public-node.md)。
 - [文件预览](../src/workspace-preview.ts)校验真实路径、文件句柄和 48 MiB 上限。HTML 在沙箱中加载配套资源，额外文件由用户逐次批准，敏感路径始终禁止。
 
@@ -47,8 +50,8 @@
 | 电脑端 `DSH_HOME/dsh-remote-connect/<profile>/` | `host-identity.json`、`preferences.json`、`devices.json`、`public-nodes.json`、`service-nodes.json`、`inventory.json` | 未设 `DSH_HOME` 时以 `~/.dsh` 为根。不同配置名彼此独立，切错配置可能看起来像丢失配对 |
 | 同一配置目录 | `vapid.json`、`push-subscriptions.json`、`boot-reports.jsonl` | 启动报告按大小裁剪。分享前仍要检查路径和地址，勿提交凭据、二维码或预览链接 |
 | 自建服务器 `DATA_DIR` | `remote-server.sqlite`、`node-identity.json`、`pairing-key.json` | 一并保留身份、配对密钥和数据库，按部署指南做一致性备份 |
-| 手机 | 浏览器或 GeckoView 的站点数据、客户端主机记录、线路缓存 | 清除站点数据可能需要重新配对。切换连接方式不能代替撤销授权 |
+| 手机 | 浏览器或 GeckoView 的站点数据（含同源 IndexedDB `dsh-rc-offline-v1`）、Android Keystore 加密末帧与草稿、客户端主机记录、线路缓存 | 清除站点数据可能需要重新配对；撤销、删除或清缓存会立即清除离线缓存与末帧快照。切换连接方式不能代替撤销授权 |
 
-Android 无法解析电脑列表时会保留原数据并暂停写入。删除电脑时会清除该电脑的本地草稿和局域网凭据，保留其他电脑仍在使用的站点登录状态。
+Android 无法解析设备列表时会保留原数据并暂停写入。删除电脑时会清除该电脑的本地草稿、加密末帧、已缓存壳页记录和局域网凭据，保留其他电脑仍在使用的站点登录状态。
 
 [构建配置](../tsdown.config.ts) · [Android 回归手册](android-regression.md) · [发布工作流](../.github/workflows/publish.yml)

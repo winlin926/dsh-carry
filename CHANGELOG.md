@@ -4,17 +4,18 @@
 
 ### 中文
 
-DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制连接方式和断网发送提示，优化了会话恢复、线路检测和插件列表加载速度，并修复了线路延迟显示与删除电脑时的登录状态问题。
+DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制连接方式与离线优先秒回上次对话体验，重塑了零打扰的顶栏原地重连体验，优化了会话恢复、线路检测和插件列表加载速度，并修复了线路延迟显示、删除电脑时的登录状态及多项连接、缓存与交互稳定性问题。
 
 #### 新增
 
 - 新增了 Android 客户端后台切换线路功能，从 Wi-Fi 切到手机流量时可在原页面继续聊天。
 - 新增了「仅使用局域网」和「仅使用公网」两种连接方式，可在 Android 客户端按电脑设置，也可在手机浏览器中按当前入口设置。
-- 新增了断网时的消息发送提示，方便判断消息是否需要重发。
+- 新增了离线优先的秒回上次对话体验：Android 客户端将热会话后台保留延长至 20 分钟并覆盖所有健康退出，冷启动时以设备本地加密末帧无白屏衔接、免等待直开已缓存 HTTPS 入口并后台挂接局域网，同时通过同源 IndexedDB 离线回填最近对话并在联网后无感同步实时状态（撤销、删除或清缓存时立即清空）。
 
 #### 优化与变更
 
-- 优化了 Android 客户端的会话恢复，两分钟内重新打开同一台电脑时可复用原页面，需要重新加载时也能恢复原对话、纯文本草稿和阅读位置。
+- 优化了 Android 客户端的会话恢复，20 分钟内重新打开同一台电脑时可复用原页面，需要重新加载时也能恢复原对话、纯文本草稿和阅读位置。
+- 重塑了手机端切网与断线重连体验：正常切网在后台静默过渡；持续重连时由顶部导航栏标题原地平滑切换为连接状态，恢复后自动淡出，点按即可重试或按需展开统一连接气泡（支持重试与切至公网）；同步移除了 Android 会话页顶部横幅与冗余断网发送弹窗，并升级了居中的授权失效弹窗。
 - 重新设计了 Android 的「设备」页。点电脑图片进入聊天，也可在会话中切换设备。网格和列表都支持扫码添加或手动输入地址。
 - 可为每台电脑单独选择设备壁纸和波纹颜色，支持内置风景和本机相册照片。
 - 精简了 Android 的「设置」页，顶部可直接切换外观。打开设置时不再测速，配对指南移至「添加设备」。
@@ -27,6 +28,9 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 
 - 修复了切换线路后，手机可能仍显示上一条线路延迟的问题。
 - 修复了在 Android 客户端删除一台电脑时，同一域名下的其他电脑可能需要重新登录的问题。
+- 修复了 Android 客户端在后台切网后下载文件、切换限定连接方式同步后台通知、网络卡顿时探测超时以及系统返回键处理的稳定性问题。
+- 修复了手机端并发加载离线缓存、嵌套确认弹窗及连接气泡返回导航的边界问题。
+- 修复了网关、中继与消息推送在主连接复核、连接提前关闭和流式传输取消时的稳定性问题。
 
 #### 升级与兼容性
 
@@ -35,17 +39,18 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 
 ### English
 
-DSH Carry v1.5.0 adds background route switching on Android, per-computer connection limits, and offline send notices. It improves chat recovery, route checks, and plugin list loading, and fixes stale route latency and sign-in loss when removing a computer.
+DSH Carry v1.5.0 adds background route switching on Android, per-computer connection limits, and instant offline-first return to your last conversation, introduces a quiet in-place top-bar reconnect experience, improves chat recovery, route checks, and plugin list loading, and fixes stale route latency, sign-in loss when removing a computer, and connection, caching, and navigation stability issues.
 
 #### Added
 
 - Added background connection switching on Android so you can keep your chat open when moving from Wi-Fi to mobile data.
 - Added “LAN only” and “Public only” connection modes: set them per computer in the Android app or for the current entry in a mobile browser.
-- Added delivery notices to help you decide whether to resend a message after a connection drops.
+- Added instant offline-first return to your last conversation: Android extends warm session retention to 20 minutes across healthy exits, bridges cold starts with an encrypted last-frame preview instead of a blank spinner, opens cached HTTPS entries immediately while attaching LAN in parallel, and hydrates recent chats from origin-scoped IndexedDB with seamless live sync once back online (cleared immediately on revocation, host removal, or cache clear).
 
 #### Improvements and Changes
 
-- Improved chat recovery on Android so you can reuse the page when you reopen the same computer within two minutes, and restore the conversation, plain-text draft, and reading position when a reload is needed.
+- Improved chat recovery on Android so you can reuse the page when you reopen the same computer within 20 minutes, and restore the conversation, plain-text draft, and reading position when a reload is needed.
+- Rebuilt the mobile network-switch and reconnect experience: normal switches stay silent in the background; sustained reconnects cross-fade the top-bar title in place into a quiet connection status that fades back once reconnected, with tap-to-retry or an on-demand popover to retry or switch to public access. Removed redundant Android session banners and offline-send popups, and refreshed the centered access-expired modal.
 - Redesigned the Android Devices screen. Tap the computer image to open chat, switch devices from a session, or add a device by QR code or address in either grid or list view.
 - Each computer can have its own wallpaper and ripple color. Choose a built-in scene or a photo on your phone.
 - Simplified Android Settings with one-tap theme selection at the top. Opening Settings no longer checks route latency. The pairing guide is now in Add device.
@@ -58,6 +63,9 @@ DSH Carry v1.5.0 adds background route switching on Android, per-computer connec
 
 - Fixed an issue where your phone could still show the previous route’s latency after switching connections.
 - Fixed an issue where removing a computer on Android could sign you out of other computers sharing the same domain.
+- Fixed Android stability issues with file downloads after background route switches, syncing background alerts when switching to LAN-only or Public-only modes, probe timeouts on stalled networks, and Back navigation.
+- Fixed mobile edge cases in concurrent offline asset caching and Back navigation for nested confirmation dialogs and connection popovers.
+- Fixed gateway, relay, and push-notification stability issues around browser connection checks, early socket closes, and cancelled streams.
 
 #### Upgrade and Compatibility
 

@@ -64,11 +64,11 @@ Tap **Add device** to scan a code, paste a pairing link or enter an address. The
 
 Tap the gear on **Devices** to open **Settings**. Under **Appearance**, tap **System**, **Light** or **Dark** to switch themes. You can also manage auto-connect and background alerts or clear the web cache. Open **Device details** to see each computer’s connection mode and route latency.
 
-Press Back twice within two seconds on the main chat screen to return to **Devices**. Reopen the same computer within two minutes to reuse the page when available. If it needs to reload, the app can preview a saved plain-text draft after verifying the computer and try to restore your conversation and reading position. Let uploads finish before leaving.
+Press Back twice within two seconds on the main chat screen to return to **Devices**. Reopen the same computer within 20 minutes after a normal exit to reuse the live page when available. On a cold start, the app bridges back into your last chat with an encrypted last-frame preview, opens cached HTTPS entries immediately without waiting for network checks, and restores your conversation, plain-text draft, and reading position. Let uploads finish before leaving.
 
-Each computer defaults to **Automatic**. When you leave Wi-Fi, the app checks allowed public routes in parallel. If both the app and computer plugin support background switching, your page stays open and the session reconnects automatically. The app compares routes again when Wi-Fi returns. Older versions may reload the page and try to restore your conversation and plain-text draft.
+Each computer defaults to **Automatic**. When you leave Wi-Fi, the app checks allowed public routes in parallel. If both the app and computer plugin support background switching, your page stays open and reconnects silently in the background without banners or popups; if reconnection takes longer, the top-bar title smoothly cross-fades in place to a connection status and fades back once connected—tap it to retry or open connection options such as switching to public access. The app compares routes again when Wi-Fi returns. Older versions may reload the page and try to restore your conversation and plain-text draft.
 
-You can keep editing an open chat while offline. Send the message yourself once the connection returns. If a message may have arrived, check the original chat and queue first. Tapping **Checked** unlocks sending without resending anything.
+You can keep reading recent cached chats or editing an open chat while offline, and seamlessly catch up or send once the connection returns. Clearing the cache, removing a computer, or revoking access immediately wipes local snapshots and offline chat caches.
 
 Open **Remote Control** in the mobile browser or app to see your computer, active route and latency. Tap **Mode & latency** to check individual routes. Latency is green below 100 ms, amber from 100 to 300 ms and red above 300 ms. Under **More**, you can rename your phone, copy diagnostics, check the plugin version or unpair.
 
@@ -93,7 +93,7 @@ Click **Enable remote access** on the computer. Carry tries Tailscale Funnel fir
 
 The app and browser use the same QR code. With a domain or tunnel, the app checks public and LAN addresses in parallel. Browsers open the HTTPS address first. Self-hosted pairing starts at the relay. After pairing, you can switch networks without scanning again. A certificate or fingerprint mismatch disables the affected public entry.
 
-Carry reuses versioned files at the same address. Supported HTTPS pages can display a cached interface while checking for updates. The computer still verifies access and session state. [Routing and caching](docs/architecture.en.md)
+Carry reuses versioned files at the same address. Supported HTTPS pages can open the cached interface and recent chats immediately while syncing live state in the background; the computer still verifies access for live actions. [Routing and caching](docs/architecture.en.md)
 
 ## Security & privacy
 
@@ -113,7 +113,7 @@ Carry reuses versioned files at the same address. Supported HTTPS pages can disp
 
 - **Pairing link won’t open?** Check that remote control is enabled. On computers with multiple adapters, click **Same Wi-Fi only** above the code and switch adapters before rescanning.
 - **Disconnected after locking the screen?** Enable **Keep computer awake**. Closing a laptop lid may still put it to sleep. Closing DSH or shutting down disconnects access.
-- **Missing alerts?** Allow Android notifications and turn on **Background alerts**. On iPhone or iPad, open the HTTPS address in Safari, add it to the Home Screen, and enable notifications. Browsers without push support show foreground alerts only.
+- **Missing alerts?** Allow Android notifications and turn on **Background alerts** in **Remote Control**. On iPhone or iPad, open the HTTPS address in Safari, add it to the Home Screen, and enable notifications. Browsers without push support show foreground alerts only.
 - **How do I update?** On your computer, click the version beside **Remote Control** and restart DSH only if prompted. Optional Android updates appear in **Remote Control**. You can also open **Settings → Check for updates** in the app.
 
 ## Documentation & feedback

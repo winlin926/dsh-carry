@@ -78,7 +78,7 @@ Multiple computers can share the same `remote-server` instance; each Host's devi
 
 ### Multi-host switcher (`/hosts`)
 
-Once the same phone is paired with multiple computers on the same relay, visit `https://relay.example.com/hosts` directly, or open **Settings → Remote Control** on your phone and tap **Switch computer →** under **Computer** to switch to another online computer. If your currently bound computer is offline and you have other paired computers on the relay, opening `/` automatically redirects to `/hosts`.
+Once the same phone is paired with multiple computers on the same relay, visit `https://relay.example.com/hosts` directly, or open **Remote Control** on your phone and tap the computer name at the top to switch to another online computer. If your currently bound computer is offline and you have other paired computers on the relay, opening `/` automatically redirects to `/hosts`.
 
 In a phone browser that supports this feature, open the relay page and choose **Add to Home Screen** from the browser menu. Shortcuts added from the pairing page or `/hosts` launch the relay root `/`; the page shown there depends on the device's pairing and host-binding state. To add from the relay pairing page or `/hosts`, upgrade and rebuild `remote-server` to `0.11.0` or later (see §6); existing node data, fingerprints, and pairings are preserved.
 
@@ -112,7 +112,7 @@ Your existing `data` volume (`node-identity.json` and SQLite database) and `cadd
 
 ## 7. Revoking Devices & Unregistering
 
-- **Revoke a phone**: On the phone, open **Remote Control → This Phone**, tap **Disconnect & unpair this phone**, then **Unpair**; or on the computer, open **Devices** in Remote Control and click the revoke action for that device. Revoking immediately disconnects the device and notifies the self-hosted server to drop the corresponding node relationship. The node API `DELETE /v1/hosts/:hostId/devices/:deviceId` (device cookie) lets a device revoke its own relationship with a Host.
+- **Revoke a phone**: On the phone, open **Remote Control → More**, tap **Unpair this phone**, then **Unpair**; or on the computer, open **Devices** in Remote Control and click the revoke action for that device. Revoking immediately disconnects the device and notifies the self-hosted server to drop the corresponding node relationship. The node API `DELETE /v1/hosts/:hostId/devices/:deviceId` (device cookie) lets a device revoke its own relationship with a Host.
 - **Remove a self-hosted server from DSH**: The plugin calls `DELETE /v1/hosts/:hostId` using the Host's bearer credential to cascade-delete its devices, sessions, and pairing requests. If the relay was temporarily unreachable and re-adding hits `409 HOST_ALREADY_REGISTERED`, stop the relay, purge that host row (then restart the relay):
   ```sh
   docker compose stop remote-server
