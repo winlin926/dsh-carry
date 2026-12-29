@@ -119,8 +119,12 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     },
   }
 
-  const ownedServer = !ctx.get('webServer')
-  if (ownedServer) ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  if (!ctx.get('webServer')) {
+    const server = { host: '127.0.0.1', port: 0 }
+    // Older Cordis rejects reads of unknown services on injected contexts.
+    if ('use' in ctx && typeof ctx.use === 'function') ctx.use(WebServer, server)
+    else ctx.plugin(WebServer, server)
+  }
 
   let disposed = false
   let controller: HostController | undefined

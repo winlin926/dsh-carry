@@ -42,7 +42,7 @@ interface Session {
   peer: RTCPeerConnection
   channel?: RTCDataChannel
   bridge?: DirectBridge
-  handle?: { handle: (data: Uint8Array) => void; dispose: () => void }
+  handle?: ReturnType<DirectBridge['attach']>
   timer?: ReturnType<typeof setInterval>
   disconnectedTimer?: ReturnType<typeof setTimeout>
   offerTimer?: ReturnType<typeof setTimeout>
@@ -266,7 +266,7 @@ export class DirectHost {
         }
         return
       }
-      handle.handle(bytes)
+      handle.handle(frame, bytes.byteLength)
     })
     channel.stateChanged.subscribe((state) => {
       if (state === 'closed') this.drop(session.sessionId, 'channel-closed')

@@ -14,8 +14,10 @@ const supported = [
   '0.3.0',
   '0.4.0-alpha.1',
   '0.4.0-rc.1',
+  '0.4.0-rc.2',
+  '0.4.1-alpha.1',
 ]
-const rejected = ['0.2.1', '0.4.0-alpha.2', '0.4.0-rc.2', '0.4.0']
+const rejected = ['0.2.1', '0.4.0-alpha.2', '0.4.0-rc.3', '0.4.0', '0.4.1-alpha.2', '0.4.1']
 
 it('accepts the pinned host and its prerelease peers', () => {
   const host = pkg.devDependencies['@deepseek-ai/dsh']
@@ -24,6 +26,11 @@ it('accepts the pinned host and its prerelease peers', () => {
     expect(pkg.devDependencies[name]).toBe(host)
   for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/schemastery', '@deepseek-ai/dsh-host-webserver'] as const)
     expect(semver.satisfies(pkg.devDependencies[name], pkg.peerDependencies[name]), name).toBe(true)
+})
+
+it('accepts the Cordis and Schemastery prereleases used by DSH 0.4.1-alpha.1', () => {
+  expect(semver.satisfies('4.3.1-alpha.1', pkg.peerDependencies['@deepseek-ai/cordis'])).toBe(true)
+  expect(semver.satisfies('3.21.1-alpha.1', pkg.peerDependencies['@deepseek-ai/schemastery'])).toBe(true)
 })
 
 it('keeps DSH compatibility ranges aligned and prerelease-aware', () => {

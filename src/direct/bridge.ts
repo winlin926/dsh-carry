@@ -11,7 +11,6 @@ import {
   DirectFrameError,
   calculateSocketWireBytes,
   controlPayload,
-  decodeDirectFrame,
   encodeDirectFrame,
   readControl,
   readSocketMessage,
@@ -101,7 +100,7 @@ export class DirectBridge {
     return { ...this.stats }
   }
 
-  attach(transport: DirectTransport): { handle: (data: Uint8Array) => void; dispose: () => void } {
+  attach(transport: DirectTransport) {
     const send = (frame: DirectFrame): void => {
       if (this.disposed) return
       let bytes: Uint8Array
@@ -146,16 +145,9 @@ export class DirectBridge {
     })
 
     return {
-      handle: (data: Uint8Array): void => {
+      handle: (frame: DirectFrame, wireBytes: number): void => {
         if (this.disposed) return
-        this.stats.received += data.length
-        let frame: DirectFrame
-        try {
-          frame = decodeDirectFrame(data)
-        } catch (failure) {
-          this.options.log?.('直连帧被拒绝：' + describe(failure))
-          return
-        }
+        this.stats.received += wireBytes
         try {
           switch (frame.t) {
             case 'ping':
@@ -378,7 +370,7 @@ export class DirectBridge {
       this.cancel(id)
       throw new Error('Upload queue full')
     }
-    call.req.write(Buffer.from(payload))
+    call.req.write(payload)
     call.timer?.refresh()
   }
 

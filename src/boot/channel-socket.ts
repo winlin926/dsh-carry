@@ -76,8 +76,12 @@ export class ChannelSocket extends EventTarget {
 
   emitBinary(data: Uint8Array): void {
     if (this.readyState !== 1) return
-    const copy = new Uint8Array(data)
-    const value = this.binaryType === 'blob' ? new Blob([copy]) : copy.buffer
+    // Reassembled messages and native replies own their buffer. Single-frame views still include a header.
+    const buffer =
+      data.buffer instanceof ArrayBuffer && data.byteLength === data.buffer.byteLength
+        ? data.buffer
+        : new Uint8Array(data).buffer
+    const value = this.binaryType === 'blob' ? new Blob([buffer]) : buffer
     this.emit(new MessageEvent('message', { data: value }))
   }
 

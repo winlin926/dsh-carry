@@ -3,10 +3,13 @@ import { createRoutedFetch } from '../src/boot/direct-transport.js'
 import { installScopedCookie } from './fixtures/cookie-bridge.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { installConnection, type ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, request as httpRequest, type RequestListener } from 'node:http'
 import { Readable, pipeline } from 'node:stream'
+import { json } from 'node:stream/consumers'
 import { join } from 'node:path'
 import { RTCPeerConnection } from 'werift'
 import { WebSocketServer } from 'ws'
@@ -208,6 +211,38 @@ describe('direct line end to end', () => {
     expect(s.host.state()[0]!.stats.requests).toBe(1)
   }, 40_000)
 
+  it('delivers a multi-frame attachment to the installed DSH RPC decoder', async () => {
+    const bytes = new Uint8Array(32_767).map((_, i) => i % 251)
+    const s = await scene(undefined, async (req, res) => {
+      const { rpcId } = (await json(req)) as { rpcId: string }
+      const form = new FormData()
+      form.set(
+        'metadata',
+        JSON.stringify({
+          type: 'server-response',
+          rpcId,
+          result: { ok: true, value: null },
+          attachments: [{ codec: 'bytes', part: 'file', path: [] }],
+        }),
+      )
+      form.set('file', new Blob([bytes]))
+      const response = new Response(form)
+      res.writeHead(200, Object.fromEntries(response.headers))
+      res.end(new Uint8Array(await response.arrayBuffer()))
+    })
+    await s.link.start()
+    await until(() => s.link.ready)
+    const ctx = new Context()
+    installConnection(ctx, { transport: { fetch: s.link.fetch } })
+    // Host and browser packages declare the same Cordis service name in this test project.
+    const client = ctx.connection as unknown as ConnectionHandle
+    const result = await client.rpc.call('/api', 'files/readBytes', {})
+    if (!result.ok) throw new Error(result.error.message)
+    // DSH 0.4.0 returns bytes, 0.4.1 keeps the multipart Blob.
+    const data = result.value
+    expect(data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data).toEqual(bytes)
+  }, 40_000)
+
   it('carries standards-compliant WebSocket messages and browser events over the channel', async () => {
     const s = await scene()
     await s.link.start()
@@ -221,6 +256,15 @@ describe('direct line end to end', () => {
       socket.send(value)
       const [event] = await reply
       expect(event.data).toEqual(typeof value === 'string' ? value : value.buffer)
+    }
+    socket.binaryType = 'blob'
+    for (const size of [3, 32_767]) {
+      const binary = new Uint8Array(size).fill(211)
+      const reply = once(socket, 'message', { signal })
+      socket.send(new Blob([binary]))
+      const [event] = await reply
+      expect(event.data).toBeInstanceOf(Blob)
+      expect(await event.data.arrayBuffer()).toEqual(binary.buffer)
     }
     socket.close()
     expect(s.host.state()[0]!.stats.sockets).toBe(1)

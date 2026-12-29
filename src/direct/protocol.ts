@@ -117,7 +117,8 @@ export function readSocketMessage(
     return 1009
   }
   if (!fin) {
-    if (chunk.length) message.chunks.push(new Uint8Array(chunk))
+    // Each fragment belongs to a separate DataChannel message. Join the views only at FIN.
+    if (chunk.length) message.chunks.push(chunk)
     return
   }
   state.partial = undefined

@@ -24,6 +24,7 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 - 减少了手机端的重复提示。切换线路、改名和清缓存后可直接查看结果，Android 的可选更新不再打断聊天。
 - 优化了手机端的线路检测，可并行对比各条线路的延迟并标记当前使用的线路，检测过程不会打断当前会话。
 - 优化了 DSH 重启后首次加载插件列表的速度。
+- 手机预览工作区文件时，浏览器可边接收边生成文件，减少大文件占用的 JavaScript 内存。WebRTC 直连也减少了上传、下载和聊天消息的重复复制。
 
 #### 修复
 
@@ -36,6 +37,7 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 
 #### 升级与兼容性
 
+- 新增对 DSH `0.4.0-rc.2` 和 `0.4.1-alpha.1` 的支持，保留此前支持的版本。
 - 建议同时更新电脑端插件和 Android 客户端，原有配对会保留；后台切换线路需要两端都更新至 v1.5.0。
 - 旧版的「局域网优先」和「公网优先」会改为「自动选路」，可在「连接方式」中更改。
 
@@ -61,6 +63,7 @@ DSH Carry v1.5.0 adds background route switching on Android, per-computer connec
 - Reduced duplicate prompts on mobile. Route changes, renames and cache clears now show results in place. Optional Android updates no longer interrupt chats.
 - Improved mobile connection checks so you can compare latency across routes and see which one is active without leaving the chat.
 - Improved the initial loading speed of the plugin list after DSH restarts.
+- Mobile workspace previews now stream files into browser-managed storage to reduce JavaScript memory use. WebRTC transfers also make fewer copies of uploads, downloads, and chat messages.
 
 #### Fixed
 
@@ -73,6 +76,7 @@ DSH Carry v1.5.0 adds background route switching on Android, per-computer connec
 
 #### Upgrade and Compatibility
 
+- Added support for DSH `0.4.0-rc.2` and `0.4.1-alpha.1` while retaining support for earlier compatible versions.
 - We recommend updating both the desktop plugin and Android app. Existing pairings are preserved. Background switching requires both ends on v1.5.0.
 - “Prefer LAN” and “Prefer public” now default to “Automatic”. You can change this under “Connection mode”.
 

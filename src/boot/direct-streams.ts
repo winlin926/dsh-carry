@@ -219,7 +219,8 @@ export function createDirectStreams(
       const call = calls.get(frame.id)
       if (call?.controller && frame.payload.length) {
         try {
-          call.controller.enqueue(frame.payload.slice())
+          // Each DataChannel message owns its buffer. Keep the payload view, excluding the frame header.
+          call.controller.enqueue(frame.payload)
           call.downloaded = (call.downloaded ?? 0) + frame.payload.length
           call.progressed = Date.now()
           if (call.controller.desiredSize !== null && call.controller.desiredSize <= 0 && !call.flowPaused) {

@@ -61,8 +61,8 @@ function channel() {
       },
       close() {},
     },
-    wire: (handle: { handle: (data: Uint8Array) => void }) => {
-      deliver = handle.handle
+    wire: (handle: ReturnType<DirectBridge['attach']>) => {
+      deliver = (bytes) => handle.handle(decodeDirectFrame(bytes), bytes.byteLength)
     },
     send: (frame: DirectFrame) => {
       if (!deliver) throw new Error('channel not attached')

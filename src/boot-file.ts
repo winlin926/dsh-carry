@@ -121,7 +121,8 @@ export async function openRemoteFile(
 
   const transfer = new AbortController()
   let body: Response['body']
-  let reader: ReturnType<NonNullable<Response['body']>['getReader']> | undefined
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let received = 0
   let objectUrl: string | undefined
   let closed = false
   const stopTransfer = () => {
@@ -176,37 +177,38 @@ export async function openRemoteFile(
       )
     const inline = (text || media) && !/^\s*attachment\b/i.test(response.headers.get('content-disposition') ?? '')
     const type = inline ? (text ? 'text/plain;charset=utf-8' : mime) : 'application/octet-stream'
-    let blob: Blob
-    if (typeof body?.getReader === 'function') {
-      const streamReader = body.getReader()
-      reader = streamReader
-      const chunks: BlobPart[] = []
-      let received = 0
+    let downloadResponse = response
+    if (body) {
+      // Let the browser build the Blob as bytes arrive instead of retaining every chunk in JS.
       let lastUpdate = -Infinity
-      while (true) {
-        const { done, value } = await streamReader.read()
-        if (closed) return
-        if (done) break
-        received += value.byteLength
-        if (received > limit) throw new Error(tooLarge)
-        chunks.push(value)
-        const now = performance.now()
-        if (now - lastUpdate < 125) continue
-        lastUpdate = now
-        if (total) progress.value = received
-        const amount =
-          received < 1024 * 1024 ? `${(received / 1024).toFixed(1)} KiB` : `${(received / 1024 / 1024).toFixed(1)} MiB`
-        status.textContent = total
-          ? `${loading} ${Math.min(100, Math.floor((received / total) * 100))}%`
-          : `${loading} ${amount}`
-      }
-      blob = new Blob(chunks, { type })
-    } else {
-      const received = await response.blob()
-      if (closed) return
-      if (received.size > limit) throw new Error(tooLarge)
-      blob = received.slice(0, received.size, type)
+      const source = body.getReader()
+      reader = source
+      const stream = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const { done, value } = await source.read()
+          if (done || closed) return controller.close()
+          received += value.byteLength
+          if (received > limit) throw new Error(tooLarge)
+          controller.enqueue(value)
+          const now = performance.now()
+          if (now - lastUpdate < 125) return
+          lastUpdate = now
+          if (total) progress.value = received
+          const amount =
+            received < 1024 * 1024
+              ? `${(received / 1024).toFixed(1)} KiB`
+              : `${(received / 1024 / 1024).toFixed(1)} MiB`
+          status.textContent = total
+            ? `${loading} ${Math.min(100, Math.floor((received / total) * 100))}%`
+            : `${loading} ${amount}`
+        },
+      })
+      downloadResponse = new Response(stream)
     }
+    const file = await downloadResponse.blob()
+    if (closed) return
+    if (file.size > limit) throw new Error(tooLarge)
+    const blob = file.slice(0, file.size, type)
 
     objectUrl = URL.createObjectURL(blob)
     progress.remove()
@@ -253,7 +255,7 @@ export async function openRemoteFile(
       stopTransfer()
       progress.remove()
       const message = error instanceof Error ? error.message : ''
-      status.textContent = message === tooLarge || message === missing ? message : failed
+      status.textContent = received > limit || message === tooLarge ? tooLarge : message === missing ? missing : failed
       dismiss.textContent = close
     }
   } finally {
