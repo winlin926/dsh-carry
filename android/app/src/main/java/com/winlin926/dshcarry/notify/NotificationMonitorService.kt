@@ -112,10 +112,8 @@ class NotificationMonitorService : Service() {
                 return START_NOT_STICKY
             }
         }
-        val name = prefs.getHostName()
-
         // Also refreshes the status notification (and satisfies a repeated startForegroundService).
-        if (!enterForeground(buildStatusNotification(origin, name))) {
+        if (!enterForeground(buildStatusNotification(origin, record.name))) {
             prefs.setEnabled(false)
             stopMonitoringAndSelf()
             return START_NOT_STICKY
@@ -490,13 +488,7 @@ class NotificationMonitorService : Service() {
         }
     }
 
-    private fun buildStatusNotification(origin: String, hostName: String?): Notification {
-        val name = hostName?.trim()?.takeIf { it.isNotEmpty() }
-        val title = if (name != null) {
-            getString(R.string.notify_status_title, name)
-        } else {
-            getString(R.string.notify_status_title_unknown_host)
-        }
+    private fun buildStatusNotification(origin: String, hostName: String): Notification {
         val stopIntent = Intent(this, NotificationMonitorService::class.java).setAction(ACTION_STOP)
         val stopPendingIntent = PendingIntent.getService(
             this,
@@ -511,7 +503,7 @@ class NotificationMonitorService : Service() {
         ).build()
         return Notification.Builder(this, CHANNEL_STATUS)
             .setSmallIcon(R.drawable.ic_stat_dsh)
-            .setContentTitle(title)
+            .setContentTitle(getString(R.string.notify_listening_to, hostName))
             .setContentIntent(openSessionPendingIntent(origin, REQUEST_OPEN_STATUS))
             .setOngoing(true)
             .setShowWhen(false)
@@ -577,7 +569,7 @@ class NotificationMonitorService : Service() {
         val status = NotificationChannel(
             CHANNEL_STATUS,
             getString(R.string.notify_channel_status_name),
-            NotificationManager.IMPORTANCE_MIN,
+            NotificationManager.IMPORTANCE_LOW,
         ).apply {
             description = getString(R.string.notify_channel_status_desc)
             setShowBadge(false)

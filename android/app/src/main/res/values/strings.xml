@@ -196,15 +196,13 @@
     <string name="session_action_back_to_hosts">Back to devices</string>
 
     <!-- Notifications (channels and content shared with the notify module) -->
-    <string name="notify_channel_status_name">DSH Carry background alerts</string>
+    <string name="notify_channel_status_name">Background alert status</string>
     <string name="notify_channel_status_desc">Approval &amp; task alerts while locked</string>
     <string name="notify_channel_approval_name">Approvals &amp; questions</string>
     <string name="notify_channel_approval_desc">Alerts when a session is waiting for your approval or an answer.</string>
     <string name="notify_channel_task_name">Task updates</string>
     <string name="notify_channel_task_desc">Alerts when a background task completes, fails, or is blocked.</string>
-    <string name="notify_status_title">DSH Carry background alerts running · %1$s</string>
-    <string name="notify_status_title_unknown_host">DSH Carry background alerts running</string>
-    <string name="notify_status_stop">Stop</string>
+    <string name="notify_status_stop">Stop receiving alerts</string>
     <string name="notify_permission_denied">Allow notifications in system settings.</string>
     <string name="notify_enable_failed">Could not start background alerts. Check notification permissions and try again.</string>
     <string name="notify_approval_title">Approval or answer needed</string>

@@ -14,6 +14,7 @@ DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制
 
 #### 优化与变更
 
+- Android 常驻通知用一行显示正在接收哪台电脑的提醒，展开后可点「停止接收」。
 - 优化了 Android 客户端的会话恢复，20 分钟内重新打开同一台电脑时可复用原页面，需要重新加载时也能恢复原对话、纯文本草稿和阅读位置。
 - 重塑了手机端切网与断线重连体验：正常切网在后台静默过渡；持续重连时由顶部导航栏标题原地平滑切换为连接状态，恢复后自动淡出，点按即可重试或按需展开统一连接气泡（支持重试与切至公网）；同步移除了 Android 会话页顶部横幅与冗余断网发送弹窗，并升级了居中的授权失效弹窗。
 - 重新设计了 Android 的「设备」页。点电脑图片进入聊天，也可在会话中切换设备。网格和列表都支持扫码添加或手动输入地址。
@@ -50,6 +51,7 @@ DSH Carry v1.5.0 adds background route switching on Android, per-computer connec
 
 #### Improvements and Changes
 
+- The Android notification now shows which computer is sending alerts on one line. Expand it and tap “Stop receiving alerts” to turn them off.
 - Improved chat recovery on Android so you can reuse the page when you reopen the same computer within 20 minutes, and restore the conversation, plain-text draft, and reading position when a reload is needed.
 - Rebuilt the mobile network-switch and reconnect experience: normal switches stay silent in the background; sustained reconnects cross-fade the top-bar title in place into a quiet connection status that fades back once reconnected, with tap-to-retry or an on-demand popover to retry or switch to public access. Removed redundant Android session banners and offline-send popups, and refreshed the centered access-expired modal.
 - Redesigned the Android Devices screen. Tap the computer image to open chat, switch devices from a session, or add a device by QR code or address in either grid or list view.
