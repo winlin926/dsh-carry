@@ -262,17 +262,17 @@ function HostPanel({ manager, locale }: PanelProps): React.ReactElement {
     setUsageDismissed(true)
     void act('usage', { enabled })
   }
-  const onlineCount = state ? state.devices.filter((device) => device.online).length : 0
+  const onlineCount = state?.enabled ? state.devices.filter((device) => device.online).length : 0
   const pendingCount = state ? state.requests.length + (state.serviceNode?.pendingPairings.length ?? 0) : 0
   const globalStatus: GlobalStatusBadge | null = state?.local
     ? pendingCount > 0
-      ? { cls: 'is-pending', text: text(`${pendingCount} 个待确认配对`, `${pendingCount} pending`) }
+      ? { state: 'pending', text: text(`${pendingCount} 个待确认配对`, `${pendingCount} pending`) }
       : !state.enabled
-        ? { cls: '', text: text('连接已关闭', 'Connection off') }
+        ? { state: 'off', text: text('连接已关闭', 'Connection off') }
         : onlineCount > 0
-          ? { cls: 'is-live', text: text(`${onlineCount} 台设备在线`, `${onlineCount} online`) }
+          ? { state: 'online', text: text(`${onlineCount} 台设备在线`, `${onlineCount} online`) }
           : state.qr
-            ? { cls: 'is-live', text: text('等待手机扫码', 'Ready to scan') }
+            ? { state: 'waiting', text: text('等待手机扫码', 'Ready to scan') }
             : null
     : null
 
@@ -307,7 +307,7 @@ function HostPanel({ manager, locale }: PanelProps): React.ReactElement {
   }
 
   return (
-    <div className="dsrc dsrc-desktop" data-dsh-plugin="dsh-remote-connect">
+    <div className="dsrc dsrc-desktop" data-dsh-plugin="dsh-remote-connect" data-connected={onlineCount > 0}>
       <PanelHeader
         version={state?.version}
         store={state?.local ? update : null}

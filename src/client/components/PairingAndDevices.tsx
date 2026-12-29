@@ -95,7 +95,7 @@ export function QuickPublicBar({
     <div className="dsrc-right-public-bar dsrc-quick-bar" data-section="summary">
       <div className="dsrc-public-lead dsrc-quick-lead">
         <span
-          className={chosen && !busy && !disconnected && domain === 'ok' ? 'dsrc-sf-badge is-live' : 'dsrc-sf-badge'}
+          className={chosen && !busy && !disconnected && domain === 'ok' ? 'dsrc-sf-badge is-ready' : 'dsrc-sf-badge'}
           aria-hidden="true"
         >
           <GlobeIcon />

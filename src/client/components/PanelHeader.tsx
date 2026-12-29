@@ -14,7 +14,7 @@ interface PanelMetaProps {
 }
 
 export interface GlobalStatusBadge {
-  cls: '' | 'is-live' | 'is-pending'
+  state: 'off' | 'waiting' | 'pending' | 'online'
   text: string
 }
 
@@ -140,7 +140,7 @@ export function PanelHeader({
           {children}
           <div className="dsrc-tabs-right">
             {globalStatus ? (
-              <span className={globalStatus.cls ? `dsrc-global-status ${globalStatus.cls}` : 'dsrc-global-status'}>
+              <span className="dsrc-global-status" data-state={globalStatus.state}>
                 <span className="dsrc-global-status-dot" aria-hidden="true" />
                 <span>{globalStatus.text}</span>
               </span>

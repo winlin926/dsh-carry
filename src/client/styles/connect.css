@@ -62,9 +62,9 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
 }
 
 .dsrc-qr-mode-pill.is-public {
-  border-color: color-mix(in srgb,var(--rc-teal) 32%,transparent);
-  background: color-mix(in srgb,var(--rc-teal) 11%,transparent);
-  color: var(--rc-teal);
+  border-color: color-mix(in srgb,var(--rc-connection-tint) 32%,transparent);
+  background: color-mix(in srgb,var(--rc-connection-tint) 11%,transparent);
+  color: var(--rc-connection-text);
 }
 
 .dsrc-qr-mode-pill svg {
@@ -386,9 +386,9 @@ button.dsrc-qr-mode-pill:hover:not(:disabled) {
   flex: none;
 }
 
-.dsrc-sf-badge.is-live {
-  color: var(--rc-teal);
-  background: color-mix(in srgb,var(--rc-teal) 10%,var(--rc-paper));
+.dsrc-sf-badge.is-ready {
+  color: var(--rc-connection-text);
+  background: color-mix(in srgb,var(--rc-connection-tint) 10%,var(--rc-paper));
 }
 
 .dsrc-sf-badge svg {

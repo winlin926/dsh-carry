@@ -27,6 +27,8 @@
 2. Connect both devices to the same Wi-Fi. Open **Remote Control → Connection & Devices** and click **Enable**. When **Same Wi-Fi only** appears, scan with your phone camera to open a browser, or tap **Add device → Scan to add** in the [Android app](#android-app).
 3. Check the device name on the computer and click **Allow**. A paired device shares your DSH permissions. Approve only your own devices and keep pairing codes and links private.
 
+The desktop panel shows **Ready to scan** in terracotta orange. When a device connects, the badge turns green and shows how many devices are online.
+
 ![](assets/carry-en.png)
 
 <details>
