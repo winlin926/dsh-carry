@@ -29,6 +29,8 @@ DSH Carry v1.5.0 新增了手机端离线查看对话、Android 客户端后台�
 #### 修复
 
 - 修复了切换线路后，手机端可能仍显示上一条线路延迟的问题。
+- 修复了使用同一 IP 或域名、不同端口配对多台电脑时，后配对的电脑会覆盖先前登录状态的问题。
+- 修复了 Android 客户端将已有离线对话显示为 0 MB、无法单独清理的问题。
 - 修复了在 Android 客户端删除一台电脑后，同一域名下的其他电脑可能需要重新登录的问题。
 - 修复了 Android 客户端自动检查更新时，点击「检查更新」可能没有响应的问题。
 - 修复了手机浏览器的通知小图标和 iOS 主屏幕图标可能无法显示的问题。
@@ -67,6 +69,8 @@ The v1.5.0 desktop plugin requires Android app v1.5.0 or later. Update the app f
 #### Fixed
 
 - Fixed an issue where the phone could still show the previous connection’s latency after switching routes.
+- Pairing computers on different ports of the same IP address or domain no longer signs you out of the first computer.
+- Fixed an Android issue where cached offline chats appeared as 0 MB and could not be cleared separately.
 - Fixed an issue where removing a computer from the Android app could sign you out of other computers on the same domain.
 - Fixed an issue where tapping “Check for updates” on Android could have no effect during an automatic update check.
 - Fixed missing notification badges in mobile browsers and missing Home Screen icons on iOS.

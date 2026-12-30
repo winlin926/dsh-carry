@@ -11,7 +11,7 @@ import { DIRECT_SIGNAL_PATH } from '../direct/protocol.js'
 import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
 import type { AndroidApkDownloadFile } from '../host/android-apk.js'
-import { body, cookie, gzipFor, isLoopback, json } from '../http.js'
+import { body, gzipFor, isLoopback, json } from '../http.js'
 import { DEVICE_MODEL_HEADER, type Device, PairingError } from '../pairing.js'
 import {
   appUpgradeRequiredPage,
@@ -257,6 +257,7 @@ export class GatewayRoutes {
           res.setHeader(
             'set-cookie',
             deviceCookieHeader(
+              req,
               result.credential,
               this.hasLanTls() || publicRequest,
               result.ephemeral,
@@ -405,7 +406,7 @@ export class GatewayRoutes {
   }
 
   deny(req: IncomingMessage, res: ServerResponse, url: URL): void {
-    const revoked = this.options.pairing.wasRevoked(cookie(req))
+    const revoked = this.options.pairing.wasRevoked(this.auth.credential(req))
     if (revoked) res.setHeader('x-dsh-access', 'revoked')
     if (req.headers.accept?.includes('text/html') && req.method === 'GET') {
       // A fallback landing without a LAN authorization is told to scan again on this same computer.
@@ -492,7 +493,7 @@ export class GatewayRoutes {
     res: ServerResponse,
     callerDeviceId: string,
     context?: ManageRequestContext,
-    cookies?: { renew: string; clear: string },
+    cookies?: { renew: string | string[]; clear: string | string[] },
     requiredAppVersion?: string,
   ): Promise<void> {
     if (req.method !== 'POST') {

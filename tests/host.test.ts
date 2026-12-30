@@ -376,7 +376,7 @@ it('confirms the public node on both ends before issuing a device cookie', async
     ).toBe(200)
     const claim = await send('/rc/pair/claim', { id: third.body.id, key: third.body.key })
     expect(claim.status).toBe(200)
-    expect(claim.cookie).toContain('dsh_rc=')
+    expect(claim.cookie).toContain('dsh_rc_https_443=')
     expect(claim.cookie).toContain('; Secure')
     expect((await command('status')).devices).toHaveLength(1)
     const cookie = claim.cookie.split(';')[0]!
@@ -551,7 +551,7 @@ it('stores bounded boot diagnostics without credentials or client-controlled met
           result: 'ready',
           durationMs: 123,
           mounted: true,
-          errors: ['failed https://example.test/code.js?token=secret#secret cookie=secret'],
+          errors: ['failed https://example.test/code.js?token=secret#secret cookie=secret', 'dsh_rc_http_43128=secret'],
           resources: [
             {
               origin: remote.base,

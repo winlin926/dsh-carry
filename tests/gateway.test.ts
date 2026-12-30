@@ -160,6 +160,40 @@ async function fixture(
   }
 }
 describe('gateway admission and transport', () => {
+  it('migrates a legacy browser and keeps two ports independent across renewal, sockets and revocation', async () => {
+    const a = await fixture()
+    const b = await fixture()
+    const get = (base: string, cookie: string) => fetch(base + '/', { headers: { cookie } })
+    const migrate = async (f: typeof a) => {
+      const response = await get(f.base, f.cookie)
+      expect(response.status).toBe(200)
+      const pair = response.headers.get('set-cookie')!.split(';')[0]!
+      expect(pair).toBe(`dsh_rc_http_${f.gateway.port}=${f.credential}`)
+      return pair
+    }
+    const first = await migrate(a)
+    const second = await migrate(b)
+    const jar = [second, first, a.cookie].join('; ')
+    expect((await get(a.base, second)).status).toBe(403)
+    expect((await get(b.base, jar)).headers.getSetCookie()).toEqual([expect.stringContaining(second)])
+    expect((await get(a.base, jar)).headers.getSetCookie()).toEqual([
+      expect.stringContaining(first),
+      expect.stringMatching(/^dsh_rc=; .*Max-Age=0$/),
+    ])
+    const socket = new WebSocket(a.base.replace('http:', 'ws:') + '/api/remote.mux', {
+      headers: { origin: a.base, cookie: jar },
+    })
+    await once(socket, 'open')
+    const closed = once(socket, 'close')
+    a.pairing.revoke(a.pairing.list()[0]!.id)
+    await closed
+    const denied = await get(a.base, jar)
+    expect(denied.status).toBe(403)
+    expect(denied.headers.get('x-dsh-access')).toBe('revoked')
+    expect((await get(b.base, jar)).status).toBe(200)
+    expect((await get(b.base, `dsh_rc_http_${b.gateway.port}=invalid; ${b.cookie}`)).status).toBe(403)
+  })
+
   it('refuses unauthenticated requests without reaching the Host', async () => {
     const f = await fixture()
     const response = await fetch(`${f.base}/api/secrets`)
@@ -1265,7 +1299,7 @@ describe('gateway admission and transport', () => {
     pairing.approve(claim.id)
     const approved = await post('/rc/pair/claim', claim)
     expect(approved.status).toBe(200)
-    expect(approved.headers.get('set-cookie')).toContain('dsh_rc=')
+    expect(approved.headers.get('set-cookie')).toMatch(/^dsh_rc_http_\d+=/)
   })
 })
 it('normalizes every close code ws refuses to send', () => {
@@ -1478,7 +1512,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     const claimed = await post('/rc/pair/claim', claimData)
     expect(claimed.status).toBe(200)
     const cookie = claimed.headers.get('set-cookie')!.split(';')[0]!
-    const deviceId = pairing.authenticate(cookie.slice('dsh_rc='.length))!.id
+    const deviceId = pairing.authenticate(cookie.split('=')[1]!)!.id
     expect((await post(MANAGE_PATH, { action: 'status' }, cookie)).status).toBe(200)
     expect(seenCallers).toEqual([{ action: 'status', local: false, callerDeviceId: deviceId }])
   })
@@ -1707,7 +1741,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     // 2. Non-immutable proxied response with upstream `public` Cache-Control is rewritten to `private` when Set-Cookie is emitted.
     const dyn = await fetch(`${base}/api/public-cache`, { headers: { cookie } })
     expect(dyn.status).toBe(200)
-    expect(dyn.headers.get('set-cookie')).toContain(`dsh_rc=${credential}`)
+    expect(dyn.headers.get('set-cookie')).toContain(`dsh_rc_http_${gateway.port}=${credential}`)
     expect(dyn.headers.get('set-cookie')).toContain('Max-Age=2592000')
     const dynCc = dyn.headers.get('cache-control') ?? ''
     expect(dynCc).toContain('private')
@@ -1721,7 +1755,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       body: JSON.stringify({ action: 'status' }),
     })
     expect(statusRes.status).toBe(200)
-    expect(statusRes.headers.get('set-cookie')).toContain(`dsh_rc=${credential}`)
+    expect(statusRes.headers.get('set-cookie')).toContain(`dsh_rc_http_${gateway.port}=${credential}`)
     expect(statusRes.headers.get('set-cookie')).toContain('Max-Age=2592000')
 
     // 4. unpairSelf clears dsh_rc and MUST NOT emit a 30-day renewal cookie.
@@ -1733,7 +1767,7 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect(unpairRes.status).toBe(200)
     expect(unpairedId).toBe(pairing.list()[0]!.id)
     const unpairCookie = unpairRes.headers.get('set-cookie') ?? ''
-    expect(unpairCookie).toContain('dsh_rc=;')
+    expect(unpairCookie).toContain(`dsh_rc_http_${gateway.port}=;`)
     expect(unpairCookie).toContain('Max-Age=0')
     expect(unpairCookie).toContain('Expires=Thu, 01 Jan 1970 00:00:00 GMT')
     expect(unpairCookie).not.toContain(credential)
@@ -1952,7 +1986,7 @@ describe('dual independent LAN and public credentials', () => {
     expect(claimRes.headers.get('set-cookie')).not.toContain('Secure')
     expect(claimRes.headers.get('set-cookie')).toContain(`Max-Age=${ephemeral ? 86400 : 2592000}`)
     const lanCookie = claimRes.headers.get('set-cookie')!.split(';')[0]!,
-      deviceId = lanCookie.slice('dsh_rc='.length).split('.')[0]!
+      deviceId = lanCookie.split('=')[1]!.split('.')[0]!
     expect((await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie } })).status).toBe(200)
     expect(
       (await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie, 'x-forwarded-for': '203.0.113.9' } })).status,

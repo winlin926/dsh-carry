@@ -23,7 +23,7 @@ export async function body(req: IncomingMessage, limit = 16_384): Promise<Record
 export function isLoopback(value: string | undefined): boolean {
   return value === '127.0.0.1' || value === '::1' || value === '::ffff:127.0.0.1'
 }
-export function cookie(req: IncomingMessage, name = 'dsh_rc'): string | undefined {
+export function cookie(req: IncomingMessage, name: string): string | undefined {
   return req.headers.cookie
     ?.split(';')
     .map((v) => v.trim())

@@ -175,7 +175,7 @@ describe('direct line end to end', () => {
     const handoff = await installScopedCookie('https://lan.example', s.issueLan())
     expect(handoff.ok).toBe(true)
     const [cookie] = handoff.set.mock.calls[0]!
-    expect(cookie.name).toBe('dsh_rc')
+    expect(cookie.name).toBe('dsh_rc_https_443')
     expect(cookie.url).toBe('https://lan.example/')
     s.useCookie(cookie.value)
     await s.link.start()

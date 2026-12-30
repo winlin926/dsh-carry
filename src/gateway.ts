@@ -94,10 +94,6 @@ function rateTable() {
   return { rows, latestStart: 0, unorderedUntil: 0 }
 }
 
-function clearDeviceCookieHeader(secure: boolean, ephemeral = false): string {
-  return `dsh_rc=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure || ephemeral ? '; Secure' : ''}`
-}
-
 /** Any proxy/CDN forwarding header means the request did not originate on the LAN. */
 export function hasForwardingHeaders(req: IncomingMessage): boolean {
   return Object.keys(req.headers).some((name) => {
@@ -163,7 +159,11 @@ export class Gateway {
   port = 0
   constructor(private readonly options: GatewayOptions) {
     this.lanTls = options.lanTls
-    this.auth = new GatewayAuth({ ...options, isLanDirect: (req) => this.isLanDirectRequest(req) })
+    this.auth = new GatewayAuth({
+      ...options,
+      isLanDirect: (req) => this.isLanDirectRequest(req),
+      secure: (req) => !!this.lanTls || this.publicRequest(req),
+    })
     this.localRoutes = new GatewayRoutes(
       options,
       this.auth,
@@ -554,7 +554,13 @@ export class Gateway {
     // and cookie clearing (e.g. unpairSelf).
     const renew =
       source === 'cookie' && !immutable
-        ? deviceCookieHeader(authorization.credential, cookieSecure, device.ephemeral, authorization.scope === 'lan')
+        ? deviceCookieHeader(
+            req,
+            authorization.credential,
+            cookieSecure,
+            device.ephemeral,
+            authorization.scope === 'lan',
+          )
         : undefined
     if (renew && pathname !== MANAGE_PATH) res.setHeader('set-cookie', renew)
     const untrack = this.track(device.id, () => {
@@ -581,7 +587,7 @@ export class Gateway {
         source === 'cookie' && renew
           ? {
               renew,
-              clear: clearDeviceCookieHeader(cookieSecure, device.ephemeral && authorization.scope === 'primary'),
+              clear: deviceCookieHeader(req, '', cookieSecure, device.ephemeral, authorization.scope === 'lan'),
             }
           : undefined,
         update?.minAppVersion,

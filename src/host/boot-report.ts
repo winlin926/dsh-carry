@@ -19,7 +19,10 @@ function redactText(value: string): string {
     .replace(/(?:#|\?)\S+/g, '[redacted]')
     .replace(/\bbearer\s+[^\s,;]+/gi, '[redacted]')
     .replace(/\b(?:cookie|authorization)\s*[:=].*/gi, '[redacted]')
-    .replace(/\b(?:dsh_rc|dsh_session|token|pair|ticket|key|pin|password)\s*[:=]\s*[^\s,;]+/gi, '[redacted]')
+    .replace(
+      /\b(?:dsh_rc(?:_https?_\d+)?|dsh_session|token|pair|ticket|key|pin|password)\s*[:=]\s*[^\s,;]+/gi,
+      '[redacted]',
+    )
 }
 
 function redactBootReport(report: Record<string, unknown>): Record<string, unknown> {

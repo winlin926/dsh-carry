@@ -159,7 +159,7 @@ async function createTestHarness() {
       body: JSON.stringify({ id: pending.id, key: pending.key }),
     })
     const cookie = claimRes.headers.get('set-cookie')!.split(';')[0]!
-    const deviceId = cookie.slice('dsh_rc='.length).split('.')[0]!
+    const deviceId = cookie.split('=')[1]!.split('.')[0]!
     return {
       deviceId,
       cookie,

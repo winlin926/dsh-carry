@@ -665,7 +665,7 @@ describe('temporary authorizations', () => {
       expect(claimed.cookie).toContain('Max-Age=86400')
       expect(claimed.cookie).toContain('; Secure')
       // The authorization is usable while the process runs...
-      expect(pairing.authenticate(claimed.cookie.split(';')[0]?.replace('dsh_rc=', ''))?.ephemeral).toBe(true)
+      expect(pairing.authenticate(claimed.cookie.split(';')[0]?.split('=')[1])?.ephemeral).toBe(true)
       // ...and never reaches the file the next start reads.
       expect(existsSync(join(root, 'devices.json'))).toBe(false)
     } finally {

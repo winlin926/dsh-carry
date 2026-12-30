@@ -11,23 +11,6 @@
   let changeTimer = null
   const dirtyOrigins = new Set()
 
-  function hostnameOf(origin) {
-    try {
-      return new URL(origin).hostname.toLowerCase()
-    } catch (_err) {
-      return ''
-    }
-  }
-
-  function isSecureOrigin(value) {
-    try {
-      const url = new URL(value)
-      return url.protocol === 'https:' && url.origin === value
-    } catch {
-      return false
-    }
-  }
-
   function isCanonicalHttpOrigin(value) {
     try {
       const url = new URL(value)
@@ -47,7 +30,7 @@
     if (!cookieDomain || !hostname) return false
     const normalized = cookieDomain.toLowerCase().replace(/^\.+/, '')
     if (!normalized) return false
-    return hostname === normalized || hostname.endsWith('.' + normalized)
+    return hostname === normalized || hostname.endsWith(`.${normalized}`)
   }
 
   async function readCookieHeader(origin) {
@@ -61,11 +44,13 @@
         }
       }
     }
-    const pairs = []
-    for (const [name, value] of byName.entries()) {
-      pairs.push(`${name}=${value}`)
+    // A successful renewal copied the old cookie to this exact entry. A different
+    // legacy value may still be the only login for another port on the same host.
+    const legacy = byName.get('dsh_rc')
+    if (legacy && legacy === byName.get(deviceCookies.name(origin))) {
+      void browser.cookies.remove({ url: `${origin}/`, name: 'dsh_rc' })
     }
-    return pairs.join('; ')
+    return deviceCookies.select(origin, Array.from(byName, ([name, value]) => `${name}=${value}`).join('; '))
   }
 
   function safePost(message) {
@@ -95,14 +80,14 @@
     }
     try {
       await browser.cookies.set({
-        url: origin + '/',
-        name: 'dsh_rc',
+        url: `${origin}/`,
+        name: deviceCookies.name(origin),
         value: credential,
         path: '/',
         httpOnly: true,
         sameSite: 'lax',
         secure: origin.startsWith('https://'),
-        ...(isSecureOrigin(origin) && Number.isInteger(maxAge) && maxAge > 0 && maxAge <= 2592000
+        ...(origin.startsWith('https://') && Number.isInteger(maxAge) && maxAge > 0 && maxAge <= 2592000
           ? { expirationDate: Math.floor(Date.now() / 1000) + maxAge }
           : {}),
       })
@@ -154,6 +139,7 @@
       } else if (message.type === 'forgetOrigin') {
         trackedOrigins.delete(origin)
         dirtyOrigins.delete(origin)
+        void browser.cookies.remove({ url: `${origin}/`, name: deviceCookies.name(origin) })
       }
     })
     port.onDisconnect.addListener(() => {
@@ -173,10 +159,11 @@
 
   browser.cookies.onChanged.addListener((changeInfo) => {
     if (trackedOrigins.size === 0) return
-    const cookieDomain = changeInfo?.cookie ? changeInfo.cookie.domain : ''
+    const { domain, name } = changeInfo.cookie
 
     for (const origin of trackedOrigins) {
-      if (!cookieDomain || domainMatches(cookieDomain, hostnameOf(origin))) {
+      if (name.startsWith('dsh_rc_') && name !== deviceCookies.name(origin)) continue
+      if (domainMatches(domain, new URL(origin).hostname)) {
         dirtyOrigins.add(origin)
       }
     }

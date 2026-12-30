@@ -66,13 +66,14 @@ function siteDirectory(origin) {
   return PathUtils.join(PathUtils.profileDir, 'storage', 'default', origin.replace(/[:/]/g, '+'))
 }
 
-function canonicalHttpOrigin(value) {
-  if (typeof value !== 'string' || value.includes('^')) return ''
+// Only QMS results need parsing. The parent API has Gecko services but no DOM URL.
+function isWorkspaceOrigin(value) {
+  if (value.includes('^')) return false
   try {
-    const url = new URL(value)
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value ? value : ''
+    const uri = Services.io.newURI(value)
+    return (uri.schemeIs('http') || uri.schemeIs('https')) && !uri.userPass && uri.prePath === value
   } catch {
-    return ''
+    return false
   }
 }
 
@@ -203,7 +204,10 @@ async function measure(origins) {
     }),
     [],
   )
-  const targets = new Set([...origins, ...listed].map(canonicalHttpOrigin).filter(Boolean))
+  const targets = new Set(origins)
+  for (const origin of listed) {
+    if (!targets.has(origin) && isWorkspaceOrigin(origin)) targets.add(origin)
+  }
   await Promise.all(
     Array.from(targets, async (origin) => {
       const dir = siteDirectory(origin)

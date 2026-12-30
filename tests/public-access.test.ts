@@ -502,7 +502,7 @@ describe('fixed-domain gateway admission', () => {
       pairing.approve(ticket.id)
       const approved = await call('/rc/pair/claim', 'POST', origin, { id: ticket.id, key: ticket.key })
       expect(approved.status).toBe(200)
-      expect(approved.cookie).toContain('dsh_rc=')
+      expect(approved.cookie).toContain('dsh_rc_https_443=')
       expect((await call('/rc/pair/claim', 'POST', origin, { id: ticket.id, key: ticket.key })).cookie).toBe(
         approved.cookie,
       )

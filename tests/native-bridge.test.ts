@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { getNativeBridge, getNativeNetworkState, type DshCarryNativeBridge } from '../src/shared/native-bridge.js'
-import { source as backgroundSource } from './fixtures/cookie-bridge.js'
+import { loadCookieBridge } from './fixtures/cookie-bridge.js'
 
 function bridge(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -170,7 +170,7 @@ function loadBackground() {
     set: vi.fn(async () => undefined),
     onChanged: { addListener: vi.fn() },
   }
-  new Function('browser', backgroundSource)({
+  loadCookieBridge({
     runtime: {
       connectNative: () => ({
         postMessage,
@@ -201,7 +201,7 @@ it('writes an independent scoped dsh_rc cookie for http and https origins', asyn
     )
     expect(bg.cookies.set).toHaveBeenCalledExactlyOnceWith({
       url: origin + '/',
-      name: 'dsh_rc',
+      name: secure ? 'dsh_rc_https_443' : 'dsh_rc_http_43128',
       value: credential,
       path: '/',
       httpOnly: true,

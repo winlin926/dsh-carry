@@ -65,9 +65,18 @@ function fixture(entries: Entry[] = []) {
     },
     nukeSandbox,
   }
+  function newURI(value: string) {
+    const uri = new URL(value)
+    return Object.assign(uri, {
+      prePath: uri.origin,
+      userPass: uri.username || uri.password,
+      scheme: uri.protocol.slice(0, -1),
+      schemeIs: (s: string) => uri.protocol === s + ':',
+    })
+  }
   const Services = {
-    io: { newURI: (value: string) => value },
-    scriptSecurityManager: { createContentPrincipal: (uri: string) => uri },
+    io: { newURI },
+    scriptSecurityManager: { createContentPrincipal: (uri: ReturnType<typeof newURI>) => uri.prePath },
     eTLD: { getSchemelessSite: (uri: URL) => uri.hostname },
     qms: {
       listOrigins: () => ({
@@ -79,12 +88,7 @@ function fixture(entries: Entry[] = []) {
     cache2: {
       asyncVisitAllStorages(visitor: any) {
         for (const entry of entries) {
-          const uri = new URL(entry.url)
-          Object.assign(uri, {
-            prePath: uri.origin,
-            scheme: uri.protocol.slice(0, -1),
-            schemeIs: (s: string) => uri.protocol === s + ':',
-          })
+          const uri = newURI(entry.url)
           visitor.onCacheEntryInfo(uri, '', 100, 20, 0, 0, 0, entry.pinned, { originAttributes: entry, entry })
         }
         visitor.onCacheEntryVisitCompleted()
@@ -104,7 +108,6 @@ function fixture(entries: Entry[] = []) {
     Cu,
     IOUtils,
     PathUtils: { profileDir, join },
-    URL,
     ChromeUtils: { generateQI: vi.fn(), importESModule: () => ({ Sqlite }) },
     Cr: { NS_OK: 0, NS_ERROR_NOT_AVAILABLE: 2 },
   }
