@@ -6,77 +6,79 @@
 
 在不断打磨下，1.5.0视觉和体验上，有质的飞跃和提升，强烈建议所以用户升级到最新！已全面适配 DSH 0.4.0-rc.1和DSH 0.4.1-alpha.1。
 
-#### 新增
+#### 新增功能
 
-- 手机断网后仍可查看最近缓存的对话、继续编辑草稿，重新连接后自动同步最新回复。
-- Android 客户端可在已授权的局域网和公网线路间自动切换，无需重新加载页面。也可为每台电脑选择「仅使用局域网」或「仅使用公网」。
-- Android 客户端新增了「设备壁纸」，可为每台电脑选择内置壁纸或相册照片，自定义主卡片的波纹颜色。
-- Android 客户端新增了「存储空间」，可按电脑清理网页资源、离线对话和预览画面，保留共享缓存、草稿和配对信息。
+- 新增离线浏览功能，手机断网后仍可查看最近缓存的对话、继续编辑草稿，重连后自动同步最新回复。
+- Android 客户端新增「自动选路」，可在已授权的局域网和公网线路间自动切换，无需重新加载当前对话。
+- Android 客户端新增「设备壁纸」，可为每台电脑单独选用内置壁纸或相册照片，并调整主卡片的波纹颜色。
+- Android 客户端新增「存储空间」，支持按电脑清理网页资源、离线对话和预览画面，保留草稿、配对信息和共享缓存。
 
-#### 优化与变更
+#### 体验优化
 
-- 重新设计了 Android 客户端的「设备」和「设置」页面，多台电脑可按网格或列表显示。
-- 优化了手机端控制中心，可对比各条线路的延迟。Android 用户可直接切换电脑或返回「设备」页。
-- 短暂断线时自动重连，不再打断输入。若连接迟迟未恢复，可点按对话顶部的连接状态重试。
-- 在电脑上点「关闭远程」后，插件会关闭远程端口，停止配对查询和消息推送。外网测速只检测已配置的线路。
-- 重构了连接和缓存机制，精简了直连和自建中继的保活流程，减少了预览大文件时的内存占用。
-- 远程开启但无人连接时，电脑端侧栏在前台的配对查询频率较 v1.4.0 降低约 88%，稳定公网线路的自动检测频率降低 75%。
-- Android 后台通知在空闲时的查询频率较 v1.4.0 降低约 70%，断网时暂停查询，联网后立即恢复。
-- 优化各种各样的细节。
+- 重新设计 Android 客户端的「设备」和「设置」页，多台电脑可按网格或列表显示。
+- 优化手机端控制中心，支持对比各条线路的延迟。Android 用户还可直接切换电脑或返回「设备」页。
+- 优化断线重连，短暂断线不再打断输入。若连接迟迟未恢复，可轻点对话顶部的连接状态重试。
+- 优化缓存管理，减少预览大文件时的内存占用。
+- 优化电脑端配对查询。开启远程但无人连接时，侧栏在前台的查询频率较 v1.4.0 降低约 88%。
+- 优化公网线路检测，线路稳定时的自动检测频率较 v1.4.0 降低 75%。手动测速仅检查已配置的线路。
+- 优化 Android 后台通知，空闲时的查询频率较 v1.4.0 降低约 70%，断网时暂停查询，联网后立即恢复。
 
-#### 修复
+#### 问题修复
 
-- 修复了网关返回 502 等错误时，Android 客户端可能一直停在加载页的问题。现在会提示连接失败，并提供重试选项。
-- 修复了已配对电脑的局域网 IP 地址或端口变化后，Android 客户端无法自动重连的问题。现在可在同一局域网内自动找回电脑，无需重新扫码。
-- 修复了 Android 客户端「设备」页的线路延迟读数偏高的问题。
-- 修复了在同一 IP 或域名的不同端口配对多台电脑时，登录状态可能相互覆盖的问题。
-- 修复了 Android 客户端在新对话中弹出键盘时，工具栏和发送按钮可能被遮挡的问题。
-- 修复了 Android 客户端从插件详情返回时可能跳过插件列表、意外弹出键盘的问题。
-- 修复了手机浏览器的通知图标和 iOS 主屏幕图标可能无法显示的问题。
+- 修复网关返回 502 等错误时 Android 客户端一直停在加载页的问题，连接失败后可直接重试。
+- 修复电脑的局域网 IP 地址或端口变化后 Android 客户端无法自动重连的问题。手机可在同一局域网内找回已配对的电脑，无需重新扫码。
+- 修复 Android 客户端「设备」页显示的线路延迟偏高的问题。
+- 修复通过同一 IP 地址或域名的不同端口配对多台电脑时，登录状态可能相互覆盖的问题。
+- 修复在 Android 上新建对话时，键盘可能遮挡工具栏和发送按钮的问题。
+- 修复 Android 客户端从插件详情页返回时，可能跳过插件列表或意外弹出键盘的问题。
+- 修复手机浏览器通知图标和 iOS 主屏幕图标可能不显示的问题。
 
-#### 升级与兼容性
+#### 其他变更
 
-- 支持 DSH 0.4.x 系列（从 0.4.0-rc.1 起）。Node.js 需使用 24.22.3 及以上的 24.x 版本，或 26.13.1 及以上版本。
-- Android 客户端可在「设置 → 检查更新」中升级，原有配对和配置将保留。
-- 原有的「首选线路」将改为「自动选路」。如需限定连接方式，请在「设备详情」中重新选择。
+- 在电脑端点击「关闭远程」后，插件会关闭远程端口，停止配对查询和消息推送。
+- 精简直连和自建中继的保活流程，减少维持连接所需的网络请求。
+- Android 客户端可在「设置 → 检查更新」中升级，保留原有配对和设置。
+- 升级后，「首选线路」改为「自动选路」。如需限定连接方式，可在每台电脑的「设备详情」中选择「仅使用局域网」或「仅使用公网」。
+- 支持 DSH 0.4.x（从 0.4.0-rc.1 起）。Node.js 需使用 24.x（最低 24.22.3）或 26.13.1 及以上版本。
 
 ### English
 
 After continuous refinement, DSH Carry v1.5.0 delivers a major leap forward in both visuals and overall experience—we strongly recommend all users update to the latest version! It now fully supports DSH 0.4.0-rc.1 and DSH 0.4.1-alpha.1.
 
-#### Added
+#### New Features
 
-- View recently cached conversations and keep editing drafts while your phone is offline. The latest replies sync automatically when you reconnect.
-- The Android app can now switch automatically between authorized LAN and public routes without reloading the page. You can also choose “LAN only” or “Public only” for each computer.
-- Added “Device wallpaper” on Android. Choose a built-in wallpaper or a photo from your library for each computer, and customize the ripple color on its main card.
-- Added “Storage usage” on Android. Clear web resources, offline chats, and previews per computer while keeping the shared cache, drafts, and pairings intact.
+- Browse recently cached conversations and keep editing drafts while offline. New replies sync automatically when you reconnect.
+- The new “Automatic” mode on Android switches between authorized LAN and public routes without reloading the conversation.
+- “Device wallpaper” on Android lets you choose a built-in wallpaper or a photo for each computer and adjust the ripple color on its main card.
+- “Storage usage” on Android lets you clear web resources, offline conversations, and previews for one computer while keeping drafts, pairings, and the shared cache.
 
-#### Improvements and Changes
+#### Improvements
 
-- Redesigned the Devices and Settings screens on Android. Multiple computers can be viewed in a grid or a list.
-- Improved the mobile Control Center so you can compare latency across routes. Android users can also switch computers directly or return to Devices.
-- Automatically reconnects after brief disconnections without interrupting your typing. If the connection takes longer to recover, tap the connection status at the top of the conversation to retry.
-- Selecting “Turn off remote control” on your computer closes the remote port and stops pairing checks and push notifications. Public latency tests now check only the routes you’ve configured.
-- Reworked connection and caching mechanisms, streamlined keepalives for direct connections and self-hosted relays, and reduced memory usage when previewing large files.
-- When remote control is on with no devices connected, the desktop sidebar makes about 88% fewer foreground pairing checks than in v1.4.0, and automatic checks on stable public routes are reduced by 75%.
-- When idle, Android background alert checks run about 70% less often than in v1.4.0, pausing while offline and resuming immediately when you reconnect.
-- Polished various details throughout the app.
+- Redesigned the Devices and Settings screens on Android. You can now view your computers in a grid or a list.
+- Compare route latency in the mobile Control Center. On Android, you can also switch computers or return to Devices from there.
+- Brief disconnections no longer interrupt typing. If reconnection takes longer than expected, tap the connection status at the top of the conversation to retry.
+- Improved caching to reduce memory use when previewing large files.
+- With remote control on and no devices connected, the desktop sidebar checks for pairing requests about 88% less often than in v1.4.0 while in the foreground.
+- Stable public routes are checked 75% less often than in v1.4.0. Manual latency tests only check configured public routes.
+- Android checks for background notifications about 70% less often when idle than in v1.4.0. Checks pause while offline and resume as soon as the network returns.
 
-#### Fixed
+#### Bug Fixes
 
-- Fixed an issue where the Android app could get stuck on the loading screen after an HTTP 502 or similar gateway error. The app now shows a connection error and lets you retry.
-- Fixed an issue where the Android app could fail to reconnect after a paired computer’s local IP address or port changed. The app can now find the computer again on the same LAN without another QR scan.
-- Fixed an issue where route latency readings on the Android Devices screen could be too high.
-- Fixed an issue where pairing multiple computers on different ports of the same IP address or domain could overwrite existing sign-in sessions.
-- Fixed an issue on Android where the keyboard could cover the toolbar and send button in a new conversation.
-- Fixed an issue on Android where going back from plugin details could skip the plugin list and unexpectedly open the keyboard.
-- Fixed an issue where notification icons in mobile browsers and Home Screen icons on iOS could fail to display.
+- Fixed an issue that left the Android app stuck on the loading screen after an HTTP 502 or similar gateway error. You can now retry from the error screen.
+- Fixed an issue that prevented Android from reconnecting after a computer’s LAN IP address or port changed. The app can find the paired computer on the same network without another QR scan.
+- Fixed inflated latency readings on the Android Devices screen.
+- Fixed an issue where pairing computers on different ports of the same IP address or domain could overwrite existing sign-in sessions.
+- Fixed an issue where the Android keyboard could cover the toolbar and send button in a new conversation.
+- Fixed an issue where going back from plugin details on Android could skip the plugin list or unexpectedly open the keyboard.
+- Fixed missing notification icons in mobile browsers and missing Home Screen icons on iOS.
 
-#### Upgrade and Compatibility
+#### Chores
 
-- Supports DSH 0.4.x starting with 0.4.0-rc.1. Requires Node.js 24.x (24.22.3 or later) or Node.js 26.13.1 or later.
-- Update the Android app under Settings → Check for updates. Your existing pairings and settings will be preserved.
-- Previous preferred connection settings now switch to “Automatic”. To restrict the connection mode, choose an option in “Device details”.
+- Turning off remote control on the desktop now closes the remote port and stops pairing checks and push notifications.
+- Streamlined keepalive traffic for direct connections and self-hosted relays.
+- Update the Android app under Settings → Check for updates. Your existing pairings and settings are preserved.
+- The previous preferred route setting changes to “Automatic” on upgrade. To restrict a computer to one connection type, choose “LAN only” or “Public only” in Device details.
+- Supports DSH 0.4.x starting with 0.4.0-rc.1. Requires Node.js 24.x (24.22.3 or later) or 26.13.1 or later.
 
 ## v1.4.0
 
