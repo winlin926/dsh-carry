@@ -8,6 +8,7 @@ import {
   waitForPushRegistration,
 } from '../src/client/components/mobile-control-helpers.js'
 import { clearMobileAssetCaches } from '../src/pwa-paths.js'
+import { SidebarEntry } from '../src/client/components/SidebarEntry.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
 import { action, button, en, zh, transport } from './fixtures/panel.js'
 import { makeMobileStatus, panelStatus } from './fixtures/panel-status.js'
@@ -334,6 +335,7 @@ it('uses relay switching until the native host list and route picker become avai
   const state = makeMobileStatus({ serviceNode: { origin: location.origin, connected: true, pendingPairings: [] } })
   const { update } = mobile({ state, remote: { phase: 'connected', route: 'public' } })
   expect(action('switch-host').getAttribute('href')).toBe('/hosts')
+  expect(screen.queryByRole('button', { name: 'Back to devices' })).toBeNull()
   expect(sessionStorage.getItem('dsh-rc-has-hosts')).toBe('1')
   expect(action('toggle-wakelock').disabled).toBe(true)
   const openHostList = vi.fn(),
@@ -346,6 +348,8 @@ it('uses relay switching until the native host list and route picker become avai
   expect(action('switch-host').getAttribute('aria-label')).toContain('Switch device')
   fireEvent.click(action('switch-host'))
   expect(openHostList).toHaveBeenCalledExactlyOnceWith('pick')
+  fireEvent.click(button('Back to devices'))
+  expect(openHostList.mock.calls).toEqual([['pick'], []])
   fireEvent.click(screen.getByText('More'))
   fireEvent.click(action('open-app-settings'))
   expect(openAppSettings).toHaveBeenCalledOnce()
@@ -355,6 +359,18 @@ it('uses relay switching until the native host list and route picker become avai
   vi.stubGlobal('dshCarryNative', undefined)
   update({ state })
   expect(action('switch-host').getAttribute('href')).toBe('/hosts')
+})
+
+it('can return to devices while reconnecting and leaves the retained session with its panel closed', () => {
+  phoneRuntime()({ phase: 'reconnecting', reason: 'network' })
+  const openHostList = vi.fn()
+  native({ openHostList })
+  render(<SidebarEntry manager={() => null} locale={zh} />)
+  fireEvent.click(button('远程控制'))
+  const panel = screen.getByRole<HTMLDialogElement>('dialog', { name: '远程控制' })
+  fireEvent.click(button('返回设备列表'))
+  expect(openHostList).toHaveBeenCalledExactlyOnceWith()
+  expect(panel.open).toBe(false)
 })
 
 it.each(['choose-native-route', 'open-app-settings'])('shows a single error and lets %s retry', (target) => {

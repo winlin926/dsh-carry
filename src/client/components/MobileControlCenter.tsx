@@ -34,6 +34,7 @@ import {
   ConfirmDialog,
   CopyIcon,
   DeviceIcon,
+  DevicesIcon,
   GitHubIcon,
   InlineNotice,
   MoreIcon,
@@ -320,6 +321,21 @@ export function MobileControlCenter({
     >
       <header className="dsrc-m-head">
         <h2>{text('远程控制', 'Remote Control')}</h2>
+        {canOpenHostList && (
+          <button
+            type="button"
+            className="dsrc-m-link"
+            data-action="back-to-devices"
+            aria-label={text('返回设备列表', 'Back to devices')}
+            onClick={({ currentTarget }) => {
+              nativeBridge.openHostList?.()
+              currentTarget.closest<HTMLDialogElement>('dialog.dsrc-dialog')?.close()
+            }}
+          >
+            <DevicesIcon />
+            {text('返回设备', 'Devices')}
+          </button>
+        )}
       </header>
       {children}
       {!unpairOpen && error && error !== keepAwakeError && <InlineNotice tone="danger">{error}</InlineNotice>}

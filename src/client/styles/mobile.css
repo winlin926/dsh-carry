@@ -104,6 +104,8 @@
   color: color-mix(in srgb, var(--rc-ink) 85%, #756359);
 }
 
+.dsrc-m-head:lang(en):has(button) h2 { font-size: clamp(16px, 5.6cqi, 20px); }
+
 .dsrc-m-controls, .dsrc-m-more, .dsrc-m-app-card {
   border-radius: var(--m-radius);
   background: var(--m-card);
@@ -271,6 +273,7 @@
   color: var(--rc-muted);
 }
 .dsrc-m-link svg { color: inherit; width: 16px; height: 16px; }
+.dsrc-m-head .dsrc-m-link svg { width: 18px; height: 18px; }
 .dsrc-m-host [data-action="switch-host"] svg {
   color: var(--rc-muted);
   width: 18px;
@@ -376,6 +379,16 @@
   transform: var(--rc-motion, scale(.975));
   transition-duration: .07s;
 }
+.dsrc-m-head .dsrc-m-link {
+  flex: none;
+  padding: 0 11px;
+  border-block: 8px solid transparent;
+  border-radius: 999px;
+  background: var(--m-card) padding-box;
+  font-size: 14px;
+  font-weight: 500;
+}
+.dsrc-m-head .dsrc-m-link:active { background-color: var(--rc-cta-hover-bg); }
 .dsrc-mobile-root .dsrc-m-link:disabled { color: var(--rc-muted); opacity: 1; }
 
 .dsrc-m-row.is-sub { padding-inline-start: 44px; font-size: 14px; }

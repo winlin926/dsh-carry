@@ -78,7 +78,7 @@ Open **Remote Control** in the mobile browser or app to see your computer, activ
 
 Use the quick controls to keep your computer awake, manage notifications or keep your phone screen on. **Keep computer awake** responds immediately. A dot inside the switch means the computer has yet to confirm the change. The dot stays visible if you reopen the panel while it's saving. If the change fails, the switch returns to its previous state.
 
-In the app, tap the computer name in **Remote Control** to switch devices. Tap the current device, swipe down or press Back to return to the same panel.
+In the app, tap **Devices** at the top right of **Remote Control** to return to the Devices screen. To switch computers, tap the computer name. Tap the current device, swipe down or press Back to return to the same panel.
 
 In the app, open **Connection mode** or tap **Check again** to measure allowed LAN, public and relay entries in parallel with any established direct connection. Results appear as they arrive. **Active** marks the route in use. Checks respect **LAN only** and **Public only**. Older preferences migrate to Automatic. If a mode is unavailable, change it in **Device details**.
 

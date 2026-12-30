@@ -34,6 +34,16 @@ export function DeviceIcon(): React.ReactElement {
   )
 }
 
+export function DevicesIcon(): React.ReactElement {
+  return (
+    <svg {...outline} aria-hidden="true" strokeWidth={1.8}>
+      <path d="M11 16H4a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2V6M9 16v4m-3 0h5" />
+      <rect x={14} y={9} width={8} height={12} rx={1.8} />
+      <path d="M18 18.5h.01" />
+    </svg>
+  )
+}
+
 export function PhoneGlyphIcon(): React.ReactElement {
   return (
     <svg {...outline} aria-hidden="true" strokeWidth={1.8}>
