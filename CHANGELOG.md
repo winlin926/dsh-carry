@@ -4,81 +4,79 @@
 
 ### 中文
 
-DSH Carry v1.5.0 新增了 Android 客户端后台切换线路、按电脑限制连接方式与离线优先秒回上次对话体验，重塑了零打扰的顶栏原地重连体验，优化了会话恢复、线路检测和插件列表加载速度，并修复了线路延迟显示、删除电脑时的登录状态及多项连接、缓存与交互稳定性问题。
+DSH Carry v1.5.0 新增了手机端离线查看对话、Android 客户端后台切换线路和按电脑清理缓存的功能，优化了会话恢复和断线重连体验。
+
+旧版 Android 客户端无法连接 v1.5.0 插件。请先将客户端更新至 v1.5.0 或更高版本，再更新电脑端插件。
 
 #### 新增
 
-- 新增了 Android 客户端后台切换线路功能，从 Wi-Fi 切到手机流量时可在原页面继续聊天。
-- 新增了「仅使用局域网」和「仅使用公网」两种连接方式，可在 Android 客户端按电脑设置，也可在手机浏览器中按当前入口设置。
-- 新增了离线优先的秒回上次对话体验：Android 客户端将热会话后台保留延长至 20 分钟并覆盖所有健康退出，冷启动时以设备本地加密末帧无白屏衔接、免等待直开已缓存 HTTPS 入口并后台挂接局域网，同时通过同源 IndexedDB 离线回填最近对话并在联网后无感同步实时状态（撤销、删除或清缓存时立即清空）。
+- 手机断网后仍可查看最近缓存的对话，重新连接电脑后会自动同步最新回复。
+- Android 客户端支持后台切换线路。从 Wi-Fi 切换到移动网络时，可通过已授权的公网线路继续对话，无需重新加载页面。
+- 新增了「仅使用局域网」和「仅使用公网」两种连接方式。Android 客户端可为每台电脑单独设置，手机浏览器可限定使用当前入口。
+- Android 客户端的「设置」中新增了「存储空间」，可查看每台电脑的缓存占用，分别清理网页资源、离线对话和预览画面。清理单台电脑时会保留共享缓存。
+- Android 客户端新增了「设备壁纸」，可为每台电脑选择内置壁纸或相册照片，并设置波纹颜色。
 
 #### 优化与变更
 
-- Android 常驻通知用一行显示正在接收哪台电脑的提醒，展开后可点「停止接收」。
-- 优化了 Android 客户端的会话恢复，20 分钟内重新打开同一台电脑时可复用原页面，需要重新加载时也能恢复原对话、纯文本草稿和阅读位置。
-- 重塑了手机端切网与断线重连体验：正常切网在后台静默过渡；持续重连时由顶部导航栏标题原地平滑切换为连接状态，恢复后自动淡出，点按即可重试或按需展开统一连接气泡（支持重试与切至公网）；同步移除了 Android 会话页顶部横幅与冗余断网发送弹窗，并升级了居中的授权失效弹窗。
-- 重新设计了 Android 的「设备」页。点电脑图片进入聊天，也可在会话中切换设备。网格和列表都支持扫码添加或手动输入地址。
-- 可为每台电脑单独选择设备壁纸和波纹颜色，支持内置风景和本机相册照片。
-- 精简了 Android 的「设置」页，顶部可直接切换外观。打开设置时不再测速，配对指南移至「添加设备」。
-- 重新设计了手机端控制中心，集中显示电脑、当前线路和延迟。防休眠开关会立即响应，重新打开面板也能看到保存进度，失败后会恢复原值。
-- 减少了手机端的重复提示。切换线路、改名和清缓存后可直接查看结果，Android 的可选更新不再打断聊天。
-- 优化了手机端的线路检测，可并行对比各条线路的延迟并标记当前使用的线路，检测过程不会打断当前会话。
-- 优化了 DSH 重启后首次加载插件列表的速度。
-- 手机预览工作区文件时，浏览器可边接收边生成文件，减少大文件占用的 JavaScript 内存。WebRTC 直连也减少了上传、下载和聊天消息的重复复制。
+- 在 Android 客户端重新打开同一台电脑时，可直接回到上次的对话。需要重新加载时，客户端会尝试恢复对话、文字草稿和阅读位置。
+- 优化了手机端的重连提示。短暂断线时在后台自动重连，长时间未恢复时可点击对话顶部的连接状态重试。
+- 重新设计了 Android 客户端的「设备」和「设置」页面。添加多台电脑后，可在网格和列表之间切换。配对指南已移至「添加设备」。
+- 优化了手机端控制中心，可在「连接方式与测速」中对比各条线路的延迟。使用 Android 客户端时，点击电脑名称即可切换电脑。
+- 优化了 Android 客户端的扫码配对，可同时检测同一张二维码中的多个局域网地址。
+- 减少了手机端预览大文件时的内存占用。
+- 加快了 DSH 重启后首次加载插件列表的速度。
 
 #### 修复
 
-- 修复了手机浏览器通知小图标和 iOS 主屏幕图标缺失的问题，并更新了旧版 Carry 图标的缓存地址。
-- 修复了切换线路后，手机可能仍显示上一条线路延迟的问题。
-- 修复了在 Android 客户端删除一台电脑时，同一域名下的其他电脑可能需要重新登录的问题。
-- 修复了 Android 客户端在后台切网后下载文件、切换限定连接方式同步后台通知、网络卡顿时探测超时以及系统返回键处理的稳定性问题。
-- 修复了手机端并发加载离线缓存、嵌套确认弹窗及连接气泡返回导航的边界问题。
-- 修复了网关、中继与消息推送在主连接复核、连接提前关闭和流式传输取消时的稳定性问题。
+- 修复了切换线路后，手机端可能仍显示上一条线路延迟的问题。
+- 修复了在 Android 客户端删除一台电脑后，同一域名下的其他电脑可能需要重新登录的问题。
+- 修复了 Android 客户端自动检查更新时，点击「检查更新」可能没有响应的问题。
+- 修复了手机浏览器的通知小图标和 iOS 主屏幕图标可能无法显示的问题。
 
 #### 升级与兼容性
 
-- 新增对 DSH `0.4.0-rc.2` 和 `0.4.1-alpha.1` 的支持，保留此前支持的版本。
-- 建议同时更新电脑端插件和 Android 客户端，原有配对会保留；后台切换线路需要两端都更新至 v1.5.0。
-- 旧版的「局域网优先」和「公网优先」会改为「自动选路」，可在「连接方式」中更改。
+- 新增对 DSH 0.4.0-rc.2 和 0.4.1-alpha.1 的支持，继续支持 0.4.0-rc.1。使用更早版本时，请先升级 DSH。
+- Node.js 版本要求调整为 24.22.3 及以上的 24.x 版本，或 26.13.1 及以上版本。
+- 可在 Android 客户端的「设置 → 检查更新」中升级，也可从 GitHub Releases 下载 APK 覆盖安装。原有配对和配置会保留，无需重新扫码。
+- 原有的「首选线路」设置将改为「自动选路」。如需限定连接方式，请在 Android 客户端的「设备详情」中重新选择。
 
 ### English
 
-DSH Carry v1.5.0 adds background route switching on Android, per-computer connection limits, and instant offline-first return to your last conversation, introduces a quiet in-place top-bar reconnect experience, improves chat recovery, route checks, and plugin list loading, and fixes stale route latency, sign-in loss when removing a computer, and connection, caching, and navigation stability issues.
+DSH Carry v1.5.0 adds offline reading on mobile, background connection switching and per-computer cache management on Android, and improvements to conversation recovery and reconnection.
+
+The v1.5.0 desktop plugin requires Android app v1.5.0 or later. Update the app first, then update the desktop plugin.
 
 #### Added
 
-- Added background connection switching on Android so you can keep your chat open when moving from Wi-Fi to mobile data.
-- Added “LAN only” and “Public only” connection modes: set them per computer in the Android app or for the current entry in a mobile browser.
-- Added instant offline-first return to your last conversation: Android extends warm session retention to 20 minutes across healthy exits, bridges cold starts with an encrypted last-frame preview instead of a blank spinner, opens cached HTTPS entries immediately while attaching LAN in parallel, and hydrates recent chats from origin-scoped IndexedDB with seamless live sync once back online (cleared immediately on revocation, host removal, or cache clear).
+- You can keep reading recently cached conversations when your phone goes offline. New replies sync automatically when you reconnect to your computer.
+- The Android app can now switch connections in the background. When you move from Wi-Fi to mobile data, you can continue chatting over an authorized public connection without reloading the page.
+- Added “LAN only” and “Public only” connection modes. On Android, you can set a mode for each computer. In a mobile browser, you can limit connections to the address you opened.
+- Added “Storage usage” in the Android app’s settings. You can see how much space each computer uses and clear web resources, offline chats, and previews separately. Clearing one computer leaves the shared cache intact.
+- Added “Device wallpaper” on Android. Choose a built-in wallpaper or a photo and set the ripple color for each computer.
 
 #### Improvements and Changes
 
-- The Android notification now shows which computer is sending alerts on one line. Expand it and tap “Stop receiving alerts” to turn them off.
-- Improved chat recovery on Android so you can reuse the page when you reopen the same computer within 20 minutes, and restore the conversation, plain-text draft, and reading position when a reload is needed.
-- Rebuilt the mobile network-switch and reconnect experience: normal switches stay silent in the background; sustained reconnects cross-fade the top-bar title in place into a quiet connection status that fades back once reconnected, with tap-to-retry or an on-demand popover to retry or switch to public access. Removed redundant Android session banners and offline-send popups, and refreshed the centered access-expired modal.
-- Redesigned the Android Devices screen. Tap the computer image to open chat, switch devices from a session, or add a device by QR code or address in either grid or list view.
-- Each computer can have its own wallpaper and ripple color. Choose a built-in scene or a photo on your phone.
-- Simplified Android Settings with one-tap theme selection at the top. Opening Settings no longer checks route latency. The pairing guide is now in Add device.
-- Redesigned the mobile control center to show the computer, active route and latency together. The keep-awake switch responds immediately, shows pending changes across panel reopens and rolls back if the computer rejects the change.
-- Reduced duplicate prompts on mobile. Route changes, renames and cache clears now show results in place. Optional Android updates no longer interrupt chats.
-- Improved mobile connection checks so you can compare latency across routes and see which one is active without leaving the chat.
-- Improved the initial loading speed of the plugin list after DSH restarts.
-- Mobile workspace previews now stream files into browser-managed storage to reduce JavaScript memory use. WebRTC transfers also make fewer copies of uploads, downloads, and chat messages.
+- When you reopen the same computer on Android, the app reuses the previous page when available. If it needs to reload, it tries to restore your conversation, unsent text, and reading position.
+- Reduced interruptions during brief disconnections. If the connection takes longer to recover, tap the status at the top of the conversation to retry.
+- Redesigned the Devices and Settings screens on Android. You can switch between grid and list views for multiple computers. The pairing guide is now under “Add device”.
+- Updated the mobile Control Center. Compare connection latency under “Mode & latency”. In the Android app, tap the computer name to switch computers.
+- Improved QR pairing on Android. The app can check multiple LAN addresses from the same QR code in parallel.
+- Reduced memory usage when previewing large files on mobile.
+- Sped up the first load of the plugin list after DSH restarts.
 
 #### Fixed
 
-- Restored the notification badge and iOS Home Screen icon for mobile browsers and refreshed the cached Carry icon URLs.
-- Fixed an issue where your phone could still show the previous route’s latency after switching connections.
-- Fixed an issue where removing a computer on Android could sign you out of other computers sharing the same domain.
-- Fixed Android stability issues with file downloads after background route switches, syncing background alerts when switching to LAN-only or Public-only modes, probe timeouts on stalled networks, and Back navigation.
-- Fixed mobile edge cases in concurrent offline asset caching and Back navigation for nested confirmation dialogs and connection popovers.
-- Fixed gateway, relay, and push-notification stability issues around browser connection checks, early socket closes, and cancelled streams.
+- Fixed an issue where the phone could still show the previous connection’s latency after switching routes.
+- Fixed an issue where removing a computer from the Android app could sign you out of other computers on the same domain.
+- Fixed an issue where tapping “Check for updates” on Android could have no effect during an automatic update check.
+- Fixed missing notification badges in mobile browsers and missing Home Screen icons on iOS.
 
 #### Upgrade and Compatibility
 
-- Added support for DSH `0.4.0-rc.2` and `0.4.1-alpha.1` while retaining support for earlier compatible versions.
-- We recommend updating both the desktop plugin and Android app. Existing pairings are preserved. Background switching requires both ends on v1.5.0.
-- “Prefer LAN” and “Prefer public” now default to “Automatic”. You can change this under “Connection mode”.
+- Added support for DSH 0.4.0-rc.2 and 0.4.1-alpha.1. DSH 0.4.0-rc.1 remains supported. If you use an earlier version, update DSH first.
+- Requires Node.js 24.x starting with 24.22.3, or Node.js 26.13.1 or later.
+- In the Android app, go to Settings → Check for updates, or download the APK from GitHub Releases and install it over the existing app. This keeps your paired computers and settings, so you don’t need to scan again.
+- Previous connection preferences now default to “Automatic”. To restrict a computer to LAN or public access, select a connection mode in “Device details” on Android.
 
 ## v1.4.0
 
