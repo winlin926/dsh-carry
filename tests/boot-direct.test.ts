@@ -552,13 +552,16 @@ describe('phone direct client', () => {
 
 describe('foreground resume & transport edge cases', () => {
   it('immediately resets to upstream on connectionstatechange failed and closes ChannelSocket when send throws', async () => {
-    const { channel, sent, peers, open } = fakePeer()
+    vi.useFakeTimers()
+    const { channel, frames, receive, peers, open, answerPing } = fakePeer()
     let probeCalls = 0
     const link = testLink({
       signalPath: '/rc/direct',
       fetch: async (_input, init) => {
         if (init?.method === 'POST') return Response.json({ sessionId: 's-fast', sdp: 'v=0' })
         probeCalls++
+        // Establish the faster direct line (5 ms vs 20 ms) before testing its failure.
+        vi.advanceTimersByTime(20)
         return healthy()
       },
     })
@@ -567,19 +570,17 @@ describe('foreground resume & transport edge cases', () => {
       // checkLines() must still probe upstream even before the DataChannel opens.
       const beforeCheck = probeCalls
       link.checkLines()
-      await settle()
+      await vi.advanceTimersByTimeAsync(0)
       expect(probeCalls).toBeGreaterThan(beforeCheck)
 
       open()
-      const ping = sent.find((frame) => readType(frame.payload) === 'ping')!
-      channel.onmessage?.({ data: encode('pong', readId(ping.payload), new Uint8Array()).buffer })
-      await settle()
+      vi.advanceTimersByTime(5)
+      answerPing()
       expect(link.line).toBe('direct')
 
       // Open a ChannelSocket, then break channel.send() so ws.close throws -> socket must still emit close immediately.
       const sock = link.socket('wss://example.test/api/remote.mux')
-      const openFrame = sent.find((frame) => readType(frame.payload) === 'ws.open')!
-      channel.onmessage?.({ data: encode('ws.ack', readId(openFrame.payload), control({ ok: true })).buffer })
+      receive('ws.ack', readId(frames('ws.open')[0]!), control({ ok: true }))
       expect(sock.readyState).toBe(1)
 
       let closedCode = 0
