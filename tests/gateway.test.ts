@@ -3,7 +3,16 @@ import { TEST_DISCOVERY } from './fixtures/gateway.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto'
-import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  ftruncateSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { createServer as createNetServer, type Socket } from 'node:net'
@@ -387,6 +396,39 @@ describe('gateway admission and transport', () => {
     expect(denied.headers.get('x-dsh-access')).toBe('revoked')
     expect((await fetch(endpoint)).headers.has('x-dsh-access')).toBe(false)
   })
+  it('matches pending previews by the current directory alias and the full entry path', async () => {
+    const f = await fixture()
+    const headers = { cookie: f.cookie }
+    const alias = join(tempDir('dsh-rc-alias-'), 'workspace')
+    const pending = () =>
+      fetch(`${f.base}/rc/preview-access?p=${encodeURIComponent(join(alias, 'site', 'index.html'))}`, { headers })
+    const link = (root: string) => symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const first = join(f.folder, 'first')
+    const second = join(f.folder, 'second')
+    for (const root of [first, second]) {
+      const dir = join(root, 'site')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'index.html'), '<p>preview</p>')
+    }
+    const entry = join(first, 'site', 'index.html')
+    writeFileSync(join(first, 'site', 'extra.txt'), 'needs approval')
+    const page = await fetch(`${f.base}/rc/workspace-file?p=${encodeURIComponent(entry)}`, { headers })
+    const extra = new URL('extra.txt', page.url)
+    expect((await fetch(extra)).status).toBe(404)
+    link(first)
+    const result = await pending()
+    expect(result.status).toBe(200)
+    expect((await result.json()).files).toEqual(['extra.txt'])
+    expect((await fetch(extra)).status).toBe(404)
+    unlinkSync(alias)
+    link(second)
+    expect((await pending()).status).toBe(204)
+    unlinkSync(alias)
+    link(first)
+    unlinkSync(entry)
+    expect((await pending()).status).toBe(204)
+  })
+
   it('rejects network and device names before opening workspace files', async () => {
     const f = await fixture()
     for (const name of [

@@ -42,7 +42,7 @@
 - **IndexedDB 离线回填与实时续接（L4）**：[offline-cache.ts](../src/boot/offline-cache.ts) 与 [offline-protocol.ts](../src/boot/offline-protocol.ts) 在传输层被动录制 `/api/remote.mux` 实时帧、`/api/session/list` 和 `/api/models/catalog` 到同源 IndexedDB（`dsh-rc-offline-v1`，LRU 保留最近 4 个会话、单会话最多 120 条连续事件并按需标记 `hasMore`，且强制归一化 `running: false`）。离线冷启时 0 ms 立即提供 Virtual Gen 1 回填；在线冷启时先与真实实时 WebSocket 竞速 200 ms，快网直接以单次握手进入实时通道，避免双次水合抖动与额外 RPC；慢网或离线则先展示 Gen 1 缓存，并在后台真实连接连通、预取 `/api/session/list` 后无缝切入 Gen 2 实时同步（防御游标回退、主机/指纹不匹配与桌面已删会话）。Android 清除离线对话时，[数据库连接](../src/boot/offline-database.ts)收到 `versionchange` 后关闭。页面丢弃旧快照、待写入内容和清理前请求的迟到结果，保留当前连接和编辑器。
 - **Android 存储空间**由 [CacheStorage](../android/app/src/main/java/com/winlin926/dshcarry/data/CacheStorage.kt) 汇总每台电脑的所有线路，按协议、主机和端口区分来源。多台电脑共用的来源、无法归属的旧地址和跨站分区缓存单列为共享缓存。内置扩展的 [存储接口](../android/app/src/main/assets/extensions/dsh-carry-bridge/storage.js) 只在设置中异步遍历 Gecko 网络缓存索引和站点列表，只读查询 CacheStorage 和 IndexedDB 元数据来估算 Carry 的占用。读取失败时保留可统计的部分并提示重试。清理前重新核对电脑和来源的归属，等待 Gecko 网络缓存、CacheStorage 和 IndexedDB 的删除结果。只有全部成功才扣减选中项，不重新加载页面。打开的会话会在后续使用中生成新缓存。升级 GeckoView 时需核对元数据格式。
 - [自建服务器](self-host.md)通过电脑主动建立的 [WSS 隧道](../src/service-node.ts)转发请求。节点身份与主机身份的区别见[节点协议](public-node.md)。
-- [文件预览](../src/workspace-preview.ts)校验真实路径、文件句柄和 48 MiB 上限。HTML 在沙箱中加载配套资源，额外文件由用户逐次批准，敏感路径始终禁止。
+- [文件预览](../src/workspace-preview.ts)校验真实路径、文件句柄和 48 MiB 上限。HTML 在沙箱中加载配套资源，额外文件由用户逐次批准，敏感路径始终禁止。Windows 限制目录联接访问时，网关只用联接信息查找同一设备已打开的预览，并重新核对原入口。文件读取仍遵守系统访问限制。
 
 ## 配置与恢复
 

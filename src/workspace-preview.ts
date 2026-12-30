@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { constants as fsConstants, realpathSync, type BigIntStats } from 'node:fs'
-import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
+import { lstat, open, readlink, realpath, type FileHandle } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline } from 'node:stream/promises'
 import { homedir } from 'node:os'
@@ -87,6 +87,22 @@ const PROTECTED_HOME_DIRS = [
 function normalizeForComparison(filePath: string): string {
   const resolved = resolve(filePath)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+// RedirectionGuard can forbid traversal but still expose the junction itself.
+// This key is only for matching an existing preview. Never open a path derived from it.
+async function junctionEntryKey(input: string): Promise<string | undefined> {
+  if (process.platform !== 'win32') return
+  const path = resolve(input)
+  const { root } = win32.parse(path)
+  for (let dir = dirname(path); dir !== root; dir = dirname(dir)) {
+    const info = await lstat(dir).catch(() => undefined)
+    if (!info) continue
+    if (!info.isSymbolicLink()) return
+    const target = await readlink(dir).catch(() => undefined)
+    if (target && localWindowsPath(target)) return normalizeForComparison(resolve(target, relative(dir, path)))
+    return
+  }
 }
 
 /** Windows absolute paths can arrive through APPDATA/storage config even when the host runs POSIX. */
@@ -297,11 +313,18 @@ export class WorkspacePreviews {
         res.writeHead(400).end()
         return
       }
-      // The request may arrive via an 8.3 short name or symlink; compare against the canonical path.
-      const path = normalizeForComparison(await realpath(input).catch(() => input))
+      const canonical = await realpath(input).catch(() => undefined)
+      const key = canonical ? normalizeForComparison(canonical) : await junctionEntryKey(input)
       for (const [token, site] of [...this.sites].reverse()) {
         const { entry, requested } = site.resources
-        if (!current(site) || normalizeForComparison(resolve(site.root, entry)) !== path) continue
+        if (!current(site)) continue
+        const file = resolve(site.root, entry)
+        if (normalizeForComparison(file) !== key) continue
+        if (!canonical) {
+          // Recheck the registered file, not the link target. Revocation can race this lookup.
+          const verified = await realpath(file).catch(() => undefined)
+          if (verified !== file || !this.sites.has(token)) break
+        }
         if (requested.size) {
           json(res, 200, { token, entry, files: [...requested] })
           return
