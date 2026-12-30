@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  An open-source remote control plugin for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>. Continue sessions, approve tool calls, switch workspaces, and preview files from the Android app or a mobile browser.
+  An open-source remote control plugin for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>. Use your phone’s browser or the Android app to pick up conversations you started on your computer, approve tool calls, switch workspaces, and preview files.
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@
 
 ![](assets/gallery-en.webp)
 
-- **Automatic network switching**: Switches between LAN and public routes when you leave Wi-Fi while preserving your active chat, draft, and scroll position; cached chats remain readable and editable offline.
+- **Automatic reconnection**: Once you’ve set up remote access, you can keep chatting when you leave Wi-Fi without losing your draft or your place in the conversation.
 - **Browser and Android app**: Scan from any mobile browser with no setup, or install the [Android app](#android-app) for multi-computer management, per-device wallpapers, background alerts, and cached startup.
 - **Flexible remote access**: Supports Tailscale Funnel, Cloudflare Quick Tunnel, custom domains, and self-hosted relays, with no third-party hosted relay required.
 - **Runs locally**: All tasks and file operations stay on your computer. Turn off remote control or revoke paired devices at any time.
@@ -52,11 +52,11 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 Requires Android 8.0+ (`arm64-v8a`). Click **Get the App** on your computer to scan the download code, or download the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases).
 
-- **Find a paired computer again**. If its local IP address or port changes, the app can reconnect without another scan. Update both the plugin and app, keep LAN access enabled, and use a network that allows local UDP broadcasts on port 43128.
-- **Multi-computer management**: Switch between grid and list views, set a wallpaper per computer, and choose System, Light, or Dark appearance.
-- **Automatic routing and controls**: Measures LAN, public, and relay latency in parallel; switch computers, keep your computer awake, keep the screen on, and toggle background alerts from the control panel.
-- **Offline cache and storage**: Browse recent cached chats and edit drafts offline, and clear cache per computer while keeping pairings and drafts intact.
-- **In-app updates**: Update from **Settings → Check for updates** without losing pairings or settings.
+- **Multi-computer management**: View your computers in a grid or a list and set a wallpaper for each one.
+- **Automatic routing**: Let the app choose a route based on network conditions or switch manually.
+- **Control panel**: Switch computers, keep your computer awake, keep your phone’s screen on, and manage background alerts.
+- **Offline cache**: Read recent conversations and edit drafts offline. Clear the cache for each computer separately.
+- **In-app updates**: Update directly from **Settings → Check for updates**.
 
 ## Remote access
 
