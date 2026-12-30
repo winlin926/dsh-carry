@@ -468,9 +468,9 @@ describe('fixed-domain gateway admission', () => {
     try {
       const page = await call('/pair')
       expect(page.status).toBe(200)
-      expect(page.body).toContain('确认是本机')
+      expect(page.body).toContain('确认指纹一致')
       expect(page.body).toContain('E502-9063-F548-29C6-39DA-C06E-7A3D-E8CD')
-      expect(page.body).toContain('隧道网关')
+      expect(page.body).toContain('>外网<')
       expect(page.body).not.toContain('6 位连接密码')
       // A browser that did not confirm this host's fingerprint cannot open a pairing ticket.
       expect((await call('/rc/pair/request', 'POST', origin, {})).status).toBe(403)

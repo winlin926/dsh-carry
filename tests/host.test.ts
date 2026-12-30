@@ -323,10 +323,10 @@ it('confirms the public node on both ends before issuing a device cookie', async
         req.on('error', reject)
         req.end(method === 'GET' ? undefined : JSON.stringify(body))
       })
-    // The page the browser reaches first names this node, not the Host behind it.
+    // The phone compares the same computer name and fingerprint as the desktop.
     const page = await send('/pair', undefined, { accept: 'text/html' }, 'GET')
     expect(page.status).toBe(200)
-    for (const text of ['确认是本机', state.node.fingerprintGroups, '隧道网关', 'v2', '目标主机指纹'])
+    for (const text of ['确认指纹一致', state.node.fingerprintGroups, '>外网<', hostname(), '核对安全指纹'])
       expect(page.text).toContain(text)
     const discovery = await send('/.well-known/dsh-remote', undefined, {}, 'GET')
     expect(discovery.status).toBe(200)

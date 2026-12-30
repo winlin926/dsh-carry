@@ -1,7 +1,7 @@
 import './fresh-dist.ts'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -464,8 +464,9 @@ test('default WEB_DIR resolves from the module location even when the process st
     assert.equal(node.app.config.webDir, resolve(import.meta.dirname, '..', 'web'))
     const page = await api(node.baseUrl, 'GET', '/pair')
     assert.equal(page.status, 200)
-    assert.match(page.text, /--accent:/u)
-    assert.doesNotMatch(page.text, /此服务器只提供配对与转发 API/u)
+    const css = await readFile(new URL('../web/pairing.css', import.meta.url), 'utf8')
+    assert.ok(page.text.includes(css), 'the default pairing stylesheet must be inlined')
+    assert.match(page.text, /id="approve"/u)
   } finally {
     process.chdir(previous)
     await node?.stop()

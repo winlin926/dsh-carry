@@ -280,14 +280,14 @@ export function AuthorizedDevicesSection({
                     {request.via === 'public'
                       ? `${text('外网配对请求', 'Public pairing')} · ${
                           request.nodeConfirmed
-                            ? text('手机已确认', 'Phone confirmed')
-                            : text('待手机确认', 'Waiting on phone')
+                            ? text('设备已确认', 'Device confirmed')
+                            : text('待设备确认', 'Waiting for device confirmation')
                         }`
                       : text('局域网配对请求', 'LAN pairing request')}
                   </span>
                   {request.via === 'public' && state.node.fingerprintGroups ? (
                     <span className="dsrc-pending-fp" title={state.node.fingerprint}>
-                      {`${text('指纹', 'FP')} ${state.node.fingerprintGroups}`}
+                      {`${text('安全指纹', 'Security fingerprint')} ${state.node.fingerprintGroups}`}
                     </span>
                   ) : null}
                 </div>
@@ -332,7 +332,7 @@ export function AuthorizedDevicesSection({
                   <span className="dsrc-pending-sub">{text('自建服务器配对请求', 'Self-hosted pairing')}</span>
                   {state.node.fingerprintGroups ? (
                     <span className="dsrc-pending-fp" title={state.node.fingerprint}>
-                      {`${text('指纹', 'FP')} ${state.node.fingerprintGroups}`}
+                      {`${text('安全指纹', 'Security fingerprint')} ${state.node.fingerprintGroups}`}
                     </span>
                   ) : null}
                 </div>
@@ -378,7 +378,7 @@ export function AuthorizedDevicesSection({
           <span className="dsrc-empty-icon">
             <PhoneGlyphIcon />
           </span>
-          <span>{text('尚未配对手机', 'No phones paired')}</span>
+          <span>{text('尚未配对设备', 'No devices paired')}</span>
           <span className="dsrc-note">
             {text('在电脑上确认配对后，可在这里管理设备。', 'Approve a pairing request to manage devices here.')}
           </span>
@@ -398,8 +398,8 @@ export function AuthorizedDevicesSection({
         open={confirmRevokeAll}
         title={text('撤销全部设备？', 'Revoke all devices?')}
         description={text(
-          `确定撤销全部 ${state.devices.length} 台设备的授权？所有已授权手机都需要重新配对。`,
-          `Revoke authorization for all ${state.devices.length} devices? All paired phones will need to pair again.`,
+          `确定撤销全部 ${state.devices.length} 台设备的授权？所有已授权设备都需要重新配对。`,
+          `Revoke authorization for all ${state.devices.length} devices? All paired devices will need to pair again.`,
         )}
         confirmLabel={text('撤销全部', 'Revoke all')}
         cancelLabel={text('取消', 'Cancel')}

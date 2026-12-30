@@ -27,14 +27,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,10 +134,7 @@ class PreviewActivity : ComponentActivity() {
                 modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = {
-                    val active = engine
-                    if (active != null && active.canGoBack()) active.goBack() else finish()
-                }) {
+                IconButton(onClick = onBackPressedDispatcher::onBackPressed) {
                     Icon(
                         painter = painterResource(R.drawable.ic_arrow_back),
                         contentDescription = stringResource(R.string.action_back),
@@ -153,6 +151,11 @@ class PreviewActivity : ComponentActivity() {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (previewError != null && engine?.canGoBack() == true) {
+                    TextButton(onClick = { finish() }, colors = ButtonDefaults.textButtonColors(contentColor = deviceAccent)) {
+                        Text(stringResource(R.string.preview_action_back_to_session))
+                    }
+                }
                 val externalEnabled = canOpenInBrowser()
                 IconButton(onClick = { openInBrowser() }, enabled = externalEnabled) {
                     Icon(
@@ -200,23 +203,18 @@ class PreviewActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                     )
                     previewError?.let { message ->
-                        ErrorOverlay(
-                            message = message,
-                            onRetry = { retryPreview() },
-                            onBack = { finish() },
+                        StatusOverlay(
                             title = stringResource(R.string.preview_error_title),
-                            backLabel = stringResource(R.string.preview_action_back_to_session),
-                            iconRes = R.drawable.ic_error_file,
+                            message = message,
+                            actionLabel = stringResource(R.string.session_action_reload),
+                            onAction = ::retryPreview,
                         )
                     }
                 } else {
-                    ErrorOverlay(
-                        message = invalidLaunchMessage ?: stringResource(R.string.preview_error_unable_to_open),
-                        onRetry = null,
-                        onBack = { finish() },
-                        title = stringResource(R.string.preview_error_title),
-                        backLabel = stringResource(R.string.preview_action_back_to_session),
-                        iconRes = R.drawable.ic_error_file,
+                    StatusOverlay(
+                        title = invalidLaunchMessage ?: stringResource(R.string.preview_error_unable_to_open),
+                        actionLabel = stringResource(R.string.preview_action_back_to_session),
+                        onAction = { finish() },
                     )
                 }
             }
@@ -279,7 +277,8 @@ class PreviewActivity : ComponentActivity() {
     internal fun onLoadError(errorCode: Int) {
         mainHandler.post {
             previewProgressVisible = false
-            previewError = getString(R.string.preview_error_load_failed, errorCode)
+            android.util.Log.w("DshCarryPreview", "Load failed (code=$errorCode)")
+            previewError = getString(R.string.preview_error_load_failed)
         }
     }
 

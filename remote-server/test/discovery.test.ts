@@ -286,8 +286,9 @@ test('HEAD requests are served without a body and the landing page is self-conta
       assert.equal(page.headers.get('cache-control'), 'no-store')
       assert.match(page.headers.get('content-security-policy') ?? '', /default-src 'none'/u)
       assert.match(page.text, /DSH Remote/u)
-      assert.match(page.text, /确认是本机/u)
-      assert.match(page.text, /目标主机指纹/u)
+      assert.match(page.text, /确认指纹一致/u)
+      assert.match(page.text, /Confirm Match/u)
+      assert.match(page.text, /id="host-fp"/u)
       assert.doesNotMatch(page.text, /id="code"/u)
       assert.doesNotMatch(page.text, /\b\d{8}\b/u, 'the pairing page must not render an eight-digit short code')
     }

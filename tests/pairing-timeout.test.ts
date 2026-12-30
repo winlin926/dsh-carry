@@ -15,8 +15,7 @@ it('times out ambiguous pairing requests after 30 seconds and leaves a retry ava
   const elements: Record<string, ReturnType<typeof element>> = {
     confirm: element(),
     state: element(),
-    error: element(),
-    progress: element(),
+    detail: element(),
     enter: element(),
     language: element(),
   }

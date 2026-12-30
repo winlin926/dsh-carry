@@ -153,7 +153,7 @@ internal class GeckoSessionEngine(
                 }
                 "publicEntry" -> if (activeBridgePort === port) host.confirmPublicEntry()
                 "accessRevoked" -> if (activeBridgePort === port) host.onAccessRevoked()
-                "entryError" -> host.onEntryError(payload.optString("page") == "revoked")
+                "entryError" -> host.onEntryError(payload.optString("page"))
                 "openHostList" -> if (payload.optBoolean("pick")) host.pickHost() else host.returnToHostList()
                 "directSample" -> host.onDirectSample(
                     payload.optLong("id"),
@@ -388,7 +388,7 @@ internal class GeckoSessionEngine(
                     // Security invariant: never bypass TLS/certificate errors.
                     host.onSslError()
                 } else {
-                    host.onPageError(host.getString(R.string.session_error_load_failed, error.code))
+                    host.onPageError(error.code)
                 }
                 return null
             }

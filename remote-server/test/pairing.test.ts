@@ -533,7 +533,7 @@ async function fetchPairingPage(): Promise<string> {
 
 test('the pairing page never renders the eight-digit comparison code', async () => {
   const html = await fetchPairingPage()
-  assert.match(html, /<style>[\s\S]*?\.card\s*\{/u)
+  assert.match(html, /<style>[\s\S]*?\.fingerprint\s*\{/u)
   // The transport field is v1 compatibility only; the phone page must not show it.
   assert.doesNotMatch(html, /verificationCode/u)
   assert.doesNotMatch(html, /id="code"/u)
@@ -541,8 +541,8 @@ test('the pairing page never renders the eight-digit comparison code', async () 
   assert.doesNotMatch(html, /\b\d{8}\b/u, 'no eight-digit numeric run may appear in the page')
 
   // The trust anchor is computed locally from the QR key parameter.
-  assert.match(html, /确认是本机/u)
-  assert.match(html, /目标主机指纹/u)
+  assert.match(html, /确认指纹一致/u)
+  assert.match(html, /核对安全指纹/u)
   assert.match(html, /hostIdentityKey/u)
   assert.match(html, /crypto\.subtle\.digest\('SHA-256'/u)
   assert.match(html, /fromB64url/u)
@@ -553,7 +553,7 @@ test('the relay page retries the config read and follows server pairing status e
   const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
   assert.ok(script)
   const key = randomIdentityKey()
-  const host = hostIdentityFromKey(key)
+  const host = { ...hostIdentityFromKey(key), name: 'Test computer' }
   const ticket = randomToken()
   const relay = generateKeyPairSync('x25519')
   const relayPublicKey = relay.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url')
@@ -671,7 +671,7 @@ test('the relay page retries the config read and follows server pairing status e
     assert.deepEqual(calls, ['/v1/config', '/v1/config', claimPath])
     assert.equal(get('retry').hidden, true)
     if (outcome === 'claim-lost') {
-      assert.match(get('status').textContent, /No pairing result arrived/u)
+      assert.match(get('status').textContent, /No Pairing Result/u)
       assert.equal(get('retry').onclick, null)
       window.dispatchEvent(new Event('online'))
       document.dispatchEvent(new Event('visibilitychange'))
@@ -680,7 +680,10 @@ test('the relay page retries the config read and follows server pairing status e
       continue
     }
     assert.equal(document.documentElement.lang, 'en')
-    assert.equal(get('host-fp').textContent.replace(/-/g, '').toLowerCase(), host.fingerprint)
+    assert.equal(get('confirm-name').textContent, 'Test computer')
+    assert.equal(get('node-name').textContent, 'Test relay')
+    assert.equal(get('trust').hidden, false)
+    assert.equal(get('host-fp').textContent.replace(/[-\n]/g, '').toLowerCase(), host.fingerprint)
     assert.equal(get('approve').disabled, false)
     assert.equal(timers.size, 1)
 
@@ -711,6 +714,9 @@ test('the relay page retries the config read and follows server pairing status e
     assert.equal(opened, outcome === 'complete' ? '/' : '')
     assert.equal(get('approve').disabled, true)
     assert.equal(get('retry').hidden, true)
+    assert.equal(get('trust').hidden, true)
+    assert.equal(get('confirm').hidden, true)
+    assert.equal(get('actions').hidden, true)
     if (outcome === 'expired') assert.match(get('status').textContent, /已失效/u)
     if (outcome === 'rejected') assert.match(get('status').textContent, /已被拒绝/u)
     assert.equal(timers.size, 0)
@@ -836,7 +842,11 @@ test('pairing.js auto-detects readable device name from userAgent and syncs dsh-
       }),
   })
   assert.equal(get('device-name').value, 'iPhone · Safari')
+  get('device-name').value = 'My phone'
+  get('device-name').oninput()
   get('language').onclick?.()
+  assert.equal(storage.get('dsh-pairing-device-name'), 'My phone')
+  assert.equal(get('device-name').value, 'My phone')
   assert.equal(storage.get('dsh-rc-language'), 'en')
   assert.equal(document.documentElement.lang, 'en')
 })
@@ -1257,7 +1267,7 @@ test('pairing.js rejects an invalid device name before clearing the QR hash and 
   assert.equal(cleared, 1, 'the QR hash is cleared only after client validation passes')
   assert.equal(location.hash, '')
   assert.equal(claimCalls()[0]!.body.client.name, '中'.repeat(64))
-  assert.equal(get('status').textContent, '设备名称或配对参数无效，请检查后重试。')
+  assert.equal(get('status').textContent, '配对请求无效')
   assert.doesNotMatch(get('status').textContent, /未收到配对结果/u)
   assert.equal(sandbox.__pairingTest.deviceNameIssue(''), 'deviceNameEmpty')
   assert.equal(sandbox.__pairingTest.deviceNameIssue('中'.repeat(64)), null)
@@ -1265,7 +1275,7 @@ test('pairing.js rejects an invalid device name before clearing the QR hash and 
   assert.equal(sandbox.__pairingTest.resultMessage({ code: 'INVALID_REQUEST' }), 'invalidRequest')
   assert.match(sandbox.__pairingTest.copy.deviceNameEmpty[1], /Enter a device name/u)
   assert.match(sandbox.__pairingTest.copy.deviceNameTooLong[1], /at most 64 characters/u)
-  assert.match(sandbox.__pairingTest.copy.invalidRequest[1], /Invalid device name/u)
+  assert.match(sandbox.__pairingTest.copy.invalidRequest[1], /Invalid Pairing Request/u)
 
   // Clearing the name is a client-side input error too: keep the hash for correction and do not claim.
   const clearedBeforeBlank = cleared
@@ -1278,7 +1288,7 @@ test('pairing.js rejects an invalid device name before clearing the QR hash and 
   assert.equal(claimCalls().length, 1)
 })
 
-test('pairing.js reports a clear X25519-unavailable message instead of a generic identity failure', async () => {
+test('pairing.js gives an actionable browser update hint when X25519 is unavailable', async () => {
   const html = await fetchPairingPage()
   const script = /<script>([\s\S]*?)<\/script>/u.exec(html)?.[1]
   assert.ok(script)
@@ -1344,12 +1354,15 @@ test('pairing.js reports a clear X25519-unavailable message instead of a generic
   }
   assert.ok(failure, 'loadIdentity must fail when X25519 is unavailable')
   assert.equal(failure.code, 'X25519_UNAVAILABLE')
-  assert.match(sandbox.__pairingTest.copy.x25519Unavailable[0], /X25519/u)
-  assert.match(sandbox.__pairingTest.copy.x25519Unavailable[1], /X25519/u)
+  assert.match(sandbox.__pairingTest.copy.update[1], /Update your browser/u)
 
-  await sandbox.__pairingTest.connect({ ticket: randomToken(), hostIdentityKey: randomIdentityKey() })
-  assert.match(get('status').textContent, /X25519/u)
-  assert.equal(get('confirm').hidden, true)
+  for (const subtle of [sandbox.crypto.subtle, undefined]) {
+    sandbox.crypto.subtle = subtle
+    await sandbox.__pairingTest.connect({ ticket: randomToken(), hostIdentityKey: randomIdentityKey() })
+    assert.equal(get('status').textContent, '浏览器不支持配对')
+    assert.match(get('detail').textContent, /更新浏览器/u)
+    assert.equal(get('confirm').hidden, true)
+  }
 })
 
 test('retried Host decisions receive terminal acknowledgements after an acknowledgement was lost', async () => {

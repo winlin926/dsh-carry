@@ -78,7 +78,7 @@ ingress:
 1. Open **Remote Control → Remote Access → Custom domain** and enter `https://dsh.example.com` without a path.
 2. Click **Enable** for the first domain. For another domain, click **Add**, then **Use** beside the saved address.
 3. Click **Check**. `dsh-carry` probes `https://dsh.example.com/.well-known/dsh-remote` and confirms the responding host fingerprint matches your computer.
-4. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Automatic** above it. Use cellular data to verify access from another network. Match the **host fingerprint** on both screens, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
+4. Back in **Connection & Devices**, scan the QR code once the pairing card shows **Automatic** above it. Use cellular data to verify access from another network. Match the **security fingerprint** on both screens, tap **Confirm Match** on your phone, then verify the device name under **Devices** and click **Allow** on your computer.
 
 ## Troubleshooting & Network Notes
 

@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import * as Plugin from '../src/index.js'
 import { Gateway, MANAGE_PATH, REMOTE_MARK } from '../src/gateway.js'
 import { IDLE_MS, MAX_DEVICES, PairingService } from '../src/pairing.js'
-import { deniedPage, pairingPage } from '../src/pages.js'
+import { appUpgradeRequiredPage, deniedPage, unavailablePage } from '../src/pages.js'
 
 const OWNER = { principal: { kind: 'owner' } } as Connection.PeerScope
 const cleanup: Array<() => unknown> = []
@@ -222,21 +222,19 @@ it('loads with default preferences when the file is damaged, and refuses forward
   }
 })
 
-it('paints every page with the one built-in accent colour', () => {
-  const node = {
-    name: 'DeepSeek Harness',
-    kind: 'gateway' as const,
-    fingerprint: 'e5029063f54829c639dac06e7a3de8cd',
-    fingerprintGroups: 'E502-9063-F548-29C6-39DA-C06E-7A3D-E8CD',
-    protocol: 1,
+it('keeps the landing hints for older apps while distinguishing authorization failures', () => {
+  for (const [reason, marker, title] of [
+    ['revoked', 'revoked', '授权已撤销'],
+    ['lan', 'denied', '未获局域网授权'],
+    ['unpaired', 'denied', '需要重新配对'],
+  ] as const) {
+    const page = deniedPage(reason, 'zh')
+    expect(page).toContain('data-dsh-carry-page="' + marker + '"')
+    expect(page).toContain('<h1>' + title + '</h1>')
+    expect(page).not.toContain('自定义域名')
   }
-  for (const html of [
-    pairingPage(),
-    pairingPage(node),
-    deniedPage(),
-    deniedPage('设备名与配对页不一致，本次配对已拒绝。'),
-  ]) {
-    expect(html).toMatch(/--rc-accent:\s*#D97757\s*;/)
-    expect(html).not.toContain('data-rc-accent')
-  }
+  expect(deniedPage('revoked', 'en')).toContain('<title>Device access revoked</title>')
+  expect(unavailablePage('zh')).toContain('<title>电脑暂时没有响应</title>')
+  expect(appUpgradeRequiredPage('<1>', '2&3')).toContain('当前 v&lt;1&gt;')
+  expect(appUpgradeRequiredPage('<1>', '2&3')).toContain('最低 v2&amp;3')
 })

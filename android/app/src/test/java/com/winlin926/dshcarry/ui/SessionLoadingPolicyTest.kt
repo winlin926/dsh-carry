@@ -2,6 +2,7 @@ package com.winlin926.dshcarry.ui
 
 import com.winlin926.dshcarry.engine.BootStage
 import com.winlin926.dshcarry.engine.SessionBootState
+import com.winlin926.dshcarry.ui.SessionPagePolicy.Landing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,10 +16,14 @@ class SessionLoadingPolicyTest {
         assertTrue(SessionBackPolicy.returnFromFailure(false, false, true))
         assertFalse(SessionBackPolicy.returnFromFailure(true, true, false))
         assertFalse(SessionBackPolicy.returnFromFailure(false, false, false))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("502 Bad Gateway"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("设备尚未授权"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Device access revoked"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("我的电脑 · dsh-carry"))
+    }
+
+    @Test
+    fun explicitEntryErrorsKeepAuthorizationAndAvailabilitySeparate() {
+        assertEquals(SessionFailure.UNPAIRED, SessionPagePolicy.entryError("denied", lan = false).failure)
+        assertEquals(SessionFailure.LAN_DENIED, SessionPagePolicy.entryError("denied", lan = true).failure)
+        assertEquals(SessionFailure.REVOKED, SessionPagePolicy.entryError("revoked", lan = true).failure)
+        assertEquals(SessionFailure.UNAVAILABLE, SessionPagePolicy.entryError("unavailable", lan = false).failure)
     }
 
     private val origin = "https://dsh2.sanlin.xin"
@@ -56,32 +61,20 @@ class SessionLoadingPolicyTest {
 
     @Test
     fun serverRenderedDenialAndUnavailableTitlesAreNotWorkspaceHome() {
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("设备尚未授权"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Device not authorized"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("需要重新连接"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Connect again"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("电脑暂时没有响应"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("  Your computer is not responding  "))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("连接 DeepSeek Harness"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("Connect to DeepSeek Harness"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("DSH Remote 配对"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("Pair with DSH Remote"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("DSH Remote"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("我的电脑 · dsh-carry"))
-        assertEquals(SessionPagePolicy.Landing.SERVICE, SessionPagePolicy.landingTitle("My Computers · dsh-carry"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("502 Bad Gateway"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("504 Gateway Time-out"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("503 Service Unavailable"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("403 Forbidden"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Error 522"))
-        assertEquals(SessionPagePolicy.Landing.FAILURE, SessionPagePolicy.landingTitle("Bad Gateway"))
-        assertTrue(SessionPagePolicy.isAuthFailureTitle("设备尚未授权"))
-        assertTrue(SessionPagePolicy.isAuthFailureTitle("Device access revoked"))
-        assertTrue(SessionPagePolicy.isAuthFailureTitle("  Connect again  "))
-        assertFalse(SessionPagePolicy.isAuthFailureTitle("502 Bad Gateway"))
-        assertFalse(SessionPagePolicy.isAuthFailureTitle("电脑暂时没有响应"))
-        assertFalse(SessionPagePolicy.isAuthFailureTitle("DeepSeek Harness"))
-        assertFalse(SessionPagePolicy.isAuthFailureTitle(null))
+        fun checkTitles(landing: Landing, vararg titles: String) {
+            for (title in titles) assertEquals(title, landing, SessionPagePolicy.landingTitle(title))
+        }
+        checkTitles(Landing.DENIED, "设备尚未授权", "Device not authorized", "需要重新连接", "  Connect again  ")
+        checkTitles(Landing.REVOKED, "设备授权已撤销", "Device access revoked")
+        checkTitles(Landing.UNAVAILABLE, "电脑暂时没有响应", "  Your computer is not responding  ")
+        checkTitles(
+            Landing.SERVICE, "连接 DeepSeek Harness", "Connect to DeepSeek Harness", "DSH Remote 配对",
+            "Pair with DSH Remote", "DSH Remote", "我的电脑 · dsh-carry", "My Computers · dsh-carry",
+        )
+        checkTitles(
+            Landing.PROXY, "502 Bad Gateway", "504 Gateway Time-out", "503 Service Unavailable",
+            "403 Forbidden", "Error 522", "Bad Gateway",
+        )
         assertNull(SessionPagePolicy.landingTitle("DeepSeek Harness"))
         assertNull(SessionPagePolicy.landingTitle("502.example.com"))
         assertNull(SessionPagePolicy.landingTitle("5020"))

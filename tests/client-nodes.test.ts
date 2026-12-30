@@ -11,7 +11,6 @@ import {
   nodeHost,
   parsePublicNodeAddress,
   publicNodeFingerprint,
-  publicNodeProtocolLabel,
   remoteDiagnostics,
   serviceStateLabel,
   sortPublicNodes,
@@ -142,14 +141,6 @@ describe('publicNodeFingerprint', () => {
   })
 })
 
-describe('publicNodeProtocolLabel', () => {
-  it('distinguishes a v2 node identity from the legacy single-host protocol', () => {
-    expect(publicNodeProtocolLabel(2)).toBe('v2')
-    expect(publicNodeProtocolLabel(1)).toBe('旧版 v1（单主机）')
-    expect(publicNodeProtocolLabel(null)).toBe('协议待确认')
-  })
-})
-
 describe('checkedAtLabel', () => {
   const now = 1_700_000_000_000
 
@@ -265,23 +256,21 @@ describe('node interactions use the documented manage actions', () => {
 
 describe('public node identity copy', () => {
   it('states the trust boundary of a public node verbatim', () => {
-    expect(SOURCE).toContain(
-      '通过 HTTPS 连接该节点。节点或隧道运营者可能看到转发给本机的请求与内容，本插件不提供端到端加密。请只添加你信任的节点。',
-    )
+    expect(SOURCE).toContain('连接使用 HTTPS，未端到端加密。服务器或隧道运营者可能看到转发内容，请只添加可信服务器。')
   })
 
   it('explains an identity change and offers re-confirmation instead of pretending it is healthy', () => {
-    expect(SOURCE).toContain('节点身份已变化，需要重新确认')
-    expect(SOURCE).toContain('原节点指纹')
-    expect(SOURCE).toContain('新节点指纹')
+    expect(SOURCE).toContain('服务器身份已变化，请重新确认')
+    expect(SOURCE).toContain('原服务器指纹')
+    expect(SOURCE).toContain('新服务器指纹')
     expect(SOURCE).toContain('重新确认')
     expect(SOURCE).toContain('当前自建服务器')
   })
 
-  it('shows the v2 node fingerprint and protocol label rather than the legacy host identity', () => {
-    expect(SOURCE).toContain('节点指纹')
-    expect(SOURCE).toContain('旧版 v1（单主机）')
-    expect(SOURCE).toContain('publicNodeProtocolLabel')
+  it('labels only legacy connections alongside the server fingerprint', () => {
+    expect(SOURCE).toContain('服务器指纹')
+    expect(SOURCE).toContain('旧版连接')
+    expect(SOURCE).not.toContain('dsrc-node-protocol')
   })
 
   it('cannot set a node with a pending identity change as the current one', () => {
@@ -291,19 +280,29 @@ describe('public node identity copy', () => {
 })
 
 describe('pairing page', () => {
-  const page = pairingPage()
+  const node = {
+    name: 'Studio <PC>',
+    kind: 'gateway' as const,
+    fingerprint: 'a'.repeat(32),
+    fingerprintGroups: 'AAAA-'.repeat(7) + 'AAAA',
+  }
+  const page = pairingPage({ ...node, protocol: 2 })
 
   it('derives the target host fingerprint locally from the QR public key', () => {
     expect(page).toContain('crypto.subtle.digest')
     expect(page).toContain("params.get('key')")
-    expect(page).toContain('二维码中的主机指纹与这台电脑不一致')
-    expect(page).toContain('目标主机指纹')
-    expect(page).toContain('确认是本机')
+    expect(page).toContain('安全指纹不一致')
+    expect(page).toContain('确认指纹一致')
+    expect(page).toContain('Studio &lt;PC&gt;')
   })
 
-  it('shows the node type without any short verification code', () => {
-    expect(page).toContain('隧道网关')
-    expect(page).toContain('自建服务器')
+  it('only labels legacy connections and never shows short codes', () => {
+    const body = page.split('<script>')[0]!
+    expect(body).toContain('>外网<')
+    expect(body).not.toMatch(/旧版连接|协议版本|>v2</)
+    const service = pairingPage({ ...node, kind: 'service', protocol: 1 }, 'en').split('<script>')[0]!
+    expect(service).toContain('>Self-hosted<')
+    expect(service).toContain('>Legacy connection<')
     expect(page).not.toContain('verificationCode')
     expect(page).not.toContain('8 位')
     expect(page).not.toContain('短码')
@@ -417,7 +416,7 @@ describe('sidebar pairing approvals', () => {
       notifyPendingPairings(waiting, notified, zhLocale)
       notifyPendingPairings(waiting, notified, zhLocale)
       expect(created).toHaveLength(1)
-      expect(created[0]!.title).toBe('新的手机配对请求')
+      expect(created[0]!.title).toBe('新的配对请求')
     } finally {
       setRemotePanelMounted(false)
       vi.unstubAllGlobals()
@@ -655,8 +654,6 @@ describe('client locale localization', () => {
       error: 'Self-hosted servers must use https://.',
     })
     expect(nodeFingerprintGroups(null, en)).toBe('Not reported')
-    expect(publicNodeProtocolLabel(1, en)).toBe('Legacy v1 (single host)')
-    expect(publicNodeProtocolLabel(null, en)).toBe('Unknown protocol')
     expect(nodeCheckStatus({ pending: true, lastCheckAt: null, lastCheckOk: false }, en)).toEqual({
       label: 'Pending check',
       tone: 'warn',

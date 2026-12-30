@@ -86,7 +86,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 ## 外网访问
 
-在电脑端「外网访问」点击「一键开启外网」，优先使用 Tailscale Funnel，其次为 Cloudflare 临时通道。看到「自动选路」后，建议出门前用手机流量扫码，核对两端主机指纹再批准。
+在电脑端「外网访问」点击「一键开启外网」，优先使用 Tailscale Funnel，其次为 Cloudflare 临时通道。看到「自动选路」后，建议出门前用手机流量扫码，核对两端安全指纹再批准。
 
 | 场景 | 方案 |
 | --- | --- |

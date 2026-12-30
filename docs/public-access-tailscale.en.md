@@ -22,7 +22,7 @@ If Funnel is blocked, ask an administrator to grant `"attr": ["funnel"]` for the
 
 Open **Remote Control → Remote Access** and click **Enable remote access**. If you just installed Tailscale, open **Tailscale fixed tunnel** and click **Check again**. Confirm the active entry is Tailscale and the status is **Ready**.
 
-When **Connection & Devices** shows **Automatic**, scan over cellular data. Match the host fingerprints, tap **This is my computer** on your phone, then verify the device name and click **Allow** on the computer. Funnel is public. Approve only your own devices.
+When **Connection & Devices** shows **Automatic**, scan over cellular data. Match the security fingerprints, tap **Confirm Match** on your phone, then verify the device name and click **Allow** on the computer. Funnel is public. Approve only your own devices.
 
 ## Manual forwarding
 

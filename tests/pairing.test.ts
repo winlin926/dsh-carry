@@ -218,8 +218,8 @@ function openPairing(
   const elements = {
     confirm: element(),
     state: element(),
-    error: element(),
-    progress: element(),
+    detail: element(),
+    identity: element(),
     enter: element(),
     language: element(),
     'target-fingerprint': element(),
@@ -436,7 +436,7 @@ it('restores a pending claim after a reload without a hash token and completes p
   expect(paths).toEqual(['/rc/pair/claim'])
   expect(claims).toEqual([{ id: 'pending-reload', key: 'claim-key' }])
   expect(reloaded.elements.confirm.hidden).toBe(true)
-  expect(reloaded.elements.progress.hidden).toBe(false)
+  expect(reloaded.elements.state.textContent).toBe('已连接')
   expect(reloaded.location.replaced).toBe('/')
   expect(session.has('dsh-rc-pending-claim')).toBe(false)
 })
@@ -531,6 +531,9 @@ it.each([
   expect(session.has('dsh-rc-pending-claim')).toBe(false)
   expect(view.elements.enter.hidden).toBe(true)
   expect(view.elements.state.textContent).not.toBe('')
+  expect(view.elements.detail.textContent).not.toContain('权限')
+  view.elements.language.onclick!()
+  expect(view.elements.detail.textContent).not.toContain('permissions')
 })
 
 it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confirmation with %s', async (scenario) => {
@@ -562,14 +565,19 @@ it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confir
     hash,
   )
   await view.ready
-  const { confirm, state, error, progress } = view.elements
+  const { confirm, state, detail, identity } = view.elements
   expect(view.location.hash).toBe(hash)
   expect(requests).toEqual([])
   expect(confirm.disabled).toBe(scenario !== 'valid')
   if (scenario === 'valid') {
+    expect(identity.hidden).toBe(false)
+    expect(confirm.hidden).toBe(false)
+    expect(state.textContent).toBe('核对安全指纹')
+    expect(view.elements['target-fingerprint'].textContent.split('\n')).toHaveLength(2)
     await confirm.onclick!()
     expect(view.location.hash).toBe('')
-    expect(progress.hidden).toBe(false)
+    expect(identity.hidden).toBe(true)
+    expect(state.textContent).toBe('已连接')
     expect(requests).toHaveLength(2)
     expect(requests[0]).toMatchObject({ token: 'scan-token', model: '', fingerprint })
     expect((requests[0] as { retryKey?: string }).retryKey).toMatch(/^[A-Za-z0-9_-]{8,128}$/)
@@ -577,10 +585,13 @@ it.each(['valid', 'wrong key', 'missing token'] as const)('handles public confir
     expect(view.location.replaced).toBe('/')
   } else if (scenario === 'wrong key') {
     expect(confirm.onclick).toBeUndefined()
-    expect(error.textContent).toContain('主机指纹与这台电脑不一致')
+    expect(state.textContent).toBe('安全指纹不一致')
+    expect(identity.hidden).toBe(true)
+    expect(confirm.hidden).toBe(true)
   } else {
     expect(confirm.hidden).toBe(true)
-    expect(state.textContent).toContain('扫描新的二维码')
+    expect(state.textContent).toBe('二维码已失效')
+    expect(detail.textContent).toContain('新二维码')
   }
 })
 
@@ -611,7 +622,8 @@ it.each(['request', 'claim'] as const)(
     await view.ready
     const { enter, state } = view.elements
     expect(view.location.hash).toBe('')
-    expect(state.textContent).toContain('请留在此页点「重新检查连接」')
+    expect(state.textContent).toBe('暂时无法连接')
+    expect(view.elements.detail.textContent).toContain('请留在此页')
     expect(enter.hidden).toBe(false)
     await enter.onclick!()
     expect(view.location.replaced).toBe('/')
@@ -665,7 +677,8 @@ it('pauses while hidden and resumes the same claim once, keeping the language ch
   view.elements.language.onclick!()
   await view.elements.enter.onclick!()
   expect(view.document.documentElement.lang).toBe('en')
-  expect(view.elements.state.textContent).toContain('Waiting for approval')
+  expect(view.elements.state.textContent).toContain('Approve on Your Computer')
+  expect(view.elements.detail.textContent).toContain('same permissions')
   expect([...view.stored]).toEqual([['dsh-rc-language', 'en']])
   expect(polls).toHaveLength(1)
   view.setHidden(false)
@@ -697,7 +710,7 @@ it.each([-120_000, 120_000])('uses the gateway expiry decision with a phone cloc
   expect(view.timers.size).toBe(1)
   view.setHidden(true)
   view.setHidden(false)
-  await expect.poll(() => view.elements.state.textContent).toContain('pairing request is no longer valid')
+  await expect.poll(() => view.elements.state.textContent).toBe('Pairing Request No Longer Valid')
   expect(view.elements.enter.hidden).toBe(true)
   expect(view.timers.size).toBe(0)
   expect(polls).toBe(2)
@@ -783,7 +796,7 @@ it('cannot approve a public pairing until the browser confirms this host', () =>
   expect(service.requests()).toEqual([
     expect.objectContaining({ id: unconfirmed.id, via: 'public', nodeConfirmed: false }),
   ])
-  expect(() => service.approve(unconfirmed.id)).toThrow('浏览器还没有确认本机指纹')
+  expect(() => service.approve(unconfirmed.id)).toThrow('请先在浏览器中确认安全指纹')
   expect(service.requests()).toHaveLength(1)
   // A LAN request needs no browser confirmation, and a public one may carry it.
   const lan = service.request(service.issue().token, 'Android', '192.168.1.23:5173')

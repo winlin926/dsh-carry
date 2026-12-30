@@ -401,12 +401,6 @@ export type NodeTone = 'ok' | 'warn' | 'danger' | 'neutral'
 export function publicNodeFingerprint(node: Pick<PublicNode, 'node' | 'fingerprint'>): string | null {
   return node.node?.fingerprint ?? node.fingerprint
 }
-/** The protocol tag tells a v2 node apart from a v1 single-host gateway without opening the row. */
-export function publicNodeProtocolLabel(protocol: number | null, locale?: Pick<ClientLocale, 'resolveText'>): string {
-  if (protocol === 2) return 'v2'
-  if (protocol === 1) return clientText(locale, '旧版 v1（单主机）', 'Legacy v1 (single host)')
-  return clientText(locale, '协议待确认', 'Unknown protocol')
-}
 export function nodeCheckStatus(
   node: Pick<PublicNode, 'pending' | 'lastCheckAt' | 'lastCheckOk'>,
   locale?: Pick<ClientLocale, 'resolveText'>,

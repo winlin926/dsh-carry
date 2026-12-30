@@ -155,13 +155,13 @@
     <string name="host_detail_rename_title">Rename device</string>
     <string name="host_detail_rename_placeholder">Device name</string>
     <string name="host_route_fastest_suffix"> · Fastest</string>
-    <string name="host_detail_label_fingerprint">Fingerprint</string>
+    <string name="host_detail_label_fingerprint">Security fingerprint</string>
     <string name="host_detail_copied">Address copied</string>
     <string name="host_detail_copy_failed">Could not copy the address</string>
     <string name="session_snapshot_resuming">Resuming…</string>
     <string name="hostlist_manual_dialog_label">Pairing link or device address</string>
     <string name="hostlist_error_empty">Enter a pairing link or device address.</string>
-    <string name="hostlist_error_invalid_pairing">Invalid pairing link. Paste the complete /pair link and try again.</string>
+    <string name="hostlist_error_invalid_pairing">Paste the full pairing link or scan the code again.</string>
     <string name="hostlist_error_invalid_address">Invalid address. Enter a valid device address.</string>
     <string name="hostlist_error_read_failed">Could not read saved computers. The original data has been preserved.</string>
     <string name="hostlist_error_rename_failed">Rename failed. Please try again.</string>
@@ -186,21 +186,19 @@
 
     <!-- Preview -->
     <string name="preview_error_invalid_origin">Invalid preview origin</string>
-    <string name="preview_error_invalid_url">Invalid preview URL or it does not belong to the current host</string>
+    <string name="preview_error_invalid_url">Invalid preview address for this computer</string>
     <string name="preview_open_in_browser">Open in browser</string>
     <string name="preview_title_default">Preview</string>
     <string name="preview_error_title">Unable to load preview</string>
     <string name="preview_action_back_to_session">Back to session</string>
     <string name="preview_error_unable_to_open">Unable to open preview</string>
     <string name="preview_error_ssl">Unsecure connection blocked</string>
-    <string name="preview_error_load_failed">Could not load the preview file (error %1$d). The service on your computer may have restarted or the file may have been removed.</string>
+    <string name="preview_error_load_failed">Check that the file is still on your computer.</string>
 
     <!-- Session WebView -->
     <string name="session_error_unable_to_open">Unable to open page</string>
-    <string name="session_error_invalid_pairing">Invalid pairing link. Scan the QR code again or paste the complete /pair link.</string>
-    <string name="session_error_invalid_origin">Invalid host address. Scan the code or enter the address again.</string>
-    <string name="session_error_missing_address">Missing pairing URL or origin</string>
-    <string name="session_error_load_failed">Page failed to load (%1$d). Check your network connection and try again.</string>
+    <string name="session_error_invalid_origin">Invalid Computer Address</string>
+    <string name="session_error_missing_address">Missing Computer Address</string>
     <string name="session_toast_download_blocked">Download blocked</string>
     <string name="session_download_description">DSH Carry</string>
     <string name="session_download_saved">Saved to Downloads</string>
@@ -209,13 +207,19 @@
     <string name="session_toast_external_app_blocked">Blocked</string>
     <string name="session_toast_no_browser">No browser found</string>
     <string name="session_toast_browser_blocked">Blocked</string>
-    <string name="session_error_title">Connection problem</string>
-    <string name="session_error_offline_title">Can’t reach computer</string>
-    <string name="session_error_offline_message">The computer isn’t responding. Make sure the DSH Carry plugin is running and the network is reachable.</string>
-    <string name="session_error_ssl_title">Certificate verification failed</string>
-    <string name="session_error_ssl_message">The target’s HTTPS certificate is untrusted or expired. The connection was stopped to keep your session safe.</string>
-    <string name="session_error_pairing_title">Pairing link expired</string>
-    <string name="session_error_pairing_message">This pairing credential is expired or invalid. Generate a new QR code on your computer and try again.</string>
+    <string name="session_error_offline_title">Can’t Connect to Computer</string>
+    <string name="session_error_ssl_title">Can’t Verify Certificate</string>
+    <string name="session_error_pairing_title">Invalid Pairing Link</string>
+    <string name="session_route_unavailable">Connection Unavailable</string>
+    <string name="session_no_response">Computer Not Responding</string>
+    <string name="session_check_computer">Check DeepSeek Harness on your computer.</string>
+    <string name="session_scan_again">Scan a new QR code on your computer.</string>
+    <string name="session_pair_again">Pair Again</string>
+    <string name="session_revoked">Access Revoked</string>
+    <string name="session_lan_denied">No Local Network Access</string>
+    <string name="session_scan_same_computer">Scan a new QR code on the same computer.</string>
+    <string name="update_installed">Installed %1$s</string>
+    <string name="update_minimum">Minimum %1$s</string>
     <string name="session_action_reload">Reload</string>
     <string name="session_action_back_to_hosts">Back to devices</string>
 
@@ -305,9 +309,9 @@
     <string name="update_notify_ready_title">DSH Carry v%1$s is ready</string>
     <string name="update_notify_ready_text">Tap to install the verified update.</string>
     <string name="pick_read_failed">Could not read %1$d file(s). Check storage and try again.</string>
-    <string name="session_engine_error">The page stopped responding. Reload to reopen it.</string>
+    <string name="session_engine_error">Page Not Responding</string>
     <string name="update_required_title">App update required</string>
-    <string name="update_required_message">The computer plugin requires DSH Carry %2$s or newer (installed: %1$s). Update in place to keep your paired hosts and continue.</string>
+    <string name="update_required_message">Installed %1$s. Version %2$s or later is required.</string>
     <string name="update_required_action">Update now</string>
     <string name="update_switch_host_action">Switch device</string>
     <string name="update_preparing_on_host">Your computer is preparing the APK…</string>

@@ -28,38 +28,41 @@ internal object SessionPagePolicy {
         return path == "/pair" || path.startsWith("/pair/")
     }
 
-    enum class Landing { SERVICE, FAILURE }
+    enum class Landing(val failure: SessionFailure? = null) {
+        SERVICE,
+        PROXY(SessionFailure.OFFLINE),
+        DENIED(SessionFailure.UNPAIRED),
+        LAN_DENIED(SessionFailure.LAN_DENIED),
+        REVOKED(SessionFailure.REVOKED),
+        UNAVAILABLE(SessionFailure.UNAVAILABLE),
+    }
+
+    fun entryError(page: String, lan: Boolean): Landing = when (page) {
+        "revoked" -> Landing.REVOKED
+        "unavailable" -> Landing.UNAVAILABLE
+        "denied" -> if (lan) Landing.LAN_DENIED else Landing.DENIED
+        else -> Landing.PROXY
+    }
 
     /** A title is a display hint for older gateways and reverse proxies. */
     fun landingTitle(title: String?): Landing? {
         val value = title?.trim()?.lowercase(Locale.ROOT) ?: return null
-        return when {
-            value in SERVICE_TITLES -> Landing.SERVICE
-            value in FAILURE_TITLES || HTTP_ERROR_STATUS_TITLE.matches(value) -> Landing.FAILURE
-            else -> null
+        return when (value) {
+            in SERVICE_TITLES -> Landing.SERVICE
+            "设备尚未授权", "device not authorized", "需要重新连接", "connect again" -> Landing.DENIED
+            "设备授权已撤销", "device access revoked" -> Landing.REVOKED
+            "电脑暂时没有响应", "your computer is not responding" -> Landing.UNAVAILABLE
+            in PROXY_TITLES -> Landing.PROXY
+            else -> if (HTTP_ERROR_STATUS_TITLE.matches(value)) Landing.PROXY else null
         }
     }
-
-    fun isAuthFailureTitle(title: String?): Boolean =
-        title?.trim()?.lowercase(Locale.ROOT) in AUTH_FAILURE_TITLES
 
     private val SERVICE_TITLES = setOf(
         "连接 deepseek harness", "connect to deepseek harness", "dsh remote 配对", "pair with dsh remote",
         "dsh remote", "我的电脑 · dsh-carry", "my computers · dsh-carry",
     )
 
-    private val AUTH_FAILURE_TITLES = setOf(
-        "设备尚未授权",
-        "设备授权已撤销",
-        "device access revoked",
-        "device not authorized",
-        "需要重新连接",
-        "connect again",
-    )
-
-    private val FAILURE_TITLES = AUTH_FAILURE_TITLES + setOf(
-        "电脑暂时没有响应",
-        "your computer is not responding",
+    private val PROXY_TITLES = setOf(
         "bad request",
         "unauthorized",
         "forbidden",

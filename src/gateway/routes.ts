@@ -219,12 +219,8 @@ export class GatewayRoutes {
         if (publicRequest) {
           const expected = this.hostIdentity()?.fingerprint
           if (!expected || String(input.fingerprint ?? '') !== expected) {
-            const reason = '配对页面的主机指纹与这台电脑不一致，请重新打开配对页。'
-            this.options.pairing.reportFailure(
-              '',
-              reason,
-              'The host fingerprint does not match. Reopen the pairing page.',
-            )
+            const reason = '安全指纹不一致，请重新扫码。'
+            this.options.pairing.reportFailure('', reason, 'The security fingerprint does not match. Scan again.')
             json(res, 403, { error: reason, code: 'fingerprint_mismatch' })
             return
           }
@@ -410,15 +406,9 @@ export class GatewayRoutes {
     if (revoked) res.setHeader('x-dsh-access', 'revoked')
     if (req.headers.accept?.includes('text/html') && req.method === 'GET') {
       // A fallback landing without a LAN authorization is told to scan again on this same computer.
-      const language = pageLanguage(req)
-      const reason =
-        url.searchParams.get('rc') === 'lan'
-          ? language === 'en'
-            ? 'This device has no LAN authorization for this computer.'
-            : '这台设备没有这台电脑的局域网授权，不能从外网连接自动切换。'
-          : undefined
+      const reason = revoked ? 'revoked' : url.searchParams.get('rc') === 'lan' ? 'lan' : 'unpaired'
       res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(deniedPage(reason, language, revoked))
+      res.end(deniedPage(reason, pageLanguage(req)))
     } else json(res, 403, { error: '设备尚未配对或授权已撤销。', code: 'unpaired' })
     req.resume()
   }

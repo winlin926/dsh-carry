@@ -1000,7 +1000,7 @@ export class HostController {
     if (String(input.name ?? '') !== pending.name)
       reject('设备名与配对页不一致，本次配对已拒绝。', 'Pairing declined because the device name did not match.')
     if (String(input.fingerprint ?? '') !== this.options.hostIdentity.fingerprint)
-      reject('主机指纹与配对页不一致，本次配对已拒绝。', 'Pairing declined because the host fingerprint did not match.')
+      reject('安全指纹不一致，已拒绝配对。', 'Pairing declined because the security fingerprint did not match.')
     this.pairing.approve(id)
   }
 

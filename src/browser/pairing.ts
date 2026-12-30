@@ -1,5 +1,5 @@
 export default async function runPairing(
-  words: Record<'zh' | 'en', Record<string, string>>,
+  words: typeof import('../pages/pairing-script.js').pairingCopy,
   language: 'zh' | 'en',
   fingerprint: string | null,
   nodePublicKey: string | null,
@@ -8,15 +8,28 @@ export default async function runPairing(
   const state = byId('state'),
     enter = byId('enter'),
     confirm = document.getElementById('confirm') as HTMLButtonElement | null,
-    error = byId('error'),
+    detail = byId('detail'),
+    identity = document.getElementById('identity') as HTMLDetailsElement | null,
     languageButton = byId('language')
   const params = new URLSearchParams(location.hash.slice(1))
   let token = params.get('pair')
   const pinned = params.get('key') || nodePublicKey
 
-  let status = 'checking',
-    verificationError: string | undefined,
-    retry = false
+  type CopyKey = keyof typeof words.zh
+  const hints: Partial<Record<CopyKey, CopyKey>> = {
+    pending: 'authority',
+    network: 'stay',
+    busy: 'later',
+    qrInvalid: 'rescan',
+    expired: 'rescan',
+    rejected: 'ask',
+    unknown: 'checkRequests',
+    mismatch: 'rescan',
+    verifyHttps: 'setup',
+    verifyUnavailable: 'browser',
+  }
+  let status: CopyKey = 'checking'
+  const canRetry = () => status === 'network' || status === 'busy'
   type Claim = { id: string; key: string }
   let claim: Claim | undefined,
     timer: ReturnType<typeof setTimeout> | undefined,
@@ -69,17 +82,32 @@ export default async function runPairing(
   }
   function render() {
     const copy = words[language]
-    state.textContent = copy[status] ?? status
-    enter.hidden = !retry
-    enter.textContent = copy.retry!
-    if (verificationError) error.textContent = copy[verificationError]!
+    const compare = status === 'compare'
+    const pending = status === 'pending'
+    state.textContent = copy[status]
+    state.className =
+      status === 'checking' || status === 'sending' || pending
+        ? 'working'
+        : compare
+          ? 'compare'
+          : status === 'approved'
+            ? 'connected'
+            : ''
+    const hint = hints[status]
+    detail.textContent = hint ? copy[hint] : ''
+    enter.hidden = !canRetry()
+    if (confirm && identity) {
+      confirm.hidden = !compare
+      identity.hidden = !compare && !pending
+      if (compare) identity.open = true
+    }
   }
   function setLanguage(value: 'zh' | 'en') {
     language = value
     document.documentElement.lang = language === 'en' ? 'en' : 'zh-CN'
-    document.title = words[language].title!
+    document.title = words[language].title
     for (const element of document.querySelectorAll<HTMLElement>('[data-copy]'))
-      element.textContent = words[language][element.dataset.copy!]!
+      element.textContent = words[language][element.dataset.copy as CopyKey]
     languageButton.lang = language === 'en' ? 'zh-CN' : 'en'
     languageButton.textContent = language === 'en' ? '中文' : 'English'
     render()
@@ -100,12 +128,13 @@ export default async function runPairing(
     }
   }
 
-  function show(next: string, canRetry = false) {
+  function show(next: CopyKey) {
+    if (status === next) return
+    if (identity && status === 'compare') identity.open = false
     status = next
-    retry = canRetry
     render()
   }
-  function finish(next: string) {
+  function finish(next: CopyKey) {
     finished = true
     clearStoredClaim()
     token = null
@@ -148,9 +177,9 @@ export default async function runPairing(
     if (data?.code === 'fingerprint_mismatch') return finish('mismatch')
     if (data?.code === 'qr_invalid') return finish('qrInvalid')
     if (data?.code === 'claim_invalid') return finish('expired')
-    if (data?.code === 'pairing_busy') return show('busy', true)
+    if (data?.code === 'pairing_busy') return show('busy')
     if (submitting) finish('unknown')
-    else show('network', true)
+    else show('network')
   }
 
   async function check() {
@@ -166,7 +195,7 @@ export default async function runPairing(
         // An existing LAN-only cookie cannot authorize the public gateway.
         if (health.ok && !bootstrap) return finish('approved')
         if (!health.ok && (health.status !== 403 || (await health.json().catch(() => null))?.code !== 'unpaired'))
-          return show('network', true)
+          return show('network')
         if (!token) return finish('qrInvalid')
         if (document.hidden) return
         let publicBootstrapKey: string | undefined
@@ -186,7 +215,7 @@ export default async function runPairing(
               window.addEventListener('dsh-rc-native-ready', ready, { once: true })
             })
           publicBootstrapKey = readKey()
-          if (!publicBootstrapKey) return show('network', true)
+          if (!publicBootstrapKey) return show('network')
         }
         let model = ''
         try {
@@ -241,12 +270,12 @@ export default async function runPairing(
       if (!response.ok) return refused(data, false)
       if (data?.state === 'approved') return finish('approved')
       if (data?.state === 'rejected') return finish('rejected')
-      if (data?.state !== 'pending') return show('network', true)
+      if (data?.state !== 'pending') return show('network')
       waiting = true
     } catch {
       // The request may have reached the computer even if the response was lost. Keep the ticket and
       // retry key: the Host returns the same pending claim for a retry, so approval cannot be stranded.
-      show('network', true)
+      show('network')
     } finally {
       running = false
       if (waiting && !document.hidden) timer = setTimeout(check, 1500)
@@ -256,11 +285,11 @@ export default async function runPairing(
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) clearTimeout(timer)
     else if (status === 'approved') location.replace('/')
-    else if (claim || !retry) void check()
+    else if (claim || !canRetry()) void check()
   })
 
   if (fingerprint && params.has('fp') && params.get('fp') !== fingerprint) return finish('mismatch')
-  const target = byId('target-fingerprint')
+  const target = document.getElementById('target-fingerprint')
   // Verify the pinned public key before enabling the public confirmation button.
   if (pinned && target) {
     try {
@@ -270,27 +299,23 @@ export default async function runPairing(
       const derived = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0'))
         .join('')
         .slice(0, 32)
-      if (derived !== fingerprint) {
-        verificationError = 'mismatch'
-        render()
-        return
-      }
+      if (derived !== fingerprint) return show('mismatch')
       target.textContent = derived.toUpperCase().match(/.{4}/g)!.join('-')
     } catch {
-      verificationError =
-        globalThis.isSecureContext === false || location.protocol === 'http:' ? 'verifyHttps' : 'verifyUnavailable'
-      render()
-      return
+      return show(
+        globalThis.isSecureContext === false || location.protocol === 'http:' ? 'verifyHttps' : 'verifyUnavailable',
+      )
     }
   }
+  if (target) target.textContent = target.textContent.replace(/^(.{19})-/, '$1\n')
   function start() {
-    if (confirm) confirm.hidden = true
-    byId('progress').hidden = false
     started = true
+    show('checking')
     return check()
   }
   if (confirm && token) {
     confirm.onclick = start
     confirm.disabled = false
+    show('compare')
   } else await start()
 }

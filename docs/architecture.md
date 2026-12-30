@@ -15,7 +15,7 @@
 ## 从扫码到会话
 
 1. [控制器](../src/host/controller.ts)按当前配置启动 [Carry 网关](../src/gateway.ts)。外网代理只转发到面板显示的端口，避免公开 DSH 内部端口。
-2. [配对服务](../src/pairing.ts)在电脑批准后授权设备。外网配对还需核对目标主机指纹。浏览器和 Android 独立配对。关闭连接会保留长期授权，撤销设备会断开连接并清理预览权限。
+2. [配对服务](../src/pairing.ts)在电脑批准后授权设备。外网配对还需核对安全指纹。浏览器和 Android 独立配对。关闭连接会保留长期授权，撤销设备会断开连接并清理预览权限。
 3. 网关检查 Host、来源和设备身份，用内部会话代理 HTTP 和 WebSocket。[管理入口](../src/host/manage.ts)限制手机权限，启停、配对审批和域名管理由电脑操作。
 4. [启动脚本](../src/boot.ts)在宿主脚本前加载。网关鉴权后按完整 HTML 校验 ETag，未变化返回 304。[Service Worker](../src/browser/worker.ts)可先显示缓存首页，再用 Navigation Preload 检查更新。版本化资源可以复用，配对、管理和 API 请求不缓存。
    DSH 实时读取插件启用状态、运行阶段和预设。Carry 通过 [Cordis 服务隔离](../src/host/inventory.ts)仅为网关的清单查询缓存名称、描述和图标，尊重自定义隔离配置，停用时解除绑定。

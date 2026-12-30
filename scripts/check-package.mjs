@@ -39,7 +39,7 @@ for (const language of ['zh', 'en']) {
     throw new Error(`locale/${language}.json meta.description must be included in package.json description`)
 }
 const bundledResources = {
-  'lib/index.js': ['dsh-clear-asset-cache', 'dsh-rc-pending-claim', '--rc-accent-hover'],
+  'lib/index.js': ['dsh-clear-asset-cache', 'dsh-rc-pending-claim', '--clay'],
   'lib/client.js': ['.dsrc-unified-home', '.dsrc-mobile-root'],
   'lib/boot.js': ['#dsh-rc-dir-picker', 'dsh-rc-sweep', '--carry-settle'],
 }

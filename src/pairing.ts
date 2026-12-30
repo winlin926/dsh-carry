@@ -423,8 +423,7 @@ export class PairingService {
     if (claim?.state !== 'pending') throw new Error('配对请求已失效。')
     // The public entry requires both ends: the browser confirmed this host's fingerprint, and the
     // computer's panel confirms the same device and the same fingerprint before a cookie is issued.
-    if (claim.via === 'public' && !claim.nodeConfirmed)
-      throw new Error('浏览器还没有确认本机指纹，请重新打开配对页确认。')
+    if (claim.via === 'public' && !claim.nodeConfirmed) throw new Error('请先在浏览器中确认安全指纹。')
     const credential = this.registerDevice(
       claim.name,
       claim.host,

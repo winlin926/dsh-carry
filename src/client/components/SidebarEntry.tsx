@@ -61,11 +61,11 @@ export function notifyPendingPairings(
     if (notifiedIds.has(key)) continue
     notifiedIds.add(key)
     try {
-      new Notification(clientText(locale, '新的手机配对请求', 'New phone pairing request'), {
+      new Notification(clientText(locale, '新的配对请求', 'New pairing request'), {
         body: clientText(
           locale,
-          `「${deviceName}」正在等待本机确认连接。`,
-          `"${deviceName}" is waiting for approval on this computer.`,
+          `「${deviceName}」请求连接这台电脑。`,
+          `“${deviceName}” wants to connect to this computer.`,
         ),
         tag: `dsh-pairing:${key}`,
       })
@@ -187,20 +187,20 @@ export function PairingPrompt({
           <p className="dsrc-note">
             {request
               ? request.via === 'public'
-                ? `${text('外网入口', 'Public entry')} · ${text('主机指纹', 'Host fingerprint')} ${waiting.node.fingerprintGroups} · ${request.nodeConfirmed ? text('手机已确认本机', 'Confirmed on the phone') : text('手机尚未确认本机', 'Waiting for phone confirmation')}`
+                ? `${text('外网入口', 'Public entry')} · ${text('安全指纹', 'Security fingerprint')} ${waiting.node.fingerprintGroups} · ${request.nodeConfirmed ? text('设备已确认', 'Device confirmed') : text('待设备确认', 'Waiting for device confirmation')}`
                 : text('局域网配对请求', 'Local network pairing request')
               : `${text('自建服务器', 'Self-hosted server')} · ${text('过期时间', 'Expires')} ${when(servicePairing?.expiresAt ?? 0, locale)}`}
           </p>
           {servicePairing && waiting.node.fingerprintGroups ? (
             <div className="dsrc-fp-inline">
-              <span>{text('主机指纹', 'Host fingerprint')}</span>
+              <span>{text('安全指纹', 'Security fingerprint')}</span>
               <code dir="ltr">{waiting.node.fingerprintGroups}</code>
             </div>
           ) : null}
           <p className="dsrc-note">
             {text(
-              '请核对设备名。外网配对还要核对主机指纹。允许后，这台设备拥有与本机相同的权限，可以管理设置、凭据和插件。不是你发起的请求请拒绝。',
-              'Check the device name. For a public connection, also compare the host fingerprint. Approval grants the same permissions as on this computer, including access to settings, credentials, and plugins. Decline requests you did not initiate.',
+              '请核对设备名称。外网配对还需核对安全指纹。允许后，此设备与电脑权限相同，可管理设置、凭据和插件。请拒绝陌生请求。',
+              'Check the device name. For remote access, also compare the security fingerprint. This device will have the same permissions as your computer, including access to settings, credentials, and plugins. Decline unexpected requests.',
             )}
           </p>
           {totalWaiting > 1 ? (

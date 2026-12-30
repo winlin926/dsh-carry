@@ -598,16 +598,6 @@
   box-shadow: 0 0 0 3px color-mix(in srgb,var(--rc-danger) 16%,transparent);
 }
 
-.dsrc-node-protocol[data-protocol=v2] {
-  background: var(--rc-teal-soft);
-  color: var(--rc-teal);
-}
-
-.dsrc-node-protocol[data-protocol=v1] {
-  background: var(--rc-fill);
-  color: var(--rc-muted);
-}
-
 .dsrc-node-identity {
   margin: 4px 0 8px;
   padding: 10px 12px;

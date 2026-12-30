@@ -86,7 +86,7 @@ After public HTTPS pairing, compatible computers issue the app separate LAN acce
 
 ## Remote access
 
-Click **Enable remote access** on the computer. Carry tries Tailscale Funnel first, then Cloudflare Quick Tunnel. When **Connection & Devices** shows **Automatic**, scan over cellular data and match the host fingerprints before approving.
+Click **Enable remote access** on the computer. Carry tries Tailscale Funnel first, then Cloudflare Quick Tunnel. When **Connection & Devices** shows **Automatic**, scan over cellular data and match the security fingerprints before approving.
 
 | Need | Option |
 | --- | --- |

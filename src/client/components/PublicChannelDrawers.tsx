@@ -9,7 +9,6 @@ import {
   parsePublicNodeAddress,
   publicDomainHealth,
   publicNodeFingerprint,
-  publicNodeProtocolLabel,
   quickPublicFailure,
   relayUnregisterNotice,
   serviceStateLabel,
@@ -682,9 +681,9 @@ export function RelayNodesDrawer({
                         {serviceStatus.label}
                       </span>
                     ) : null}
-                    {node.protocol ? (
-                      <span className="dsrc-tag dsrc-node-protocol" data-protocol={node.protocol === 2 ? 'v2' : 'v1'}>
-                        {publicNodeProtocolLabel(node.protocol, locale)}
+                    {node.protocol === 1 ? (
+                      <span className="dsrc-tag" data-tone="warn">
+                        {text('旧版连接', 'Legacy connection')}
                       </span>
                     ) : null}
                     {node.pending || !node.lastCheckOk ? (
@@ -751,7 +750,7 @@ export function RelayNodesDrawer({
                   <div className="dsrc-slim-node-meta">
                     {fingerprint ? (
                       <span title={fingerprint}>
-                        {`${text('节点指纹', 'Node fingerprint')} ${nodeFingerprintGroups(fingerprint, locale)}`}
+                        {`${text('服务器指纹', 'Server fingerprint')} ${nodeFingerprintGroups(fingerprint, locale)}`}
                       </span>
                     ) : null}
                     {node.lastCheckAt ? (
@@ -775,13 +774,13 @@ export function RelayNodesDrawer({
                   <div className="dsrc-node-identity" role="alert">
                     <div className="dsrc-node-error">
                       {text(
-                        '节点身份已变化，需要重新确认后才会继续通过它连接。',
-                        'Node identity changed; reconfirm before connecting through it.',
+                        '服务器身份已变化，请重新确认后再连接。',
+                        'The server identity changed. Confirm it before connecting again.',
                       )}
                     </div>
                     <div className="dsrc-node-fingerprints">
-                      <div>{`${text('原节点指纹', 'Previous fingerprint')} ${nodeFingerprintGroups(change.from.fingerprint, locale)}`}</div>
-                      <div>{`${text('新节点指纹', 'New fingerprint')} ${nodeFingerprintGroups(change.to.fingerprint, locale)}`}</div>
+                      <div>{`${text('原服务器指纹', 'Previous fingerprint')} ${nodeFingerprintGroups(change.from.fingerprint, locale)}`}</div>
+                      <div>{`${text('新服务器指纹', 'New fingerprint')} ${nodeFingerprintGroups(change.to.fingerprint, locale)}`}</div>
                     </div>
                     <button
                       type="button"
@@ -823,8 +822,8 @@ export function RelayNodesDrawer({
       {draftError ? <p className="dsrc-error dsrc-drawer-error">{draftError}</p> : null}
       <p className="dsrc-muted dsrc-drawer-trust">
         {text(
-          '通过 HTTPS 连接该节点。节点或隧道运营者可能看到转发给本机的请求与内容，本插件不提供端到端加密。请只添加你信任的节点。',
-          'Traffic connects over HTTPS; the node or tunnel operator can see forwarded content (no end-to-end encryption). Only add nodes you trust.',
+          '连接使用 HTTPS，未端到端加密。服务器或隧道运营者可能看到转发内容，请只添加可信服务器。',
+          'HTTPS protects the connection without end-to-end encryption. Server or tunnel operators may see forwarded content. Only add servers you trust.',
         )}
       </p>
 
@@ -834,8 +833,8 @@ export function RelayNodesDrawer({
         description={
           confirmRemove
             ? text(
-                `删除 ${confirmRemove.url}？通过该节点配对的设备授权会一并撤销。`,
-                `Remove ${confirmRemove.url}? Devices paired through this node will be revoked.`,
+                `删除 ${confirmRemove.url}？通过此服务器配对的设备授权会一并撤销。`,
+                `Remove ${confirmRemove.url}? Devices paired through this server will lose access.`,
               )
             : ''
         }

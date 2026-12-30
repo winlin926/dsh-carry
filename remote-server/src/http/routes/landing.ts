@@ -9,10 +9,13 @@ import { baseHeaders, sendBuffer, sendHtml } from '../util.js'
 /** Shown when the deployment has no `web/` directory (bare API-only setups). */
 const FALLBACK_HTML = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DSH Remote</title></head>
-<body style="font-family:system-ui;max-width:34rem;margin:4rem auto;padding:0 1.5rem;line-height:1.7">
-<h1>DSH Remote</h1>
-<p>此服务器只提供配对与转发 API。请使用 DSH 客户端扫描电脑上显示的配对二维码完成配对。</p>
+<meta name="color-scheme" content="light dark"><title>DSH Remote</title></head>
+<body style="margin:0;min-height:100vh;display:grid;place-items:center;text-align:center;font:1rem/1.5 system-ui">
+<main style="padding:1.5rem;max-width:23rem">
+<h1 style="font-size:1.7rem">网页暂不可用</h1>
+<p>请联系服务器管理员。</p>
+<p lang="en">The web interface is unavailable. Contact the server administrator.</p>
+</main>
 </body></html>`
 
 const STYLE_SLOT = '<!-- pairing.css -->'

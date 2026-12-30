@@ -45,7 +45,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -76,10 +75,11 @@ import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.net.ProbeResult
-import com.winlin926.dshcarry.ui.SessionPageState.Delay
 import com.winlin926.dshcarry.net.RouteReachabilityCache
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
+import com.winlin926.dshcarry.ui.SessionPagePolicy.Landing
+import com.winlin926.dshcarry.ui.SessionPageState.Delay
 import com.winlin926.dshcarry.update.AppCompatibilityPolicy
 import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
@@ -119,8 +119,7 @@ class SessionWebViewActivity : ComponentActivity() {
     internal val appVersion: String
         get() = BuildConfig.VERSION_NAME
 
-    private var invalidLaunchMessage: String? = null
-    private var invalidLaunchKind: SessionErrorKind = SessionErrorKind.GENERIC
+    private var launchFailure by mutableStateOf(SessionFailure.MISSING_ADDRESS)
     private var deletedNotificationLaunch = false
     private var requestedEntryOrigin: String? = null
     private var engine: GeckoSessionEngine? = null
@@ -158,10 +157,9 @@ class SessionWebViewActivity : ComponentActivity() {
     private var isNewHostLaunch = false
     private var visitPending = false
     private val tryingNewAddress get() = isNewHostLaunch && visitPending
-    private var landingPage by mutableStateOf<SessionPagePolicy.Landing?>(null)
-    private var failureDocumentKind by mutableStateOf(SessionErrorKind.OFFLINE)
+    private var landingPage by mutableStateOf<Landing?>(null)
     private val nonWorkspaceDocument get() = landingPage != null
-    private val failureDocument get() = landingPage == SessionPagePolicy.Landing.FAILURE
+    private val failureDocument get() = landingPage?.failure != null
     private data class ExitHint(val home: WebBackResult.Home, val pressedAt: Long)
     private var exitHint: ExitHint? = null
     private var actionMode: ActionMode? = null
@@ -478,11 +476,16 @@ class SessionWebViewActivity : ComponentActivity() {
         val validLaunch = launchValid
         val requiredVersion = requiredUpdateVersion?.takeIf { validLaunch && pageError == null }
         val launch = validLaunch && loading?.home == true && requiredVersion == null
-        val failureFallback = validLaunch && failureDocument && !loadingShown && pageError == null && requiredVersion == null
+        val failure = when {
+            !validLaunch -> launchFailure
+            pageError != null -> pageError
+            !loadingShown && requiredVersion == null -> landingPage?.failure
+            else -> null
+        }
         val updatePhase = updateSnapshot.phase
         val updateSheetActive = validLaunch && pageError == null && updatePhase !is AppUpdatePhase.Idle &&
             (requiredVersion != null || (!loadingShown && showUpdateSheet))
-        val blocking = !validLaunch || pageError != null || launch || requiredVersion != null || failureFallback || updateSheetActive
+        val blocking = failure != null || launch || requiredVersion != null || updateSheetActive
         val fading = snapshots.fading
         val overlayVisible = blocking || fading != null
         DisposableEffect(updateSheetActive, foreground) {
@@ -547,46 +550,11 @@ class SessionWebViewActivity : ComponentActivity() {
                 return@DshOverlayTheme
             }
             val chinese = SessionLoadingCopy.isChinese(LocalConfiguration.current.locales[0].language)
-            if (validLaunch) {
-                pageError?.let { failure ->
-                    SessionFailureOverlay(
-                        failure = failure,
-                        expectedOrigin = expectedOrigin,
-                        onRetry = { retryLoad() },
-                        onBack = { returnToHostList() },
-                    )
-                }
-            } else {
-                SessionFailureOverlay(
-                    failure = SessionFailure(invalidLaunchKind, invalidLaunchMessage),
-                    expectedOrigin = expectedOrigin,
-                    onRetry = null,
-                    onBack = { returnToHostList() },
-                )
-            }
-            if (failureFallback) {
-                SessionFailureOverlay(
-                    failure = SessionFailure(failureDocumentKind),
-                    expectedOrigin = expectedOrigin,
-                    onRetry = { retryLoad() },
-                    onBack = { returnToHostList() },
-                )
+            if (failure != null) {
+                SessionFailureOverlay(failure, expectedOrigin, ::retryLoad, ::returnToHostList)
             }
             if (requiredVersion != null && updatePhase is AppUpdatePhase.Idle) {
-                ErrorOverlay(
-                    title = stringResource(R.string.update_required_title),
-                    message = stringResource(
-                        R.string.update_required_message,
-                        displayVersion(BuildConfig.VERSION_NAME),
-                        displayVersion(requiredVersion),
-                    ),
-                    retryLabel = stringResource(R.string.update_required_action),
-                    backLabel = stringResource(R.string.update_switch_host_action),
-                    iconRes = R.drawable.ic_update,
-                    tone = ErrorOverlayTone.WARN,
-                    onRetry = ::openInAppUpdate,
-                    onBack = ::returnToHostList,
-                )
+                RequiredUpdateOverlay(BuildConfig.VERSION_NAME, requiredVersion, ::openInAppUpdate, ::returnToHostList)
             }
             if (updateSheetActive) {
                 ActivityUpdateSheet(
@@ -631,17 +599,15 @@ class SessionWebViewActivity : ComponentActivity() {
         expectedOrigin = ""
         hostOrigin = ""
         initialUrlValue = null
-        invalidLaunchMessage = null
-        invalidLaunchKind = SessionErrorKind.GENERIC
+        launchFailure = SessionFailure.MISSING_ADDRESS
         deletedNotificationLaunch = false
         requestedEntryOrigin = null
         page = SessionPageState.Idle
         landingPage = null
-        failureDocumentKind = SessionErrorKind.OFFLINE
         isNewHostLaunch = false
         visitPending = false
         if (!store.isReadable()) {
-            invalidLaunchMessage = getString(R.string.hostlist_error_read_failed)
+            launchFailure = SessionFailure.STORAGE
             return
         }
         val pairingRaw = intent?.getStringExtra(EXTRA_PAIRING_URL)
@@ -651,8 +617,7 @@ class SessionWebViewActivity : ComponentActivity() {
             !pairingRaw.isNullOrBlank() -> {
                 val link = HostUrlPolicy.parsePairingUrl(pairingRaw)
                 if (link == null) {
-                    invalidLaunchMessage = getString(R.string.session_error_invalid_pairing)
-                    invalidLaunchKind = SessionErrorKind.PAIRING
+                    launchFailure = SessionFailure.PAIRING
                 } else {
                     hostOrigin = intent.getStringExtra(EXTRA_HOST_ORIGIN)
                         ?.let { HostUrlPolicy.normalizeHostOrigin(it) } ?: link.origin
@@ -664,7 +629,7 @@ class SessionWebViewActivity : ComponentActivity() {
             !originRaw.isNullOrBlank() -> {
                 val origin = HostUrlPolicy.normalizeHostOrigin(originRaw)
                 if (origin == null) {
-                    invalidLaunchMessage = getString(R.string.session_error_invalid_origin)
+                    launchFailure = SessionFailure.INVALID_ADDRESS
                 } else {
                     val existing = store.findByOriginOrRoute(origin)
                     if (fromNotification && existing == null) {
@@ -684,7 +649,6 @@ class SessionWebViewActivity : ComponentActivity() {
                     visitPending = !fromNotification
                 }
             }
-            else -> invalidLaunchMessage = getString(R.string.session_error_missing_address)
         }
     }
 
@@ -723,13 +687,13 @@ class SessionWebViewActivity : ComponentActivity() {
         // An unsaved address can only try the exact entry the user supplied.
         val allowed = record?.allows(origin) ?: (tryingNewAddress && origin == hostOrigin)
         if (!allowed || store.isRevoked(origin)) {
-            failPage(SessionFailure(SessionErrorKind.OFFLINE, getString(R.string.connection_unavailable)))
+            failPage(SessionFailure.ROUTE)
             return false
         }
         if (!cachedShell && ConnectionPolicy.isLanOrigin(record, origin) &&
             LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan()
         ) {
-            failPage(SessionFailure(SessionErrorKind.OFFLINE, getString(R.string.connection_unavailable)))
+            failPage(SessionFailure.ROUTE)
             return false
         }
         useAlternateEntry(origin)
@@ -921,7 +885,6 @@ class SessionWebViewActivity : ComponentActivity() {
         currentPageUrl = pending.fromUrl
         lastTimedBootStage = null
         landingPage = null
-        failureDocumentKind = SessionErrorKind.OFFLINE
         cancelStartupRetry()
         reconnectingPage = true
         beginLoading(SessionPagePolicy.isWorkspaceHome(pending.fromUrl, pending.fromOrigin), restartExperience = false)
@@ -1227,8 +1190,9 @@ class SessionWebViewActivity : ComponentActivity() {
         page = SessionPageState.Failed(failure)
     }
 
-    internal fun onPageError(message: String) {
-        if (pageError?.kind == SessionErrorKind.SSL) return
+    internal fun onPageError(errorCode: Int) {
+        LaunchTiming.mark("page_load_error", mapOf("code" to errorCode))
+        if (pageError == SessionFailure.SSL) return
         if (cachedShellOrigin != null && bootState == null && expectedOrigin == cachedShellOrigin) {
             AppCacheState.clearShellCachedOrigin(applicationContext, expectedOrigin)
             cachedShellOrigin = null
@@ -1236,23 +1200,23 @@ class SessionWebViewActivity : ComponentActivity() {
         // A failed target must not surface as a plain offline error: recover the original page instead.
         if (handleRouteSwitchInterrupted()) return
         if (retryTransientStartup()) return
-        failPage(SessionFailure(SessionErrorKind.OFFLINE, message))
+        failPage(SessionFailure.OFFLINE)
     }
 
     internal fun onEngineStopped() {
         if (isFinishing || isDestroyed) return
-        failPage(SessionFailure(SessionErrorKind.ENGINE))
+        failPage(SessionFailure.ENGINE)
     }
 
     internal fun onSslError() {
         cancelStartupRetry()
         if (handleRouteSwitchInterrupted()) return
-        failPage(SessionFailure(SessionErrorKind.SSL))
+        failPage(SessionFailure.SSL)
     }
 
     internal fun onPageStarted(url: String) {
         resetBackSequence()
-        if (pageError?.kind == SessionErrorKind.ENGINE) return
+        if (pageError == SessionFailure.ENGINE) return
         cancelStartupRetry()
         val continuingLaunch = loading?.home == true && bootState == null
         currentPageUrl = url
@@ -1261,7 +1225,6 @@ class SessionWebViewActivity : ComponentActivity() {
         directReady = false
         dismissRoutes()
         landingPage = null
-        failureDocumentKind = SessionErrorKind.OFFLINE
         val home = SessionPagePolicy.isWorkspaceHome(url, expectedOrigin)
         if (!home || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) {
             pendingLaunchTransport = null
@@ -1281,7 +1244,7 @@ class SessionWebViewActivity : ComponentActivity() {
         } else {
             if (handleRouteSwitchInterrupted()) return
             if (retryTransientStartup()) return
-            if (pageError == null) failPage(SessionFailure(SessionErrorKind.OFFLINE))
+            if (pageError == null) failPage(SessionFailure.OFFLINE)
         }
     }
 
@@ -1296,24 +1259,17 @@ class SessionWebViewActivity : ComponentActivity() {
     internal fun onPageTitle(title: String?) {
         val hint = SessionPagePolicy.landingTitle(title) ?: return
         if (bootState != null || routeConfirmation.armed || checkpoint.pending) return
-        if (nonWorkspaceDocument) {
-            if (failureDocument && hint == SessionPagePolicy.Landing.FAILURE && SessionPagePolicy.isAuthFailureTitle(title)) {
-                failureDocumentKind = SessionErrorKind.PAIRING
-            }
-            return
-        }
-        if (hint == SessionPagePolicy.Landing.FAILURE && SessionPagePolicy.isAuthFailureTitle(title)) {
-            failureDocumentKind = SessionErrorKind.PAIRING
-        }
+        // A late title can refine a generic HTTP error, never override the gateway's explicit reason.
+        if (nonWorkspaceDocument && (landingPage != Landing.PROXY || hint == Landing.SERVICE)) return
         landingPage = hint
         if (page.loaded) hideLoadingImmediately()
     }
 
-    internal fun onEntryError(revoked: Boolean) {
-        if (revoked) onAccessRevoked()
+    internal fun onEntryError(kind: String) {
+        if (kind == "revoked") onAccessRevoked()
         if (bootState != null || handleRouteSwitchInterrupted()) return
-        if (revoked) failureDocumentKind = SessionErrorKind.PAIRING
-        landingPage = SessionPagePolicy.Landing.FAILURE
+        val lan = kind == "denied" && currentPageUrl?.let { Uri.parse(it).getQueryParameter("rc") } == "lan"
+        landingPage = SessionPagePolicy.entryError(kind, lan)
         cancelWorkspaceResume()
         if (page.loaded) hideLoadingImmediately()
     }
@@ -1628,14 +1584,13 @@ class SessionWebViewActivity : ComponentActivity() {
     private fun retryLoad() {
         cancelStartupRetry()
         snapshots.clearAll()
-        if (pageError?.kind == SessionErrorKind.ENGINE) {
+        if (pageError == SessionFailure.ENGINE) {
             recreate()
             return
         }
         if (coldEnginePending) attachColdEngineIfNeeded(startInitialLoad = false)
         lastTimedBootStage = null
         landingPage = null
-        failureDocumentKind = SessionErrorKind.OFFLINE
         cachedShellOrigin = null
         pendingLaunchTransport = null
         LaunchTiming.mark("launch_retry")

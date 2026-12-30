@@ -11,104 +11,81 @@ const LANG_STORAGE = 'dsh-rc-language'
 
 const copy = {
   title: ['DSH Remote 配对', 'Pair with DSH Remote'],
-  scanTitle: ['等待配对二维码', 'Scan a pairing QR code'],
+  scanTitle: ['扫描配对二维码', 'Scan the Pairing Code'],
   scan: [
-    '请在电脑的「远程控制 → 外网访问 → 自建服务器」中连接此服务器，等二维码上方显示「外网入口」后扫描配对二维码。',
-    'In Remote Control on your computer, open Remote Access → Self-hosted server and connect this server, then scan the pairing QR code once it shows Public.',
+    '请在电脑上连接此服务器，再扫描电脑上的二维码。',
+    'Connect to this server on your computer, then scan the QR code.',
   ],
-  once: ['二维码在有效期内只能使用一次。', 'The QR code can be used once before it expires.'],
   deviceNameLabel: ['设备名称', 'Device name'],
-  deviceNameHint: ['配对后将显示在电脑端「设备」列表中。', 'Shown under Devices on your computer after pairing.'],
+  deviceNameHint: ['显示在电脑的「设备」列表中。', 'Shown under Devices on your computer.'],
   trust: [
-    '服务器终止 TLS，运营者可能看到转发的内容。本服务不提供端到端加密。请只使用你信任的服务器。',
-    'TLS terminates at the server. The operator may see forwarded content. This service does not provide end-to-end encryption. Use a server you trust.',
+    '服务器可见转发内容。此连接不提供端到端加密。',
+    'The server can see forwarded content. This connection isn’t end-to-end encrypted.',
   ],
-  confirmTitle: ['确认配对', 'Confirm pairing'],
-  compare: [
-    '请核对指纹与电脑端显示的一致。手机确认后，还须在电脑端点击「允许」。',
-    'Compare the fingerprint with the one shown on your computer. After confirming on your phone, click Allow on your computer.',
-  ],
-  node: ['服务器', 'Server'],
-  kind: ['类型', 'Type'],
-  fingerprint: ['目标主机指纹', 'Computer fingerprint'],
-  expiry: ['有效期', 'Expires at'],
-  gateway: ['隧道网关', 'Tunnel gateway'],
-  relay: ['自建服务器', 'Self-hosted server'],
-  reject: ['拒绝', 'Reject'],
-  approve: ['确认是本机', 'This is my computer'],
-  retry: ['重试', 'Try again'],
-  doneTitle: ['配对完成', 'Paired'],
+  server: ['服务器', 'Server'],
+  legacy: ['旧版连接', 'Legacy connection'],
+  fingerprint: ['安全指纹', 'Security fingerprint'],
+  expiry: ['有效至', 'Expires at'],
+  gateway: ['外网', 'Public'],
+  relay: ['自建服务器', 'Self-hosted'],
+  reject: ['拒绝', 'Decline'],
+  approve: ['确认指纹一致', 'Confirm Match'],
+  retry: ['重试', 'Retry'],
   browser: ['网页浏览器', 'Web browser'],
-  connecting: ['正在连接自建服务器…', 'Connecting to the self-hosted server…'],
-  requesting: ['正在向电脑发起配对…', 'Requesting pairing with the computer…'],
-  compareStatus: ['指纹一致时，点击「确认是本机」。', 'Confirm only if the fingerprints match.'],
-  confirming: ['正在提交手机确认…', 'Sending your confirmation…'],
-  rejecting: ['正在提交拒绝…', 'Sending your rejection…'],
-  waiting: ['已在手机上确认，请在电脑端点击「允许」。', 'Confirmed on this phone. Click Allow on your computer.'],
-  checking: ['正在查询原配对申请…', 'Checking the existing pairing request…'],
-  checkFailed: [
-    '暂时无法获取结果。请留在此页，网络恢复后点「重试」查询原申请。',
-    'The result is unavailable. Stay on this page and tap Try again when your connection returns.',
-  ],
-  decisionPending: [
-    '服务器尚未收到手机的选择，请核对指纹后重新确认或拒绝。',
-    'The server has no decision from this phone yet. Compare the fingerprint, then confirm or reject.',
-  ],
-  opening: ['配对完成，正在打开电脑上的 DSH。', 'Paired. Opening DSH on your computer…'],
-  expired: [
-    '配对二维码或申请已失效。请在电脑上生成新二维码后扫描。',
-    'This QR code or request is no longer valid. Generate a new QR code on your computer and scan it.',
-  ],
-  rejected: [
-    '这次配对已被拒绝。需要连接时，请在电脑上生成新二维码。',
-    'This request was rejected. Generate a new QR code on your computer when you want to connect.',
-  ],
-  invalid: [
-    '无法识别这个二维码。请在电脑上生成新二维码后扫描。',
-    'This QR code is invalid. Generate a new QR code on your computer and scan it.',
-  ],
-  nodeUnavailable: [
-    '暂时无法连接自建服务器。请检查网络后重试。',
-    'The self-hosted server is unreachable. Check your network and try again.',
-  ],
-  identityUnavailable: [
-    '浏览器无法加载设备身份。请用支持 WebCrypto 和网站存储的浏览器重新扫码。',
-    'This browser could not load its device identity. Scan again in a browser with WebCrypto and site storage enabled.',
-  ],
-  x25519Unavailable: [
-    '当前浏览器不支持配对所需的 X25519 加密能力。请更新浏览器，或改用系统 Chrome / Safari 打开此配对链接。',
-    'This browser does not support X25519 encryption required for pairing. Update your browser or open this link in system Chrome / Safari.',
-  ],
-  mismatch: [
-    '主机指纹和二维码不一致。请在电脑上核对后重新扫码。',
-    'The computer fingerprint differs from the QR code. Check it on your computer and scan again.',
-  ],
-  deviceMismatch: [
-    '此浏览器的设备身份与现有授权不一致。请在电脑端「远程控制 → 设备」中核对。',
-    'This browser has a different identity from the existing pairing. Check Devices under Remote Control on your computer.',
-  ],
-  hostOffline: [
-    '电脑尚未连上自建服务器。请在电脑上确认已开启连接，再扫码。',
-    'The computer is not connected to the self-hosted server yet. Make sure Remote Control is enabled on your computer, then scan again.',
-  ],
-  claimUnknown: [
-    '未收到配对结果。请在电脑上检查待确认申请，拒绝这次旧申请（如有），再刷新二维码并重新扫码。',
-    'No pairing result arrived. On your computer, decline this pending request if it appears, then refresh and scan the QR code.',
+  connecting: ['正在连接服务器', 'Connecting to Server'],
+  requesting: ['正在请求配对', 'Requesting Access'],
+  compare: ['核对安全指纹', 'Check the Security Fingerprint'],
+  confirming: ['正在确认', 'Confirming'],
+  rejecting: ['正在拒绝配对', 'Declining Request'],
+  waiting: ['请在电脑上确认', 'Approve on Your Computer'],
+  authority: ['配对后，此设备与电脑权限相同。', 'This device will have the same permissions as your computer.'],
+  checking: ['正在检查配对结果', 'Checking Pairing Status'],
+  checkFailed: ['暂时无法获取结果', 'Can’t Check Pairing Status'],
+  stay: ['请留在此页，网络恢复后再试。', 'Stay on this page and retry when your network returns.'],
+  decisionPending: ['请重新核对安全指纹', 'Check the Fingerprint Again'],
+  opening: ['已连接', 'Connected'],
+  expired: ['配对请求已失效', 'Pairing Request No Longer Valid'],
+  rejected: ['配对已被拒绝', 'Pairing Declined'],
+  invalid: ['二维码无效', 'Invalid QR Code'],
+  rescan: ['请扫描电脑上的新二维码。', 'Scan a new QR code on your computer.'],
+  nodeUnavailable: ['无法连接服务器', 'Can’t Connect to Server'],
+  identityUnavailable: ['无法识别此设备', 'Can’t Identify This Device'],
+  storage: ['请允许浏览器存储网站数据后重新扫码。', 'Allow this browser to store site data and scan again.'],
+  browserUnsupported: ['浏览器不支持配对', 'Pairing Not Supported'],
+  update: ['请更新浏览器或使用系统浏览器重新扫码。', 'Update your browser or scan again with the system browser.'],
+  mismatch: ['安全指纹不一致', 'Fingerprint Mismatch'],
+  deviceMismatch: ['设备与授权记录不符', 'Device Doesn’t Match'],
+  review: ['请在电脑的「设备」列表中核对。', 'Check Devices on your computer.'],
+  hostOffline: ['电脑未连接服务器', 'Computer Offline'],
+  connect: ['请在电脑上开启连接后重新扫码。', 'Enable the connection on your computer and scan again.'],
+  claimUnknown: ['未收到配对结果', 'No Pairing Result'],
+  checkRequests: [
+    '请在电脑上拒绝待处理的旧申请，再刷新二维码并重新扫码。',
+    'Decline any pending request on your computer, then refresh the code and scan again.',
   ],
   deviceNameEmpty: ['请输入设备名称。', 'Enter a device name.'],
   deviceNameTooLong: ['设备名称不能超过 64 个字符。', 'Device name must be at most 64 characters.'],
-  invalidRequest: [
-    '设备名称或配对参数无效，请检查后重试。',
-    'Invalid device name or pairing parameters. Check them and try again.',
-  ],
-  sessionMissing: [
-    '双方已确认，但浏览器未取得这台电脑的访问权限。请在电脑上生成新二维码后扫描。',
-    'Both devices approved pairing, but this browser could not access the computer. Generate a new QR code on your computer and scan it.',
-  ],
-  proofInvalid: [
-    '无法验证此浏览器的配对身份。请刷新页面重试，仍失败时在电脑上重新生成二维码后扫描。',
-    'This browser could not prove its pairing identity. Refresh and try again; if it still fails, generate a new QR code on your computer and scan it.',
-  ],
+  invalidRequest: ['配对请求无效', 'Invalid Pairing Request'],
+  sessionMissing: ['浏览器未获得授权', 'Browser Not Authorized'],
+  proofInvalid: ['无法验证此设备', 'Can’t Verify This Device'],
+}
+
+const hints = {
+  scanTitle: 'scan',
+  waiting: 'authority',
+  checkFailed: 'stay',
+  expired: 'rescan',
+  rejected: 'rescan',
+  invalid: 'rescan',
+  identityUnavailable: 'storage',
+  browserUnsupported: 'update',
+  mismatch: 'rescan',
+  deviceMismatch: 'review',
+  hostOffline: 'connect',
+  claimUnknown: 'checkRequests',
+  invalidRequest: 'rescan',
+  sessionMissing: 'rescan',
+  proofInvalid: 'rescan',
 }
 
 function readStorage(key) {
@@ -211,42 +188,43 @@ function defaultDeviceName() {
   return ''
 }
 
-function currentDeviceName() {
-  const input = $('device-name')
-  if (typeof input?.value === 'string') return input.value.trim()
-  const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
-  if (saved) return saved
-  return defaultDeviceName() || t('browser')
-}
+const deviceNameField = $('device-name')
 
 function initDeviceNameField() {
-  const input = $('device-name')
-  if (!input) return
-  const saved = (readStorage(DEVICE_NAME_STORAGE) || '').trim()
-  const detected = defaultDeviceName()
-  input.value = saved || detected || t('browser')
-  if (typeof input.addEventListener === 'function') {
-    input.addEventListener('input', () => {
-      const value = input.value.trim()
-      if (value) writeStorage(DEVICE_NAME_STORAGE, value)
-      const confirmDevice = $('confirm-device')
-      if (confirmDevice) confirmDevice.textContent = currentDeviceName()
-    })
+  deviceNameField.value = readStorage(DEVICE_NAME_STORAGE)?.trim() || defaultDeviceName() || t('browser')
+  deviceNameField.oninput = () => {
+    const value = deviceNameField.value.trim()
+    if (value) writeStorage(DEVICE_NAME_STORAGE, value)
   }
 }
 
 let node
 let expiresAt
-let statusKey = ''
-let statusKind
+let statusKey = 'connecting'
 
-function setStatus(key, kind) {
+function renderStatus() {
+  const deciding = statusKey === 'compare' || statusKey === 'decisionPending'
+  const waiting = statusKey === 'waiting'
+  const editing = statusKey === 'scanTitle' || statusKey === 'deviceNameEmpty' || statusKey === 'deviceNameTooLong'
+  const busy = waiting || ['connecting', 'requesting', 'confirming', 'rejecting', 'checking'].includes(statusKey)
+  const status = $('status')
+  status.textContent = t(statusKey)
+  status.className = deciding ? 'compare' : busy ? 'working' : statusKey === 'opening' ? 'connected' : ''
+  $('detail').textContent = hints[statusKey] ? t(hints[statusKey]) : ''
+  $('idle').hidden = !editing
+  $('retry').hidden = !['nodeUnavailable', 'deviceNameEmpty', 'deviceNameTooLong', 'checkFailed'].includes(statusKey)
+  $('trust').hidden = !deciding && statusKey !== 'scanTitle'
+  $('confirm').hidden = !deciding && !waiting
+  if (deciding) $('confirm').open = true
+  $('actions').hidden = !deciding
+  $('approve').disabled = $('reject').disabled = !deciding
+}
+
+function setStatus(key) {
+  if (key === statusKey) return
   statusKey = key
-  statusKind = kind
-  const el = $('status')
-  const text = key ? t(key) : ''
-  if (el.textContent !== text) el.textContent = text
-  el.className = 'status' + (kind ? ' ' + kind : '')
+  $('confirm').open = false
+  renderStatus()
 }
 
 function renderLanguage() {
@@ -255,25 +233,20 @@ function renderLanguage() {
   for (const element of document.querySelectorAll('[data-text]')) element.textContent = t(element.dataset.text)
   const toggle = $('language')
   toggle.lang = language === 'en' ? 'zh-CN' : 'en'
-  toggle.textContent = language === 'en' ? '简体中文' : 'English'
-  $('node-name').textContent = $('confirm-name').textContent = node?.name || t('node')
+  toggle.textContent = language === 'en' ? '中文' : 'English'
+  $('node-name').textContent = node?.name || ''
   $('confirm-type').textContent = t(node?.kind === 'gateway' ? 'gateway' : 'relay')
-  const confirmDevice = $('confirm-device')
-  if (confirmDevice) confirmDevice.textContent = currentDeviceName()
+  $('legacy').hidden = node?.protocol !== 1
   $('expires').textContent = expiresAt
     ? new Date(expiresAt).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     : '—'
-  setStatus(statusKey, statusKind)
+  renderStatus()
 }
 
 $('language').onclick = () => {
   language = language === 'en' ? 'zh-CN' : 'en'
   writeStorage(LANG_STORAGE, language === 'zh-CN' ? 'zh' : 'en')
   renderLanguage()
-}
-
-function setDot(kind) {
-  $('dot').className = 'dot' + (kind ? ' ' + kind : '')
 }
 
 function b64url(bytes) {
@@ -318,7 +291,6 @@ async function loadIdentity() {
       // Regenerate below.
     }
   }
-  if (!crypto.subtle) throw new Error('当前浏览器不支持 WebCrypto，无法完成配对。')
   let keys
   try {
     keys = await crypto.subtle.generateKey({ name: 'X25519' }, true, ['deriveBits'])
@@ -423,14 +395,8 @@ function resultMessage(error) {
   return Object.hasOwn(resultMessages, error?.code) ? resultMessages[error.code] : undefined
 }
 
-function showFailure(key) {
-  $('confirm').hidden = true
-  $('idle').hidden = false
-  setStatus(key, 'bad')
-}
-
 function watchClaim(claim, target) {
-  const path = '/v1/pairings/' + encodeURIComponent(claim.requestId)
+  const path = `/v1/pairings/${encodeURIComponent(claim.requestId)}`
   const headers = { 'x-pairing-token': claim.pairingToken }
   const approve = $('approve'),
     reject = $('reject'),
@@ -441,25 +407,13 @@ function watchClaim(claim, target) {
     queued,
     missedResponse = false
 
-  function controls(canDecide, canRetry = false) {
-    approve.disabled = reject.disabled = !canDecide
-    retry.hidden = !canRetry
-  }
-
   function stop(key) {
     settled = true
     clearTimeout(timer)
     document.removeEventListener('visibilitychange', resume)
     window.removeEventListener('online', resume)
-    controls(false)
-    if (key !== 'opening') {
-      showFailure(key)
-      return
-    }
-    $('confirm').hidden = true
-    $('done').hidden = false
-    setStatus(key, 'ok')
-    location.replace('/')
+    setStatus(key)
+    if (key === 'opening') location.replace('/')
   }
 
   function schedule() {
@@ -481,7 +435,7 @@ function watchClaim(claim, target) {
     let waiting = false
     try {
       const result = await (decision
-        ? json(path + '/' + decision, { method: 'POST', headers })
+        ? json(`${path}/${decision}`, { method: 'POST', headers })
         : json(path, { headers }))
       if (result?.requestId !== claim.requestId) throw new Error('Invalid pairing response')
       if (result.state === 'rejected') {
@@ -507,14 +461,12 @@ function watchClaim(claim, target) {
       switch (result.state) {
         case 'client_approved':
           queued = undefined
-          controls(false)
           setStatus('waiting')
           break
         case 'pending':
         case 'host_approved':
           if (!queued) {
-            controls(true)
-            setStatus(missedResponse ? 'decisionPending' : 'compareStatus')
+            setStatus(missedResponse ? 'decisionPending' : 'compare')
           }
           break
         default:
@@ -529,8 +481,7 @@ function watchClaim(claim, target) {
       } else {
         queued = undefined
         missedResponse = true
-        controls(false, true)
-        setStatus('checkFailed', 'bad')
+        setStatus('checkFailed')
       }
     } finally {
       busy = false
@@ -541,7 +492,6 @@ function watchClaim(claim, target) {
 
   function decide(action) {
     if (approve.disabled || settled || document.hidden) return
-    controls(false)
     queued = action
     setStatus(action === 'confirm' ? 'confirming' : 'rejecting')
     void update()
@@ -551,71 +501,57 @@ function watchClaim(claim, target) {
   reject.onclick = () => decide('reject')
   retry.onclick = () => {
     if (retry.hidden || busy || settled || document.hidden) return
-    controls(false)
     setStatus('checking')
     void update()
   }
   document.addEventListener('visibilitychange', resume)
   window.addEventListener('online', resume)
-  controls(true)
-  setStatus('compareStatus')
+  setStatus('compare')
   schedule()
 }
 
 async function connect(context) {
   const retry = $('retry')
-  retry.hidden = true
   retry.onclick = null
   setStatus('connecting')
   try {
     node = await json('/v1/config')
     if (!node || typeof node.name !== 'string' || !isBase64Url(node.pairingKey))
       throw new Error('Invalid self-hosted server configuration')
-    setDot('ok')
     renderLanguage()
   } catch {
-    setDot('bad')
-    showFailure('nodeUnavailable')
+    setStatus('nodeUnavailable')
     retry.onclick = () => connect(context)
-    retry.hidden = false
     return
   }
   if (!context) {
-    setStatus('')
+    setStatus('scanTitle')
     return
   }
+  if (!crypto.subtle) return setStatus('browserUnsupported')
 
   let identity, target
   try {
     identity = await loadIdentity()
     target = await fingerprintOf(context.hostIdentityKey)
   } catch (error) {
-    showFailure(error?.code === 'X25519_UNAVAILABLE' ? 'x25519Unavailable' : 'identityUnavailable')
+    setStatus(error?.code === 'X25519_UNAVAILABLE' ? 'browserUnsupported' : 'identityUnavailable')
     return
   }
-  const deviceName = currentDeviceName()
+  const deviceName = deviceNameField.value.trim()
   const nameIssue = deviceNameIssue(deviceName)
   if (nameIssue) {
-    showFailure(nameIssue)
-    retry.hidden = false
-    retry.onclick = () => {
-      retry.hidden = true
-      void connect(context)
-    }
+    setStatus(nameIssue)
+    retry.onclick = () => connect(context)
     return
   }
-  $('idle').hidden = true
-  $('confirm').hidden = false
-  $('host-fp').textContent = target.fingerprint.toUpperCase().match(/.{4}/g).join('-')
-  const confirmDevice = $('confirm-device')
-  if (confirmDevice) confirmDevice.textContent = deviceName
   setStatus('requesting')
 
   let proof
   try {
     proof = await createPairingProof(identity, context.ticket)
   } catch (error) {
-    showFailure(error?.name === 'NotSupportedError' ? 'x25519Unavailable' : 'identityUnavailable')
+    setStatus(error?.name === 'NotSupportedError' ? 'browserUnsupported' : 'identityUnavailable')
     return
   }
 
@@ -642,13 +578,20 @@ async function connect(context) {
     )
       throw new Error('Invalid pairing claim')
   } catch (error) {
-    showFailure(resultMessage(error) || 'claimUnknown')
+    setStatus(resultMessage(error) || 'claimUnknown')
     return
   }
   if (claim.host?.hostId !== target.id || claim.host.fingerprint !== target.fingerprint) {
-    showFailure('mismatch')
+    setStatus('mismatch')
     return
   }
+  $('confirm-device').textContent = deviceName
+  $('confirm-name').textContent = claim.host.name
+  $('host-fp').textContent = target.fingerprint
+    .toUpperCase()
+    .match(/.{4}/g)
+    .join('-')
+    .replace(/^(.{19})-/, '$1\n')
   expiresAt = claim.expiresAt
   renderLanguage()
   watchClaim(claim, target)
@@ -662,7 +605,7 @@ async function start() {
     context = parseTicket()
   } catch {
     history.replaceState(null, '', location.pathname + location.search)
-    showFailure('invalid')
+    setStatus('invalid')
     return
   }
   await connect(context)

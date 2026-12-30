@@ -70,7 +70,7 @@ Because a remote server is rarely on the same Wi-Fi as your phone, skip the **Sa
    - **Quick no-account trial:** With `cloudflared` installed, click **Enable remote access** for a temporary link (see the [Cloudflare Tunnel guide](public-access-cloudflare.en.md)).
    - **Own domain or VPS:** Configure a [Custom domain (Caddy / `SSH -R` / FRP)](public-access-caddy.en.md) or connect to your [Self-hosted server](self-host.en.md).
 3. Once **Remote Access** shows **Ready**, return to **Connection & Devices**, wait for **Automatic** to appear above the QR code, and scan it with your phone browser or the Android app.
-4. Match the **host fingerprint** shown on both screens, tap **This is my computer** on your phone, then verify the device name under **Devices** and click **Allow** in your local browser.
+4. Match the **security fingerprint** shown on both screens, tap **Confirm Match** on your phone, then verify the device name under **Devices** and click **Allow** in your local browser.
 
 ---
 

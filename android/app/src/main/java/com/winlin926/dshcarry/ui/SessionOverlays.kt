@@ -2,52 +2,68 @@ package com.winlin926.dshcarry.ui
 
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.R
-
-internal enum class SessionErrorKind { OFFLINE, SSL, PAIRING, GENERIC, ENGINE }
-
-internal data class SessionFailure(val kind: SessionErrorKind, val message: String? = null)
 
 /**
  * Full-bleed pixel-exact last chat frame with a subtle translucent top-nav waking pill
@@ -118,166 +134,140 @@ internal fun SessionSnapshotOverlay(
     }
 }
 
-internal enum class ErrorOverlayTone { ERROR, WARN }
-
-/** Shared upgraded error card used by both the session container and the isolated preview activity. */
 @Composable
-internal fun ErrorOverlay(
-    message: String,
-    onRetry: (() -> Unit)?,
+internal fun SessionFailureOverlay(
+    failure: SessionFailure,
+    expectedOrigin: String,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
-    title: String? = null,
-    retryLabel: String? = null,
-    backLabel: String? = null,
-    iconRes: Int? = null,
-    tone: ErrorOverlayTone = ErrorOverlayTone.ERROR,
-    origin: String? = null,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
-            ),
-        contentAlignment = Alignment.Center,
+    val back = stringResource(R.string.session_action_back_to_hosts)
+    val retry = failure.retry
+    val origin = when (failure) {
+        SessionFailure.OFFLINE, SessionFailure.ROUTE -> Uri.parse(expectedOrigin).authority
+        SessionFailure.SSL -> expectedOrigin
+        else -> null
+    }
+    StatusOverlay(
+        title = stringResource(failure.title),
+        message = failure.detail?.let { stringResource(it) },
+        origin = origin,
+        actionLabel = if (retry != null) stringResource(retry) else back,
+        onAction = if (retry != null) onRetry else onBack,
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 26.dp, bottom = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+        if (retry != null) {
+            IconButton(
+                onClick = onBack,
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = deviceAccent.copy(alpha = .08f),
+                    contentColor = deviceAccent,
+                ),
             ) {
-                if (iconRes != null) {
-                    val warn = tone == ErrorOverlayTone.WARN
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .background(
-                                if (warn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
-                                RoundedCornerShape(14.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(iconRes),
-                            contentDescription = null,
-                            tint = if (warn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(24.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-                Text(
-                    title ?: stringResource(R.string.session_error_title),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
+                Icon(
+                    painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = back,
+                    modifier = Modifier.size(24.dp).rotate(180f),
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    message,
-                    fontSize = 13.5.sp,
-                    lineHeight = 21.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(12.dp))
-                if (!origin.isNullOrBlank()) {
-                    Text(
-                        origin,
-                        modifier = Modifier
-                            .padding(bottom = 18.dp)
-                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                }
-                if (onRetry != null) {
-                    Button(
-                        onClick = onRetry,
-                        modifier = Modifier.fillMaxWidth().height(46.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                    ) {
-                        Text(retryLabel ?: stringResource(R.string.session_action_reload), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.height(2.dp))
-                }
-                TextButton(
-                    onClick = onBack,
-                    modifier = Modifier.fillMaxWidth().height(44.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                ) {
-                    Text(backLabel ?: stringResource(R.string.session_action_back_to_hosts), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                }
             }
         }
     }
 }
 
 @Composable
-internal fun SessionFailureOverlay(
-    failure: SessionFailure,
-    expectedOrigin: String,
-    onRetry: (() -> Unit)?,
-    onBack: () -> Unit,
+internal fun RequiredUpdateOverlay(current: String, minimum: String, onUpdate: () -> Unit, onSwitch: () -> Unit) {
+    val blue = deviceAccent
+    val clay = carryAccent
+    val versions = buildAnnotatedString {
+        append(stringResource(R.string.update_installed, displayVersion(current)))
+        withStyle(SpanStyle(color = clay)) { append("  →  ") }
+        withStyle(SpanStyle(color = blue, fontWeight = FontWeight.SemiBold)) {
+            append(stringResource(R.string.update_minimum, displayVersion(minimum)))
+        }
+    }
+    StatusOverlay(
+        title = stringResource(R.string.update_required_title),
+        actionLabel = stringResource(R.string.update_required_action),
+        onAction = onUpdate,
+        versions = versions,
+    ) {
+        TextButton(
+            onClick = onSwitch,
+            colors = ButtonDefaults.textButtonColors(containerColor = blue.copy(alpha = .08f), contentColor = blue),
+        ) {
+            Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(18.dp).rotate(180f))
+            Text(stringResource(R.string.update_switch_host_action), Modifier.padding(end = 6.dp))
+        }
+    }
+}
+
+/** Also used inside the file preview, which supplies its own back navigation. */
+@Composable
+internal fun StatusOverlay(
+    title: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    message: String? = null,
+    origin: String? = null,
+    versions: AnnotatedString? = null,
+    navigation: @Composable () -> Unit = {},
 ) {
-    when (failure.kind) {
-        SessionErrorKind.ENGINE -> ErrorOverlay(
-            title = stringResource(R.string.session_error_title),
-            message = stringResource(R.string.session_engine_error),
-            onRetry = onRetry,
-            onBack = onBack,
-        )
-        SessionErrorKind.OFFLINE -> ErrorOverlay(
-            title = stringResource(R.string.session_error_offline_title),
-            message = failure.message ?: stringResource(R.string.session_error_offline_message),
-            origin = Uri.parse(expectedOrigin).authority ?: expectedOrigin,
-            iconRes = R.drawable.ic_wifi_off,
-            onRetry = onRetry,
-            onBack = onBack,
-        )
-        SessionErrorKind.SSL -> ErrorOverlay(
-            title = stringResource(R.string.session_error_ssl_title),
-            message = stringResource(R.string.session_error_ssl_message),
-            origin = expectedOrigin,
-            iconRes = R.drawable.ic_shield_alert,
-            tone = ErrorOverlayTone.WARN,
-            onRetry = onRetry,
-            onBack = onBack,
-        )
-        SessionErrorKind.PAIRING -> ErrorOverlay(
-            title = stringResource(R.string.session_error_pairing_title),
-            message = stringResource(R.string.session_error_pairing_message),
-            iconRes = R.drawable.ic_link_off,
-            tone = ErrorOverlayTone.WARN,
-            onRetry = null,
-            onBack = onBack,
-        )
-        SessionErrorKind.GENERIC -> ErrorOverlay(
-            title = stringResource(R.string.session_error_title),
-            message = failure.message ?: stringResource(R.string.session_error_unable_to_open),
-            iconRes = R.drawable.ic_link_off,
-            tone = ErrorOverlayTone.WARN,
-            onRetry = null,
-            onBack = onBack,
-        )
+    val dark = rememberAppDarkTheme()
+    val blue = deviceAccent
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val clay = if (dark) carryAccent else MaterialTheme.colorScheme.primary
+    val enter = remember(title) { Animatable(0f) }
+    LaunchedEffect(enter) { enter.animateTo(1f, tween(300)) }
+
+    // An opaque surface blocks touches to the workspace throughout the content transition.
+    Surface(modifier = Modifier.fillMaxSize(), color = pageBackground(dark)) {
+        BoxWithConstraints(contentAlignment = Alignment.TopCenter) {
+            Column(
+                Modifier.widthIn(max = 432.dp).fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(Modifier.heightIn(min = 48.dp)) { navigation() }
+                Column(
+                    Modifier.fillMaxWidth().padding(start = 9.dp, end = 9.dp, top = 20.dp, bottom = 64.dp)
+                        .graphicsLayer {
+                            alpha = enter.value
+                            translationY = 9.dp.toPx() * (1f - enter.value)
+                        },
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (origin == null && versions == null) {
+                        Row(Modifier.padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Spacer(Modifier.size(22.dp, 5.dp).background(blue, CircleShape))
+                            Spacer(Modifier.size(6.dp).background(clay, CircleShape))
+                        }
+                    }
+                    Text(
+                        title, Modifier.semantics { heading() },
+                        fontSize = 27.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    )
+                    if (origin != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Spacer(Modifier.size(7.dp).background(clay, CircleShape))
+                            Text(origin, color = muted, fontSize = 16.sp, textAlign = TextAlign.Center)
+                        }
+                    }
+                    if (message != null) Text(message, color = muted, fontSize = 16.sp, lineHeight = 24.sp, textAlign = TextAlign.Center)
+                    if (versions != null) Text(versions, color = muted, fontSize = 15.sp, textAlign = TextAlign.Center)
+                }
+                val interactions = remember { MutableInteractionSource() }
+                val pressed by interactions.collectIsPressedAsState()
+                val scale by animateFloatAsState(if (pressed) .97f else 1f, label = "status-action")
+                Button(
+                    onClick = onAction,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 12.dp).fillMaxWidth().heightIn(min = 52.dp).scale(scale),
+                    colors = ButtonDefaults.buttonColors(containerColor = blue, contentColor = if (dark) Color(0xFF06233D) else Color.White),
+                    interactionSource = interactions,
+                    shape = CircleShape,
+                ) {
+                    Text(actionLabel, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
     }
 }

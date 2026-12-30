@@ -15,7 +15,7 @@ class SessionPageStateTest {
         val visible = SessionPageState.Visible(loaded = true, boot = ready)
         assertEquals(visible, opening.documentLoaded().reveal())
         assertEquals(visible, opening.reveal().documentLoaded())
-        val failed = SessionPageState.Failed(SessionFailure(SessionErrorKind.SSL))
+        val failed = SessionPageState.Failed(SessionFailure.SSL)
         assertSame(failed, failed.documentLoaded().reveal())
     }
 
