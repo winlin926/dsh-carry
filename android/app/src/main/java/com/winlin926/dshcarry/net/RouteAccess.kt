@@ -31,8 +31,26 @@ internal object RouteAccess {
         return header?.split(';')?.map { it.trim() }?.singleOrNull { it.startsWith(name) && it.length > name.length }
     }
 
-    private fun credentialValue(header: String?, relay: Boolean): String? =
-        credential(header, relay)?.substringAfter('=', "")?.takeIf { it.isNotEmpty() }
+    fun credentialValue(header: String?, relay: Boolean = false): String? =
+        credential(header, relay)?.substringAfter('=')
+
+    private fun localCookie(header: String?, primary: String?): String? =
+        credential(header, false)?.takeUnless { it == primary }
+
+    /** Scoped and recovered LAN routes already prove the computer during route selection. */
+    fun provesLanOnSelection(host: HostRecord, target: String) =
+        target != host.origin && (target == host.recoveredLan || host.computerFingerprint != null)
+
+    /** Only a scoped grant or an independent legacy LAN cookie may prove a moved address. */
+    fun recoveryCredentials(host: HostRecord, grant: String?, cookies: (String) -> String?): List<String> {
+        if (host.computerFingerprint != null) return listOfNotNull(grant)
+        val local = host.effectiveRoutes.filter { it.type == HostRouteType.LAN && it.origin.startsWith("http://") }
+        if (local.isEmpty()) return emptyList()
+        val public = if (host.origin.startsWith("https://")) credential(cookies(host.origin), false) else null
+        return local.mapNotNull {
+            localCookie(cookies(it.origin), public)?.substringAfter('=')?.takeIf(::validCredential)
+        }.distinct()
+    }
 
     fun interface Authorization {
         fun activate(): AuthCheckResult
@@ -48,6 +66,20 @@ internal object RouteAccess {
         override fun activate() = this
     }
 
+    /** No credential is sent to a new address. Only a verified winner may install a session cookie. */
+    fun proveLan(
+        target: String,
+        credentials: List<String>,
+        install: (String, String, Int) -> Boolean,
+        verify: (String, String) -> Boolean = LanGrants.Companion::verify,
+    ): Authorization {
+        val value = credentials.firstOrNull { verify(target, it) }
+            ?: return AuthCheckResult.UNAUTHORIZED
+        return Authorization {
+            if (install(target, value, 0)) AuthCheckResult.AUTHORIZED else AuthCheckResult.TRANSIENT_ERROR
+        }
+    }
+
     /** Read-only until activation. A discarded candidate must never consume a bootstrap key
      * or install a LAN grant. The caller has already checked this origin's discovery identity. */
     fun prepare(
@@ -56,8 +88,8 @@ internal object RouteAccess {
         separate: HostRecord?,
         cookies: (String) -> String?,
         setOriginCookie: (String, String, Int) -> Boolean,
-        grant: (HostRecord, String) -> String?,
-        verify: (String, String) -> Boolean = { origin, value -> LanGrants.verify(origin, value) },
+        grant: (HostRecord, String?) -> String?,
+        verify: (String, String) -> Boolean = LanGrants.Companion::verify,
         check: (String, String) -> AuthCheckResult = ::checkAuthorization,
     ): Authorization {
         val type = candidate(record, target, separate)?.type ?: return AuthCheckResult.UNAUTHORIZED
@@ -69,21 +101,16 @@ internal object RouteAccess {
             }
         }
         if (type == HostRouteType.LAN && target != record.origin) {
-            val scoped = grant(record, target)
-            if (scoped != null) {
-                if (!validCredential(scoped) || !verify(target, scoped)) return AuthCheckResult.UNAUTHORIZED
-                return Authorization {
-                    if (setOriginCookie(target, scoped, 0)) AuthCheckResult.AUTHORIZED else AuthCheckResult.TRANSIENT_ERROR
-                }
+            if (provesLanOnSelection(record, target)) {
+                val credentials = if (target == record.recoveredLan) recoveryCredentials(record, grant(record, null), cookies)
+                    else listOfNotNull(grant(record, target))
+                return proveLan(target, credentials, setOriginCookie, verify)
             }
-            // A missing key or expired grant must not silently fall back to a stale cookie.
-            if (record.computerFingerprint != null) return AuthCheckResult.UNAUTHORIZED
+            val local = localCookie(cookies(target), credential(cookies(record.origin), false))
+                ?: return AuthCheckResult.UNAUTHORIZED
+            return check(target, local)
         }
         val local = credential(cookies(target), type == HostRouteType.SELF_HOSTED) ?: return AuthCheckResult.UNAUTHORIZED
-        // A legacy HTTPS mirror is not an independent LAN authorization.
-        if (type == HostRouteType.LAN && target != record.origin && local == credential(cookies(record.origin), false)) {
-            return AuthCheckResult.UNAUTHORIZED
-        }
         if (type == HostRouteType.SELF_HOSTED && record.computerFingerprint != null) {
             return checkAuthorization(target, local, record.computerFingerprint)
         }

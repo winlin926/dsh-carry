@@ -5,6 +5,7 @@ import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.model.RouteRequest
 import com.winlin926.dshcarry.net.LanPrefetcher
 import com.winlin926.dshcarry.net.ProbeResult
 import com.winlin926.dshcarry.net.RouteAccess.AuthCheckResult
@@ -93,7 +94,7 @@ class SessionRouteIntegrationTest {
         }
     }
 
-    @Test fun startupRejectsForeignIdentitiesAndOnlyPromptsOnAnAuthorizationRejection() = runBlocking {
+    @Test fun startupReportsOnlyDefiniteRejectionsAndNeverSelectsThem() = runBlocking {
         val rejected = mutableListOf<String>()
         val checked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         val handle = probes { target ->
@@ -105,7 +106,21 @@ class SessionRouteIntegrationTest {
         }
         assertNull(result)
         assertEquals(setOf(public, home, lan), checked)
-        assertEquals(listOf(lan), rejected)
+        assertEquals(setOf(lan, public), rejected.toSet())
+    }
+
+    @Test fun coldResumeUsesTheAddressProvenAfterTheDraftWasRead() {
+        val before = host.copy(origin = lan, routes = emptyList())
+        val request = RouteRequest(before)
+        val moved = "http://192.168.1.11:59395"
+        val draft = WorkspaceResume(before, moved, PageStateSnapshot(sessionId = "chat", draftText = "unsent"))
+        fun matches(saved: HostRecord) = draft.matches(request.owner(mapOf(lan to saved), moved), moved)
+        val after = before.copy(recoveredLan = moved)
+        assertFalse(matches(before))
+        assertTrue(matches(after))
+        assertFalse(matches(after.copy(id = "repaired")))
+        assertFalse(matches(after.copy(fingerprint = "different")))
+        assertFalse(matches(after.copy(mode = ConnectionMode.PUBLIC_ONLY)))
     }
 
     @Test fun coldResumeIsBoundToTheVerifiedEntryAndOriginalComputer() {
@@ -267,18 +282,14 @@ class SessionRouteIntegrationTest {
         withTimeout(1500L) { probeCancelled.await(); checkCancelled.await() }
     }
 
-    @Test fun aLostEntryCanFailOverAndOnlyDefiniteRejectionNeedsPairing() = runBlocking {
+    @Test fun aLostEntryCanOnlyFailOverToAnAuthorizedRoute() = runBlocking {
         for (result in AuthCheckResult.entries) {
             val choice = ConnectionPolicy.chooseForSession(
                 lan, listOf(public), { "known" }, { null },
                 probes = probes { if (it == lan) ProbeResult.OFFLINE else ProbeResult(true, 90L, fingerprint = "known") },
                 prepare = { result },
             )
-            val expected = when (result) {
-                AuthCheckResult.AUTHORIZED -> ConnectionPolicy.Reason.FAILOVER
-                AuthCheckResult.TRANSIENT_ERROR -> null
-                AuthCheckResult.REVOKED, AuthCheckResult.UNAUTHORIZED -> ConnectionPolicy.Reason.NEEDS_PAIRING
-            }
+            val expected = if (result == AuthCheckResult.AUTHORIZED) ConnectionPolicy.Reason.FAILOVER else null
             assertEquals(result.name, expected, choice?.reason)
         }
     }

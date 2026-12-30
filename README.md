@@ -52,6 +52,7 @@ dsh plugin --profile default add @winlin926/dsh-carry@latest
 
 Requires Android 8.0+ (`arm64-v8a`). Click **Get the App** on your computer to scan the download code, or download the APK from [GitHub Releases](https://github.com/winlin926/dsh-carry/releases).
 
+- **Find a paired computer again**. If its local IP address or port changes, the app can reconnect without another scan. Update both the plugin and app, keep LAN access enabled, and use a network that allows local UDP broadcasts on port 43128.
 - **Multi-computer management**: Switch between grid and list views, set a wallpaper per computer, and choose System, Light, or Dark appearance.
 - **Automatic routing and controls**: Measures LAN, public, and relay latency in parallel; switch computers, keep your computer awake, keep the screen on, and toggle background alerts from the control panel.
 - **Offline cache and storage**: Browse recent cached chats and edit drafts offline, and clear cache per computer while keeping pairings and drafts intact.

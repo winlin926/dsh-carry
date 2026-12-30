@@ -641,9 +641,9 @@ export class PairingService {
   lanProof(deviceId: string, nonce: string, origin: string): string | undefined {
     const device = this.devices.get(deviceId)
     if (!device || device.requiresRepair || this.now() - device.lastSeenAt >= this.idleMs) return
-    // A LAN-only scan already has a cookie for this exact authority. Never expose a public verifier.
-    const verifier =
-      device.lanHash ?? (device.via === 'lan' && device.host === new URL(origin).host ? device.hash : undefined)
+    // The gateway validates its current LAN authority. device.host is the address at pairing time.
+    // Only a LAN scan may use the primary verifier. Public and relay devices need their own LAN grant.
+    const verifier = device.lanHash ?? (device.via === 'lan' ? device.hash : undefined)
     if (!verifier) return
     return createHmac('sha256', Buffer.from(verifier, 'hex'))
       .update(`dsh-lan-v1\n${deviceId}\n${origin}\n${nonce}`)

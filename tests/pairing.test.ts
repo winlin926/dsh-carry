@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createHash, generateKeyPairSync, sign, webcrypto } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, sign, webcrypto } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
+import { discoveryReply } from '../src/gateway/lan-discovery.js'
 import { IDLE_MS, PairingService, deviceName } from '../src/pairing.js'
 import { pairingPage } from '../src/pages.js'
 const folders: string[] = []
@@ -32,6 +33,44 @@ function approved(service: PairingService) {
   return service.claim(claim.id, claim.key).credential!
 }
 describe('pairing admission and durable revocation', () => {
+  it('answers anonymous LAN discovery only for the exact version and nonce', () => {
+    const request = 'dsh-carry/1 ' + 'c'.repeat(32)
+    const fingerprint = 'f'.repeat(32)
+    expect(discoveryReply(request, fingerprint, 51999)).toBe(`${request} ${fingerprint} 51999`)
+    for (const invalid of ['', request.slice(1), request + ' extra', request.replace('/1', '/2')]) {
+      expect(discoveryReply(invalid, fingerprint, 51999)).toBeUndefined()
+    }
+  })
+
+  it('proves a moved LAN address only with a live local authorization', () => {
+    const { service, advance } = fixture()
+    const pair = (via: 'public' | 'lan') => {
+      const claim = service.request(service.issue().token, 'Android', '192.168.1.24:43128', undefined, via, true)
+      service.approve(claim.id)
+      return service.claim(claim.id, claim.key).credential!
+    }
+    const moved = 'http://192.168.2.41:51999'
+    const nonce = '1'.repeat(32)
+    const lan = pair('lan')
+    const id = lan.split('.')[0]!
+    const expected = (credential: string) => {
+      const [device, secret] = credential.split('.')
+      return createHmac('sha256', createHash('sha256').update(secret!).digest())
+        .update(`dsh-lan-v1\n${device}\n${moved}\n${nonce}`)
+        .digest('base64url')
+    }
+    expect(service.lanProof(id, nonce, moved)).toBe(expected(lan))
+    expect(service.lanProof(id, nonce, 'http://192.168.1.24:43128')).not.toBe(expected(lan))
+    const publicId = pair('public').split('.')[0]!
+    expect(service.lanProof(publicId, nonce, moved)).toBeUndefined()
+    const scoped = service.issueLanCredential(publicId)!
+    expect(service.lanProof(publicId, nonce, moved)).toBe(expected(scoped))
+    service.revoke(id)
+    expect(service.lanProof(id, nonce, moved)).toBeUndefined()
+    advance(IDLE_MS + 1)
+    expect(service.lanProof(publicId, nonce, moved)).toBeUndefined()
+  })
+
   it('binds relayed authorization to its node and preserves local revocation across restart', () => {
     const { service, file, now } = fixture()
     const peer = { id: '01JABCDEF0123456789ABCDEFG', name: 'Android Edge' }

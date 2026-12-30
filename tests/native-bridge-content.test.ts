@@ -96,6 +96,28 @@ function loadContentScript(env?: { document?: unknown; MutationObserver?: unknow
   }
 }
 
+it.each([
+  [502, null, 'proxy'],
+  [504, null, 'proxy'],
+  [403, 'revoked', 'revoked'],
+  [403, 'denied', 'denied'],
+  [503, 'unavailable', 'unavailable'],
+  [200, null, null],
+  [0, null, null],
+] as const)('classifies the main document HTTP %s with marker %s', (responseStatus, marker, page) => {
+  const content = loadContentScript({
+    document: {
+      getElementById: () => ({}),
+      querySelector: () => null,
+      documentElement: { getAttribute: () => marker },
+      addEventListener: () => {},
+    },
+  })
+  content.window.performance = { getEntriesByType: () => [{ responseStatus }] }
+  content.init()
+  expect(content.posted).toEqual(page ? [{ type: 'entryError', page }] : [])
+})
+
 it('accepts an explicit revocation only for the active native origin', () => {
   const content = loadContentScript()
   content.init()

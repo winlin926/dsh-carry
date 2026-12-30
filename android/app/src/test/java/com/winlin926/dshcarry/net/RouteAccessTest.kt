@@ -41,7 +41,7 @@ class RouteAccessTest {
         val proof = "nl4EwuK-20MyRTr7lZs3dDBDw9Y8a-TURzxgiGlzypQ"
         for (origin in listOf(lan, tls)) {
             val written = mutableListOf<String>()
-            val prepared = RouteAccess.prepare(host, origin, null,
+            val prepared = RouteAccess.prepare(host.copy(computerFingerprint = "ABC"), origin, null,
                 cookies = { error("no public cookie lookup") }, grant = { _, _ -> credential },
                 verify = { target, value -> LanGrants.matches(value, target, nonce, proof) },
                 check = { _, _ -> error("do not transmit a cookie for proof") },

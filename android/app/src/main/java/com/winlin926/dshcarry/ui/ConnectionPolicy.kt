@@ -28,7 +28,7 @@ internal object ConnectionPolicy {
     fun worthNavigating(currentMs: Long, targetMs: Long): Boolean =
         currentMs - targetMs >= maxOf(3L, (currentMs + 9) / 10)
 
-    enum class Reason { FASTER, FAILOVER, NEEDS_PAIRING }
+    enum class Reason { FASTER, FAILOVER }
     data class Choice(val origin: String, val latencyMs: Long, val reason: Reason)
 
     /** Start with saved routes. Refreshing the primary may reveal the first usable alternative. */
@@ -45,6 +45,22 @@ internal object ConnectionPolicy {
             updated.computerFingerprint != host.computerFingerprint) schedule(500L)
     }
 
+    /** Launch and live switching both defer one-time redemption until ordinary routes fail. */
+    private suspend fun <T : Any> ParallelPrefetchHandle.authorized(
+        prepare: suspend (String) -> RouteAccess.Authorization,
+        onRejected: ((String) -> Unit)? = null,
+        qualify: suspend (ParallelProbeMatch) -> T?,
+    ): T? {
+        data class Candidate(val origin: String, val value: T, val access: RouteAccess.Authorization)
+        return awaitVerified(check = { item ->
+            qualify(item)?.let { Candidate(item.origin, it, prepare(item.origin)) }
+        }, defer = { it.access is RouteAccess.Redemption }) { candidate ->
+            val result = candidate.access.activate()
+            if (isAuthorizationRejection(result)) onRejected?.invoke(candidate.origin)
+            result == RouteAccess.AuthCheckResult.AUTHORIZED
+        }?.value
+    }
+
     /** Each probe has its own deadline. Even the last timely reply gets the full access-check window. */
     suspend fun firstAuthorized(
         host: HostRecord,
@@ -52,15 +68,9 @@ internal object ConnectionPolicy {
         onRejected: (String) -> Unit,
         prepare: suspend (String) -> RouteAccess.Authorization,
     ): ParallelProbeMatch? = withTimeoutOrNull(handle.budgets.values.max() + AUTHORIZATION_MS) {
-        data class Candidate(val probe: ParallelProbeMatch, val access: RouteAccess.Authorization)
-        handle.awaitVerified(check = { item ->
-            if (!item.result.matches(host.fingerprintFor(item.origin))) null
-            else Candidate(item, prepare(item.origin))
-        }, defer = { it.access is RouteAccess.Redemption }) { (probe, access) ->
-            val result = access.activate()
-            if (probe.origin != host.origin && isAuthorizationRejection(result)) onRejected(probe.origin)
-            result == RouteAccess.AuthCheckResult.AUTHORIZED
-        }?.probe
+        handle.authorized(prepare, onRejected) { item ->
+            item.takeIf { it.result.matches(host.fingerprintFor(it.origin)) }
+        }
     }
 
     /** A lost entry needs the first usable route. A live one needs a stable improvement.
@@ -74,10 +84,10 @@ internal object ConnectionPolicy {
         activeUnavailable: Boolean = false,
         initialProbe: Deferred<ProbeResult>? = null,
         probes: LanPrefetcher = LanPrefetcher.shared,
+        rediscover: (suspend () -> ParallelProbeMatch?)? = null,
     ): Choice? = coroutineScope {
-        if (alternatives.isEmpty() || directLatency()?.let { !worthNavigating(it, 0L) } == true) {
-            return@coroutineScope null
-        }
+        if (alternatives.isEmpty() && rediscover == null) return@coroutineScope null
+        if (directLatency()?.let { !worthNavigating(it, 0L) } == true) return@coroutineScope null
         val budget = if (activeUnavailable) FAILOVER_PROBE_MS else 1_000L
         fun ProbeResult.latency(origin: String) = latencyMs?.takeIf { matches(fingerprint(origin)) }
         suspend fun measure(origin: String) = probes.probeFn(origin, budget).latency(origin)
@@ -85,6 +95,13 @@ internal object ConnectionPolicy {
         val first = async {
             if (activeUnavailable) null else (initialProbe?.await() ?: probes.probeFn(active, budget)).latency(active)
         }
+
+        suspend fun recover(): Choice? {
+            if (rediscover == null || current(first.await()) != null) return null
+            val match = rediscover() ?: return null
+            return Choice(match.origin, match.result.latencyMs!!, Reason.FAILOVER)
+        }
+        if (alternatives.isEmpty()) return@coroutineScope recover()
         val second = async(start = CoroutineStart.LAZY) { measure(active) }
 
         suspend fun qualify(item: ParallelProbeMatch): Choice? {
@@ -102,21 +119,9 @@ internal object ConnectionPolicy {
             return Choice(origin, next, Reason.FASTER).takeIf { worthNavigating(confirmed, next) }
         }
 
-        data class Candidate(val choice: Choice, val access: RouteAccess.Authorization)
-        var rejected: Choice? = null
         try {
             val handle = probes.probeNow(alternatives.associateWith { budget })
-            val winner = handle.awaitVerified(check = { item ->
-                qualify(item)?.let { Candidate(it, prepare(it.origin)) }
-            }, defer = { it.access is RouteAccess.Redemption }) { (choice, access) ->
-                val result = access.activate()
-                if (choice.reason == Reason.FAILOVER && isAuthorizationRejection(result) &&
-                    choice.latencyMs < (rejected?.latencyMs ?: Long.MAX_VALUE)) {
-                    rejected = choice.copy(reason = Reason.NEEDS_PAIRING)
-                }
-                result == RouteAccess.AuthCheckResult.AUTHORIZED
-            }
-            winner?.choice ?: rejected
+            handle.authorized(prepare, qualify = ::qualify) ?: recover()
         } finally {
             first.cancel()
             second.cancel()
@@ -130,7 +135,7 @@ internal object ConnectionPolicy {
     ): Map<String, Long> {
         if (record == null || record.fingerprint.isNullOrBlank()) return emptyMap()
         val alternates = alternateEntries(record, canonical, networkState, requested, cached, isRevoked, findPaired)
-        if (alternates.isEmpty()) return emptyMap()
+        if (alternates.isEmpty() && !isLanOrigin(record, canonical)) return emptyMap()
         val vpn = networkState.needsVpnLanProbe()
         val lanBudget = if (vpn) VPN_LAN_PROBE_MS else 1_000L
         val types = record.allowedRoutes.associate { it.origin to it.type }
@@ -175,15 +180,6 @@ internal object ConnectionPolicy {
     /** Definite authorization rejections only: transient probe/auth errors are not missing pairing. */
     fun isAuthorizationRejection(result: RouteAccess.AuthCheckResult): Boolean =
         result == RouteAccess.AuthCheckResult.UNAUTHORIZED || result == RouteAccess.AuthCheckResult.REVOKED
-
-    /**
-     * Reachable-but-unauthorized alternate to keep on screen instead of a dead canonical LAN page.
-     * Probe failures never reach [rejected]; a public canonical stays authoritative.
-     */
-    fun unauthorizedFallback(canonicalIsLan: Boolean, rejected: List<String>, requestedEntryOrigin: String?): String? {
-        if (!canonicalIsLan) return null
-        return rejected.firstOrNull { it == requestedEntryOrigin } ?: rejected.firstOrNull()
-    }
 
     /** VPN on cellular can still reach a LAN. A previous miss only suppresses background probes. */
     fun selectCandidates(

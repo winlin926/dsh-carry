@@ -19,10 +19,18 @@ data class HostRecord(
     val mode: ConnectionMode = ConnectionMode.AUTO,
     /** The relay node and the computer it currently serves have different identities. */
     val computerFingerprint: String? = null,
+    /** Last independently verified address. Keep it separate from untrusted discovery hints. */
+    val recoveredLan: String? = null,
 ) {
-    val effectiveRoutes = if (routes.any { it.origin == origin }) routes
-        else listOf(HostRoute(HostRouteType.forHost(kind, origin), origin)) + routes
+    val effectiveRoutes = buildList {
+        if (recoveredLan != null) add(HostRoute(HostRouteType.LAN, recoveredLan))
+        if (routes.none { it.origin == origin }) add(HostRoute(HostRouteType.forHost(kind, origin), origin))
+        routes.filterNotTo(this) { it.origin == recoveredLan }
+    }
     val allowedRoutes = if (mode == ConnectionMode.AUTO) effectiveRoutes else effectiveRoutes.filter { mode.allows(it.type) }
+
+    /** A relay's own fingerprint cannot identify a computer or own its drafts. */
+    val pairedComputerFingerprint get() = computerFingerprint ?: fingerprint.takeUnless { kind == KIND_SERVICE }
 
     fun fingerprintFor(target: String): String? =
         if (kind == KIND_SERVICE && target == origin) fingerprint else computerFingerprint ?: fingerprint
@@ -30,9 +38,11 @@ data class HostRecord(
     fun allows(target: String) = allowedRoutes.any { it.origin == target }
 
     /** A saved workspace belongs to a pairing and its computer, independent of the display name. */
-    fun canResume(previous: HostRecord, entry: String) =
+    fun samePairingAs(previous: HostRecord) =
         id == previous.id && origin == previous.origin && kind == previous.kind &&
-            fingerprint == previous.fingerprint && computerFingerprint == previous.computerFingerprint && allows(entry)
+            fingerprint == previous.fingerprint && computerFingerprint == previous.computerFingerprint
+
+    fun canResume(previous: HostRecord, entry: String) = samePairingAs(previous) && allows(entry)
 
     companion object {
         const val KIND_GATEWAY = "gateway"

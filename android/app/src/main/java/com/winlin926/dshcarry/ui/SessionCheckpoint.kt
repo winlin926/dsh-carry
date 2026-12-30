@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.data.ProtectedStorage
 import com.winlin926.dshcarry.model.HostRecord
+import com.winlin926.dshcarry.model.RouteRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -36,13 +37,14 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
 
     fun prepare(
         scope: CoroutineScope,
-        host: HostRecord,
-        probe: Deferred<HostConnection.Entry>,
+        request: RouteRequest,
+        probe: Deferred<String?>,
         connection: HostConnection,
         cachedOrigin: String? = null,
         onPrepared: () -> Unit,
     ) {
         preparation = scope.launch(Dispatchers.Main.immediate) {
+            val host = request.host
             val saved = withContext(io) { read(host) }
             if (saved != null && !store.isRevoked(host.origin)) {
                 if (saved.draftText.isNotEmpty()) unconfirmed = host.id
@@ -53,7 +55,7 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
                     preview = WorkspaceResume(host, localOrigin, saved).takeIf { current(it, localOrigin) }
                 } else {
                     preview = WorkspaceResume(host)
-                    val active = withContext(Dispatchers.IO) { connection.restoreOrigin(host, probe.await()) }
+                    val active = withContext(Dispatchers.IO) { connection.restoreOrigin(request, probe.await()) }
                     preview = active?.let { origin ->
                         WorkspaceResume(host, origin, saved).takeIf { current(it, origin) }
                     }
@@ -106,7 +108,7 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
     /** Never persist page URLs, messages, attachment paths or credentials with a draft. */
     fun save(host: HostRecord, active: String, state: PageStateSnapshot, transferring: Boolean = false) {
         if (state.draftText.isEmpty() && (transferring || unconfirmed == host.id)) return
-        val owner = owner(host) ?: return
+        val owner = host.pairedComputerFingerprint ?: return
         val id = state.sessionId?.takeIf { it.isNotBlank() && it.length <= 256 } ?: return
         if (!RouteSwitchPolicy.evaluate(state).canAutoSwitch || state.draftText.length > 32_768) return
         if (transferring) unconfirmed = host.id
@@ -119,16 +121,11 @@ internal class SessionCheckpoint(private val store: HostStore, private val stora
     }
 
     private fun read(host: HostRecord): PageStateSnapshot? {
-        val owner = owner(host) ?: return null
+        val owner = host.pairedComputerFingerprint ?: return null
         val data = storage.read("page:${host.id}", owner) ?: return null
         val id = data.optString("session").takeIf { it.isNotBlank() } ?: return null
         return PageStateSnapshot(recognized = true, sessionId = id, draftText = data.optString("draft"),
             draftRestorable = true, scrollTop = data.optInt("top"), atBottom = data.optBoolean("bottom", true))
-    }
-
-    // A relay identity alone cannot own a computer's draft.
-    private fun owner(host: HostRecord) = host.computerFingerprint ?: host.fingerprint?.takeUnless {
-        host.kind == HostRecord.KIND_SERVICE
     }
 
     companion object {

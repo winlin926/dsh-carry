@@ -9,6 +9,7 @@ import { ACME_CHALLENGE_PREFIX } from './acme-certificate.js'
 import { BOOT_PATH } from './boot.js'
 import { DIRECT_SIGNAL_PATH } from './direct/protocol.js'
 import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
+import { listenForComputers } from './gateway/lan-discovery.js'
 import { GatewayProxy, immutableAssetCacheControl } from './gateway/proxy.js'
 import { sendRoutePage } from './gateway/route-page.js'
 import { GatewayRoutes } from './gateway/routes.js'
@@ -248,6 +249,11 @@ export class Gateway {
     if (!this.lanTls) {
       this.allowAuthority(`127.0.0.1:${this.port}`)
       this.allowAuthority(`localhost:${this.port}`)
+      const identity = this.localRoutes.hostIdentity()
+      if (host === '0.0.0.0' && identity) {
+        const stop = listenForComputers(identity.fingerprint, this.port, (ip) => this.rate('lan-discovery', ip, 60))
+        server.once('close', stop)
+      }
     }
     return this.port
   }

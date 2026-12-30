@@ -255,22 +255,13 @@ class LaunchRouterPolicyTest {
     }
 
     @Test
-    fun onlyDefiniteAuthorizationRejectionsBecomeTheUnauthorizedFallbackForALanCanonical() {
+    fun authorizationRejectionsAreDistinctFromUnreachableRoutes() {
         val lan = "http://192.168.1.10:43128"
         val pub = "https://dsh.example"
-        val relay = "https://relay.example"
         assertTrue(ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.UNAUTHORIZED))
         assertTrue(ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.REVOKED))
         assertTrue(!ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.TRANSIENT_ERROR))
         assertTrue(!ConnectionPolicy.isAuthorizationRejection(RouteAccess.AuthCheckResult.AUTHORIZED))
-        // Probe failures and transient auth errors never enter the rejected list, so they stay on upstream.
-        assertNull(ConnectionPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = emptyList(), requestedEntryOrigin = pub))
-        // A reachable public entry rejected by the server is kept for a LAN canonical...
-        assertEquals(pub, ConnectionPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = listOf(pub), requestedEntryOrigin = null))
-        // ...and an explicit entry the user picked is preferred when several were rejected.
-        assertEquals(relay, ConnectionPolicy.unauthorizedFallback(canonicalIsLan = true, rejected = listOf(pub, relay), requestedEntryOrigin = relay))
-        // A public canonical stays authoritative and is never replaced by a rejected LAN entry.
-        assertNull(ConnectionPolicy.unauthorizedFallback(canonicalIsLan = false, rejected = listOf(lan, pub), requestedEntryOrigin = lan))
         assertTrue(!ConnectionPolicy.isLanOrigin(HostRecord("h", "PC", pub, HostRecord.KIND_GATEWAY, "fp"), pub))
         assertTrue(ConnectionPolicy.isLanOrigin(HostRecord("h", "PC", lan, HostRecord.KIND_LAN, "fp"), lan))
     }

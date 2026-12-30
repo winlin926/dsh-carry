@@ -50,6 +50,8 @@ internal fun decodeHosts(raw: String?): Map<String, HostRecord>? {
             recommendedAppVersion = recommendedAppVersion,
             mode = ConnectionMode.fromWire(obj.optString("connectionMode")),
             computerFingerprint = obj.optString("computerFingerprint", "").takeIf { it.isNotBlank() },
+            recoveredLan = HostUrlPolicy.normalizeHostOrigin(obj.optString("recoveredLan", ""))
+                ?.takeIf { it.startsWith("http://") && it != origin },
         )
     }
     return out
@@ -69,6 +71,7 @@ internal fun encodeHosts(records: Collection<HostRecord>): String {
         if (record.recommendedAppVersion != null) obj.put("recommendedAppVersion", record.recommendedAppVersion)
         obj.put("connectionMode", record.mode.wire)
         record.computerFingerprint?.let { obj.put("computerFingerprint", it) }
+        record.recoveredLan?.let { obj.put("recoveredLan", it) }
         obj.put("lastUsedAt", record.lastUsedAt)
         val routes = JSONArray()
         for (route in record.routes) {
@@ -113,6 +116,7 @@ internal fun mergeDiscovery(
         kind = cleanKind ?: existing.kind,
         fingerprint = if (identityChanged) cleanFingerprint else cleanFingerprint ?: existing.fingerprint,
         computerFingerprint = if (identityChanged) null else existing.computerFingerprint,
+        recoveredLan = if (allowFingerprintChange) null else existing.recoveredLan,
         routes = routes,
         minAppVersion = cleanMinApp ?: existing.minAppVersion,
         recommendedAppVersion = cleanRecApp ?: existing.recommendedAppVersion,

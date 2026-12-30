@@ -1273,7 +1273,15 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
           viewport.content += ', interactive-widget=resizes-content'
         }
         const page = document.documentElement?.getAttribute?.('data-dsh-carry-page')
-        if (page === 'denied' || page === 'unavailable' || page === 'revoked') postAction({ type: 'entryError', page })
+        if (page === 'denied' || page === 'unavailable' || page === 'revoked') {
+          postAction({ type: 'entryError', page })
+          return
+        }
+        // Gecko reports successful document loads for HTTP errors, including plain-text tunnel errors.
+        const navigation = window.performance?.getEntriesByType('navigation')[0] as
+          | PerformanceNavigationTiming
+          | undefined
+        if (navigation && navigation.responseStatus >= 400) postAction({ type: 'entryError', page: 'proxy' })
       }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', reportPage, { once: true })
       else reportPage()

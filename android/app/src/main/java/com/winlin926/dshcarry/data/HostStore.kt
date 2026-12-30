@@ -7,6 +7,7 @@ import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.model.RouteRequest
 import com.winlin926.dshcarry.model.distinctRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.RouteReachabilityCache
@@ -199,6 +200,27 @@ class HostStore(context: Context) {
         }
     }
 
+    internal fun routeOwner(request: RouteRequest, target: String, discovering: Boolean = false): HostRecord? =
+        hostsByOrigin().routeOwner(request, target, discovering)
+
+    private fun Map<String, HostRecord>.routeOwner(request: RouteRequest, target: String, discovering: Boolean): HostRecord? {
+        if (isRevoked(request.host.origin) || isRevoked(target)) return null
+        return request.owner(this, target, discovering)
+    }
+
+    /** Recheck ownership after network I/O. Never hold the preferences lock while waiting for Gecko. */
+    internal fun installRouteCookie(
+        request: RouteRequest, target: String, credential: String, age: Int, discovering: Boolean = false,
+    ) = routeOwner(request, target, discovering) != null && GeckoRuntimeHolder.setOriginCookie(target, credential, age)
+
+    /** The stable pairing key and its original cookie survive address changes. Only proven routes enter the list. */
+    internal fun rememberLan(request: RouteRequest, target: String): Boolean = synchronized(lock) {
+        val records = load() ?: return false
+        val current = records.routeOwner(request, target, discovering = true) ?: return false
+        if (current.recoveredLan != target) save(records + (current.origin to current.copy(recoveredLan = target)))
+        true
+    }
+
     /** Accept computer identity and LAN membership only from a paired HTTPS response. */
     internal fun bindComputer(host: HostRecord, fingerprint: String, lan: List<HostRoute>, signed: Boolean): HostRecord? = synchronized(lock) {
         val records = load() ?: return@synchronized null
@@ -218,6 +240,7 @@ class HostStore(context: Context) {
             name = if (previous?.customName == true) previous.name else current.name,
             customName = previous?.customName == true || current.customName,
             computerFingerprint = fingerprint,
+            recoveredLan = current.recoveredLan.takeIf { current.computerFingerprint == fingerprint },
             routes = routes.distinctRoutes(),
         )
         val updated = records.toMutableMap()

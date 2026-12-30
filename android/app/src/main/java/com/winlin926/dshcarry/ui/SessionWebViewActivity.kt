@@ -71,6 +71,7 @@ import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
+import com.winlin926.dshcarry.model.RouteRequest
 import com.winlin926.dshcarry.net.RouteAccess
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
@@ -188,7 +189,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
-    private var entryProbe: Deferred<HostConnection.Entry>? = null
+    private var entryProbe: Deferred<String?>? = null
     private var pairingCheck: Job? = null
     @Volatile private var networkSwitchEpoch = 0
     private val routeConfirmation = RouteSwitchConfirmation()
@@ -226,12 +227,15 @@ class SessionWebViewActivity : ComponentActivity() {
         if (record.fingerprint.isNullOrBlank() || store.isRevoked(active)) return
         val network = changed ?: LaunchTiming.detectNetworkState(applicationContext)
         if (network.physical == "none" || !record.allows(active)) return
-        val lostLan = ConnectionPolicy.isLanOrigin(record, active) && network.shouldPauseLan()
+        val lan = ConnectionPolicy.isLanOrigin(record, active)
+        val lostLan = lan && network.shouldPauseLan()
         val lostTab = engine?.transport?.lost == true
         val targets = ConnectionPolicy.alternateEntries(
             record, active, network, null, null, store::isRevoked, store.hostsByOrigin()::get,
         ) + if (lostTab && !lostLan) listOf(active) else emptyList()
-        if (targets.isEmpty()) return
+        val discover = network.isLocalPhysical() && (lan || lostTab)
+        if (targets.isEmpty() && !discover) return
+        val request = RouteRequest(record)
         scheduleRouteCheck(30_000L)
         val epoch = networkSwitchEpoch
         routeCheck = sessionScope.launch {
@@ -240,35 +244,34 @@ class SessionWebViewActivity : ComponentActivity() {
                 active, targets, record::fingerprintFor,
                 directLatency = { directLatencyMs },
                 prepare = {
-                    if (isActive && epoch == networkSwitchEpoch) connection.prepare(it, record)
+                    if (isActive && epoch == networkSwitchEpoch) connection.prepare(it, request)
                     else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
                 },
                 activeUnavailable = lostLan || lostTab,
                 initialProbe = initialProbe,
+                rediscover = if (discover) ({ connection.recovery.find(request, network) }) else null,
             ) ?: return@launch
             mainHandler.post {
                 fun current(): Boolean {
                     if (routeCheck !== check || epoch != networkSwitchEpoch || active != activeOrigin || !canCompareRoutes()) return false
-                    if (store.isRevoked(active) || !connection.stillPaired(record, choice.origin, false)) return false
+                    if (store.isRevoked(active)) return false
                     // The page can switch to WebRTC while authorization or draft inspection is in flight.
                     val direct = directLatencyMs ?: return true
                     return choice.reason == ConnectionPolicy.Reason.FASTER && ConnectionPolicy.worthNavigating(direct, choice.latencyMs)
                 }
                 if (!current()) return@post
-                when (choice.reason) {
-                    ConnectionPolicy.Reason.NEEDS_PAIRING -> LaunchTiming.mark("alternate_entry_unauthorized")
-                    ConnectionPolicy.Reason.FASTER, ConnectionPolicy.Reason.FAILOVER -> switchAuthorizedRoute(
-                        choice.origin,
-                        optimization = choice.reason == ConnectionPolicy.Reason.FASTER,
-                        current = ::current,
-                    )
-                }
+                switchAuthorizedRoute(request, choice.origin, optimization = choice.reason == ConnectionPolicy.Reason.FASTER,
+                    current = ::current)
             }
         }
     }
 
     private val loadingTimeoutRunnable = Runnable {
         if (bootState == null && handleRouteSwitchInterrupted()) return@Runnable
+        if (loading?.loaded == true && bootState == null) {
+            failPage(SessionFailure.UNAVAILABLE)
+            return@Runnable
+        }
         showDelay(Delay.STALLED, if (bootState == null) "legacy_timeout" else "active_timeout")
     }
     private val stallTimeoutRunnable = Runnable { showDelay(Delay.STALLED, "no_progress") }
@@ -663,21 +666,21 @@ class SessionWebViewActivity : ComponentActivity() {
         if (loading?.home != true || savedHost == null || intent.hasExtra(EXTRA_PAIRING_URL)) return
         val network = LaunchTiming.detectNetworkState(applicationContext)
         val requested = requestedEntryOrigin
-        val probe = sessionScope.async { connection.open(network, requested) }
+        val request = RouteRequest(savedHost)
+        val probe = sessionScope.async { connection.open(request, network, requested) }
         entryProbe = probe
         if (!routeConfirmation.armed) {
-            checkpoint.prepare(sessionScope, savedHost, probe, connection, cachedShellOrigin, ::restoreWorkspace)
+            checkpoint.prepare(sessionScope, request, probe, connection, cachedShellOrigin, ::restoreWorkspace)
         }
     }
 
     internal fun resolveEntry(onResolved: (String?) -> Unit) {
         val pending = entryProbe ?: return onResolved(null)
         sessionScope.launch(Dispatchers.Main.immediate) {
-            val entry = pending.await()
+            val selected = pending.await()
             if (entryProbe !== pending || isFinishing || isDestroyed) return@launch
             entryProbe = null
-            if (entry.rejected != null) LaunchTiming.mark("alternate_entry_unauthorized")
-            onResolved(entry.selected)
+            onResolved(selected)
         }
     }
 
@@ -688,7 +691,9 @@ class SessionWebViewActivity : ComponentActivity() {
         val origin = selected ?: hostOrigin
         // An unsaved address can only try the exact entry the user supplied.
         val allowed = record?.allows(origin) ?: (tryingNewAddress && origin == hostOrigin)
-        if (!allowed || store.isRevoked(origin)) {
+        val unverifiedLan = selected == null && record?.fingerprint != null &&
+            origin.startsWith("http://") && ConnectionPolicy.isLanOrigin(record, origin)
+        if (!allowed || store.isRevoked(origin) || unverifiedLan) {
             failPage(SessionFailure.ROUTE)
             return false
         }
@@ -744,7 +749,7 @@ class SessionWebViewActivity : ComponentActivity() {
                 !isFinishing && !isDestroyed && epoch == networkSwitchEpoch && target != activeOrigin &&
                     !store.isRevoked(expectedOrigin) && !store.isRevoked(target)
             },
-            record = record,
+            request = RouteRequest(record),
         )
     }
 
@@ -903,23 +908,23 @@ class SessionWebViewActivity : ComponentActivity() {
         val canonical = hostOrigin.ifEmpty { expectedOrigin }
         val record = store.findByOriginOrRoute(canonical) ?: return
         if (!record.allows(normalized)) return
+        val request = RouteRequest(record)
         scheduleRouteCheck(30_000L)
         val epoch = ++networkSwitchEpoch
         fun current() = networkSwitchEpoch == epoch
         sessionScope.launch {
             val probeOk = LanFastProbe.probe(normalized, 2_000L).matches(record.fingerprintFor(normalized))
             if (!current()) return@launch
-            val auth = if (probeOk) connection.authorize(normalized) else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
+            val auth = if (probeOk) connection.authorize(normalized, request) else RouteAccess.AuthCheckResult.TRANSIENT_ERROR
             mainHandler.post {
                 if (isDestroyed || isFinishing || !current() || hostOrigin != canonical || activeOrigin != previous) return@post
                 when (auth) {
-                    RouteAccess.AuthCheckResult.AUTHORIZED -> switchAuthorizedRoute(normalized, userInitiated = true) {
+                    RouteAccess.AuthCheckResult.AUTHORIZED -> switchAuthorizedRoute(request, normalized, userInitiated = true) {
                         current() && activeOrigin == previous
                     }
                     RouteAccess.AuthCheckResult.UNAUTHORIZED,
                     RouteAccess.AuthCheckResult.REVOKED,
                     -> {
-                        LaunchTiming.mark("alternate_entry_unauthorized")
                         val message = if (chineseLocale()) "公网入口缺少有效授权，请在设备列表重新配对。" else
                             "Public entry lacks authorization. Re-pair from Devices."
                         Toast.makeText(this@SessionWebViewActivity, message, Toast.LENGTH_SHORT).show()
@@ -939,18 +944,17 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun moveLiveEntry(
-        target: String, current: () -> Boolean, record: HostRecord, commitMode: (() -> Unit)? = null,
+        target: String, current: () -> Boolean, request: RouteRequest, commitMode: (() -> Unit)? = null,
     ): Boolean {
         val browser = engine ?: return false
         val fingerprint = browser.transport.fingerprint ?: return false
-        val computer = record.computerFingerprint ?: record.fingerprint.takeUnless { record.kind == HostRecord.KIND_SERVICE }
-            ?: return false
+        val computer = request.host.pairedComputerFingerprint ?: return false
         if (fingerprint != computer) {
             LaunchTiming.mark("alternate_entry_unauthorized")
             return true
         }
-        browser.moveEntry(target, ConnectionPolicy.isLanOrigin(record, target), current = {
-            current() && !store.isRevoked(expectedOrigin) && connection.stillPaired(record, target, commitMode != null)
+        browser.moveEntry(target, ConnectionPolicy.isLanOrigin(request.host, target), current = {
+            current() && !store.isRevoked(expectedOrigin) && store.routeOwner(request, target) != null
         }) { moved ->
             if (moved) {
                 ++networkSwitchEpoch
@@ -970,22 +974,23 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun switchAuthorizedRoute(
+        request: RouteRequest,
         target: String,
         userInitiated: Boolean = false,
         optimization: Boolean = false,
         current: () -> Boolean,
     ) {
+        if (store.routeOwner(request, target) == null) return
         if (!page.loaded) {
             executeVerifiedRouteSwitch(target, null)
             return
         }
-        val record = store.findByOrigin(hostOrigin) ?: return
-        if (!optimization && moveLiveEntry(target, current, record)) return
+        if (!optimization && moveLiveEntry(target, current, request)) return
         engine?.inspectPageState(1_500L) { snapshot ->
-            if (isFinishing || isDestroyed || !current()) return@inspectPageState
+            if (isFinishing || isDestroyed || !current() || store.routeOwner(request, target) == null) return@inspectPageState
             if (optimization) {
                 if (snapshot == null || snapshot.uploading) return@inspectPageState
-                if (moveLiveEntry(target, current, record)) return@inspectPageState
+                if (moveLiveEntry(target, current, request)) return@inspectPageState
                 if (snapshot.draftText.isNotEmpty() || keyboardVisible()) return@inspectPageState
             }
             val evaluation = RouteSwitchPolicy.evaluate(snapshot)
@@ -1193,13 +1198,17 @@ class SessionWebViewActivity : ComponentActivity() {
         page = SessionPageState.Failed(failure)
     }
 
+    private fun invalidateFailedShell(): Boolean {
+        if (bootState != null || expectedOrigin != cachedShellOrigin) return false
+        AppCacheState.clearShellCachedOrigin(applicationContext, expectedOrigin)
+        cachedShellOrigin = null
+        return true
+    }
+
     internal fun onPageError(errorCode: Int) {
         LaunchTiming.mark("page_load_error", mapOf("code" to errorCode))
         if (pageError == SessionFailure.SSL) return
-        if (cachedShellOrigin != null && bootState == null && expectedOrigin == cachedShellOrigin) {
-            AppCacheState.clearShellCachedOrigin(applicationContext, expectedOrigin)
-            cachedShellOrigin = null
-        }
+        invalidateFailedShell()
         // A failed target must not surface as a plain offline error: recover the original page instead.
         if (handleRouteSwitchInterrupted()) return
         if (retryTransientStartup()) return
@@ -1271,6 +1280,11 @@ class SessionWebViewActivity : ComponentActivity() {
     internal fun onEntryError(kind: String) {
         if (kind == "revoked") onAccessRevoked()
         if (bootState != null || handleRouteSwitchInterrupted()) return
+        if (kind == "proxy") {
+            if (nonWorkspaceDocument) return
+            LaunchTiming.mark("http_entry_error")
+            if (invalidateFailedShell() && retryTransientStartup()) return
+        }
         val lan = kind == "denied" && currentPageUrl?.let { Uri.parse(it).getQueryParameter("rc") } == "lan"
         landingPage = SessionPagePolicy.entryError(kind, lan)
         cancelWorkspaceResume()
@@ -1329,7 +1343,7 @@ class SessionWebViewActivity : ComponentActivity() {
         val payload = runCatching { JSONObject(json) }.getOrNull() ?: return
         val event = payload.optString("event")
         if (!event.matches(Regex("[a-z0-9_]{1,40}"))) return
-        if (event == "route_degraded" && routeCheck?.isActive != true) scheduleRouteCheck(100L)
+        if ((event == "route_degraded" || event == "lan_close") && routeCheck?.isActive != true) scheduleRouteCheck(100L)
         if (event == "direct_state") {
             // An older bridge may report an active direct channel without a sample.
             directReady = payload.optBoolean("ready")
@@ -1501,7 +1515,8 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun changeConnectionMode(mode: ConnectionMode) {
-        val record = store.findByOrigin(hostOrigin)?.copy(mode = mode) ?: return
+        val request = RouteRequest(store.findByOrigin(hostOrigin) ?: return, mode)
+        val record = request.host
         val epoch = ++networkSwitchEpoch
         pendingLaunchTransport = null
         val active = activeOrigin
@@ -1511,12 +1526,13 @@ class SessionWebViewActivity : ComponentActivity() {
         fun unchanged() {
             Toast.makeText(this, R.string.connection_unchanged, Toast.LENGTH_LONG).show()
         }
-        fun commit() {
-            if (!store.setConnectionMode(record.id, mode)) return unchanged()
-            engine?.notifyStateChanged()
+        fun commit(): Boolean {
+            val saved = store.setConnectionMode(record.id, mode)
+            if (saved) engine?.notifyStateChanged() else unchanged()
+            return saved
         }
         if (stay && mode == ConnectionMode.AUTO) {
-            commit()
+            if (!commit()) return
             sessionScope.launch(Dispatchers.Main.immediate) {
                 ConnectionPolicy.resumeAutomatic(record, active,
                     refresh = { withContext(Dispatchers.IO) { connection.refresh(active, true) } },
@@ -1540,22 +1556,22 @@ class SessionWebViewActivity : ComponentActivity() {
         }
         val network = LaunchTiming.detectNetworkState(applicationContext)
         sessionScope.launch {
-            val winner = connection.selectForMode(record, active, network)
+            val winner = connection.selectForMode(request, active, network)
             mainHandler.post {
                 if (!current()) return@post
                 if (winner == null) return@post unchanged()
                 engine?.inspectPageState(1_500L) { snapshot ->
                     if (!current()) return@inspectPageState
                     if (snapshot == null || snapshot.uploading) return@inspectPageState unchanged()
-                    if (moveLiveEntry(winner, ::current, record, ::commit)) return@inspectPageState
+                    if (store.routeOwner(request, winner) == null) return@inspectPageState unchanged()
+                    if (moveLiveEntry(winner, ::current, request) { commit() }) return@inspectPageState
                     val evaluation = RouteSwitchPolicy.evaluate(snapshot)
                     if (!evaluation.canAutoSwitch) {
                         Toast.makeText(this@SessionWebViewActivity,
                             RouteSwitchPolicy.riskSummary(evaluation.risks, chineseLocale()), Toast.LENGTH_LONG).show()
                         return@inspectPageState
                     }
-                    commit()
-                    executeVerifiedRouteSwitch(winner, snapshot)
+                    if (commit()) executeVerifiedRouteSwitch(winner, snapshot)
                 }
             }
         }

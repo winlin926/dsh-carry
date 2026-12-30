@@ -26,6 +26,8 @@
 
 #### 修复
 
+- 修复了网关返回 502 等错误时，Android 客户端可能一直停在加载页的问题。现在会提示连接失败，并提供重试选项。
+- 修复了已配对电脑的局域网 IP 地址或端口变化后，Android 客户端无法自动重连的问题。现在可在同一局域网内自动找回电脑，无需重新扫码。
 - 修复了 Android 客户端「设备」页的线路延迟读数偏高的问题。
 - 修复了在同一 IP 或域名的不同端口配对多台电脑时，登录状态可能相互覆盖的问题。
 - 修复了 Android 客户端在新对话中弹出键盘时，工具栏和发送按钮可能被遮挡的问题。
@@ -62,6 +64,8 @@ After continuous refinement, DSH Carry v1.5.0 delivers a major leap forward in b
 
 #### Fixed
 
+- Fixed an issue where the Android app could get stuck on the loading screen after an HTTP 502 or similar gateway error. The app now shows a connection error and lets you retry.
+- Fixed an issue where the Android app could fail to reconnect after a paired computer’s local IP address or port changed. The app can now find the computer again on the same LAN without another QR scan.
 - Fixed an issue where route latency readings on the Android Devices screen could be too high.
 - Fixed an issue where pairing multiple computers on different ports of the same IP address or domain could overwrite existing sign-in sessions.
 - Fixed an issue on Android where the keyboard could cover the toolbar and send button in a new conversation.
