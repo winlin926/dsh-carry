@@ -31,6 +31,10 @@ DSH Carry v1.5.0 新增了手机端离线查看对话、Android 客户端后台�
 - 修复了切换线路后，手机端可能仍显示上一条线路延迟的问题。
 - 修复了使用同一 IP 或域名、不同端口配对多台电脑时，后配对的电脑会覆盖先前登录状态的问题。
 - 修复了 Android 客户端将已有离线对话显示为 0 MB、无法单独清理的问题。
+- 修复了 Android 客户端在空白新会话中弹出键盘时，工具栏和发送按钮被遮挡的问题。
+- 修复了 Android 客户端从插件详情按返回键时跳过插件列表并弹出键盘的问题。
+- 修复了 Android 客户端将连接失败的手动输入地址保存为最近使用的电脑的问题。
+- 修复了 Android 客户端在重连期间多次返回设备页再打开同一台电脑时，待发送附件可能丢失的问题。
 - 修复了在 Android 客户端删除一台电脑后，同一域名下的其他电脑可能需要重新登录的问题。
 - 修复了 Android 客户端自动检查更新时，点击「检查更新」可能没有响应的问题。
 - 修复了手机浏览器的通知小图标和 iOS 主屏幕图标可能无法显示的问题。
@@ -71,6 +75,10 @@ The v1.5.0 desktop plugin requires Android app v1.5.0 or later. Update the app f
 - Fixed an issue where the phone could still show the previous connection’s latency after switching routes.
 - Pairing computers on different ports of the same IP address or domain no longer signs you out of the first computer.
 - Fixed an Android issue where cached offline chats appeared as 0 MB and could not be cleared separately.
+- The Android keyboard no longer covers the toolbar and send button in a new chat.
+- On Android, Back from plugin details now returns to the plugin list without opening the keyboard.
+- Failed manual connections no longer add an address to Devices or change the last computer used on Android.
+- Fixed an Android issue where unsent attachments could disappear after reopening the same computer several times during reconnection.
 - Fixed an issue where removing a computer from the Android app could sign you out of other computers on the same domain.
 - Fixed an issue where tapping “Check for updates” on Android could have no effect during an automatic update check.
 - Fixed missing notification badges in mobile browsers and missing Home Screen icons on iOS.

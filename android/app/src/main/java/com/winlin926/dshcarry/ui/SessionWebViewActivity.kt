@@ -156,6 +156,8 @@ class SessionWebViewActivity : ComponentActivity() {
     private var launchFirstRun by mutableStateOf(false)
     private var launchModeResolved = false
     private var isNewHostLaunch = false
+    private var visitPending = false
+    private val tryingNewAddress get() = isNewHostLaunch && visitPending
     private var landingPage by mutableStateOf<SessionPagePolicy.Landing?>(null)
     private var failureDocumentKind by mutableStateOf(SessionErrorKind.OFFLINE)
     private val nonWorkspaceDocument get() = landingPage != null
@@ -338,12 +340,12 @@ class SessionWebViewActivity : ComponentActivity() {
         syncSystemBarAppearance()
         store = HostStore(applicationContext)
         savedInstanceState?.getString(STATE_NEXT_HOST)?.let { restored ->
-            val record = store.findByOrigin(restored)
-            if (record == null) {
+            // Switching from the picker recreates the Activity before a new address has opened.
+            if (!savedInstanceState.getBoolean(STATE_NEW_ADDRESS) && store.findByOrigin(restored) == null) {
                 returnToHostList()
                 return
             }
-            setIntent(Intent(this, SessionWebViewActivity::class.java).putExtra(EXTRA_ORIGIN, record.origin))
+            setIntent(Intent(this, SessionWebViewActivity::class.java).putExtra(EXTRA_ORIGIN, restored))
         }
         parseLaunchIntent(intent)
         if (deletedNotificationLaunch) {
@@ -365,13 +367,13 @@ class SessionWebViewActivity : ComponentActivity() {
         val retained = ParkedSession.take(savedHost, store)
         val deferColdGecko = validLaunch && retained == null && !GeckoRuntimeHolder.isRuntimeInitialized()
         if (validLaunch) {
-            store.setStayOnHostList(false)
             if (retained != null) {
                 expectedOrigin = retained.origin
                 initialUrlValue = retained.url
                 currentPageUrl = retained.url
                 cachedShellOrigin = null
                 page = SessionPageState.Visible(true, SessionBootState(BootStage.READY))
+                workspaceOpened()
             } else {
                 cachedShellOrigin = resolveCachedShellOrigin(savedHost)
                 cachedShellOrigin?.let { canonical ->
@@ -637,6 +639,7 @@ class SessionWebViewActivity : ComponentActivity() {
         landingPage = null
         failureDocumentKind = SessionErrorKind.OFFLINE
         isNewHostLaunch = false
+        visitPending = false
         if (!store.isReadable()) {
             invalidLaunchMessage = getString(R.string.hostlist_error_read_failed)
             return
@@ -678,7 +681,7 @@ class SessionWebViewActivity : ComponentActivity() {
                         ?.takeIf { it != canonical }
                     requestedEntryOrigin = explicitEntry ?: origin.takeIf { it != canonical }
                     isNewHostLaunch = existing == null
-                    if (!fromNotification) store.upsertOrigin(canonical)
+                    visitPending = !fromNotification
                 }
             }
             else -> invalidLaunchMessage = getString(R.string.session_error_missing_address)
@@ -689,13 +692,14 @@ class SessionWebViewActivity : ComponentActivity() {
         ++networkSwitchEpoch
         pendingLaunchTransport = null
         entryProbe?.cancel()
+        entryProbe = null
         cancelWorkspaceResume()
-        if (loading?.home != true || intent.hasExtra(EXTRA_PAIRING_URL)) return
+        if (loading?.home != true || savedHost == null || intent.hasExtra(EXTRA_PAIRING_URL)) return
         val network = LaunchTiming.detectNetworkState(applicationContext)
         val requested = requestedEntryOrigin
         val probe = sessionScope.async { connection.open(network, requested) }
         entryProbe = probe
-        if (savedHost != null && !routeConfirmation.armed) {
+        if (!routeConfirmation.armed) {
             checkpoint.prepare(sessionScope, savedHost, probe, connection, cachedShellOrigin, ::restoreWorkspace)
         }
     }
@@ -715,8 +719,10 @@ class SessionWebViewActivity : ComponentActivity() {
     internal fun selectEntry(selected: String?, cachedShell: Boolean = false): Boolean {
         if (intent.hasExtra(EXTRA_PAIRING_URL)) return true
         val record = store.findByOrigin(hostOrigin)
-        val origin = selected ?: record?.origin
-        if (record == null || origin == null || !record.allows(origin) || store.isRevoked(origin)) {
+        val origin = selected ?: hostOrigin
+        // An unsaved address can only try the exact entry the user supplied.
+        val allowed = record?.allows(origin) ?: (tryingNewAddress && origin == hostOrigin)
+        if (!allowed || store.isRevoked(origin)) {
             failPage(SessionFailure(SessionErrorKind.OFFLINE, getString(R.string.connection_unavailable)))
             return false
         }
@@ -1345,6 +1351,7 @@ class SessionWebViewActivity : ComponentActivity() {
         page = next
         if (state.stage == BootStage.READY || state.stage == BootStage.FAILED) {
             if (state.stage == BootStage.READY) {
+                workspaceOpened()
                 followNotificationRoute()
                 if (!isNewHostLaunch || reconnectingPage || checkpoint.preview != null ||
                     snapshots.hasActiveCover
@@ -1848,13 +1855,22 @@ class SessionWebViewActivity : ComponentActivity() {
     internal val pairingBootstrapKey: String?
         get() = intent?.getStringExtra(EXTRA_BOOTSTRAP_KEY)
 
+    private fun workspaceOpened() {
+        if (isFinishing || isDestroyed || intent.hasExtra(EXTRA_PAIRING_URL) || store.isRevoked(activeOrigin)) return
+        store.setStayOnHostList(false)
+        if (!visitPending) return
+        visitPending = false
+        store.recordVisit(hostOrigin, create = isNewHostLaunch) ?: return
+        if (isNewHostLaunch) refreshLanding("/")
+    }
+
     private fun handleLanding(url: String?) {
         if (url == null || !HostUrlPolicy.sameOrigin(url, expectedOrigin)) return
         val path = Uri.parse(url).path ?: return
         if (path != "/" && path != "/hosts") return
         val pairing = intent.getStringExtra(EXTRA_PAIRING_URL)
         if (pairing.isNullOrBlank()) {
-            refreshLanding(path)
+            if (!tryingNewAddress) refreshLanding(path)
             return
         }
         if (pairingCheck?.isActive == true) return
@@ -1866,7 +1882,7 @@ class SessionWebViewActivity : ComponentActivity() {
             }
             if (!authorized || isFinishing || isDestroyed || expectedOrigin != active ||
                 intent.getStringExtra(EXTRA_PAIRING_URL) != pairing) return@launch
-            val saved = store.upsertOrigin(hostOrigin.ifEmpty { active })
+            val saved = store.recordVisit(hostOrigin.ifEmpty { active }, create = true)
             if (saved == null) {
                 Toast.makeText(this@SessionWebViewActivity, R.string.hostlist_error_read_failed, Toast.LENGTH_LONG).show()
                 return@launch
@@ -1877,6 +1893,7 @@ class SessionWebViewActivity : ComponentActivity() {
     }
 
     private fun finishPairing(saved: HostRecord) {
+        store.setStayOnHostList(false)
         val origin = saved.origin
         store.clearPrivateData(saved.id)
         if (pairingBootstrapKey != null && expectedOrigin != origin) {
@@ -2046,7 +2063,10 @@ class SessionWebViewActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         // A relaunch can restore the original singleTop intent. Never persist a pairing URL here.
         val savedHost = hostOrigin.takeIf { it.isNotEmpty() && !intent.hasExtra(EXTRA_PAIRING_URL) }
-        savedHost?.let { outState.putString(STATE_NEXT_HOST, it) }
+        savedHost?.let {
+            outState.putString(STATE_NEXT_HOST, it)
+            outState.putBoolean(STATE_NEW_ADDRESS, tryingNewAddress)
+        }
     }
 
     override fun onDestroy() {
@@ -2067,6 +2087,7 @@ class SessionWebViewActivity : ComponentActivity() {
 
     companion object {
         private const val STATE_NEXT_HOST = "next_host"
+        private const val STATE_NEW_ADDRESS = "new_address"
         const val EXTRA_BOOTSTRAP_KEY = "pairing_bootstrap_key"
         const val EXTRA_PAIRING_FINGERPRINT = "pairing_fingerprint"
         const val EXTRA_PAIRING_URL = "pairing_url"

@@ -107,11 +107,12 @@ class HostStore(context: Context) {
         }
     }
 
-    /** Insert or touch an origin. Existing discovered name/kind/fingerprint are preserved. */
-    fun upsertOrigin(origin: String): HostRecord? = synchronized(lock) {
+    /** Only a new address or a verified pairing may create a record. */
+    fun recordVisit(origin: String, create: Boolean): HostRecord? = synchronized(lock) {
         val records = load() ?: return@synchronized null
         val now = System.currentTimeMillis()
         val updated = records[origin]?.copy(lastUsedAt = now) ?: run {
+            if (!create) return@synchronized null
             val name = URI(origin).host
             val kind = if (HostUrlPolicy.isPrivateOrLoopbackHost(name)) HostRecord.KIND_LAN else HostRecord.KIND_GATEWAY
             HostRecord(UUID.randomUUID().toString(), name, origin, kind, lastUsedAt = now)

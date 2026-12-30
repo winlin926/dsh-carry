@@ -62,7 +62,7 @@ On **Devices**, tap the computer image to open chat. A single computer appears o
 
 Give each computer its own **Device wallpaper**. Only the main card shows a wallpaper, which changes when you switch computers. Open **Device details** on the main card or tap **…** beside another computer. Choose a built-in scene or a photo and select a ripple color. Drag and pinch to frame a photo, or choose **Fit** to show it in full. Tap **Done** to save on this phone only. Your computer’s desktop stays unchanged.
 
-Tap **Add device** to scan a code, paste a pairing link or enter an address. The button shrinks to **+** when you swipe up through a long list and expands when you swipe down or pause. Tap the question mark at the top of **Add device** for the pairing guide.
+Tap **Add device** to scan a code, paste a pairing link or enter an address. The app saves a manually entered address when the workspace opens. A failed connection leaves your last used computer unchanged. The button shrinks to **+** when you swipe up through a long list and expands when you swipe down or pause. Tap the question mark at the top of **Add device** for the pairing guide.
 
 Tap the gear on **Devices** to open **Settings**. Under **Appearance**, choose **System**, **Light** or **Dark**. A blue wave marks the selected option. You can also manage auto-connect and background alerts. Open **Device details** to see each computer’s connection mode and route latency.
 

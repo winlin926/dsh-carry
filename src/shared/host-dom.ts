@@ -9,12 +9,9 @@ export const hostDom = {
   hidden: '[hidden], [inert], [aria-hidden="true"]',
   expandedActions: '[data-chat-flow] [data-clock] > button.carry-more[aria-expanded="true"]',
   ongoingAction: '[data-action-ongoing]',
-  pluginPanel: '[data-plugin-panel]',
-  pluginRow: '[data-plugin-package], [data-plugin-item]',
-  pluginBody: '[data-plugin-body]',
-  headerButton: '[data-window-drag] button',
-  pluginDetail: '[data-plugin-detail], [data-plugin-item-detail]',
-  pluginGroup: '[data-plugin-group]',
+  pluginRowBack: '[data-plugin-row-detail] > :first-child > button[aria-label]:first-child',
+  pluginListBack:
+    '[data-plugin-panel] [data-compact] > [data-mobile][hidden]:has(nav[data-mobile]) + div:not([hidden]) > :first-child > button:only-child',
   panelBack:
     'button[data-detail-back], button[aria-label="返回"], button[aria-label="Back" i], [data-plugin-panel] [data-window-drag] button:is([aria-label^="返回"], [aria-label^="Back to " i]), [data-testid="task-manager-page"] aside button:is([aria-label="关闭详情"], [aria-label="关闭创建页"], [aria-label="Close details" i], [aria-label="Close creation form" i])',
   sidebarOpener: '[data-sidebar-opener]',

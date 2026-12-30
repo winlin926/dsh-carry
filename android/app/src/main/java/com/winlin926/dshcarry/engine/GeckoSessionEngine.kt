@@ -309,6 +309,9 @@ internal class GeckoSessionEngine(
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
             ) {
+                // Reattaching a live session reports about:blank before the existing
+                // document is displayed. It must not replace the URL used to park it again.
+                if (url == "about:blank") return
                 currentUrl = url
                 if (url != null) {
                     host.onLanding(url)
@@ -414,7 +417,7 @@ internal class GeckoSessionEngine(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                if (currentUrl == "about:blank") return
+                if (currentUrl == null && success) return
                 LaunchTiming.mark("page_finished", mapOf("success" to success))
                 host.onPageFinished(success)
                 if (!success) return

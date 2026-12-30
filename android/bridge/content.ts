@@ -278,48 +278,15 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     return true
   }
 
-  // Plugin details replace the list inside the same scroll viewport. Capture
-  // before React handles the click, including navigation via the header itself.
-  const pluginOffsets = new WeakMap<Element, number>()
-  function trackPluginNavigation(event: Event) {
-    if (!isAuthorizedOrigin()) return
-    const panel = (event.target as Element | null)?.closest?.(dom.pluginPanel)
-    if (!panel) return
-    const row = (event.target as Element | null)?.closest(dom.pluginRow)
-    if (row) {
-      const body = row.closest(dom.pluginBody)
-      if (body) pluginOffsets.set(panel, body.scrollTop)
-      return
-    }
-    const offset = pluginOffsets.get(panel)
-    if (
-      !offset ||
-      !(event.target as Element | null)?.closest(dom.headerButton) ||
-      !(event.target as Element | null)?.closest(dom.pluginDetail)
-    )
-      return
-    // Row settings have a separate back step to the package. Only restore
-    // once the actual list is back, never on an intermediate detail page.
-    let frames = 12
-    const restore = () => {
-      if (!panel.isConnected || pluginOffsets.get(panel) !== offset) return
-      const body = panel.querySelector(dom.pluginBody)
-      if (body?.querySelector(dom.pluginGroup)) {
-        body.scrollTop = offset
-        if (body.scrollTop >= offset - 1) {
-          pluginOffsets.delete(panel)
-          return
-        }
-      }
-      if (--frames > 0) requestAnimationFrame(restore)
-    }
-    requestAnimationFrame(restore)
-  }
-
   function backFromPanel(panel: Element) {
     // Use the page's navigation controls. A generic "close" inside a plugin might
     // close a document or stop a task instead of taking the user back.
-    const back = visibleControl(panel, dom.panelBack)
+    // The host owns plugin navigation, focus and scroll restoration. A row's
+    // configuration is one level deeper than the mobile plugin detail pane.
+    const back =
+      visibleControl(panel, dom.pluginRowBack) ||
+      visibleControl(panel, dom.pluginListBack) ||
+      visibleControl(panel, dom.panelBack)
     if (back) {
       back.click()
       return
@@ -330,8 +297,26 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       Array.from(document.querySelectorAll<HTMLElement>(dom.sessionRow)).find(
         (el) => el.getAttribute('data-row-key') === returnRow,
       )
-    if (row) row.click()
-    else document.querySelector<HTMLElement>(dom.sidebarOpener)?.click()
+    if (!row) {
+      document.querySelector<HTMLElement>(dom.sidebarOpener)?.click()
+      return
+    }
+    // Remounting a saved draft can focus the editor more than once. Back is
+    // navigation, so leave the keyboard closed until the next touch or key.
+    const navigation = new AbortController()
+    const options = { capture: true, signal: navigation.signal }
+    const finish = () => navigation.abort()
+    document.addEventListener('pointerdown', finish, options)
+    document.addEventListener('keydown', finish, options)
+    document.addEventListener(
+      'focusin',
+      (event) => {
+        const field = event.target as HTMLElement
+        if (field.matches(dom.seatedInput)) field.blur()
+      },
+      options,
+    )
+    row.click()
   }
 
   // Model detail panes supplied by plugins are groups, even if they contain
@@ -1263,13 +1248,21 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
     installed = true
     if (typeof document !== 'undefined') {
       const reportPage = () => {
+        // Resize the workspace with GeckoView so the whole composer stays above the keyboard.
+        const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]')
+        if (
+          viewport &&
+          document.querySelector('script[src^="/rc/boot.js"]') &&
+          !/interactive-widget\s*=/i.test(viewport.content)
+        ) {
+          viewport.content += ', interactive-widget=resizes-content'
+        }
         const page = document.documentElement?.getAttribute?.('data-dsh-carry-page')
         if (page === 'denied' || page === 'unavailable' || page === 'revoked') postAction({ type: 'entryError', page })
       }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', reportPage, { once: true })
       else reportPage()
       document.addEventListener('click', rememberConversation, true)
-      document.addEventListener('click', trackPluginNavigation, true)
       document.addEventListener('click', rememberActions, true)
     }
     if (shellCachedPending) reportShellCached()
