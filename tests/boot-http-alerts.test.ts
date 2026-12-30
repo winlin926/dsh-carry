@@ -23,12 +23,17 @@ describe('boot HTTP attention alerts', () => {
 
   it('only activates HTTP alerts on an insecure origin with the switch on', () => {
     stubWindow({ 'dsh-rc-http-alerts': '1' }, true)
-    expect(shouldHeartbeat()).toBe(true)
+    expect(shouldHeartbeat()).toBe(false)
     expect(httpAlertsActive()).toBe(false)
     stubWindow({ 'dsh-rc-http-alerts': '0' }, false)
     expect(httpAlertsActive()).toBe(false)
     stubWindow({ 'dsh-rc-http-alerts': '1' }, null)
     expect(httpAlertsActive()).toBe(false)
+  })
+
+  it('keeps the screen awake locally without asking the gateway for notifications', () => {
+    stubWindow({ 'dsh-rc-wakelock': '1' })
+    expect(shouldHeartbeat()).toBe(false)
   })
 
   it('adds, updates and strips the badge without overwriting a title the Host changed', () => {

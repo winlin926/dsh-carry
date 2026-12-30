@@ -1,5 +1,6 @@
 import { BOOT_VERSION_PATTERN } from './shared/asset-patterns.js'
 import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
 import { readBootBundle } from './boot-bundle.js'
 import type { BootContext } from './boot/types.js'
 import { APPLE_TOUCH_ICON_URL, PWA_MANIFEST_PATH } from './remote/pwa.js'
@@ -8,7 +9,63 @@ export type { BootContext, BootDirect } from './boot/types.js'
 
 /** The Host serves the compiled boot runtime as a self-contained browser script. */
 export function bootScript(context?: BootContext): string {
-  return `${readBootBundle()}\n__dshBootBundle.runRemoteBoot(${JSON.stringify(context ?? null)});`
+  return renderBoot(readBootBundle(), JSON.stringify(context ?? null))
+}
+
+function renderBoot(bundle: string, context: string) {
+  return `${bundle}\n__dshBootBundle.runRemoteBoot(${context});`
+}
+
+function prepareBody(text: string) {
+  const body = Buffer.from(text, 'utf8')
+  let compressed: Buffer | undefined
+  return { body, gzipped: () => (compressed ??= gzipSync(body)) }
+}
+
+function prepareShell(source: string, version: string) {
+  const html = injectBoot(source, version)
+  return { source, version, etag: `W/"shell-${bootVersion(html)}"`, ...prepareBody(html) }
+}
+
+export type PreparedShell = ReturnType<typeof prepareShell>
+
+function prepareBoot(script: string) {
+  const version = bootVersion(script)
+  let shell: PreparedShell | undefined
+  return {
+    version,
+    etag: `"${version}"`,
+    ...prepareBody(script),
+    // Always compare the current Host page. Only the last rendering for this script is retained.
+    shell(source: string) {
+      if (shell?.source !== source) shell = prepareShell(source, version)
+      return shell
+    },
+  }
+}
+
+/** A gateway has fixed identity and version. Only entry, direct availability and preference vary. */
+export function createBootCache(read = readBootBundle) {
+  const variants = new Map<string, ReturnType<typeof prepareBoot>>()
+  let bundle: string | undefined
+  return (context: BootContext, requestedVersion?: string | null) => {
+    const key = JSON.stringify(context)
+    let variant = variants.get(key)
+    // An exact immutable request can use the bytes named by the page, even during a rebuild.
+    // Page loads, unversioned URLs and version misses still revalidate the linked bundle.
+    if (variant && requestedVersion === variant.version) return variant
+    const current = read()
+    if (bundle !== current) {
+      variants.clear()
+      bundle = current
+      variant = undefined
+    }
+    if (!variant) {
+      variant = prepareBoot(renderBoot(current, key))
+      variants.set(key, variant)
+    }
+    return variant
+  }
 }
 
 /** The boot script is a same-origin file, not an inline script, so a Host CSP cannot block it. */

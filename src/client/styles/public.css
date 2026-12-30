@@ -23,20 +23,6 @@
   background: color-mix(in srgb,var(--rc-ink) 1.6%,var(--rc-paper));
 }
 
-.dsrc-net-panel .dsrc-net-hero .dsrc-primary {
-  background: var(--rc-cta-bg);
-  border: 1px solid var(--rc-cta-border);
-  color: var(--rc-cta-ink);
-  box-shadow: none;
-}
-
-.dsrc-net-panel .dsrc-net-hero .dsrc-primary:hover:not(:disabled) {
-  background: var(--rc-cta-hover-bg);
-  border-color: var(--rc-cta-hover-border);
-  color: var(--rc-cta-hover-ink);
-  filter: none;
-}
-
 .dsrc-net-head-identity {
   display: flex;
   align-items: center;
@@ -144,13 +130,6 @@
   flex-wrap: nowrap;
   align-items: center;
   gap: 10px;
-}
-
-.dsrc-net-hero .dsrc-host-divider {
-  width: 1px;
-  height: 18px;
-  background: var(--rc-hairline);
-  flex: none;
 }
 
 @container (max-width:540px) {

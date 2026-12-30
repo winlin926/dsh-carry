@@ -53,11 +53,16 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun drawingClock(period: Int): State<Float> {
     if (!LocalWindowInfo.current.isWindowFocused) return rememberUpdatedState(0f)
-    return rememberInfiniteTransition(label = "device").animateFloat(
+    val clock = rememberInfiniteTransition(label = "device").animateFloat(
         initialValue = 0f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(period, easing = LinearEasing)),
         label = "phase",
     )
+    // Only the slow decorative layers need 30 distinct phases per second. Keep the system motion scale.
+    return remember(clock, period) {
+        val steps = period * 30 / 1000f
+        derivedStateOf(structuralEqualityPolicy()) { (clock.value * steps).toInt() / steps }
+    }
 }
 
 @Composable
@@ -89,8 +94,9 @@ internal fun BoxScope.DeviceRipples(color: Color, centered: Boolean) {
         val wash = Brush.radialGradient(listOf(color.copy(.11f), Color.Transparent), size.center, radius)
         onDrawBehind {
             drawCircle(wash, radius)
+            val phase = clock.value
             repeat(5) { index ->
-                val t = (clock.value + index * .2f) % 1f
+                val t = (phase + index * .2f) % 1f
                 val opacity = if (t < .2f) t * 4f else (1f - t) * (1f - t) * 1.25f
                 scale(start + (1f - start) * t) { drawCircle(ring, radius, alpha = opacity) }
             }

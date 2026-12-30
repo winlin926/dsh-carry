@@ -107,6 +107,19 @@ it('accepts an explicit revocation only for the active native origin', () => {
   expect(content.posted).toHaveLength(1)
 })
 
+it('only forwards positive entry measurements for the current transport generation and authorized page', () => {
+  const content = loadContentScript()
+  content.init({ lanEntry: true })
+  const bridge = content.pageWindow.dshCarryNative
+  bridge.reportEntryLatency(35, 0)
+  bridge.reportEntryLatency(194, 1)
+  bridge.reportEntryLatency(-1, 0)
+  bridge.reportEntryLatency('1', 0)
+  content.window.location.origin = 'https://other.example'
+  bridge.reportEntryLatency(4, 0)
+  expect(content.posted).toEqual([{ type: 'entryLatency', ms: 35, lan: true }])
+})
+
 it('separates choosing a computer from leaving the session and only measures the authorized direct link', async () => {
   const content = loadContentScript()
   content.init()

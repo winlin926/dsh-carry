@@ -28,6 +28,7 @@ export interface CertificateManager {
   status(): Promise<CertificateStatus>
   ensure(force?: boolean): Promise<CertificateStatus>
   startAutoRenew(): void
+  pauseAutoRenew(): void
   stop(): Promise<void>
 }
 
@@ -43,8 +44,6 @@ export interface CertificateManagerOptions {
   log?(message: string): void
   beforeIssue?(domain: string): Promise<void>
   issue?(request: { domain: string; challengeDir: string }): Promise<{ certificate: string; key: string }>
-  /** Optional predicate checked before scheduled auto-renewal runs; defaults to true. */
-  shouldAutoRenew?(): boolean
 }
 
 type DeployedCertificate = { expiresAt: number; selfSigned: boolean }
@@ -149,14 +148,16 @@ export function createCertificateManager(options: CertificateManagerOptions): Ce
     startAutoRenew() {
       if (timer) return
       timer = setInterval(() => {
-        if (options.shouldAutoRenew && !options.shouldAutoRenew()) return
         void ensure().catch(() => undefined)
       }, RENEW_INTERVAL_MS)
       timer.unref?.()
     },
-    async stop() {
-      if (timer) clearInterval(timer)
+    pauseAutoRenew() {
+      clearInterval(timer)
       timer = undefined
+    },
+    async stop() {
+      this.pauseAutoRenew()
       await running?.catch(() => undefined)
     },
   }

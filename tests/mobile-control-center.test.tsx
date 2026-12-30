@@ -22,7 +22,7 @@ function panel(state: Status, locale = en) {
 }
 const usage = { origin: 'https://stats.example.org', browser: false, app: false }
 
-function phoneRuntime() {
+function phoneRuntime(ensureEntryLatency?: () => void) {
   const listeners = new Set<() => void>()
   let snapshot: RemoteSnapshot = {
     phase: 'connected',
@@ -33,6 +33,7 @@ function phoneRuntime() {
   vi.stubGlobal('__DSH_REMOTE_CONTROL__', true)
   vi.stubGlobal('__DSH_RC_CONNECTION__', {
     fingerprint: makeMobileStatus().node.fingerprint,
+    ensureEntryLatency,
     getSnapshot: () => snapshot,
     subscribe(fn: () => void) {
       listeners.add(fn)
@@ -48,7 +49,8 @@ function phoneRuntime() {
 }
 
 it('opens immediately, shares an old host read across remounts and drops it on revocation', async () => {
-  const change = phoneRuntime()
+  const ensureEntryLatency = vi.fn()
+  const change = phoneRuntime(ensureEntryLatency)
   const first = Promise.withResolvers<Response>()
   const request = vi.fn<typeof fetch>().mockReturnValue(first.promise)
   transport(request)
@@ -73,6 +75,7 @@ it('opens immediately, shares an old host read across remounts and drops it on r
   expect(screen.getByText('Access blocked')).toBeTruthy()
   expect(document.querySelector('[data-action="toggle-keep-awake"]')).toBeNull()
   expect(request).toHaveBeenCalledOnce()
+  expect(ensureEntryLatency).toHaveBeenCalledOnce()
 })
 
 it('lets the user retry an incomplete phone response without ending the session', async () => {
@@ -208,7 +211,7 @@ it.each([en, zh])('shows only the current phone and omits desktop actions', asyn
   expect(screen.queryByRole('tablist')).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(
-    screen.queryByRole('button', { name: /Turn off|关闭连接|撤销全部|Revoke all|Get the App|获取 App/ }),
+    screen.queryByRole('button', { name: /Turn off|关闭远程|撤销全部|Revoke all|Get the App|获取 App/ }),
   ).toBeNull()
   expect(more.parentElement?.hasAttribute('open')).toBe(false)
   expect(more.parentElement?.contains(action('rename-self'))).toBe(true)
@@ -567,6 +570,8 @@ it('shows the host failure once and only unsubscribes locally after the host acc
   })
   fireEvent.click(action('toggle-push'))
   expect((await screen.findByRole('alert')).textContent).toContain('Could not turn off alerts')
+  // The session publishes the error before the switch finishes its pending action.
+  await waitFor(() => expect(action('toggle-push').disabled).toBe(false))
   expect(unsubscribe).not.toHaveBeenCalled()
   fireEvent.click(action('toggle-push'))
   await waitFor(() => expect(unsubscribe).toHaveBeenCalledOnce())

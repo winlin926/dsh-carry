@@ -1,4 +1,4 @@
-/** Pure protocol folding and invariant checks for DSH 0.4.0-rc.1 offline cache hydration. */
+/** Protocol folding and invariant checks for offline cache hydration. */
 
 const MAX_CACHED_SESSIONS = 4
 const MAX_SESSION_RECORDS = 120
@@ -27,7 +27,7 @@ export interface SessionListValueLike {
   readonly items: readonly ({
     readonly sessionId: string
     readonly running?: boolean
-    readonly updatedAt?: number
+    updatedAt?: number
   } & Record<string, unknown>)[]
   readonly [key: string]: unknown
 }
@@ -146,7 +146,7 @@ export function foldSessionControlFrame(
   if (frame.type === 'baseline') {
     const raw = (frame.value as { projections?: SessionControlBaselineLike['projections'] })?.projections
     if (!raw || typeof raw !== 'object') return current
-    const projections: SessionControlBaselineLike['projections'] = {}
+    const projections: SessionControlBaselineLike['projections'] = Object.create(null)
     for (const [id, entry] of Object.entries(raw)) {
       if (entry && typeof entry.asOfSeq === 'number' && entry.values && typeof entry.values === 'object') {
         projections[id] = { asOfSeq: entry.asOfSeq, values: { ...entry.values } }
@@ -157,13 +157,21 @@ export function foldSessionControlFrame(
   if (frame.type === 'projection' && typeof frame.sessionId === 'string' && typeof frame.seq === 'number') {
     const changes = frame.changes as readonly { key: string; val: unknown }[] | undefined
     if (!Array.isArray(changes)) return current
-    const projections = { ...(current?.projections ?? {}) }
-    const prev = projections[frame.sessionId]
+    // The cache owns the baseline. Replace just this entry, keeping the other sessions in place.
+    const projections: SessionControlBaselineLike['projections'] = current?.projections ?? Object.create(null)
+    const prev = Object.hasOwn(projections, frame.sessionId) ? projections[frame.sessionId] : undefined
+    if (prev && frame.seq <= prev.asOfSeq && changes.length === 0) return current
     const values = { ...(prev?.values ?? {}) }
     for (const change of changes) {
       if (change && typeof change.key === 'string') values[change.key] = change.val
     }
-    projections[frame.sessionId] = { asOfSeq: Math.max(prev?.asOfSeq ?? frame.seq, frame.seq), values }
+    // IndexedDB restores plain objects even for a null-prototype baseline.
+    Object.defineProperty(projections, frame.sessionId, {
+      value: { asOfSeq: Math.max(prev?.asOfSeq ?? frame.seq, frame.seq), values },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
     return { projections }
   }
   return current
@@ -213,12 +221,12 @@ export function foldSessionEvent(
 ): OfflineSessionSnapshot | null {
   const ev = frame.event as { seq?: unknown } | undefined
   if (frame.type !== 'event' || typeof ev?.seq !== 'number' || ev.seq !== snap.cursor + 1) return null
-  const next = [...snap.records, frame as unknown as SessionHistoryRecordLike]
-  const trimmed = next.length > MAX_SESSION_RECORDS
-  const records = trimmed ? next.slice(-MAX_SESSION_RECORDS) : next
+  const trimmed = snap.records.length >= MAX_SESSION_RECORDS
+  const records = snap.records.slice(1 - MAX_SESSION_RECORDS)
+  records.push(frame as unknown as SessionHistoryRecordLike)
   return {
     ...snap,
-    cursor: records[records.length - 1]!.event.seq,
+    cursor: ev.seq,
     records,
     hasMore: trimmed ? true : snap.hasMore,
     touchedAt: now,
@@ -249,6 +257,9 @@ export function trimSessionLru(snapshots: Record<string, OfflineSessionSnapshot>
   }
 }
 
+// Activity only changes timestamps. Replacing the list on add, remove or reload retires its index.
+const sessionIndex = new WeakMap<SessionListValueLike, Map<string, SessionListValueLike['items'][number]>>()
+
 /** Apply live `$events` `api-session/{added,removed,activity}` notifications to cached state. */
 export function applySessionListEvent(state: OfflineCacheState, event: string, args: readonly unknown[]): boolean {
   if (!state.sessionList) return false
@@ -272,12 +283,15 @@ export function applySessionListEvent(state: OfflineCacheState, event: string, a
     return true
   }
   if (event === 'api-session/activity' && typeof arg0 === 'string' && typeof arg1 === 'number') {
-    state.sessionList = {
-      ...state.sessionList,
-      items: state.sessionList.items.map((item) =>
-        item.sessionId === arg0 && arg1 > (item.updatedAt ?? 0) ? { ...item, updatedAt: arg1 } : item,
-      ),
+    let index = sessionIndex.get(state.sessionList)
+    if (!index) {
+      index = new Map()
+      for (const item of state.sessionList.items) index.set(item.sessionId, item)
+      sessionIndex.set(state.sessionList, index)
     }
+    const item = index.get(arg0)
+    if (!item || arg1 <= (item.updatedAt ?? 0)) return false
+    item.updatedAt = arg1
     return true
   }
   return false

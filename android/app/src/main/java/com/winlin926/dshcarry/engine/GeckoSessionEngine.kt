@@ -155,6 +155,7 @@ internal class GeckoSessionEngine(
                 "accessRevoked" -> if (activeBridgePort === port) host.onAccessRevoked()
                 "entryError" -> host.onEntryError(payload.optString("page"))
                 "openHostList" -> if (payload.optBoolean("pick")) host.pickHost() else host.returnToHostList()
+                "entryLatency" -> host.onEntryLatency(payload.optLong("ms"), payload.optBoolean("lan"))
                 "directSample" -> host.onDirectSample(
                     payload.optLong("id"),
                     if (payload.isNull("ms")) null else payload.optLong("ms"),

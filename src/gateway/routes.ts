@@ -4,9 +4,8 @@ import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { gzipSync } from 'node:zlib'
 import { ACME_CHALLENGE_PREFIX } from '../acme-certificate.js'
-import { BOOT_PATH, bootVersion, injectBoot, type BootContext } from '../boot.js'
+import { BOOT_PATH, createBootCache, type BootContext, type PreparedShell } from '../boot.js'
 import { DIRECT_SIGNAL_PATH } from '../direct/protocol.js'
 import type { GatewayOptions } from '../gateway.js'
 import { fingerprintGroupsOf } from '../host-identity.js'
@@ -44,7 +43,7 @@ const BOOT_REPORT_IDENTITY_LIMIT = 30
 const BOOT_REPORT_GLOBAL_LIMIT = 600
 
 export class GatewayRoutes {
-  private readonly bootCache = new Map<string, { version: string; etag: string; body: Buffer; gzipped?: Buffer }>()
+  private readonly bootCache = createBootCache()
 
   constructor(
     private readonly options: GatewayOptions,
@@ -132,15 +131,21 @@ export class GatewayRoutes {
       json(res, 404, { error: 'not found' })
       return
     }
-    const payload = JSON.stringify(document)
-    res.writeHead(200, {
+    const headers = {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
       'x-content-type-options': 'nosniff',
-      'content-length': Buffer.byteLength(payload),
-    })
-    // HEAD reports the bytes a GET would return without sending them.
+    }
+    // The probe times the headers but still verifies the complete document. Keep legacy GET/HEAD lengths.
+    if (req.method === 'GET' && req.headers['x-dsh-probe'] === '1') {
+      res.writeHead(200, headers)
+      res.flushHeaders()
+      res.end(JSON.stringify(document))
+      return
+    }
+    const payload = JSON.stringify(document)
+    res.writeHead(200, { ...headers, 'content-length': Buffer.byteLength(payload) })
     res.end(req.method === 'HEAD' ? undefined : payload)
   }
   /** This computer's own identity as the discovery document names it: protocol-2 `node`, protocol-1 flat fields. */
@@ -178,6 +183,7 @@ export class GatewayRoutes {
       entry: publicRequest ? 'public' : 'lan',
       fingerprint: this.hostIdentity()?.fingerprint,
       ...(direct ? { direct } : {}),
+      version: this.options.nodeVersion,
     }
   }
   pairingPage(req: IncomingMessage, res: ServerResponse, publicRequest: boolean): void {
@@ -509,7 +515,10 @@ export class GatewayRoutes {
       action = input.action
       if (requiredAppVersion && action !== 'androidAppInfo' && action !== 'androidAppPrepareLan')
         return rejectOutdatedApp(res, requiredAppVersion)
-      if (action === 'status' && input.mobile === true && typeof input.since === 'number') {
+      if (
+        ((action === 'status' && input.mobile === true) || action === 'pushHeartbeat') &&
+        typeof input.since === 'number'
+      ) {
         if (res.destroyed) return
         const wait = new AbortController()
         res.once('close', () => wait.abort())
@@ -640,33 +649,9 @@ export class GatewayRoutes {
     res.end(req.method === 'HEAD' ? undefined : unifiedWorkerScript())
   }
 
-  private preparedBoot(
-    req: IncomingMessage,
-    publicRequest: boolean,
-  ): { version: string; etag: string; body: Buffer; gzipped: () => Buffer } {
-    const script = this.options.boot(
-      this.bootContext(publicRequest, publicRequest || isLoopback(req.socket.remoteAddress)),
-    )
-    let entry = this.bootCache.get(script)
-    if (!entry) {
-      if (this.bootCache.size >= 8) {
-        const oldest = this.bootCache.keys().next().value
-        if (oldest !== undefined) this.bootCache.delete(oldest)
-      }
-      const version = bootVersion(script)
-      entry = { version, etag: `"${version}"`, body: Buffer.from(script, 'utf8') }
-      this.bootCache.set(script, entry)
-    }
-    const cached = entry
-    return {
-      version: cached.version,
-      etag: cached.etag,
-      body: cached.body,
-      gzipped: () => {
-        cached.gzipped ??= gzipSync(cached.body)
-        return cached.gzipped
-      },
-    }
+  private preparedBoot(req: IncomingMessage, publicRequest: boolean, requestedVersion?: string | null) {
+    const context = this.bootContext(publicRequest, publicRequest || isLoopback(req.socket.remoteAddress))
+    return this.bootCache(context, requestedVersion)
   }
 
   bootScript(req: IncomingMessage, res: ServerResponse, url: URL, publicRequest: boolean): void {
@@ -677,8 +662,9 @@ export class GatewayRoutes {
     // This is a blocking script in the page head. When the page requests the exact content
     // fingerprint (`?v=<hash>`), allow immutable private caching to eliminate the 304 round-trip;
     // unversioned or mismatched requests stay on `private, no-cache` + ETag revalidation.
-    const prepared = this.preparedBoot(req, publicRequest)
-    const versionMatch = url.searchParams.get('v') === prepared.version
+    const requestedVersion = url.searchParams.get('v')
+    const prepared = this.preparedBoot(req, publicRequest, requestedVersion)
+    const versionMatch = requestedVersion === prepared.version
     const cacheControl = versionMatch ? 'private, max-age=31536000, immutable' : 'private, no-cache'
     const useGzip = gzipFor(req, 'text/javascript; charset=utf-8')
     if (req.headers['if-none-match'] === prepared.etag) {
@@ -711,12 +697,10 @@ export class GatewayRoutes {
       res.end()
       return
     }
-    let html: string
-    let version: string
+    let shell: PreparedShell
     try {
       const prepared = this.preparedBoot(req, publicRequest)
-      version = prepared.version
-      html = injectBoot(await this.options.index(), version)
+      shell = prepared.shell(await this.options.index())
     } catch {
       res.writeHead(502, {
         'content-type': 'text/html; charset=utf-8',
@@ -728,7 +712,7 @@ export class GatewayRoutes {
     }
     // Validate the complete injected document after authorization. Even LAN HTTP clients
     // without a service worker can reuse the exact document on a 304.
-    const etag = `W/"shell-${bootVersion(html)}"`
+    const { etag, version } = shell
     const headers = {
       'cache-control': 'private, no-cache, must-revalidate',
       'referrer-policy': 'no-referrer',
@@ -741,9 +725,8 @@ export class GatewayRoutes {
       res.end()
       return
     }
-    const raw = Buffer.from(html, 'utf8')
     const useGzip = gzipFor(req, 'text/html; charset=utf-8')
-    const payload = useGzip ? gzipSync(raw) : raw
+    const payload = useGzip ? shell.gzipped() : shell.body
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8',
       ...headers,

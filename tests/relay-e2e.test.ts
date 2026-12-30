@@ -168,7 +168,6 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     controller.markDisposed()
     await controller.stop()
     controller.disposeResources()
-    pushService.dispose()
     ctx.registry.delete(Connection)
     await removeCreds()
     await new Promise<void>((resolveClose) => {

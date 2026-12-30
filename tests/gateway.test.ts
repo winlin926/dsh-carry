@@ -18,10 +18,9 @@ import { createServer, request } from 'node:http'
 import { createServer as createNetServer, type Socket } from 'node:net'
 import { once } from 'node:events'
 import { WebSocket, WebSocketServer } from 'ws'
-import { Gateway, MANAGE_PATH, closeCode, safePath } from '../src/gateway.js'
+import { Gateway, type GatewayOptions, MANAGE_PATH, closeCode, safePath } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { unifiedWorkerScript } from '../src/pwa-paths.js'
-import { bootScript } from '../src/boot.js'
 import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
 import type { PublicAccess } from '../src/public-access.js'
 import type { PublicNodeDiscovery } from '../src/public-node.js'
@@ -34,6 +33,8 @@ const TEST_FINGERPRINT = TEST_DISCOVERY.fingerprint
 async function fixture(
   options: {
     publicDomain?: string
+    index?: () => Promise<string>
+    manage?: GatewayOptions['manage']
     ephemeral?: boolean
     discovery?: PublicNodeDiscovery
     addresses?: string[]
@@ -113,14 +114,18 @@ async function fixture(
     pairing,
     upstreamOrigin: loopbackOrigin(port),
     upstreamCookie: () => 'host-private=secret',
-    manage: async (input, local, callerDeviceId) => {
-      seenCallers.push({ action: input.action, local, callerDeviceId })
-      if (input.action === 'approve' && !local) throw new Error('本机确认')
-      return { local }
-    },
-    index: async () =>
-      '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title></head><body><div id="root"></div></body></html>',
-    boot: (context) => bootScript({ ...context, version: '0.7.1' }),
+    manage:
+      options.manage ??
+      (async (input, local, callerDeviceId) => {
+        seenCallers.push({ action: input.action, local, callerDeviceId })
+        if (input.action === 'approve' && !local) throw new Error('本机确认')
+        return { local }
+      }),
+    index:
+      options.index ??
+      (async () =>
+        '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host</title></head><body><div id="root"></div></body></html>'),
+    nodeVersion: '0.7.1',
     onBootReport: (report, device) => {
       reports.push({ report, device })
     },
@@ -569,6 +574,21 @@ describe('gateway admission and transport', () => {
     }
     await f.gateway.close()
   })
+  it('checks the live Host before reusing a rendered shell or returning 304', async () => {
+    const index = vi.fn(async () => '<head></head><body>one</body>')
+    const f = await fixture({ index })
+    const first = await fetch(f.base, { headers: { cookie: f.cookie } })
+    expect(await first.text()).toContain('<body>one</body>')
+    const headers = { cookie: f.cookie, 'if-none-match': first.headers.get('etag')! }
+    expect((await fetch(f.base, { headers })).status).toBe(304)
+    index.mockResolvedValueOnce('<head></head><body>two</body>').mockRejectedValueOnce(new Error('offline'))
+    const next = await fetch(f.base, { headers })
+    expect(next.headers.get('etag')).not.toBe(headers['if-none-match'])
+    expect(await next.text()).toContain('<body>two</body>')
+    expect((await fetch(f.base, { headers })).status).toBe(502)
+    expect(index).toHaveBeenCalledTimes(4)
+  })
+
   it('serves the Host page itself with a versioned immutable boot script, gzip HTML, Link preload, and ETag fallback', async () => {
     const f = await fixture()
     const page = await fetch(`${f.base}/`, { headers: { cookie: f.cookie, 'accept-encoding': 'gzip' } })
@@ -883,7 +903,6 @@ describe('gateway admission and transport', () => {
       upstreamCookie: () => 'host=1',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     cleanup.push(() => gateway.close())
@@ -1070,7 +1089,6 @@ describe('gateway admission and transport', () => {
       upstreamCookie: () => 'host=1',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     cleanup.push(() => gateway.close())
@@ -1357,7 +1375,6 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
-      boot: () => bootScript(),
       relayDevice: (mark) => (mark === relayMark ? deviceId : undefined),
       direct: {
         offer: async () => ({ sessionId: 's', sdp: 'v=0' }),
@@ -1452,6 +1469,32 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(f.gateway.route(f.deviceId)).toBe('lan')
     expect(f.gateway.latency(f.deviceId)).toBeUndefined()
+  })
+
+  it('clears cached latency when the session disconnects even if a background manage poll stays open', async () => {
+    const wait = Promise.withResolvers<{ ok: true }>()
+    const f = await fixture({
+      manage: async (input) => (input.action === 'pushHeartbeat' ? wait.promise : { ok: true }),
+    })
+    const poll = fetch(`${f.base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { cookie: f.cookie, origin: f.base, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'pushHeartbeat', visible: false, since: 0 }),
+    })
+    const ws = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/remote.mux`, {
+      headers: { origin: f.base, cookie: f.cookie },
+    })
+    cleanup.push(() => ws.terminate())
+    await once(ws, 'open')
+    const id = f.gateway.onlineIds()[0]!
+    f.gateway.recordLatency(id, 42)
+    expect(f.gateway.latency(id)).toBe(42)
+    ws.terminate()
+    await once(ws, 'close')
+    await vi.waitFor(() => expect(f.gateway.onlineIds()).toEqual([]))
+    expect(f.gateway.latency(id)).toBeUndefined()
+    wait.resolve({ ok: true })
+    expect((await poll).status).toBe(200)
   })
 
   it('serves public PWA icons and manifest but requires pairing for both worker URLs', async () => {
@@ -1586,7 +1629,6 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({}),
       index: async () => '<!doctype html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     cleanup.push(() => gateway.close())
@@ -1713,7 +1755,6 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
         return { ok: true }
       },
       index: async () => '<!doctype html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     cleanup.push(() => gateway.close())

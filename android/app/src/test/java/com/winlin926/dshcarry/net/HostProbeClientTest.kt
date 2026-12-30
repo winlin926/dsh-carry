@@ -26,6 +26,7 @@ class HostProbeClientTest {
         val status: Int,
         val headers: Map<String, String> = emptyMap(),
         val body: String = "",
+        val beforeBody: (() -> Unit)? = null,
     )
 
     /** Minimal loopback HTTP/1.1 server on a plain ServerSocket (android.jar hides jdk.httpserver). */
@@ -62,7 +63,8 @@ class HostProbeClientTest {
                         append("\r\n")
                     }
                     out.write(head.toByteArray(Charsets.US_ASCII))
-                    if (response.status != 204 && body.isNotEmpty()) out.write(body)
+                    response.beforeBody?.invoke()
+                    if (!requestLine.startsWith("HEAD ") && response.status != 204 && body.isNotEmpty()) out.write(body)
                     out.flush()
                 } catch (_: Exception) {
                     // Timeouts/disconnects from the client are expected in negative tests.
@@ -116,7 +118,7 @@ class HostProbeClientTest {
     }
 
     @Test
-    fun onlineOn2xxMeasuresNonNegativeLatencyAndUsesWellKnownPath() {
+    fun onlineRequiresIdentityAndMeasuresOnePositiveRoundTripOnTheDiscoveryRequest() {
         val requests = Collections.synchronizedList(mutableListOf<String>())
         withServer({ requestLine ->
             requests.add(requestLine.split(" ").take(2).joinToString(" "))
@@ -131,11 +133,43 @@ class HostProbeClientTest {
                 assertFalse(result.matches(null))
                 val latency = result.latencyMs
                 assertNotNull("online probes must report latency", latency)
-                assertTrue("latency must be non-negative", latency!! >= 0L)
+                assertTrue("latency must be positive", latency!! > 0L)
                 assertEquals(listOf("GET /.well-known/dsh-remote"), requests.toList())
             } finally {
                 client.close()
             }
+        }
+    }
+
+    @Test
+    fun slowMetadataIsVerifiedButDoesNotInflateLatency() {
+        withServer({ RawResponse(200, body = """{"fingerprint":"pc"}""", beforeBody = { Thread.sleep(200) }) }) { origin ->
+            val start = System.nanoTime()
+            val result = HttpProbeCall(origin, 2000, 2000).execute()
+            val wallMs = (System.nanoTime() - start) / 1_000_000L
+            assertTrue(result.matches("pc"))
+            assertTrue("body time must stay outside latency", wallMs - result.latencyMs!! >= 150)
+        }
+    }
+
+    @Test
+    fun wakeSpikeConfirmsOnceWithHeadAndReportsWarmLatency() {
+        val requests = Collections.synchronizedList(mutableListOf<String>())
+        withServer({ requestLine ->
+            val methodPath = requestLine.split(" ").take(2).joinToString(" ")
+            requests.add(methodPath)
+            if (methodPath.startsWith("GET ")) {
+                Thread.sleep(90)
+                RawResponse(200, mapOf("Content-Type" to "application/json"), """{"name":"probe-test","node":{"fingerprint":"pc"}}""")
+            } else {
+                RawResponse(200, mapOf("Content-Type" to "application/json"))
+            }
+        }) { origin ->
+            val result = HttpProbeCall(origin, 2000, 2000).execute()
+            assertTrue(result.matches("pc"))
+            assertEquals(listOf("GET /.well-known/dsh-remote", "HEAD /.well-known/dsh-remote"), requests.toList())
+            assertNotNull(result.latencyMs)
+            assertTrue("warm HEAD sample should replace wake spike, got ${result.latencyMs}", result.latencyMs!! < 60L)
         }
     }
 
@@ -424,6 +458,38 @@ class HostProbeClientTest {
             assertEquals("only in-flight calls are opened and cancelled", 2, cancelCount.get())
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun cancellingScreenProbesStopsAllBatchesAndAllowsANewRefresh() {
+        val started = CountDownLatch(2)
+        val delivered = Collections.synchronizedList(mutableListOf<String>())
+        val transport = ProbeTransport { origin, _, _ ->
+            object : ProbeCall {
+                val release = CountDownLatch(1)
+
+                override fun execute(): ProbeResult {
+                    if (origin != "https://fresh.example") {
+                        started.countDown()
+                        release.await(3, TimeUnit.SECONDS)
+                    }
+                    return ProbeResult(online = true, latencyMs = 12L)
+                }
+
+                override fun cancel() = release.countDown()
+            }
+        }
+        HostProbeClient(transport, maxConcurrency = 2).use { client ->
+            fun check(origin: String) = client.probeAll(listOf(origin)) { url, _ -> delivered.add(url) }
+            val a = check("https://first.example")
+            val b = check("https://second.example")
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            client.cancelAll()
+            assertTrue(a.await(2000) && b.await(2000))
+            assertTrue(a.isCancelled && b.isCancelled)
+            assertTrue(check("https://fresh.example").await(2000))
+            assertEquals(listOf("https://fresh.example"), delivered)
         }
     }
 

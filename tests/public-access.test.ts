@@ -26,19 +26,7 @@ const outbound = vi.hoisted(() => ({
     close: ReturnType<typeof vi.fn>
     fetch: (input: string | URL, init?: RequestInit) => Promise<Response>
   }>,
-  certificateOptions: [] as Array<{ shouldAutoRenew?: () => boolean }>,
 }))
-
-vi.mock('../src/acme-certificate.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/acme-certificate.js')>()
-  return {
-    ...actual,
-    createCertificateManager: (options: Parameters<typeof actual.createCertificateManager>[0]) => {
-      outbound.certificateOptions.push({ shouldAutoRenew: options.shouldAutoRenew })
-      return actual.createCertificateManager(options)
-    },
-  }
-})
 
 vi.mock('../src/outbound-proxy.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/outbound-proxy.js')>()
@@ -73,7 +61,6 @@ const node = (changes: Record<string, unknown> = {}) => ({
 const folders: string[] = []
 afterEach(async () => {
   outbound.created.length = 0
-  outbound.certificateOptions.length = 0
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -374,16 +361,19 @@ describe('public node probe', () => {
     expect(proxied.lastCheck).toBeUndefined()
   })
 
-  it('passes shouldAutoRenew reflecting active state and supports countMiss: false without double-counting', async () => {
+  it('runs exactly one renewal timer only while the fixed public entry is active', async () => {
     const value = await configured()
-    const certOpts = outbound.certificateOptions.at(-1)
-    expect(certOpts?.shouldAutoRenew).toBeTypeOf('function')
-    expect(certOpts?.shouldAutoRenew?.()).toBe(false)
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    expect(vi.getTimerCount()).toBe(0)
     value.setActive(true)
-    expect(certOpts?.shouldAutoRenew?.()).toBe(true)
+    value.setActive(true)
+    expect(vi.getTimerCount()).toBe(1)
     value.setActive(false)
-    expect(certOpts?.shouldAutoRenew?.()).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
 
+  it('supports countMiss: false without double-counting', async () => {
+    const value = await configured()
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => {
@@ -438,7 +428,6 @@ describe('fixed-domain gateway admission', () => {
       public: () => value,
       discovery,
       index: async () => '<!doctype html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     const host = 'dsh.example.com'

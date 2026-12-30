@@ -86,7 +86,7 @@ export function HostControls({
                 : text('连接已关闭', 'Connection off')
 
   const awakeTip = text(
-    '默认关闭。开启后在连接运行期间防止电脑自动休眠断连，仍可正常熄屏与锁屏；合盖或关闭连接后自动恢复系统默认休眠策略。',
+    '默认关闭。开启后在连接运行期间防止电脑自动休眠断连，仍可正常熄屏与锁屏；合盖或关闭远程后自动恢复系统默认休眠策略。',
     'Off by default. Prevents idle sleep while connected; screen still dims and locks normally. Closing the lid or turning off Remote Control restores default sleep.',
   )
   const awakeTitle = awakeError ? `${awakeTip}\n${awakeError}` : awakeTip
@@ -148,31 +148,28 @@ export function HostControls({
         </div>
       </div>
       <div className="dsrc-host-actions">
-        <div
-          className={awakeTone ? `dsrc-host-awake ${awakeTone}` : 'dsrc-host-awake'}
+        <label
+          className={awakeTone ? `dsrc-host-awake dsrc-switch-label ${awakeTone}` : 'dsrc-host-awake dsrc-switch-label'}
           data-section="keep-awake"
           data-active={keepAwake && enabled ? 'true' : 'false'}
           title={awakeTitle}
         >
           <span className="dsrc-host-awake-label">
-            <span>{keepAwake && !enabled ? text('防休眠 · 待命', 'Awake · Armed') : text('防休眠', 'Keep awake')}</span>
+            {keepAwake && !enabled ? text('防休眠 · 待命', 'Awake · Armed') : text('防休眠', 'Keep awake')}
           </span>
-          <label className="dsrc-switch-label" aria-label={text('防休眠开关', 'Toggle keep awake')}>
-            <input
-              type="checkbox"
-              role="switch"
-              data-action="toggle-keep-awake"
-              aria-checked={keepAwake}
-              checked={keepAwake}
-              disabled={disabled || awakeUnsupported}
-              onChange={(event) => {
-                void act('keepAwake', { enabled: event.target.checked })
-              }}
-            />
-            <span className="dsrc-switch" aria-hidden="true" />
-          </label>
-        </div>
-        <span className="dsrc-host-divider" aria-hidden="true" />
+          <input
+            type="checkbox"
+            role="switch"
+            data-action="toggle-keep-awake"
+            aria-checked={keepAwake}
+            checked={keepAwake}
+            disabled={disabled || awakeUnsupported}
+            onChange={(event) => {
+              void act('keepAwake', { enabled: event.target.checked })
+            }}
+          />
+          <span className="dsrc-switch" aria-hidden="true" />
+        </label>
         <button
           type="button"
           className={enabled ? 'dsrc-button dsrc-power' : 'dsrc-button dsrc-power dsrc-primary'}
@@ -182,12 +179,12 @@ export function HostControls({
           {enabled
             ? workingAction === 'stop'
               ? text('关闭中…', 'Stopping…')
-              : text('关闭连接', 'Turn off')
+              : text('关闭远程', 'Turn off remote control')
             : workingAction === 'start'
               ? text('开启中…', 'Starting…')
               : domainBlocked
                 ? text('配置域名', 'Set domain')
-                : text('开启连接', 'Enable')}
+                : text('开启远程', 'Enable remote control')}
         </button>
       </div>
     </section>

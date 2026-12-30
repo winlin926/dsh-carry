@@ -10,6 +10,7 @@ import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.distinctRoutes
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.RouteReachabilityCache
+import com.winlin926.dshcarry.net.RouteSamples
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
 import com.winlin926.dshcarry.ui.SessionSnapshot
@@ -174,6 +175,7 @@ class HostStore(context: Context) {
             if (host.mode == mode) return true
             ParkedSession.invalidate(id)
             RouteReachabilityCache.shared.invalidateHost(host.origin)
+            RouteSamples.shared.invalidateHost(id)
             val next = host.copy(mode = mode)
             save(records + (host.origin to next))
             next
@@ -261,6 +263,7 @@ class HostStore(context: Context) {
 
     fun clearPrivateData(id: String) {
         ParkedSession.invalidate(id)
+        RouteSamples.shared.invalidateHost(id)
         SessionSnapshot.delete(appContext, id)
         ProtectedStorage(appContext).apply {
             remove("lan:$id")

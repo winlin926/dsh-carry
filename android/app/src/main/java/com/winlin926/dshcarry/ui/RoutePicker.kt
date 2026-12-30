@@ -45,7 +45,6 @@ import com.winlin926.dshcarry.model.HostRouteState
 import com.winlin926.dshcarry.model.HostRouteType
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.routeView
 
 @Composable
 internal fun SessionRouteDialog(
@@ -60,7 +59,7 @@ internal fun SessionRouteDialog(
     DshOverlayTheme {
         RoutePickerSheet(
             mode = host.mode,
-            routes = host.routeView(probes.entries).routes,
+            routes = probes.view(host).routes,
             activeOrigin = activeOrigin.takeUnless { directActive },
             directActive = directActive,
             direct = probes.direct,

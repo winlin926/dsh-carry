@@ -139,7 +139,6 @@ it('admits the addresses the computer has now, and marks what it forwards as rem
     upstreamCookie: () => 'host=1',
     manage: async () => ({}),
     index: async () => '<!doctype html>',
-    boot: () => '',
     addresses: () => addresses,
   })
   await gateway.listen('127.0.0.1')

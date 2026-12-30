@@ -113,6 +113,13 @@ export function PublicTab({
       ? [state.savedPublicUrl]
       : []
 
+  const testable = {
+    tailscale:
+      tsReady || Boolean(state.savedPublicUrl && URL.parse(state.savedPublicUrl)?.hostname.endsWith('.ts.net')),
+    cloudflared: cfReady,
+    domain: savedDomains.length > 0,
+    relay: state.publicNodes?.list.some((n) => n.kind === 'service' && !n.identityChange),
+  }
   const proxyMode = state.proxyMode ?? 'off'
   const proxyLabel =
     proxyMode === 'system'
@@ -157,7 +164,7 @@ export function PublicTab({
   ) => {
     const open = activeMethod === id
     const channelId = id === 'proxy' ? null : id
-    const probeRes = channelId ? probes?.results[channelId] : undefined
+    const probeRes = channelId && probes?.results[channelId]?.kind !== 'edge' ? probes?.results[channelId] : undefined
     const isBest =
       !probing &&
       tone !== 'error' &&
@@ -173,19 +180,12 @@ export function PublicTab({
     let rightText = stateLabel
     let rightTone = tone ? `is-${tone}` : ''
     if (probing && channelId) {
-      const canProbe =
-        channelId === 'tailscale' ||
-        channelId === 'cloudflared' ||
-        (channelId === 'domain' && savedDomains.length > 0) ||
-        (channelId === 'relay' && (state.publicNodes?.list.some((n) => n.kind === 'service') ?? false))
-      if (canProbe) {
+      if (testable[channelId]) {
         rightText = text('测速中…', 'Testing…')
         rightTone = 'is-probing'
       }
     } else if (!hasProblem && probeRes?.ok && probeRes.ms !== undefined) {
-      if (probeRes.kind === 'edge') {
-        rightText = `${text('边缘估算', 'Edge estimate')} · ${probeRes.ms} ms`
-      } else if (!isOk || fasterDomain) {
+      if (!isOk || fasterDomain) {
         rightText = `${probeRes.ms} ms`
       } else {
         rightText = `${stateLabel.split(' · ')[0]} · ${probeRes.ms} ms`
@@ -320,7 +320,7 @@ export function PublicTab({
               <button
                 type="button"
                 className="dsrc-button"
-                disabled={disabled || probing}
+                disabled={disabled || probing || !Object.values(testable).some(Boolean)}
                 data-hint={text(
                   '检测所有已配置外网方式的延迟，并标出最快线路',
                   'Test latency across available routes and highlight the fastest',
@@ -345,7 +345,7 @@ export function PublicTab({
               ) : (
                 <button
                   type="button"
-                  className="dsrc-button dsrc-primary"
+                  className="dsrc-button dsrc-cta"
                   disabled={disabled}
                   data-hint={text(
                     '自动选择最省心的免费外网通道，无需手动配置',

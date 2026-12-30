@@ -6,7 +6,7 @@ import type { Duplex } from 'node:stream'
 import { createSecureContext } from 'node:tls'
 import type { WebSocket, WebSocketServer } from 'ws'
 import { ACME_CHALLENGE_PREFIX } from './acme-certificate.js'
-import { BOOT_PATH, type BootContext } from './boot.js'
+import { BOOT_PATH } from './boot.js'
 import { DIRECT_SIGNAL_PATH } from './direct/protocol.js'
 import { deviceCookieHeader, GatewayAuth } from './gateway/auth.js'
 import { GatewayProxy, immutableAssetCacheControl } from './gateway/proxy.js'
@@ -47,8 +47,7 @@ export interface GatewayOptions {
   ) => Promise<unknown>
   /** The Host's own index page, rendered by the Host so the phone always runs its current version. */
   index: () => Promise<string>
-  /** The boot script the page loads from {@link BOOT_PATH}, built per request from the plugin settings. */
-  boot: (context?: BootContext) => string
+  nodeVersion?: string
   /** The socket address is supplied only when the Host header matches it, including the port. */
   addresses?: (matchedLocalAddress?: string) => string[]
   lanTls?: LanTlsMaterial
@@ -140,7 +139,7 @@ export class Gateway {
   private server?: Server | HttpsServer
   private lanTls?: LanTlsMaterial
   private readonly sockets = new Set<Duplex>()
-  private readonly active = new Map<string, Set<() => void>>()
+  private readonly active = new Map<string, Map<() => void, boolean>>()
   private readonly routes = new Map<string, Map<WebSocket, { route: SessionRoute; browser: boolean }>>()
   private readonly latencies = new Map<string, number>()
   // `ws` is loaded when the gateway is opened, not when the plugin is: most Host starts never open one.
@@ -289,32 +288,40 @@ export class Gateway {
     const domain = this.lanTls && this.options.public?.()?.domain
     return !domain || req.headers.host?.toLowerCase() !== new URL(domain).host
   }
-  private track(deviceId: string, cancel: () => void): () => void {
-    let set = this.active.get(deviceId)
-    if (!set) {
-      set = new Set()
-      this.active.set(deviceId, set)
+  private isOnline(id: string): boolean {
+    const requests = this.active.get(id)
+    if (!requests) return false
+    for (const online of requests.values()) if (online) return true
+    return false
+  }
+  private track(deviceId: string, cancel: () => void, countsAsOnline = true): () => void {
+    let requests = this.active.get(deviceId)
+    if (!requests) {
+      requests = new Map()
+      this.active.set(deviceId, requests)
     }
-    set.add(cancel)
+    requests.set(cancel, countsAsOnline)
     return () => {
-      set!.delete(cancel)
-      if (!set!.size) {
+      requests.delete(cancel)
+      if (!requests.size && this.active.get(deviceId) === requests) {
         this.active.delete(deviceId)
+        this.latencies.delete(deviceId)
+      } else if (countsAsOnline && !this.isOnline(deviceId)) {
         this.latencies.delete(deviceId)
       }
     }
   }
   onlineIds(): string[] {
-    return [...this.active.keys()]
+    return [...this.active.keys()].filter((id) => this.isOnline(id))
   }
   route(id: string): SessionRoute | undefined {
     return [...(this.routes.get(id)?.values() ?? [])].at(-1)?.route
   }
   latency(id: string): number | undefined {
-    return this.active.has(id) ? this.latencies.get(id) : undefined
+    return this.isOnline(id) ? this.latencies.get(id) : undefined
   }
   recordLatency(deviceId: string, ms: number, expectedRoute?: SessionRoute): void {
-    if (!this.active.has(deviceId) || !Number.isFinite(ms) || ms <= 0) return
+    if (!this.isOnline(deviceId) || !Number.isFinite(ms) || ms <= 0) return
     const currentRoute = this.route(deviceId)
     if (expectedRoute && currentRoute && currentRoute !== expectedRoute) return
     this.latencies.set(deviceId, Math.max(1, Math.round(ms)))
@@ -324,7 +331,7 @@ export class Gateway {
     this.latencies.delete(id)
     this.previews.revoke(id)
     this.options.direct?.closeDevice?.(id)
-    for (const cancel of [...(this.active.get(id) ?? [])]) cancel()
+    for (const cancel of this.active.get(id)?.keys() ?? []) cancel()
     this.active.delete(id)
   }
   private rate(bucket: string, subject: string, limit: number): boolean {
@@ -563,10 +570,15 @@ export class Gateway {
           )
         : undefined
     if (renew && pathname !== MANAGE_PATH) res.setHeader('set-cookie', renew)
-    const untrack = this.track(device.id, () => {
-      req.destroy()
-      res.destroy()
-    })
+    // A notification or settings wait is cancellable on revocation, even without an open workspace.
+    const untrack = this.track(
+      device.id,
+      () => {
+        req.destroy()
+        res.destroy()
+      },
+      pathname !== MANAGE_PATH,
+    )
     res.once('close', untrack)
     if (pathname === MANAGE_PATH) {
       if (!this.rate('manage', device.id, 300)) {

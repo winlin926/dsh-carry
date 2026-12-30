@@ -134,7 +134,7 @@ export interface AndroidLanDownloadInfo {
 
 /** Trusted transport facts attached by the Gateway; never accepted from a request body. */
 export interface ManageRequestContext {
-  /** Ends a pending phone status read when the authenticated request goes away. */
+  /** Ends a pending long-poll read (phone status, pairing requests, or push heartbeat) when the request closes. */
   signal?: AbortSignal
   /** True only for an authenticated paired browser request arriving directly over the LAN. */
   lanDirect?: boolean
@@ -406,8 +406,8 @@ export class LocalizedManageError extends Error {
 }
 
 export type ManageActionInput =
-  | { action: 'status' }
-  | { action: 'requests' }
+  | { action: 'status'; mobile?: boolean; since?: number }
+  | { action: 'requests'; since?: number }
   | { action: 'start' }
   | { action: 'stop' }
   | { action: 'switch' }
@@ -451,7 +451,7 @@ export type ManageActionInput =
   | { action: 'pushSubscribe'; subscription: PushSubscriptionPayload }
   | { action: 'pushUnsubscribe' }
   | { action: 'pushPreferences'; enabled?: boolean; approvals?: boolean; taskComplete?: boolean }
-  | { action: 'pushHeartbeat'; visible?: boolean }
+  | { action: 'pushHeartbeat'; visible?: boolean; since?: number }
   | { action: 'usage'; enabled: boolean }
   | { action: 'keepAwake'; enabled: boolean }
   | { action: 'androidAppInfo' }

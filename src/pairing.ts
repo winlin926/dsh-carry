@@ -175,6 +175,7 @@ export interface PairingOptions {
   file: string
   now?: () => number
   onRevoke?: (id: string, relayClientId?: string, fromRelay?: boolean) => void
+  onRequestsChanged?: () => void
   onRevokeAll?: () => void
   idleMs?: number
   isOnline?: (id: string) => boolean
@@ -330,7 +331,9 @@ export class PairingService {
     for (const [id, claim] of this.pending) if (this.now() >= claim.expiresAt) this.forgetPending(id)
   }
   private forgetPending(id: string): void {
+    const pending = this.pending.get(id)?.state === 'pending'
     this.pending.delete(id)
+    if (pending) this.options.onRequestsChanged?.()
     for (const [key, pendingId] of this.requestKeys) if (pendingId === id) this.requestKeys.delete(key)
   }
   issue(): { token: string; expiresAt: number } {
@@ -338,13 +341,16 @@ export class PairingService {
       expiresAt = this.now() + 5 * 60_000
     this.token = { hash: hash(token), expiresAt }
     // A refresh also invalidates outstanding claims from the previous QR.
-    this.pending.clear()
-    this.requestKeys.clear()
+    this.clearRequests()
     this.failureState = undefined
     return { token, expiresAt }
   }
   invalidate(): void {
     this.token = undefined
+    this.clearRequests()
+  }
+  private clearRequests(): void {
+    if (this.pending.size) this.options.onRequestsChanged?.()
     this.pending.clear()
     this.requestKeys.clear()
   }
@@ -389,6 +395,7 @@ export class PairingService {
       ephemeral: ephemeral && (via === 'public' || !!publicBootstrapKey),
       ...(publicBootstrapKey ? { publicBootstrapKey } : {}),
     })
+    this.options.onRequestsChanged?.()
     if (retryMapKey) this.requestKeys.set(retryMapKey, id)
     this.failureState = undefined
     return { id, key, expiresAt }
@@ -435,6 +442,7 @@ export class PairingService {
       claim.publicBootstrapKey,
     )
     claim.state = 'approved'
+    this.options.onRequestsChanged?.()
     claim.credential = credential
     this.failureState = undefined
   }
@@ -494,7 +502,10 @@ export class PairingService {
   }
   reject(id: string): void {
     const claim = this.pending.get(id)
-    if (claim?.state === 'pending') claim.state = 'rejected'
+    if (claim?.state === 'pending') {
+      claim.state = 'rejected'
+      this.options.onRequestsChanged?.()
+    }
   }
   claim(
     id: string,

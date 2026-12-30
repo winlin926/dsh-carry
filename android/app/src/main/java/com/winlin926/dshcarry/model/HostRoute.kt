@@ -76,9 +76,9 @@ fun parseHostRoutes(array: JSONArray?): List<HostRoute> {
 
 fun List<HostRoute>.distinctRoutes() = distinctBy { it.origin }.take(MAX_HOST_ROUTES)
 
-fun HostRecord.routeView(probes: Map<String, RouteProbe>): HostRouteView {
+fun HostRecord.routeView(read: (String) -> RouteProbe?): HostRouteView {
     val states = allowedRoutes.map { route ->
-        val probe = probes[route.origin] ?: RouteProbe()
+        val probe = read(route.origin) ?: RouteProbe()
         val mismatch = probe.fingerprint != null &&
             (fingerprint != null || route.origin != origin) && probe.fingerprint != fingerprintFor(route.origin)
         if (mismatch) HostRouteState(route, RouteHealth.OFFLINE, null)

@@ -376,7 +376,7 @@ try {
     timeout: 10_000,
   })
   const emptyText = await desktop.locator('.dsrc-dialog[open]').innerText()
-  assert.match(emptyText, /尚未配对设备|开启连接后，用手机扫码配对/)
+  assert.match(emptyText, /尚未配对设备|开启远程后，用手机扫码配对/)
   await desktop.locator('.dsrc-dialog[open] .dsrc-power').click()
   await desktop.waitForSelector('.dsrc-dialog[open] .dsrc-host[data-state="ready"]', {
     state: 'visible',

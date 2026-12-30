@@ -19,6 +19,7 @@ internal class NotificationPollPolicy(
             val pendingCount: Int,
             val hasNewEvents: Boolean,
             val appVisible: Boolean,
+            val supportsWait: Boolean = false,
         ) : PollOutcome
 
         data object Failure : PollOutcome
@@ -47,7 +48,7 @@ internal class NotificationPollPolicy(
         }
     }
 
-    fun decide(outcome: PollOutcome, pollNowRequested: Boolean): NextAction {
+    fun decide(outcome: PollOutcome): NextAction {
         return when (outcome) {
             PollOutcome.Revoked -> NextAction.StopRevoked
             PollOutcome.SessionRequired -> NextAction.PauseNeedsSession
@@ -60,7 +61,7 @@ internal class NotificationPollPolicy(
                     consecutiveQuietBackgroundPolls = 0
                 }
                 val delay = when {
-                    pollNowRequested -> 0L
+                    outcome.supportsWait -> 250L
                     consecutiveQuietBackgroundPolls >= idleSnapshotThreshold -> idleIntervalMs
                     else -> activeIntervalMs
                 }
@@ -68,13 +69,8 @@ internal class NotificationPollPolicy(
             }
             PollOutcome.Failure -> {
                 consecutiveQuietBackgroundPolls = 0
-                val delay = if (pollNowRequested) {
-                    0L
-                } else {
-                    val current = nextFailureDelayMs
-                    nextFailureDelayMs = minOf(nextFailureDelayMs * 2, maxBackoffMs)
-                    current
-                }
+                val delay = nextFailureDelayMs
+                nextFailureDelayMs = minOf(nextFailureDelayMs * 2, maxBackoffMs)
                 NextAction.Schedule(delay)
             }
         }
@@ -87,6 +83,6 @@ internal class NotificationPollPolicy(
         const val IDLE_POLL_INTERVAL_MS = 15_000L
         const val IDLE_SNAPSHOT_THRESHOLD = 10
         const val INITIAL_BACKOFF_MS = 6_000L
-        const val MAX_BACKOFF_MS = 30_000L
+        const val MAX_BACKOFF_MS = 120_000L
     }
 }

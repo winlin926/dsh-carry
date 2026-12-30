@@ -1,3 +1,4 @@
+import { ChangeSignal } from '../host/changes.js'
 import type { PushPendingAttention } from '../shared/manage-contract.js'
 import { DEFAULT_FOREGROUND_GRACE_MS, type PushDeliveryTarget, type SubscriptionStore } from './subscription-store.js'
 import type { WebPushEngine, WebPushSendOptions } from './web-push-crypto.js'
@@ -110,6 +111,8 @@ function extractQuestionBody(req: UserQuestionsRequestLike | undefined): string 
 }
 
 export class SessionPushObserver {
+  readonly changes = new ChangeSignal()
+  private readonly lifetime = new AbortController()
   private readonly store: SubscriptionStore
   private readonly engine: WebPushEngine
   private readonly approvalDelayMs: number
@@ -212,6 +215,8 @@ export class SessionPushObserver {
 
   dispose(): void {
     this.disposed = true
+    this.lifetime.abort()
+    this.changes.notify()
     for (const timer of this.activeTimers) {
       clearTimeout(timer)
     }
@@ -237,6 +242,7 @@ export class SessionPushObserver {
 
     try {
       this.pendingApprovals += 1
+      this.changes.notify()
       counted = true
       const id = typeof req?.callId === 'string' && req.callId.trim() ? req.callId.trim() : this.nextId()
       tag = `dsh-approval:${id}`
@@ -262,7 +268,10 @@ export class SessionPushObserver {
     } finally {
       settled = true
       try {
-        if (counted) this.pendingApprovals = Math.max(0, this.pendingApprovals - 1)
+        if (counted) {
+          this.pendingApprovals = Math.max(0, this.pendingApprovals - 1)
+          this.changes.notify()
+        }
         if (timer) {
           clearTimeout(timer)
           this.activeTimers.delete(timer)
@@ -295,6 +304,7 @@ export class SessionPushObserver {
 
     try {
       this.pendingQuestions += 1
+      this.changes.notify()
       counted = true
       const callId = req?.wait?.callId
       const id = typeof callId === 'string' && callId.trim() ? callId.trim() : this.nextId()
@@ -321,7 +331,10 @@ export class SessionPushObserver {
     } finally {
       settled = true
       try {
-        if (counted) this.pendingQuestions = Math.max(0, this.pendingQuestions - 1)
+        if (counted) {
+          this.pendingQuestions = Math.max(0, this.pendingQuestions - 1)
+          this.changes.notify()
+        }
         if (timer) {
           clearTimeout(timer)
           this.activeTimers.delete(timer)
@@ -379,6 +392,7 @@ export class SessionPushObserver {
         lastTurnEndedAt: Math.max(now, (this.lastTurn.lastTurnEndedAt ?? -1) + 1),
         lastTurnEndKind: failed ? kind : 'completed',
       }
+      this.changes.notify()
       const eligible = this.store
         .listTargets('taskComplete', now, this.foregroundGraceMs)
         .filter((target) => failed || elapsedMs >= this.longTaskThresholdMs || target.explicitlyBackgrounded)
@@ -461,7 +475,11 @@ export class SessionPushObserver {
     await Promise.all(
       targets.map(async (target) => {
         try {
-          const result = await this.engine.send(target.subscription, payload, sendOptions)
+          const result = await this.engine.send(target.subscription, payload, {
+            ...sendOptions,
+            signal: this.lifetime.signal,
+          })
+          if (this.disposed) return
           if (result.ok) {
             deliveredDeviceIds.push(target.deviceId)
           } else if (result.gone) {

@@ -1146,6 +1146,21 @@ declare const dom: typeof import('../../src/shared/host-dom.js').hostDom
       bridge,
       { defineAs: 'openHostList' },
     )
+    exportFunction(
+      (ms: unknown, generation: unknown) => {
+        if (
+          isAuthorizedOrigin() &&
+          generation === routeGeneration &&
+          typeof ms === 'number' &&
+          Number.isSafeInteger(ms) &&
+          ms > 0
+        ) {
+          postAction({ type: 'entryLatency', ms, lan: state.lanEntry })
+        }
+      },
+      bridge,
+      { defineAs: 'reportEntryLatency' },
+    )
     exportFunction(() => (isAuthorizedOrigin() ? state.routePreference : ''), bridge, {
       defineAs: 'getRoutePreference',
     })

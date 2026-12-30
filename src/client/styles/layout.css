@@ -68,14 +68,20 @@
   min-height: 34px;
   padding: 5px 12px;
   border: 1px solid var(--rc-line);
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   font-size: 13px;
   line-height: 20px;
   white-space: nowrap;
   text-decoration: none;
   color: inherit;
-  transition: var(--rc-motion, background .14s,border-color .14s,transform .1s,box-shadow .14s);
+  transition: var(
+    --rc-motion,
+    background .18s cubic-bezier(.32,.72,0,1),
+    border-color .18s ease,
+    color .18s ease,
+    transform .2s cubic-bezier(.22,1,.36,1)
+  );
 }
 
 /* Desktop controls share the compact reference type scale. */
@@ -100,25 +106,61 @@
 
 .dsrc-button:hover:not(:disabled) {
   background: var(--rc-fill);
-  border-color: color-mix(in srgb,var(--rc-ink) 25%,var(--rc-line));
+  border-color: color-mix(in oklab,var(--rc-ink) 25%,var(--rc-line));
 }
 
 .dsrc-button:active:not(:disabled) {
-  transform: scale(.98);
+  transform: scale(.97);
+  transition-duration: .08s;
 }
 
-.dsrc-primary {
+.dsrc-button.dsrc-primary {
   background: var(--rc-action);
   border-color: var(--rc-action);
   color: var(--rc-accent-ink);
   font-weight: 600;
-  box-shadow: 0 2px 5px color-mix(in srgb,var(--rc-action) 18%,transparent);
+  letter-spacing: -.01em;
+  -webkit-font-smoothing: antialiased;
+  box-shadow: none;
 }
 
-.dsrc-primary:hover:not(:disabled) {
-  background: var(--rc-action);
-  border-color: var(--rc-action);
-  filter: brightness(.93);
+.dsrc-button.dsrc-primary:hover:not(:disabled) {
+  background: color-mix(in oklab,var(--rc-action) 90%,var(--rc-ink));
+  border-color: color-mix(in oklab,var(--rc-action) 90%,var(--rc-ink));
+  color: var(--rc-accent-ink);
+}
+
+.dsrc-button.dsrc-primary:active:not(:disabled) {
+  background: color-mix(in oklab,var(--rc-action) 84%,#000);
+  border-color: color-mix(in oklab,var(--rc-action) 84%,#000);
+  color: var(--rc-accent-ink);
+  transform: scale(.965);
+}
+
+.dsrc-button.dsrc-cta {
+  border-radius: 999px;
+  corner-shape: round;
+  padding-inline: 15px;
+  border-color: var(--rc-cta-border);
+  background: var(--rc-cta-bg);
+  color: var(--rc-cta-ink);
+  font-weight: 600;
+  flex: none;
+  box-shadow: none;
+}
+
+.dsrc-button.dsrc-cta:hover:not(:disabled) {
+  background: var(--rc-cta-hover-bg);
+  border-color: var(--rc-cta-hover-border);
+  color: var(--rc-cta-hover-ink);
+}
+
+@media (forced-colors: active) {
+  .dsrc-button.dsrc-primary {
+    background: Highlight;
+    border-color: ButtonText;
+    color: HighlightText;
+  }
 }
 
 .dsrc-ghost-sm.dsrc-danger {

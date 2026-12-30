@@ -56,7 +56,7 @@
     <string name="device_scan_hint">扫描电脑端显示的配对码</string>
     <string name="device_or">或</string>
     <string name="hostlist_scan_action">扫码添加</string>
-    <string name="hostlist_guide_step_1">在电脑上打开 &lt;b&gt;远程控制&lt;/b&gt; → &lt;b&gt;连接与设备&lt;/b&gt;，点击 &lt;b&gt;开启连接&lt;/b&gt;</string>
+    <string name="hostlist_guide_step_1">在电脑上打开 &lt;b&gt;远程控制&lt;/b&gt; → &lt;b&gt;连接与设备&lt;/b&gt;，点击 &lt;b&gt;开启远程&lt;/b&gt;</string>
     <string name="hostlist_guide_step_2">在手机上点 &lt;b&gt;扫码添加&lt;/b&gt;，扫描电脑上的二维码</string>
     <string name="hostlist_guide_step_3">在电脑上核对设备名并允许配对，手机会自动打开会话</string>
     <string name="hostlist_background_keepalive_no_host">请先连接一台电脑</string>

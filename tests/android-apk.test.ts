@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Gateway, MANAGE_PATH, type GatewayOptions } from '../src/gateway.js'
-import { bootScript } from '../src/boot.js'
 import {
   AndroidApkError,
   AndroidApkService,
@@ -893,7 +892,6 @@ async function gatewayFixture(
     upstreamCookie: () => '',
     manage: options.manage ?? (async () => ({})),
     index: async () => '<!doctype html><html><body><div id="root"></div></body></html>',
-    boot: bootScript,
     addresses: () => ['192.168.1.23'],
     ...(options.relayDevice ? { relayDevice: options.relayDevice } : {}),
     ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
@@ -1081,7 +1079,6 @@ describe('Gateway LAN-only APK download route', () => {
       upstreamCookie: () => '',
       manage: async () => ({}),
       index: async () => '<html></html>',
-      boot: bootScript,
       lanTls: material,
       addresses: () => ['192.168.1.23'],
       androidApkDownload: handler,

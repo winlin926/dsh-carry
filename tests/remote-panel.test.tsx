@@ -156,7 +156,8 @@ it('uses 5s panel polling when idle ready and drops to 2s when busy, working, or
   }
   expect(panelPollIntervalMs(idleReady, false)).toBe(5_000)
   expect(panelPollIntervalMs(null, false)).toBe(2_000)
-  expect(panelPollIntervalMs({ ...idleReady, phase: 'off' }, false)).toBe(2_000)
+  expect(panelPollIntervalMs({ ...idleReady, enabled: false, phase: 'off' }, false)).toBeUndefined()
+  expect(panelPollIntervalMs({ ...idleReady, enabled: false, phase: 'error' }, false)).toBeUndefined()
   expect(panelPollIntervalMs({ ...idleReady, phase: 'starting' }, false)).toBe(2_000)
   expect(panelPollIntervalMs({ ...idleReady, busy: true }, false)).toBe(2_000)
   expect(panelPollIntervalMs(idleReady, true)).toBe(2_000)
@@ -390,17 +391,17 @@ it.each(['zh', 'en'] as const)('controls power, public recovery and keep-awake i
   expect(props.onOpenPublic).toHaveBeenCalledOnce()
   fireEvent.click(screen.getByRole('switch', { checked: true }))
   expect(props.act).toHaveBeenCalledWith('keepAwake', { enabled: false })
-  fireEvent.click(button(/关闭连接|Turn off/))
+  fireEvent.click(button(/关闭远程|Turn off remote control/))
   expect(props.stopConnection).toHaveBeenCalledOnce()
   rerender(view(false, false, true))
   fireEvent.click(button(/仅使用局域网|Use LAN only/))
   expect(props.act).toHaveBeenCalledWith('disablePublicAccess')
   rerender(view(false))
   expect(screen.getByText(/待命|Armed/)).toBeTruthy()
-  fireEvent.click(button(/开启连接|Enable/))
+  fireEvent.click(button(/开启远程|Enable remote control/))
   expect(props.start).toHaveBeenCalledOnce()
   rerender(view(false, true))
-  expect(button(/开启连接|Enable/).disabled).toBe(true)
+  expect(button(/开启远程|Enable remote control/).disabled).toBe(true)
 })
 
 it.each(['host', 'device'])('keeps rejected %s edits and respects composition, busy state and focus', async (kind) => {
@@ -544,16 +545,24 @@ function createUpdateStore(nextVersion?: string) {
   return { store, manager, updateBundle }
 }
 
-it('resolves the optional manager for the local settings panel and withholds its offer remotely', async () => {
+it('resolves a late manager on service registration and withholds its offer remotely', async () => {
   const { manager } = createUpdateStore('1.1.0')
+  let available = false
+  let serviceChanged!: (name: string) => void
+  const unsubscribe = vi.fn()
   const lookup = vi.fn((name: string) =>
-    name === 'remote:pluginManager' ? manager : name === 'locale' ? en : undefined,
+    name === 'remote:pluginManager' && available ? manager : name === 'locale' ? en : undefined,
   )
   let settings!: () => React.ReactElement
   expect(inject).not.toContain('remote:pluginManager')
   apply({
     effect: vi.fn(),
     get: lookup,
+    on(event, listener) {
+      expect(event).toBe('internal/service')
+      serviceChanged = listener
+      return unsubscribe
+    },
     slots: {
       inject(name, install) {
         if (name === 'settings.section') install()
@@ -565,8 +574,12 @@ it('resolves the optional manager for the local settings panel and withholds its
   })
   transport(async () => Response.json({ ...panelStatus(), version: '1.0.1' }))
   const local = render(settings())
+  await waitFor(() => expect(serviceChanged).toBeTypeOf('function'))
+  available = true
+  await act(async () => serviceChanged('remote:pluginManager'))
   await screen.findByRole('button', { name: 'Update v1.1.0' })
   local.unmount()
+  expect(unsubscribe).toHaveBeenCalledOnce()
   lookup.mockClear()
   transport(async () => Response.json(makeMobileStatus()))
   render(settings())

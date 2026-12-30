@@ -1,9 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { probePublicRoutes, RouteProbes } from '../src/host/route-probe.js'
+import { monitorDomain, probePublicRoutes, RouteProbes } from '../src/host/route-probe.js'
 import type { PublicNodeRecord } from '../src/public-node-config.js'
 import type { PublicUrlCheck } from '../src/public-access.js'
-
-vi.mock('../src/host/quick-public.js', () => ({ detectQuickPublicTools: async () => ({}) }))
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -41,7 +39,37 @@ const b = 'https://b.example'
 const success: PublicUrlCheck = { reachable: true, at: 1, status: 200, error: null, failure: null }
 const failed: PublicUrlCheck = { reachable: false, at: 2, status: 200, error: 'wrong host', failure: 'identity' }
 
-it('rejects maintenance pages, redirects, unrelated gateways and wrong relay identities even if the edge is fast', async () => {
+it('slows down healthy idle gateways, accelerates failed checks and aborts on shutdown', async () => {
+  vi.useFakeTimers()
+  const check = vi.fn(async (_signal: AbortSignal) => true)
+  const stop = monitorDomain(check, () => false, true)
+  try {
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(check).toHaveBeenCalledOnce()
+    check.mockResolvedValueOnce(false)
+    await vi.advanceTimersByTimeAsync(30_001)
+    expect(check).toHaveBeenCalledTimes(3)
+    stop()
+    expect(check.mock.calls[2]![0].aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
+})
+
+it('leaves unconfigured providers, proxy detection and external endpoints untouched', async () => {
+  const fetch = vi.fn()
+  vi.stubGlobal('fetch', fetch)
+  const proxy = vi.fn(async () => undefined)
+  const routes = new RouteProbes(() => ({ identity, quickProvider: null, savedDomains: [] }))
+  await routes.probe(proxy)
+  expect(proxy).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(routes.value?.results).toEqual({})
+})
+
+it('rejects maintenance pages, redirects, unrelated gateways and wrong relay identities', async () => {
   const result = await probePublicRoutes({
     identity,
     quickProvider: null,
@@ -58,12 +86,12 @@ it('rejects maintenance pages, redirects, unrelated gateways and wrong relay ide
   })
   expect(Object.values(result.domainResults!).every((result) => !result.ok)).toBe(true)
   expect(result.results.relay?.ok).toBe(false)
-  expect(result.results.cloudflared).toMatchObject({ kind: 'edge', ok: true })
+  expect(result.results.cloudflared).toBeUndefined()
   expect(result.bestDomain).toBeNull()
   expect(result.bestId).toBeNull()
 })
 
-it('invalidates switched relay and temporary tunnel results without ranking the edge', async () => {
+it('invalidates switched relay and temporary tunnel results', async () => {
   let current: PublicNodeRecord | undefined = relay
   let active = true
   const routes = new RouteProbes(() => ({
@@ -126,7 +154,6 @@ it('keeps concurrent full probe results when a single-domain check finishes duri
   const probeA = Promise.withResolvers<Response>()
   let requestedA = false
   vi.stubGlobal('fetch', async (url: string) => {
-    if (url.includes('1.1.1.1')) return new Response('ok')
     if (url.startsWith(a)) {
       requestedA = true
       return probeA.promise
@@ -145,7 +172,7 @@ it('keeps concurrent full probe results when a single-domain check finishes duri
 
   expect(routes.value?.domainResults?.[a]).toMatchObject({ ok: false, error: 'wrong host' })
   expect(routes.value?.domainResults?.[b]).toMatchObject({ ok: true, kind: 'real' })
-  expect(routes.value?.results.cloudflared).toMatchObject({ ok: true, kind: 'edge' })
+  expect(routes.value?.results.cloudflared).toBeUndefined()
   expect(routes.value?.bestDomain).toBe(b)
   expect(routes.value?.bestId).toBe('domain')
 })

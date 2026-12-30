@@ -859,7 +859,6 @@ async function proxyFixture() {
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () => '<!doctype html><html><body></body></html>',
-    boot: () => '',
   })
   await gateway.listen('127.0.0.1')
   cleanup.push(() => gateway.close())

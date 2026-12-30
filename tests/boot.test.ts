@@ -1,10 +1,40 @@
 import { expect, inject, it, vi } from 'vitest'
-import { BOOT_PATH, bootScript, bootVersion, injectBoot, type BootContext } from '../src/boot.js'
+import { BOOT_PATH, bootScript, bootVersion, createBootCache, injectBoot, type BootContext } from '../src/boot.js'
 import { localFilePath } from '../src/local-file.js'
 import type { ConnectionFace, RemoteRuntime } from '../src/remote-runtime.js'
 
 const page =
   '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeepSeek Harness</title></head><body><div id="root"></div></body></html>'
+
+it('reuses boot bytes by context and invalidates every variant when the linked bundle changes', () => {
+  let bundle = inject('bootBundle')
+  const read = vi.fn(() => bundle)
+  const prepare = createBootCache(read)
+  const lan = { entry: 'lan', version: '1.5.0', fingerprint: 'pc' } as const
+  const remote = { ...lan, entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } } as const
+  const first = prepare(lan)
+  const second = prepare(remote)
+  expect(first.body.toString()).toBe(bootScript(lan))
+  expect(second.body.toString()).toBe(bootScript(remote))
+  expect(first.etag).not.toBe(second.etag)
+  expect(prepare({ ...lan })).toBe(first)
+  expect(prepare(remote).gzipped()).toBe(second.gzipped())
+  expect(prepare({ ...remote, direct: { ...remote.direct, preference: 'public' } }).etag).not.toBe(second.etag)
+  const firstShell = first.shell(page)
+  expect(first.shell(page).gzipped()).toBe(firstShell.gzipped())
+  expect(second.shell(page).etag).not.toBe(firstShell.etag)
+  read.mockClear()
+  bundle += '\n/* rebuilt */'
+  expect(prepare(lan, first.version)).toBe(first)
+  expect(read).not.toHaveBeenCalled()
+  const rebuilt = prepare(lan, second.version)
+  expect(rebuilt.etag).not.toBe(first.etag)
+  expect(prepare(remote, second.version).etag).not.toBe(second.etag)
+  expect(rebuilt.body.toString()).toContain('/* rebuilt */')
+  expect(rebuilt.shell(page).etag).not.toBe(firstShell.etag)
+  bundle += '\n/* next build */'
+  expect(prepare(lan).version).not.toBe(rebuilt.version)
+})
 
 it('loads the same-origin boot script only after the viewport meta', () => {
   const html = injectBoot(page)
@@ -1049,6 +1079,7 @@ it('returns routed fetch responses untouched without stream wrapping or write po
 it('invalidates the entry sample on network changes and when the phone returns to the foreground', () => {
   const link = {
     start: vi.fn(async () => {}),
+    pauseProbes: vi.fn(),
     invalidateUpstream: vi.fn(),
     resetIceBackoff: vi.fn(),
     checkLines: vi.fn(),
@@ -1061,6 +1092,7 @@ it('invalidates the entry sample on network changes and when the phone returns t
   expect(link.start).toHaveBeenCalledOnce()
   f.document.hidden = true
   f.fire('visibilitychange', new Event('visibilitychange'))
+  expect(link.pauseProbes).toHaveBeenCalledOnce()
   expect(link.invalidateUpstream).not.toHaveBeenCalled()
   f.fire('offline', new Event('offline'))
   expect(link.checkLines).not.toHaveBeenCalled()
@@ -2253,6 +2285,111 @@ it('installs the remote directory picker bridge and locks host backend advertise
   // Host index injection attempting to switch the remote page to browse keeps Carry's picker active.
   f.window.__DSH_DIRECTORY_PICKER_BACKEND__ = { kind: 'browse' }
   expect(f.window.__DSH_DIRECTORY_PICKER_BACKEND__).toEqual({ kind: 'native' })
+})
+
+it('shares one fresh LAN sample with Android and discards old-network replies', async () => {
+  const reportEntryLatency = vi.fn()
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' }, native: nativeBridge({ reportEntryLatency }) })
+  const api = f.window.__DSH_RC_CONNECTION__
+  api.ensureEntryLatency()
+  api.ensureEntryLatency()
+  const joined = api.measureRoute('entry')
+  expect(f.requests.map((req) => req.url)).toEqual(['/rc/ping'])
+  f.advance(35)
+  f.pong()
+  expect(await joined).toBe(35)
+  expect(api.getSnapshot().upstreamLatencyMs).toBe(35)
+  expect(reportEntryLatency).toHaveBeenCalledExactlyOnceWith(35, 0)
+  api.ensureEntryLatency()
+  expect(f.requests).toHaveLength(1)
+  f.clock.now += 10_001
+  api.ensureEntryLatency()
+  expect(f.requests).toHaveLength(2)
+  f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+  expect(f.requests.at(-1)?.signal?.aborted).toBe(true)
+  expect(api.getSnapshot().upstreamLatencyMs).toBeUndefined()
+  f.pong()
+  await settle()
+  expect(reportEntryLatency).toHaveBeenCalledOnce()
+  api.ensureEntryLatency()
+  expect(f.requests).toHaveLength(3)
+  f.pong()
+  await settle()
+  expect(reportEntryLatency).toHaveBeenCalledTimes(2)
+  // A failed explicit measurement within the 10s cache window still clears stale latency.
+  const failed = api.measureRoute('entry')
+  expect(f.requests).toHaveLength(4)
+  f.rejectRequest()
+  expect(await failed).toBeUndefined()
+  expect(api.getSnapshot().upstreamLatencyMs).toBeUndefined()
+  // A manual reprobe on a non-direct entry aborts an in-flight stuck ping and starts fresh.
+  const first = api.reprobe()
+  const stuck = f.requests.at(-1)!
+  const second = api.reprobe()
+  expect(stuck.signal?.aborted).toBe(true)
+  expect(f.requests).toHaveLength(6)
+  f.rejectRequest()
+  f.advance(22)
+  f.pong()
+  expect(await second).toBe(22)
+  await first
+})
+
+it('confirms a wake-spike /rc/ping once on the warm link and falls back if the follow-up fails', async () => {
+  const reportEntryLatency = vi.fn()
+  const f = bootPage(undefined, {}, { context: { entry: 'lan' }, native: nativeBridge({ reportEntryLatency }) })
+  const api = f.window.__DSH_RC_CONNECTION__
+
+  const spiked = api.measureRoute('entry')
+  expect(f.requests.map((req) => req.url)).toEqual(['/rc/ping'])
+  f.advance(175)
+  f.pong()
+  await settle()
+  // Wake-spike in 50..1000ms triggers one immediate follow-up on the warm link.
+  expect(f.requests.map((req) => req.url)).toEqual(['/rc/ping', '/rc/ping'])
+  f.advance(24)
+  f.pong()
+  expect(await spiked).toBe(24)
+  expect(api.getSnapshot().upstreamLatencyMs).toBe(24)
+  expect(reportEntryLatency).toHaveBeenLastCalledWith(24, 0)
+
+  // If the optional warm follow-up fails without an abort, keep the valid first sample.
+  const fallback = api.measureRoute('entry')
+  f.advance(140)
+  f.pong()
+  await settle()
+  expect(f.requests).toHaveLength(4)
+  f.rejectRequest()
+  expect(await fallback).toBe(140)
+  expect(api.getSnapshot().upstreamLatencyMs).toBe(140)
+})
+
+it('shares an in-flight HTTP line check with the Android panel across network changes', async () => {
+  const reportEntryLatency = vi.fn()
+  const f = bootPage(
+    undefined,
+    {},
+    {
+      context: { entry: 'public', direct: { signal: '/rc/direct/signal', preference: 'lan' } },
+      native: nativeBridge({ reportEntryLatency, getNetworkType: () => 'wifi' }),
+    },
+  )
+  const api = f.window.__DSH_RC_CONNECTION__
+  const check = () => {
+    f.fire('dsh-rc-network-changed', new Event('dsh-rc-network-changed'))
+    api.ensureEntryLatency()
+  }
+  check()
+  check()
+  expect(f.requests.map((req) => req.url)).toEqual(['/rc/direct/signal', '/rc/direct/signal'])
+  f.pong()
+  await settle()
+  expect(reportEntryLatency).not.toHaveBeenCalled()
+  f.pong()
+  await settle()
+  expect(reportEntryLatency).toHaveBeenCalledExactlyOnceWith(api.getSnapshot().upstreamLatencyMs, 0)
+  api.ensureEntryLatency()
+  expect(f.requests).toHaveLength(2)
 })
 
 it('measures the public entry and WebRTC independently without fallback or moving the session', async () => {

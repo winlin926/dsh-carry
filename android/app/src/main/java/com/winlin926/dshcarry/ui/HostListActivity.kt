@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.MessageQueue
 import android.os.SystemClock
@@ -26,6 +27,7 @@ import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.engine.LaunchTiming
 import com.winlin926.dshcarry.engine.ParkedSession
+import com.winlin926.dshcarry.engine.SessionNetworkMonitor
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteView
 import com.winlin926.dshcarry.net.DiscoveryClient
@@ -96,7 +98,10 @@ open class HostListActivity : ComponentActivity() {
     private val displayPrefs by lazy { getSharedPreferences("dsh_carry_app_prefs", MODE_PRIVATE) }
     private var grid by mutableStateOf(false)
     private lateinit var store: HostStore
-    private val probes = RouteProbes(::updateDiscovery)
+    private val probes = RouteProbes(this, ::updateDiscovery)
+    private val networkMonitor by lazy {
+        SessionNetworkMonitor(this, Handler(mainLooper), { false }) { probes.start(hosts, fresh = true) }
+    }
     private var hosts by mutableStateOf<List<HostRecord>>(emptyList())
     private var contentRendered = false
     private var awaitingSessionReturn = false
@@ -196,7 +201,7 @@ open class HostListActivity : ComponentActivity() {
                         grid = !grid
                         displayPrefs.edit().putBoolean(KEY_DEVICE_GRID, grid).apply()
                     },
-                    probeStates = probes.entries,
+                    probes = probes,
                     updateSnapshot = updateSnapshot,
                     showUpdateSheet = showUpdateSheet,
                     isRefreshing = isRefreshing && probes.checking,
@@ -276,6 +281,7 @@ open class HostListActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        networkMonitor.stop()
         probes.cancel()
         AppUpdateManager.detachForegroundUi(this)
         AppUpdateManager.removeListener(updateListener)
@@ -288,6 +294,7 @@ open class HostListActivity : ComponentActivity() {
         syncSystemBarIcons()
         // The session we just launched is still in front on the first pass; onPause clears this flag.
         if (awaitingSessionReturn) return
+        networkMonitor.start()
         grid = displayPrefs.getBoolean(KEY_DEVICE_GRID, false)
         renderHostListContent()
         refresh()
@@ -430,7 +437,7 @@ open class HostListActivity : ComponentActivity() {
     private fun refresh(userInitiated: Boolean = false) {
         reloadHosts()
         isRefreshing = userInitiated
-        probes.start(hosts)
+        probes.start(hosts, fresh = userInitiated)
     }
 
     private fun reloadHosts() {

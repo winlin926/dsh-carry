@@ -44,7 +44,6 @@ vi.mock('../src/host/quick-public.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/host/quick-public.js')>()
   return {
     ...actual,
-    detectQuickPublicTools: async () => ({}),
     openQuickPublic: async (options: QuickPublicOptions): Promise<QuickPublicOpening> => {
       await tunnel.prepare?.(options)
       const opening = tunnel.opening
@@ -734,7 +733,6 @@ it('supports provider-targeted quickPublicStart, activatePublicDomain, disablePu
       bestId: 'domain',
       results: {
         domain: { ok: true, kind: 'real', ms: expect.any(Number) },
-        cloudflared: { ok: true, kind: 'edge', ms: expect.any(Number) },
       },
     })
 

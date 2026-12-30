@@ -1,58 +1,128 @@
 package com.winlin926.dshcarry.ui
 
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.RouteHealth
 import com.winlin926.dshcarry.model.RouteProbe
+import com.winlin926.dshcarry.model.routeView
 import com.winlin926.dshcarry.net.HostProbeClient
 import com.winlin926.dshcarry.net.ProbeOutcome
+import com.winlin926.dshcarry.net.RouteSamples
+import com.winlin926.dshcarry.net.probeNetwork
 import org.json.JSONObject
 
 /** One refresh per visible surface. Only the session has a live WebRTC transport. */
-internal class RouteProbes(private val onDiscovery: ((HostRecord, JSONObject) -> Unit)? = null) : AutoCloseable {
-    private val main = Handler(Looper.getMainLooper())
-    private val client = HostProbeClient()
-    private val batches = mutableListOf<HostProbeClient.ProbeBatch>()
+internal class RouteProbes internal constructor(
+    private val currentNetwork: () -> Long?,
+    private val onDiscovery: ((HostRecord, JSONObject) -> Unit)? = null,
+    private val client: HostProbeClient = HostProbeClient(),
+    private val samples: RouteSamples = RouteSamples.shared,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
+    private val post: (() -> Unit) -> Unit,
+    private val postDelayed: (() -> Unit, Long) -> Unit,
+    private val clearPosts: () -> Unit,
+) : AutoCloseable {
+    constructor(
+        context: Context,
+        onDiscovery: ((HostRecord, JSONObject) -> Unit)? = null,
+    ) : this(context, onDiscovery, Handler(Looper.getMainLooper()))
+
+    private constructor(
+        context: Context,
+        onDiscovery: ((HostRecord, JSONObject) -> Unit)?,
+        main: Handler,
+    ) : this(
+        currentNetwork = context::probeNetwork,
+        onDiscovery = onDiscovery,
+        post = { task -> main.post { task() } },
+        postDelayed = { task, delayMs -> main.postDelayed({ task() }, delayMs) },
+        clearPosts = { main.removeCallbacksAndMessages(null) },
+    )
+
     private var generation = 0L
-    var entries by mutableStateOf<Map<String, RouteProbe>>(emptyMap())
-        private set
+    // Replace the map only when the set of routes changes. Cards observe their own entries.
+    private var entries by mutableStateOf<Map<String, MutableState<RouteProbe>>>(emptyMap())
     var direct by mutableStateOf<RouteProbe?>(null)
         private set
-    val checking get() = direct?.health == RouteHealth.CHECKING || entries.values.any { it.health == RouteHealth.CHECKING }
+    val checking by derivedStateOf {
+        direct?.health == RouteHealth.CHECKING || entries.values.any { it.value.health == RouteHealth.CHECKING }
+    }
 
-    fun start(hosts: List<HostRecord>, requestDirect: ((Long) -> Unit)? = null) {
+    fun view(host: HostRecord) = host.routeView { entries[it]?.value }
+
+    fun start(hosts: List<HostRecord>, fresh: Boolean = false, requestDirect: ((Long) -> Unit)? = null) {
         cancel()
         val id = generation
-        extend(hosts)
+        extend(hosts, fresh)
         if (requestDirect != null) {
             direct = RouteProbe(RouteHealth.CHECKING)
-            main.postDelayed({ completeDirect(id, null) }, 3_000L)
+            postDelayed({ completeDirect(id, null) }, 3_000L)
             requestDirect(id)
         }
     }
 
-    fun extend(hosts: List<HostRecord>) {
-        val origins = hosts.flatMap { host -> host.allowedRoutes.map { it.origin } }.toSet() - entries.keys
-        if (origins.isEmpty()) return
+    fun extend(hosts: List<HostRecord>, fresh: Boolean = false) {
+        val owners = mutableMapOf<String, HostRecord>()
+        for (host in hosts) for (route in host.allowedRoutes) {
+            if (route.origin in entries) continue
+            if (host.origin == route.origin) owners[route.origin] = host
+            else owners.putIfAbsent(route.origin, host)
+        }
+        if (owners.isEmpty()) return
         val id = generation
-        entries = entries + origins.associateWith { RouteProbe(RouteHealth.CHECKING) }
-        batches += client.probeAll(origins) { origin, result ->
-            main.post {
+        val network = currentNetwork()
+        samples.onNetwork(network)
+        val pending = mutableSetOf<String>()
+        entries = entries + owners.mapValues { (origin, host) ->
+            val cached = if (fresh) null else samples.read(host, origin)
+            val reading = mutableStateOf(cached?.probe ?: RouteProbe())
+            if (cached == null) {
+                pending.add(origin)
+            } else {
+                // Refresh once if this surface is still visible when the borrowed reading expires.
+                postDelayed({
+                    if (generation != id) return@postDelayed
+                    val activeNetwork = currentNetwork()
+                    samples.onNetwork(activeNetwork)
+                    reading.value = RouteProbe()
+                    probe(owners, setOf(origin), activeNetwork)
+                }, (cached.expires - clock()).coerceAtLeast(0L))
+            }
+            reading
+        }
+        if (pending.isNotEmpty()) probe(owners, pending, network)
+    }
+
+    private fun probe(owners: Map<String, HostRecord>, origins: Set<String>, network: Long?) {
+        val id = generation
+        origins.forEach(samples::forget)
+        client.probeAll(origins) { origin, result ->
+            post {
                 if (generation != id) return@post
+                val activeNetwork = currentNetwork()
+                if (network != activeNetwork) {
+                    samples.onNetwork(activeNetwork)
+                    probe(owners, setOf(origin), activeNetwork)
+                    return@post
+                }
+                val host = owners.getValue(origin)
                 val probe = when (result.outcome) {
-                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs?.coerceAtLeast(1), result.fingerprint)
+                    ProbeOutcome.ONLINE -> RouteProbe(RouteHealth.ONLINE, result.latencyMs, result.fingerprint)
                     ProbeOutcome.OFFLINE -> RouteProbe(RouteHealth.OFFLINE)
                     ProbeOutcome.UNKNOWN -> RouteProbe(RouteHealth.UNKNOWN)
                 }
-                entries = entries + (origin to probe)
-                if (onDiscovery != null && result.discovery != null) {
-                    // An alternate route cannot publish hints for a saved computer.
-                    val host = hosts.firstOrNull { it.origin == origin && it.allows(origin) } ?: return@post
-                    onDiscovery(host, result.discovery)
+                samples.record(host, origin, probe)
+                entries.getValue(origin).value = probe
+                if (host.origin == origin && result.discovery != null) {
+                    onDiscovery?.invoke(host, result.discovery)
                 }
             }
         }
@@ -65,9 +135,8 @@ internal class RouteProbes(private val onDiscovery: ((HostRecord, JSONObject) ->
 
     fun cancel() {
         generation++
-        batches.forEach { it.cancel() }
-        batches.clear()
-        main.removeCallbacksAndMessages(null)
+        client.cancelAll()
+        clearPosts()
         direct = null
         entries = emptyMap()
     }

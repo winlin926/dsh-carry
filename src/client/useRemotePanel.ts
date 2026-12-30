@@ -48,7 +48,10 @@ export function subscribeRemotePanelMounted(listener: () => void): () => void {
 }
 
 /** The plugin manager arrives after the panel mounts (or never), so the prop is a live resolver. */
-export type UpdateManagerResolver = () => PluginManagerFace | null
+export type UpdateManagerResolver = {
+  (): PluginManagerFace | null
+  subscribe?(notify: () => void): (() => void) | undefined
+}
 
 type Tab = 'connect' | 'public'
 
@@ -70,7 +73,8 @@ export function statusSnapshotKey(state: Status | null, now = Date.now()): strin
   ])
 }
 
-export function panelPollIntervalMs(state: Status | null, working: boolean): number {
+export function panelPollIntervalMs(state: Status | null, working: boolean): number | undefined {
+  if (state && !state.enabled && !state.busy && !working && (state.phase === 'off' || state.phase === 'error')) return
   if (
     state?.phase === 'ready' &&
     !state.busy &&
@@ -269,9 +273,9 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
   }, [clearError, mounted, renewExpired, updateStatus])
 
   const schedulePoll = React.useCallback(
-    (delay = panelPollIntervalMs(displayed.current.state, acting.current)) => {
+    (delay = displayed.current.statusError ? 2000 : panelPollIntervalMs(displayed.current.state, acting.current)) => {
       clearTimeout(pollTimer.current)
-      if (!mounted.current || document.hidden) return
+      if (!mounted.current || document.hidden || delay === undefined) return
       const poll = () => void refresh().finally(() => schedulePoll())
       if (delay === 0) poll()
       else pollTimer.current = setTimeout(poll, delay)
@@ -284,11 +288,13 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     const onVisibilityChange = () => schedulePoll(0)
     onVisibilityChange()
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('focus', onVisibilityChange)
     return () => {
       setRemotePanelMounted(false)
       revision.current++
       clearTimeout(pollTimer.current)
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('focus', onVisibilityChange)
     }
   }, [schedulePoll])
 
@@ -306,14 +312,19 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
     if (!state?.local) return
     update.setManager(manager)
     void update.check()
-    // A missing manager may arrive after the host mounts the panel.
-    if (update.manager()) return
-    const timer = setInterval(() => {
-      if (!update.manager()) return
-      clearInterval(timer)
-      void update.check()
-    }, 2000)
-    return () => clearInterval(timer)
+    if (!update.manager()) {
+      let off: (() => void) | undefined
+      const detach = () => {
+        off?.()
+        off = undefined
+      }
+      off = manager.subscribe?.(() => {
+        if (!update.manager()) return
+        detach()
+        void update.check()
+      })
+      return detach
+    }
   }, [manager, state?.local])
 
   const act = async (action: string, fields: Record<string, unknown> = {}) => {
@@ -338,6 +349,7 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       const previous = displayed.current.state
       if (data.links) updateStatus(data, '')
       else if (action === 'stop' && previous) {
+        refreshSoon()
         updateStatus({
           ...previous,
           enabled: false,
@@ -359,7 +371,12 @@ export function useRemotePanel(manager: UpdateManagerResolver, locale?: ClientLo
       if (!mounted.current || ticket !== revision.current) return false
       setError(failure instanceof Error ? failure.message : text('操作失败。', 'Action failed.'))
       // The Host records a failed probe too, so show the refreshed row even though the call failed.
-      if (action === 'addPublicNode' || action === 'checkPublicNode' || action === 'quickPublicStart') {
+      if (
+        action === 'stop' ||
+        action === 'addPublicNode' ||
+        action === 'checkPublicNode' ||
+        action === 'quickPublicStart'
+      ) {
         refreshSoon()
       }
       return false

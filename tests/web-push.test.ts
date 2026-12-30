@@ -245,7 +245,9 @@ describe('SessionPushObserver & WebPushService', () => {
     const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/phone-1')
     const clients = new Map([[client.endpoint, client]])
     const { fetchImpl, deliveries } = createDecryptingFetch(clients, statusByEndpoint)
+    const ctx = new MockCordisContext()
     const service = new WebPushService({
+      context: ctx,
       storageDir: tempDir,
       fetchImpl,
       lookup: async () => [{ address: '142.250.190.78', family: 4 }],
@@ -254,10 +256,54 @@ describe('SessionPushObserver & WebPushService', () => {
       foregroundGraceMs: 10_000,
     })
     service.subscribe('phone-1', { endpoint: client.endpoint, keys: client.keys })
-    const ctx = new MockCordisContext()
-    service.attach(ctx)
+    service.start()
     return { service, ctx, client, deliveries }
   }
+
+  it('wakes attention reads and cancels pending pushes when remote control is stopped', async () => {
+    const { service, ctx, deliveries } = setup()
+    const request = new AbortController()
+    const first = await service.waitForAttention('phone-1', false, -1, request.signal)
+    const waiting = service.waitForAttention('phone-1', false, first.revision, request.signal)
+    const approval = Promise.withResolvers<string>()
+    const decision = ctx.waterfall('approval/request', { callId: 'pending' }, () => approval.promise)
+    expect((await waiting).pendingAttention.approvals).toBe(1)
+    service.stop()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(deliveries).toHaveLength(0)
+    service.start()
+    expect(service.status('phone-1').subscription?.enabled).toBe(true)
+    approval.resolve('allow')
+    await decision
+    expect(service.observer.getPendingAttention().approvals).toBe(0)
+    const cancelled = service.waitForAttention('phone-1', false, 0, request.signal)
+    request.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    service.stop()
+  })
+
+  it('still attaches listeners on restart after stopped heartbeats or early observer access', async () => {
+    const { service, ctx, deliveries } = setup()
+    service.stop()
+    expect(service.heartbeat('phone-1', false)).toEqual({ approvals: 0, questions: 0 })
+    const idle = await service.waitForAttention('phone-1', false, 0, new AbortController().signal)
+    expect(idle).toEqual({ pendingAttention: { approvals: 0, questions: 0 }, revision: 0 })
+    // Even if observer is read before start(), start() must still attach to context events.
+    expect(service.observer.getPendingAttention().approvals).toBe(0)
+    service.start()
+    const request = new AbortController()
+    const baseline = await service.waitForAttention('phone-1', false, -1, request.signal)
+    const waiting = service.waitForAttention('phone-1', false, baseline.revision, request.signal)
+    const approval = Promise.withResolvers<string>()
+    const decision = ctx.waterfall('approval/request', { callId: 'after-restart' }, () => approval.promise)
+    expect((await waiting).pendingAttention.approvals).toBe(1)
+    await vi.advanceTimersByTimeAsync(3_100)
+    await service.observer.flush()
+    expect(deliveries).toHaveLength(1)
+    approval.resolve('allow')
+    await decision
+    service.stop()
+  })
 
   it('suppresses approval push if resolved within 3 seconds', async () => {
     const { service, ctx, deliveries } = setup()
@@ -281,7 +327,7 @@ describe('SessionPushObserver & WebPushService', () => {
 
     expect(service.observer.getPendingAttention().approvals).toBe(0)
     expect(deliveries).toHaveLength(0)
-    service.dispose()
+    service.stop()
   })
 
   it('sends approval push after 3s and dismisses it when finally resolved', async () => {
@@ -324,7 +370,7 @@ describe('SessionPushObserver & WebPushService', () => {
     })
     expect(deliveries[1]!.headers.Urgency).toBe('normal')
     expect(deliveries[1]!.headers.TTL).toBe('60')
-    service.dispose()
+    service.stop()
   })
 
   it('does not push approval to a phone actively in the foreground', async () => {
@@ -346,7 +392,7 @@ describe('SessionPushObserver & WebPushService', () => {
     await resultPromise
     await service.observer.flush()
     expect(deliveries).toHaveLength(0)
-    service.dispose()
+    service.stop()
   })
 
   it('keeps foreground suppression across heartbeat cycles and delivers after the shared grace window', async () => {
@@ -356,15 +402,16 @@ describe('SessionPushObserver & WebPushService', () => {
     const client = createClientSubscription('https://fcm.googleapis.com/fcm/send/phone-cycle')
     const clients = new Map([[client.endpoint, client]])
     const { fetchImpl, deliveries } = createDecryptingFetch(clients)
+    const ctx = new MockCordisContext()
     const service = new WebPushService({
+      context: ctx,
       storageDir: tempDir,
       fetchImpl,
       lookup: async () => [{ address: '142.250.190.78', family: 4 }],
       approvalDelayMs: 3_000,
     })
     service.subscribe('phone-cycle', { endpoint: client.endpoint, keys: client.keys })
-    const ctx = new MockCordisContext()
-    service.attach(ctx)
+    service.start()
     const waitForApproval = (callId: string) => {
       const pending = Promise.withResolvers<string>()
       const result = ctx.waterfall('approval/request', { toolName: 'bash', callId }, () => pending.promise)
@@ -405,7 +452,7 @@ describe('SessionPushObserver & WebPushService', () => {
     await service.observer.flush()
     expect(deliveries).toHaveLength(2)
     expect(deliveries[1]!.payload.kind).toBe('dismiss')
-    service.dispose()
+    service.stop()
   })
 
   it('debounces user-questions/request, truncates long body to 80 chars, and dismisses on resolve', async () => {
@@ -446,7 +493,7 @@ describe('SessionPushObserver & WebPushService', () => {
       kind: 'dismiss',
       tag: 'dsh-question:q-call-9',
     })
-    service.dispose()
+    service.stop()
   })
 
   it('handles session/event turn completion thresholds, errors, aborts, and subagent filtering', async () => {
@@ -541,7 +588,7 @@ describe('SessionPushObserver & WebPushService', () => {
     await service.observer.flush()
     expect(deliveries).toHaveLength(3)
 
-    service.dispose()
+    service.stop()
   })
 
   it('automatically removes subscription on 410 Gone from push endpoint', async () => {
@@ -565,7 +612,7 @@ describe('SessionPushObserver & WebPushService', () => {
     // Verify persisted deletion across store reload
     const reloaded = new SubscriptionStore(join(tempDir, 'push-subscriptions.json'))
     expect(reloaded.get('phone-1')).toBeUndefined()
-    service.dispose()
+    service.stop()
   })
 
   it('supports PushBridge lifecycle methods including device revocation', () => {
@@ -590,7 +637,7 @@ describe('SessionPushObserver & WebPushService', () => {
 
     service.onDeviceRevoked('dev-b')
     expect(service.status('dev-b').subscription).toBeUndefined()
-    service.dispose()
+    service.stop()
   })
 
   it('keeps subscription memory identical to the persisted state when a write fails', () => {

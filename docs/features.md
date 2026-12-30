@@ -19,7 +19,7 @@
 | 插件更新 | 官方插件管理器 | 仅本机面板检查与安装兼容正式版；重启要求由管理器结果决定 |
 | 双线路重连 | 同源探测、WebRTC DataChannel、`/rc/ping` | 在已授权页面协商直连并验证可达性。HTTP、WebSocket、SSE 使用当前线路，切网后网关或中继可经 WebSocket Ping/Pong 核实同线路唯一的浏览器主连接。无公共 STUN/TURN 依赖 |
 | 后台切网与连接方式 | `SessionTransport`、`/rc/session-transport`、`ConnectionPolicy` | Android 在后台 Gecko 会话中用目标站点 Cookie 打开受保护的 `/rc/session-transport`，核对电脑指纹后由内置扩展转发工作区请求与 WebSocket，切网不重载页面；支持按电脑设置「自动选路」「仅使用局域网」「仅使用公网」（浏览器按当前入口限定，限定模式下不协商 WebRTC） |
-| 热保留与加密末帧 | `ParkedSession`、`SessionSnapshot`（`SessionSnapshot.kt`） | Android 在所有健康退出的 `onDestroy` 时保留单个热 Gecko 会话最长 20 分钟（前台 `PRIORITY_HIGH`，仅严重内存压力、换机、删除或撤销时释放）；空闲及离开前以 Android Keystore AES-GCM（绑定 `hostId` AAD）将缩放 WebP 末帧原子写入 `noBackupFilesDir/session_snapshots/`（24 小时有效），冷启动时以带顶栏「恢复中」胶囊的全屏末帧遮罩替代白屏转圈，撤销、删除、清缓存或主题/方向变化立即失效 |
+| 热保留与加密末帧 | `ParkedSession`、`SessionSnapshot`（`SessionSnapshot.kt`） | Android 在所有健康退出的 `onDestroy` 时保留单个热 Gecko 会话最长 20 分钟（前台 `PRIORITY_HIGH`，系统要求回收后台内存、换机、删除或撤销时提前释放）；空闲及离开前以 Android Keystore AES-GCM（绑定 `hostId` AAD）跳过相同的有效画面，将变化的缩放 WebP 末帧原子写入 `noBackupFilesDir/session_snapshots/`（24 小时有效），冷启动时以带顶栏「恢复中」胶囊的全屏末帧遮罩替代白屏转圈，撤销、删除、清缓存或主题/方向变化立即失效 |
 | 零等待冷启入口 | `CachedShellLaunchPolicy`、Service Worker `SHELL_CACHE` | 首次访问即把 `/` 写入 `SHELL_CACHE` 并上报 `dsh-rc-shell-cached`；Android 冷启优先选取单一未撤销的已缓存规范 HTTPS 源以 0 ms 免探测直开（飞行模式不短路到离线页），并行竞争局域网探测并在就绪后经 `SessionTransport` 无重载热挂接，同源免往返恢复本地草稿与阅读位置 |
 | 离线会话回填 | `offline-cache.ts`、`offline-protocol.ts` | 传输层被动录制 `/api/remote.mux`、`/api/session/list` 与 `/api/models/catalog` 到同源 IndexedDB（`dsh-rc-offline-v1`，LRU 保留最近 4 个会话、单会话 120 条连续事件）。离线 0 ms 回填 Virtual Gen 1；在线先竞速实时 WebSocket 200 ms，快网直连零双水合抖动，慢网先显缓存再预取列表无感切入 Gen 2 实时同步；Android「存储空间」按电脑和类别清理，清除离线对话时丢弃旧快照和待写入内容，保留当前连接和草稿 |
 | 证书 | ACME HTTP-01、SakuraFrp 目录约定 | 并发操作复用同一申请；只写证书文件，签发和部署前复核域名与端口 |

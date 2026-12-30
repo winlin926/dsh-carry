@@ -567,18 +567,29 @@ export function createOfflineCache(options: OfflineCacheOptions) {
             scheduleFlush()
           }
         } else if (val.type === 'emit' && typeof val.event === 'string' && Array.isArray(val.args) && state) {
-          if (applySessionListEvent(state, val.event, val.args)) scheduleFlush()
+          if (applySessionListEvent(state, val.event, val.args)) {
+            if (val.event === 'api-session/activity') database.activity(val.args[0], val.args[1])
+            scheduleFlush()
+          }
         }
         return true
       }
 
       if (meta.endpoint === 'workspace/follow') {
         const target = ensureState()
-        target.workspaceBaseline = foldWorkspaceFrame(target.workspaceBaseline, val)
+        const next = foldWorkspaceFrame(target.workspaceBaseline, val)
+        if (next === target.workspaceBaseline) return true
+        target.workspaceBaseline = next
         scheduleFlush()
       } else if (meta.endpoint === 'session/control') {
         const target = ensureState()
-        target.sessionControl = foldSessionControlFrame(target.sessionControl, val)
+        const next = foldSessionControlFrame(target.sessionControl, val)
+        if (next === target.sessionControl) return true
+        target.sessionControl = next
+        if (val.type === 'projection' && next) {
+          const id = val.sessionId as string
+          database.projection(id, next.projections[id]!)
+        }
         scheduleFlush()
       } else if (meta.endpoint === 'session/follow' && meta.addressKey) {
         if (val.type === 'snapshot') {

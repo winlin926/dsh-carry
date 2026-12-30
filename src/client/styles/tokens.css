@@ -3,8 +3,10 @@
 .dsrc-confirm-dialog {
   color-scheme: light dark;
   --rc-accent: #d97757;
-  --rc-action: #c45836;
+  --rc-action: #d9704b;
   --rc-accent-ink: #fff;
+  --rc-switch-track: rgba(120,120,128,.22);
+  --rc-switch-on: #34c759;
   --rc-ink: var(--dsw-alias-label-primary,#0f1115);
   --rc-muted: var(--dsw-alias-label-secondary,#61666b);
   --rc-line: var(--dsw-alias-border-l2,rgba(0,0,0,.1));
@@ -21,13 +23,13 @@
   --rc-toast-ink: #0f1115;
   --rc-toast-border: rgba(15,17,21,.09);
   --rc-toast-shadow: 0 6px 20px rgba(15,17,21,.09),0 1px 3px rgba(15,17,21,.06);
-  --rc-cta-bg: rgba(196,88,54,.08);
-  --rc-cta-border: rgba(196,88,54,.24);
-  --rc-cta-ink: #b84d2c;
-  --rc-cta-hover-bg: rgba(196,88,54,.14);
-  --rc-cta-hover-border: rgba(196,88,54,.36);
-  --rc-cta-hover-ink: #a64021;
-  --rc-accent-text: #b84d2c;
+  --rc-cta-bg: color-mix(in oklab,var(--rc-accent) 11%,transparent);
+  --rc-cta-border: color-mix(in oklab,var(--rc-accent) 28%,transparent);
+  --rc-cta-ink: #bd5330;
+  --rc-cta-hover-bg: color-mix(in oklab,var(--rc-accent) 17%,transparent);
+  --rc-cta-hover-border: color-mix(in oklab,var(--rc-accent) 42%,transparent);
+  --rc-cta-hover-ink: #a84423;
+  --rc-accent-text: #bd5330;
   --rc-indigo: #4f5fc7;
   --rc-teal: #16845c;
   --rc-violet: #7050c8;
@@ -42,11 +44,14 @@
 @media (prefers-color-scheme: dark) {
   .dsrc, .dsrc-dialog, .dsrc-confirm-dialog {
     color-scheme: dark;
+  --rc-action: #dc7653;
+  --rc-switch-track: rgba(120,120,128,.36);
+  --rc-switch-on: #30d158;
   --rc-ink: var(--dsw-alias-label-primary,#f9fafb);
   --rc-muted: var(--dsw-alias-label-secondary,#cfd3d6);
   --rc-line: var(--dsw-alias-border-l2,rgba(255,255,255,.12));
   --rc-paper: var(--dsw-alias-bg-layer-2,#2c2c2e);
-  --rc-accent-text: #f3a385;
+  --rc-accent-text: #f4a487;
   --rc-frame-bg: var(--dsw-alias-bg-layer-1,#232324);
   --rc-dialog-border: var(--dsw-alias-border-l2,rgba(255,255,255,.1));
   --rc-sheet-shadow: 0 2px 18px rgba(0,0,0,.28);
@@ -59,12 +64,12 @@
   --rc-toast-ink: #f9fafb;
   --rc-toast-border: rgba(255,255,255,.12);
   --rc-toast-shadow: 0 10px 28px rgba(0,0,0,.44),0 1px 3px rgba(0,0,0,.28);
-  --rc-cta-bg: rgba(217,119,87,.15);
-  --rc-cta-border: rgba(217,119,87,.34);
-  --rc-cta-ink: #f3a385;
-  --rc-cta-hover-bg: rgba(217,119,87,.24);
-  --rc-cta-hover-border: rgba(217,119,87,.48);
-  --rc-cta-hover-ink: #f6b49b;
+  --rc-cta-bg: color-mix(in oklab,var(--rc-accent) 16%,transparent);
+  --rc-cta-border: color-mix(in oklab,var(--rc-accent) 34%,transparent);
+  --rc-cta-ink: #f4a487;
+  --rc-cta-hover-bg: color-mix(in oklab,var(--rc-accent) 24%,transparent);
+  --rc-cta-hover-border: color-mix(in oklab,var(--rc-accent) 48%,transparent);
+  --rc-cta-hover-ink: #f8b79f;
   --rc-indigo: #a8b4ff;
   --rc-teal: #52c997;
   --rc-violet: #b7a5f5;
@@ -79,11 +84,14 @@
 
 :is([data-theme="dark"],.dark,[data-ds-dark-theme]) :is(.dsrc,.dsrc-dialog,.dsrc-confirm-dialog) {
   color-scheme: dark;
+  --rc-action: #dc7653;
+  --rc-switch-track: rgba(120,120,128,.36);
+  --rc-switch-on: #30d158;
   --rc-ink: var(--dsw-alias-label-primary,#f9fafb);
   --rc-muted: var(--dsw-alias-label-secondary,#cfd3d6);
   --rc-line: var(--dsw-alias-border-l2,rgba(255,255,255,.12));
   --rc-paper: var(--dsw-alias-bg-layer-2,#2c2c2e);
-  --rc-accent-text: #f3a385;
+  --rc-accent-text: #f4a487;
   --rc-frame-bg: var(--dsw-alias-bg-layer-1,#232324);
   --rc-dialog-border: var(--dsw-alias-border-l2,rgba(255,255,255,.1));
   --rc-sheet-shadow: 0 2px 18px rgba(0,0,0,.28);
@@ -96,12 +104,12 @@
   --rc-toast-ink: #f9fafb;
   --rc-toast-border: rgba(255,255,255,.12);
   --rc-toast-shadow: 0 10px 28px rgba(0,0,0,.44),0 1px 3px rgba(0,0,0,.28);
-  --rc-cta-bg: rgba(217,119,87,.15);
-  --rc-cta-border: rgba(217,119,87,.34);
-  --rc-cta-ink: #f3a385;
-  --rc-cta-hover-bg: rgba(217,119,87,.24);
-  --rc-cta-hover-border: rgba(217,119,87,.48);
-  --rc-cta-hover-ink: #f6b49b;
+  --rc-cta-bg: color-mix(in oklab,var(--rc-accent) 16%,transparent);
+  --rc-cta-border: color-mix(in oklab,var(--rc-accent) 34%,transparent);
+  --rc-cta-ink: #f4a487;
+  --rc-cta-hover-bg: color-mix(in oklab,var(--rc-accent) 24%,transparent);
+  --rc-cta-hover-border: color-mix(in oklab,var(--rc-accent) 48%,transparent);
+  --rc-cta-hover-ink: #f8b79f;
   --rc-indigo: #a8b4ff;
   --rc-teal: #52c997;
   --rc-violet: #b7a5f5;
@@ -115,6 +123,9 @@
 
 [data-theme="light"] :is(.dsrc,.dsrc-dialog,.dsrc-confirm-dialog) {
   color-scheme: light;
+  --rc-action: #d9704b;
+  --rc-switch-track: rgba(120,120,128,.22);
+  --rc-switch-on: #34c759;
   --rc-ink: var(--dsw-alias-label-primary,#0f1115);
   --rc-muted: var(--dsw-alias-label-secondary,#61666b);
   --rc-line: var(--dsw-alias-border-l2,rgba(0,0,0,.1));
@@ -131,13 +142,13 @@
   --rc-toast-ink: #0f1115;
   --rc-toast-border: rgba(15,17,21,.09);
   --rc-toast-shadow: 0 6px 20px rgba(15,17,21,.09),0 1px 3px rgba(15,17,21,.06);
-  --rc-cta-bg: rgba(196,88,54,.08);
-  --rc-cta-border: rgba(196,88,54,.24);
-  --rc-cta-ink: #b84d2c;
-  --rc-cta-hover-bg: rgba(196,88,54,.14);
-  --rc-cta-hover-border: rgba(196,88,54,.36);
-  --rc-cta-hover-ink: #a64021;
-  --rc-accent-text: #b84d2c;
+  --rc-cta-bg: color-mix(in oklab,var(--rc-accent) 11%,transparent);
+  --rc-cta-border: color-mix(in oklab,var(--rc-accent) 28%,transparent);
+  --rc-cta-ink: #bd5330;
+  --rc-cta-hover-bg: color-mix(in oklab,var(--rc-accent) 17%,transparent);
+  --rc-cta-hover-border: color-mix(in oklab,var(--rc-accent) 42%,transparent);
+  --rc-cta-hover-ink: #a84423;
+  --rc-accent-text: #bd5330;
   --rc-indigo: #4f5fc7;
   --rc-teal: #16845c;
   --rc-violet: #7050c8;
@@ -147,6 +158,14 @@
   --rc-indigo-soft: color-mix(in srgb,var(--rc-indigo) 8%,var(--rc-paper));
   --rc-teal-soft: color-mix(in srgb,var(--rc-teal) 8%,var(--rc-paper));
   --rc-warm-soft: color-mix(in srgb,var(--rc-warm) 7%,var(--rc-paper));
+}
+
+@media (prefers-contrast: more) {
+  .dsrc, .dsrc-dialog, .dsrc-confirm-dialog {
+    --rc-action: #bf5431;
+    --rc-cta-ink: #a43f1e;
+    --rc-accent-text: #a43f1e;
+  }
 }
 
 .dsrc {

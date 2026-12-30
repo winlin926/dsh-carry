@@ -8,7 +8,6 @@ import { createServer } from 'node:http'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
-import { bootScript } from '../src/boot.js'
 import { DirectBridge } from '../src/direct/bridge.js'
 import { DirectHost } from '../src/direct/peer.js'
 import {
@@ -137,7 +136,6 @@ async function fixture(mark = 'mark-1', requestTimeoutMs?: number, bigBytes = 4 
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () => '<!doctype html><title>Host</title>',
-    boot: () => bootScript(),
     direct: {
       offer: async () => ({ sessionId: 'unused', sdp: '' }),
       resolve: (value) => (value === mark ? deviceId : undefined),
@@ -415,7 +413,6 @@ describe('direct bridge', () => {
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({}),
       index: async () => '<!doctype html><title>Host</title>',
-      boot: () => bootScript(),
       direct: {
         offer: async () => ({ sessionId: 'unused', sdp: '' }),
         resolve: (value) => (value === 'mark-gzip' ? deviceId : undefined),
@@ -512,6 +509,40 @@ describe('direct host handshake and liveness', () => {
       expect(host.state()).toHaveLength(0)
     } finally {
       await host.close()
+    }
+  })
+
+  it('shares foreground keepalives, samples host RTT again and restores the cadence on silence', async () => {
+    vi.useFakeTimers()
+    const host = new DirectHost({ port: () => 0 })
+    const { sent, channel, emit } = hostChannel()
+    const session = hostSession()
+    const replies = (type: string) => sent.map(decodeDirectFrame).filter((frame) => frame.t === type)
+    try {
+      ;(host as unknown as { sessions: Map<string, unknown> }).sessions.set('sess-1', session)
+      ;(host as unknown as { bindChannel: (s: unknown, c: unknown) => void }).bindChannel(session, channel)
+      emit(
+        encodeDirectFrame({
+          t: 'hello',
+          id: 'hello',
+          payload: controlPayload({ protocol: DIRECT_PROTOCOL, sessionId: 'sess-1' }),
+        }),
+      )
+      emit(encodeDirectFrame({ t: 'pong', id: 'ka', payload: replies('ping')[0]!.payload }))
+      for (let i = 0; i < 4; i++) {
+        emit(encodeDirectFrame({ t: 'ping', id: 'phone', payload: new Uint8Array() }))
+        vi.advanceTimersByTime(5_000)
+      }
+      expect(replies('pong')).toHaveLength(4)
+      expect(replies('ping')).toHaveLength(2)
+      emit(encodeDirectFrame({ t: 'pong', id: 'ka', payload: replies('ping')[1]!.payload }))
+      vi.advanceTimersByTime(10_000)
+      expect(replies('ping')).toHaveLength(3)
+      vi.advanceTimersByTime(20_000)
+      expect(host.state()).toHaveLength(0)
+    } finally {
+      await host.close()
+      vi.useRealTimers()
     }
   })
 

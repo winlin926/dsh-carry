@@ -10,6 +10,8 @@ export interface DshCarryNativeBridge {
   setKeepScreenOn(enabled: boolean): boolean
   openPreview?(url: string): boolean
   openHostList?(mode?: 'pick'): void
+  /** A completed sample of the current HTTP entry, never the WebRTC channel. */
+  reportEntryLatency?(ms: number, generation: number): void
   reportAccessRevoked?(): boolean
   requestPublicEntry?(): boolean
   /** Optional v1 extension: Optional targetName identifies the monitored computer on multi-host phones. */

@@ -16,10 +16,11 @@ import com.winlin926.dshcarry.engine.LaunchTiming
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import kotlinx.coroutines.asExecutor
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -38,6 +39,17 @@ internal data class SnapshotMetadata(
     val portrait: Boolean,
     val capturedAtMs: Long,
 )
+
+internal class SavedFrame(
+    private val hostId: String, private val generation: Long,
+    private val width: Int, private val height: Int,
+    private val meta: SnapshotMetadata, private val digest: ByteArray,
+) {
+    fun matches(host: String, current: Long, w: Int, h: Int, next: SnapshotMetadata, pixels: ByteArray) =
+        hostId == host && generation == current && width == w && height == h &&
+            SessionSnapshotPolicy.isValid(meta, next.themeDark, next.portrait, next.capturedAtMs) &&
+            digest.contentEquals(pixels)
+}
 
 /** Pure metadata, scaling, framing, and validation rules for JVM unit tests. */
 internal object SessionSnapshotPolicy {
@@ -123,9 +135,8 @@ internal object SessionSnapshot {
     private const val TAG_BITS = 128
 
     private val hostGenerations = ConcurrentHashMap<String, Long>()
-    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "dsh-carry-snapshot").apply { isDaemon = true }
-    }
+    private val ioExecutor = Dispatchers.IO.limitedParallelism(1).asExecutor()
+    private var saved: SavedFrame? = null
 
     fun hasSnapshot(context: Context, hostId: String): Boolean {
         if (hostId.isBlank()) return false
@@ -159,7 +170,25 @@ internal object SessionSnapshot {
         return bitmap
     }
 
-    /** Encodes, encrypts, and atomically writes [bitmap] on a dedicated background thread, then recycles it. */
+    /** Hash the scaled pixels in strips, without retaining another frame or skipping small edits. */
+    private fun pixelDigest(bitmap: Bitmap): ByteArray? {
+        if (bitmap.config == Bitmap.Config.HARDWARE) return null
+        val hash = MessageDigest.getInstance("SHA-256")
+        val width = bitmap.width
+        val pixels = IntArray(width * 16)
+        val buffer = ByteBuffer.allocate(pixels.size * Int.SIZE_BYTES).order(ByteOrder.nativeOrder())
+        val ints = buffer.asIntBuffer()
+        for (y in 0 until bitmap.height step 16) {
+            val rows = min(16, bitmap.height - y)
+            bitmap.getPixels(pixels, 0, width, 0, y, width, rows)
+            ints.rewind()
+            ints.put(pixels, 0, width * rows)
+            hash.update(buffer.array(), 0, width * rows * Int.SIZE_BYTES)
+        }
+        return hash.digest()
+    }
+
+    /** Serialize writes on the shared I/O pool and recycle frames even on a cache hit. */
     fun saveAsync(
         context: Context,
         hostId: String,
@@ -184,12 +213,16 @@ internal object SessionSnapshot {
                 } else {
                     bitmap
                 }
+                val target = snapshotFile(appContext, hostId)
+                val digest = pixelDigest(toEncode)
+                val meta = SnapshotMetadata(themeDark, portrait, System.currentTimeMillis())
+                if (digest != null && saved?.matches(hostId, startHost, targetW, targetH, meta, digest) == true &&
+                    target.isFile) return@execute
                 val encoded = ByteArrayOutputStream().use { out ->
                     if (!toEncode.compress(webpFormat(), SessionSnapshotPolicy.WEBP_QUALITY, out)) return@execute
                     out.toByteArray()
                 }
                 if (encoded.isEmpty() || isSuperseded(hostId, startHost)) return@execute
-                val meta = SnapshotMetadata(themeDark, portrait, System.currentTimeMillis())
                 val plain = SessionSnapshotPolicy.encodePayload(meta, encoded)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                 cipher.init(Cipher.ENCRYPT_MODE, key())
@@ -200,7 +233,6 @@ internal object SessionSnapshot {
 
                 val dir = snapshotDir(appContext)
                 if (!dir.isDirectory && !dir.mkdirs()) return@execute
-                val target = File(dir, SessionSnapshotPolicy.safeFileName(hostId))
                 val temp = File(dir, "${target.name}.tmp")
                 temp.outputStream().use { out ->
                     out.write(FORMAT_VERSION.toInt())
@@ -209,7 +241,11 @@ internal object SessionSnapshot {
                     out.flush()
                 }
                 synchronized(hostGenerations) {
-                    if (isSuperseded(hostId, startHost) || !temp.renameTo(target)) temp.delete()
+                    if (isSuperseded(hostId, startHost) || !temp.renameTo(target)) {
+                        temp.delete()
+                    } else {
+                        saved = digest?.let { SavedFrame(hostId, startHost, targetW, targetH, meta, it) }
+                    }
                 }
             } catch (_: Throwable) {
                 // Best-effort visual continuity cache; ignore storage/keystore errors cleanly.
@@ -404,7 +440,7 @@ internal class SessionSnapshotController(
         } else {
             if (busy || browser.hasPendingPageStateInspection) return
             browser.inspectPageStateWithModal(300L) { snapshot, modalOpen ->
-                if (!canCapture() || snapshot == null || !snapshot.recognized || modalOpen) return@inspectPageStateWithModal
+                if (now <= lastCaptureAtMs || !canCapture() || snapshot == null || !snapshot.recognized || modalOpen) return@inspectPageStateWithModal
                 lastCaptureAtMs = SystemClock.elapsedRealtime()
                 captureNow()
             }

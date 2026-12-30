@@ -14,7 +14,6 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
 import { readLanTls } from '../src/lan-tls.js'
-import { bootScript } from '../src/boot.js'
 
 const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/lan-tls/${name}.pem`, import.meta.url))
 const ca = [readFileSync(fixture('server')), readFileSync(fixture('renewed'))]
@@ -56,7 +55,6 @@ async function tlsFixture() {
     manage: async () => ({}),
     index: async () =>
       '<head><meta name="viewport" content="width=device-width"></head><body><div id="root"></div></body>',
-    boot: bootScript,
     lanTls: material,
     addresses: () => ['192.168.1.23'],
   })

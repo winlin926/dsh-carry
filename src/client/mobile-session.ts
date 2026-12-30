@@ -178,6 +178,8 @@ class MobileSession {
 
   refresh = async (since?: number) => {
     if (!this.available() || this.read || this.snapshot.workingAction) return
+    // Join a current entry sample on panel open or refresh. The existing long poll sets the cadence.
+    if (this.snapshot.remote.route !== 'direct') this.runtime.ensureEntryLatency?.()
     clearTimeout(this.timer)
     const request = new AbortController()
     this.read = { controller: request, waiting: since !== undefined }

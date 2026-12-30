@@ -190,6 +190,10 @@ function bindSessionRestore(ctx: ClientContext) {
 export function apply(ctx: ClientContext): void {
   // The manager can be mounted after the panel. Read its live service on demand.
   const manager = () => resolvePluginManager(ctx.get?.('remote:pluginManager'))
+  manager.subscribe = (notify: () => void) =>
+    ctx.on?.('internal/service', (name) => {
+      if (name === 'remote:pluginManager') notify()
+    })
   const panelProps = (): PanelProps => ({ manager, locale: resolveClientLocale(ctx) })
 
   ctx.effect(() => {

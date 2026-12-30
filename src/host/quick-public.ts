@@ -182,8 +182,11 @@ export async function detectQuickPublicTools(options: QuickPublicOptions): Promi
   const env = options.env ?? process.env
   const command = options.command ?? runCommand
   const found: QuickPublicTools = {}
+  const providers: QuickPublicProvider[] = options.preferredProvider
+    ? [options.preferredProvider]
+    : ['tailscale', 'cloudflared']
   await Promise.all(
-    (['tailscale', 'cloudflared'] as const).map(async (provider) => {
+    providers.map(async (provider) => {
       for (const file of binaryCandidates(platform, provider, env)) {
         options.signal?.throwIfAborted()
         const result = await command(file, provider === 'tailscale' ? ['version'] : ['--version'], 5000, options.signal)
@@ -198,10 +201,7 @@ export async function detectQuickPublicTools(options: QuickPublicOptions): Promi
   return found
 }
 
-export async function readTailscaleStatus(
-  options: QuickPublicOptions,
-  file: string,
-): Promise<QuickPublicTailscaleStatus> {
+async function readTailscaleStatus(options: QuickPublicOptions, file: string): Promise<QuickPublicTailscaleStatus> {
   const command = options.command ?? runCommand
   const result = await command(file, ['status', '--json'], 8000, options.signal)
   options.signal?.throwIfAborted()

@@ -468,6 +468,16 @@ describe('one-click provider selection', () => {
     expect(await detectQuickPublicTools(quickOptions({ command: missing }))).toEqual({})
   })
 
+  it.each(['tailscale', 'cloudflared'] as const)(
+    'only looks up the requested %s provider',
+    async (preferredProvider) => {
+      const { command, calls } = fakeCommand()
+      const tools = await detectQuickPublicTools(quickOptions({ command, platform: 'linux', preferredProvider }))
+      expect(Object.keys(tools)).toEqual([preferredProvider])
+      expect(calls.map(({ file }) => file)).toEqual([`/usr/bin/${preferredProvider}`])
+    },
+  )
+
   it('persists a Tailscale Funnel marker only for app-created funnels and cleans up only that leftover after a crash', async () => {
     const storage = folder()
     const markerFile = join(storage, TAILSCALE_FUNNEL_MARKER_FILE)
@@ -630,7 +640,6 @@ describe('temporary authorizations', () => {
       public: () => access,
       ephemeral: () => true,
       discovery,
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     const host = CF_DOMAIN

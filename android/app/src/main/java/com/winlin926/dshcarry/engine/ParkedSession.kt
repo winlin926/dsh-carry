@@ -66,7 +66,7 @@ internal class ParkedSession(
 
         @Suppress("DEPRECATION")
         internal fun shouldClearOnTrimMemory(level: Int): Boolean =
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
         fun holds(origin: String) = current?.record?.origin == origin

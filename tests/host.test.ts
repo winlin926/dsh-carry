@@ -4,6 +4,7 @@ import * as Connection from '@deepseek-ai/dsh-client-connection'
 import * as Plugin from '../src/index.js'
 import { MANAGE_PATH } from '../src/gateway.js'
 import { Gateway } from '../src/gateway.js'
+import { LanDiscovery } from '../src/host/discovery.js'
 import { PUBLIC_PORT, PublicAccess, type PublicUrlCheck } from '../src/public-access.js'
 import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
@@ -264,6 +265,24 @@ it('clears the previous start failure when the connection is stopped', async () 
     const status = await command('status')
     expect(status).toMatchObject({ enabled: false, phase: 'off' })
     expect(status.error).toBeUndefined()
+  }))
+
+it('observes Cordis session events only while the remote gateway is enabled', async () =>
+  withHost(async (command, ctx) => {
+    const finish = () =>
+      ctx.events.emit('session/event', { id: 'chat' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const attention = async () => (await command('status')).push.pendingAttention
+    finish()
+    expect(await attention()).toBeUndefined()
+    for (let cycle = 0; cycle < 2; cycle++) {
+      expect((await command('start')).enabled).toBe(true)
+      expect((await attention()).lastTurnEndedAt).toBeUndefined()
+      finish()
+      expect((await attention()).lastTurnEndKind).toBe('completed')
+      await command('stop')
+      finish()
+      expect(await attention()).toBeUndefined()
+    }
   }))
 
 it('keeps remote control available when the Web Push key file is corrupt', async () =>
@@ -895,6 +914,32 @@ it('switches the LAN QR and copy link together, preserves the selection on polli
       interfaces.mockReset()
     }
   }))
+
+it('shares discovery NIC scans until expiry, explicit refresh or a change of gateway', () => {
+  const interfaces = vi.mocked(networkInterfaces)
+  const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+  const discovery = new LanDiscovery()
+  const plan = { kind: 'lan', port: 3030 } as const
+  const wifi = { address: '192.168.1.2', family: 'IPv4' as const, internal: false, netmask: '', mac: '', cidr: null }
+  try {
+    interfaces.mockClear().mockReturnValue({ wifi: [wifi] })
+    discovery.refresh(plan)
+    interfaces.mockReturnValue({})
+    expect(discovery.routes(plan)).toEqual([{ type: 'lan', origin: 'http://192.168.1.2:3030' }])
+    expect(interfaces).toHaveBeenCalledTimes(1)
+    now.mockReturnValue(5000)
+    expect(discovery.routes(plan)).toEqual([])
+    expect(interfaces).toHaveBeenCalledTimes(2)
+    interfaces.mockReturnValue({ wifi: [wifi] })
+    expect(discovery.routes({ ...plan, port: 3031 })[0]?.origin).toBe('http://192.168.1.2:3031')
+    expect(interfaces).toHaveBeenCalledTimes(3)
+    expect(discovery.routes(plan, 'https://local.test')).toEqual([{ type: 'lan', origin: 'https://local.test' }])
+    expect(interfaces).toHaveBeenCalledTimes(3)
+  } finally {
+    now.mockRestore()
+    interfaces.mockReset()
+  }
+})
 
 it('advertises physical LAN addresses without virtual adapter noise as discovery route hints', () =>
   withHost(async (command) => {

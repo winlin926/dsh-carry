@@ -12,8 +12,7 @@ export interface GatewaySession {
   direct?: DirectHost
   qr?: ReturnType<PairingService['issue']>
   lastShownEntry?: Mode
-  monitor?: ReturnType<typeof setInterval>
-  probing?: boolean
+  stopMonitor?: () => void
 }
 
 type GatewayState = { phase: 'off' | 'stopping' | 'starting' } | { phase: 'active'; session: GatewaySession }
@@ -40,7 +39,7 @@ export class GatewayTransitions {
     const closing = { phase: 'stopping' } as const
     this.state = closing
     const ticket = ++this.revision
-    clearInterval(previous?.monitor)
+    previous?.stopMonitor?.()
     try {
       onDetached()
       await previous?.gateway.close()

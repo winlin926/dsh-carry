@@ -155,7 +155,6 @@ describe('legacy Firefox device name migration', () => {
       upstreamCookie: () => '',
       manage: async () => ({ ok: true }),
       index: async () => '<!doctype html><html><head></head><body></body></html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     cleanup.push(() => gateway.close())
@@ -202,7 +201,6 @@ describe('legacy Firefox device name migration', () => {
       upstreamCookie: () => '',
       manage: async () => ({ ok: true }),
       index: async () => '<!doctype html><html><head></head><body></body></html>',
-      boot: () => '',
     })
     await gateway.listen('127.0.0.1')
     cleanup.push(() => gateway.close())

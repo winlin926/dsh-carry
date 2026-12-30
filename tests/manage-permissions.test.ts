@@ -16,11 +16,6 @@ import { PUBLIC_PORT } from '../src/public-access.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2 } from '../src/public-node.js'
 import { LocalizedManageError, type PushSubscriptionPayload } from '../src/shared/manage-contract.js'
 
-vi.mock('../src/host/quick-public.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/host/quick-public.js')>()),
-  detectQuickPublicTools: async () => ({}),
-}))
-
 const cleanups: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn()
@@ -122,8 +117,9 @@ async function createTestHarness() {
       return { approvals: 0, questions: 0 }
     },
     onDeviceRevoked: (deviceId) => pushCalls.revoked.push(deviceId),
-    attach: () => () => {},
-    dispose: () => {},
+    start() {},
+    stop() {},
+    waitForAttention: async (id, visible) => ({ pendingAttention: bridge.heartbeat(id, visible), revision: 1 }),
   }
   controller.setPushBridge(bridge)
 
@@ -174,10 +170,49 @@ async function createTestHarness() {
     }
   }
 
-  return { controller, manage, base, pairPhone, pushCalls, awakeCalls, storage }
+  return { controller, manage, base, pairPhone, pushCalls, awakeCalls, storage, bridge }
 }
 
 describe('manage action permission matrix (local vs remote)', () => {
+  it('excludes waiting notifications from online devices and aborts the wait on revocation', async () => {
+    const { manage, pairPhone, bridge } = await createTestHarness()
+    const phone = await pairPhone('Android')
+    const started = Promise.withResolvers<AbortSignal>()
+    bridge.waitForAttention = async (_id, _visible, _since, signal) => {
+      started.resolve(signal!)
+      return new Promise((_resolve, reject) =>
+        signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }),
+      )
+    }
+    const closed = expect(phone.call({ action: 'pushHeartbeat', visible: false, since: 0 })).rejects.toThrow()
+    const signal = await started.promise
+    const status = await manage({ action: 'status' }, true)
+    expect(status).toMatchObject({ devices: [{ id: phone.deviceId, online: false }] })
+    await manage({ action: 'revoke', id: phone.deviceId }, true)
+    await closed
+    await vi.waitFor(() => expect(signal.aborted).toBe(true))
+  })
+
+  it('wakes local pairing requests on changes, cancels on disconnect and sleeps while off', async () => {
+    const { controller, manage, pairPhone } = await createTestHarness()
+    const request = new AbortController()
+    const read = (since?: number) => controller.requestsStatus(true, since, request.signal)
+    const before = await read()
+    const pending = read(before.revision)
+    const phone = await pairPhone('Android')
+    expect((await pending).requests).toHaveLength(1)
+    const current = await read()
+    expect(current.requests).toHaveLength(0)
+    const sleeping = read(current.revision)
+    request.abort()
+    await expect(sleeping).rejects.toMatchObject({ name: 'AbortError' })
+    expect((await phone.call({ action: 'pushHeartbeat', visible: false, since: -1 })).body).toMatchObject({
+      revision: 1,
+    })
+    await manage({ action: 'stop' }, true)
+    expect((await read(current.revision)).enabled).toBe(false)
+  })
+
   it('limits mobile status to the caller and wakes a waiting panel on a desktop change', async () => {
     const { manage, pairPhone } = await createTestHarness()
     const phone = await pairPhone('Android')
@@ -508,7 +543,6 @@ describe('manage action permission matrix (local vs remote)', () => {
       fetch: async (url) => {
         if (url.includes('down.example.com')) throw new Error('ECONNREFUSED')
         if (url.includes('slow.example.com')) await new Promise((r) => setTimeout(r, 40))
-        if (url.includes('1.1.1.1')) return new Response('ok', { status: 200 })
         return Response.json({
           protocol: 1,
           kind: 'gateway',

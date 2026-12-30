@@ -99,7 +99,7 @@ describe('plugin lifecycle and webServer reload safety', () => {
     const markDisposedSpy = vi.spyOn(HostController.prototype, 'markDisposed')
     const stopSpy = vi.spyOn(HostController.prototype, 'stop')
     const disposeResourcesSpy = vi.spyOn(HostController.prototype, 'disposeResources')
-    const pushDisposeSpy = vi.spyOn(WebPushService.prototype, 'dispose')
+    const pushStopSpy = vi.spyOn(WebPushService.prototype, 'stop')
     const restoreSpy = vi.spyOn(HostController.prototype, 'restoreConnection')
 
     await ctx.plugin(Connection, {}).await()
@@ -111,7 +111,7 @@ describe('plugin lifecycle and webServer reload safety', () => {
     await vi.waitFor(() => expect(disposeResourcesSpy).toHaveBeenCalledTimes(1))
     expect(markDisposedSpy).toHaveBeenCalled()
     expect(stopSpy).toHaveBeenCalledWith({ persist: false })
-    expect(pushDisposeSpy).toHaveBeenCalled()
+    expect(pushStopSpy).toHaveBeenCalled()
     expect(restoreSpy).not.toHaveBeenCalled()
   })
 

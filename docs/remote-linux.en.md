@@ -64,7 +64,7 @@ Open the authenticated `dsh web` URL from Step 1 in your **local browser**:
 
 Because a remote server is rarely on the same Wi-Fi as your phone, skip the **Same Wi-Fi only** QR code and configure a public entry right away:
 
-1. In your local browser, open **Remote Control → Connection & Devices** and click **Enable**.
+1. In your local browser, open **Remote Control → Connection & Devices** and click **Enable remote control**.
 2. Switch to **Remote Access** and pick the tunnel that fits your server:
    - **Stable free URL (recommended):** With Tailscale installed and signed in, click **Enable remote access** (see the [Tailscale guide](public-access-tailscale.en.md)).
    - **Quick no-account trial:** With `cloudflared` installed, click **Enable remote access** for a temporary link (see the [Cloudflare Tunnel guide](public-access-cloudflare.en.md)).

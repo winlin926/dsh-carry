@@ -193,6 +193,30 @@ async function connectedPhone() {
 }
 
 describe('phone direct client', () => {
+  it('stops the probe clock while hidden and resumes a single clock on the same peer', async () => {
+    vi.useFakeTimers()
+    const peer = fakePeer()
+    const start = vi.fn(setInterval)
+    const stop = vi.fn(clearInterval)
+    const link = testLink({ setInterval: start, clearInterval: stop })
+    await link.start()
+    peer.open()
+    peer.answerPing()
+    link.pauseProbes()
+    expect(stop).toHaveBeenCalledWith(start.mock.results[0]!.value)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(peer.frames('ping')).toHaveLength(1)
+    expect(link.ready).toBe(true)
+    link.checkLines()
+    peer.answerPing()
+    link.checkLines()
+    peer.answerPing()
+    expect(start).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(peer.frames('ping')).toHaveLength(4)
+    link.stop()
+  })
+
   it('opens only after a probe answers, then carries a whole request over the channel', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const peer = fakePeer()

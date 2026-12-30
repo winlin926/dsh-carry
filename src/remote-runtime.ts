@@ -27,6 +27,7 @@ export interface RemoteRuntime {
   bindConnection(connection: ConnectionFace): () => void
   /** A missing job means the line isn't offered. A job without a reading didn't answer. */
   measureRoute?(line: 'entry' | 'direct'): Promise<number | undefined> | undefined
+  ensureEntryLatency?(): void
   reprobe?(line?: 'lan' | 'public'): Promise<number | undefined>
   /** A string crosses Gecko's isolated world without publishing draft text in DOM events. */
   sessionDraft?(id: string, restore?: string): string | undefined

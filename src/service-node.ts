@@ -90,6 +90,7 @@ export interface ServiceNodeOptions {
   resolveProxy?: ResolveOutboundProxy
   /** Structured diagnostics; never receives credentials, cookies, paths or bodies. */
   log?: ServiceNodeLogger
+  onRequestsChanged?: () => void
   /** Called after every successful tunnel handshake (initial connect and reconnects). */
   onConnected?: () => void
   /** Only upgraded relay nodes send device identity on a frame. */
@@ -156,6 +157,7 @@ export class ServiceNode {
   private reconnectTimer?: ReturnType<typeof setTimeout>
   private heartbeatTimer?: ReturnType<typeof setInterval>
   private lastFrameAt = 0
+  private lastRelayPing?: number
   private drainTimer?: ReturnType<typeof setTimeout>
   private readonly pairings = new Map<string, { deviceName: string; expiresAt: number }>()
   private readonly pendingDecisions = new Map<string, { decision: 'approve' | 'reject'; expiresAt: number }>()
@@ -354,6 +356,7 @@ export class ServiceNode {
     const pairing = this.pairings.get(requestId)
     if (!pairing) return
     this.pairings.delete(requestId)
+    this.options.onRequestsChanged?.()
     this.decidedRequests.set(requestId, pairing.expiresAt)
     this.pendingDecisions.set(requestId, { decision, expiresAt: pairing.expiresAt })
     this.flushControlFrames()
@@ -361,7 +364,9 @@ export class ServiceNode {
 
   private prunePairings(): void {
     const now = this.now()
+    const previous = this.pairings.size
     for (const [id, pairing] of this.pairings) if (now >= pairing.expiresAt) this.pairings.delete(id)
+    if (previous !== this.pairings.size) this.options.onRequestsChanged?.()
     for (const [id, expiresAt] of this.decidedRequests) if (now >= expiresAt) this.decidedRequests.delete(id)
     for (const [id, entry] of this.pendingDecisions) if (now >= entry.expiresAt) this.pendingDecisions.delete(id)
   }
@@ -569,10 +574,14 @@ export class ServiceNode {
 
   private startHeartbeat(): void {
     this.stopHeartbeat()
+    this.lastRelayPing = undefined
     this.heartbeatTimer = setInterval(() => {
       const now = this.now()
       if (now - this.lastFrameAt < TUNNEL_HEARTBEAT_TIMEOUT_MS) {
-        this.send({ t: 'ping', at: now })
+        // A relay ping and our pong already exercise both directions. Older relays may only answer.
+        if (this.lastRelayPing === undefined || now - this.lastRelayPing >= 2 * TUNNEL_HEARTBEAT_INTERVAL_MS) {
+          this.send({ t: 'ping', at: now })
+        }
         return
       }
       this.lastError = new ServiceNodeError(
@@ -764,6 +773,7 @@ export class ServiceNode {
   private handle(frame: TunnelFrame, payload: Uint8Array): void {
     switch (frame.t) {
       case 'ping':
+        this.lastRelayPing = this.now()
         this.send({ t: 'pong', at: frame.at })
         break
       case 'pong':
@@ -818,11 +828,11 @@ export class ServiceNode {
         }
         this.pendingDecisions.delete(frame.requestId)
         this.options.relayPairComplete?.(frame.clientDeviceId)
-        this.pairings.delete(frame.requestId)
+        if (this.pairings.delete(frame.requestId)) this.options.onRequestsChanged?.()
         break
       case 'pair.reject':
         this.pendingDecisions.delete(frame.requestId)
-        this.pairings.delete(frame.requestId)
+        if (this.pairings.delete(frame.requestId)) this.options.onRequestsChanged?.()
         break
       // Node-bound frame types never travel to the Host; a peer sending one is simply ignored.
       default:
@@ -855,6 +865,7 @@ export class ServiceNode {
     }
     const expires = Number.isFinite(expiresAt) && expiresAt > this.now() ? expiresAt : this.now() + 5 * 60_000
     this.pairings.set(requestId, { deviceName: clientName.slice(0, 80), expiresAt: expires })
+    this.options.onRequestsChanged?.()
   }
 
   private failAll(): void {

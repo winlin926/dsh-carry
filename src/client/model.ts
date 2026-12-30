@@ -84,6 +84,7 @@ export interface ClientContext {
   effect(run: () => void | (() => void), label?: string): void
   /** Resolve a service by name regardless of the property inject gate. */
   get?(name: string): unknown
+  on?(event: 'internal/service', listener: (name: string) => void): () => void
   connection?: unknown
   slots: {
     inject(name: string, setup: () => unknown): void

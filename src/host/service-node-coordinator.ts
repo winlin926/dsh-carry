@@ -26,6 +26,7 @@ export interface ServiceNodeCoordinatorDeps {
   isDisposed: () => boolean
   currentPlan: () => LaunchPlan | undefined
   planNode: (plan: LaunchPlan | undefined) => PublicNodeRecord | undefined
+  onRequestsChanged?: () => void
   revokeGatewayDevice: (deviceId: string) => void
   log: (event: string, fields: Record<string, unknown>) => void
 }
@@ -200,6 +201,7 @@ export class ServiceNodeCoordinator {
       relayPairRevoked: (clientId) => {
         if (this.relayMark === mark) this.deps.pairing.revokeRelay(scope, clientId)
       },
+      onRequestsChanged: this.deps.onRequestsChanged,
       onConnected: () => {
         this.unregisterNotice = undefined
         void this.ensureServiceQr()

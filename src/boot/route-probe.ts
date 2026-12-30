@@ -1,10 +1,28 @@
 import type { remoteDirect } from '../boot-direct.js'
 import type { createRemoteRuntime } from '../remote-runtime.js'
+import { getNativeBridge } from '../shared/native-bridge.js'
 import type { LaunchTimingMark } from './launch-timing.js'
 import { resolveNetworkState, type NetworkHint } from './route-cache.js'
 
 const LAN_REPROBE_TIMEOUT_MS = 2500
 const PUBLIC_REPROBE_TIMEOUT_MS = 10_000
+const WARM_RTT_MIN_MS = 50
+const WARM_RTT_MAX_MS = 1000
+
+async function pingOnce(fetchLine: typeof fetch, signal: AbortSignal, checkMux: boolean) {
+  const started = performance.now()
+  const response = await fetchLine('/rc/ping', {
+    cache: 'no-store',
+    ...(checkMux ? { headers: { 'x-dsh-check-mux': '1' } } : {}),
+    signal,
+    redirect: 'error',
+  })
+  if (response.status !== 204 || signal.aborted) return
+  return {
+    ms: Math.max(1, Math.round(performance.now() - started)),
+    lost: checkMux && response.headers.get('x-dsh-mux') === 'lost',
+  }
+}
 
 export async function pingRoute(
   fetchLine: typeof fetch,
@@ -13,19 +31,15 @@ export async function pingRoute(
   checkMux = false,
 ) {
   const timeout = setTimeout(() => controller.abort(), local ? LAN_REPROBE_TIMEOUT_MS : PUBLIC_REPROBE_TIMEOUT_MS)
-  const started = performance.now()
   try {
-    const response = await fetchLine('/rc/ping', {
-      cache: 'no-store',
-      ...(checkMux ? { headers: { 'x-dsh-check-mux': '1' } } : {}),
-      signal: controller.signal,
-      redirect: 'error',
-    })
-    if (response.status !== 204 || controller.signal.aborted) return
-    return {
-      ms: Math.max(1, Math.round(performance.now() - started)),
-      lost: checkMux && response.headers.get('x-dsh-mux') === 'lost',
+    const first = await pingOnce(fetchLine, controller.signal, checkMux)
+    if (!first) return
+    if (!checkMux && first.ms >= WARM_RTT_MIN_MS && first.ms <= WARM_RTT_MAX_MS) {
+      const warm = await pingOnce(fetchLine, controller.signal, false).catch(() => undefined)
+      if (controller.signal.aborted) return
+      if (warm) return { ms: Math.min(first.ms, warm.ms), lost: false }
     }
+    return first
   } catch {
     return
   } finally {
@@ -38,6 +52,7 @@ export function installRouteProbe(
   link: ReturnType<typeof remoteDirect> | undefined,
   network: () => NetworkHint,
   routedFetch: typeof fetch,
+  entryFetch: typeof fetch,
   runtime: ReturnType<typeof createRemoteRuntime>,
   timing?: LaunchTimingMark,
   allowDirect: () => boolean = () => true,
@@ -47,6 +62,44 @@ export function installRouteProbe(
     if (navigator.onLine === false) return true
     const { physical, vpn } = resolveNetworkState(network())
     return physical === 'none' || (entry() === 'lan' && physical === 'cellular' && !vpn)
+  }
+  // Only successful HTTP samples can be shared with Devices. Neither a WebRTC pong nor
+  // re-rendering a saved status changes when this entry was measured.
+  let freshUntil = 0
+  let measuring: { job: Promise<number | undefined>; controller: AbortController } | undefined
+  function publishEntry(ms: number) {
+    const bridge = getNativeBridge()
+    if (!bridge?.reportEntryLatency) return
+    freshUntil = performance.now() + 10_000
+    bridge.reportEntryLatency(ms, runtime.api.getSnapshot().entryGeneration ?? 0)
+  }
+  function measureEntry(force = false) {
+    if (force) {
+      measuring?.controller.abort()
+      measuring = undefined
+    } else if (measuring) {
+      return measuring.job
+    }
+    if (unavailable()) return Promise.resolve(undefined)
+    const sampleAt = freshUntil
+    const controller = new AbortController()
+    const job = pingRoute(entryFetch, entry() === 'lan', controller).then((result) => {
+      if (measuring?.controller !== controller) return
+      measuring = undefined
+      if (!result && freshUntil > sampleAt) return
+      if (!result) freshUntil = 0
+      runtime.reportLatency({ ...runtime.api.getSnapshot(), upstreamLatencyMs: result?.ms })
+      if (!result) return
+      publishEntry(result.ms)
+      return result.ms
+    })
+    measuring = { job, controller }
+    return job
+  }
+  runtime.api.ensureEntryLatency = () => {
+    // The line selector already publishes its HTTP sample when the pending request succeeds.
+    if (performance.now() < freshUntil || link?.probingUpstream || !getNativeBridge()?.reportEntryLatency) return
+    void measureEntry()
   }
   let cancelHandshake: (() => void) | undefined
   runtime.api.subscribe(() => {
@@ -58,16 +111,23 @@ export function installRouteProbe(
   let pendingProbe: AbortController | undefined
   const reprobe = async (nextLine?: 'lan' | 'public', onCarrierLost?: () => void): Promise<number | undefined> => {
     if (unavailable()) return
-    if (!onCarrierLost && link && allowDirect()) link.reprobe(nextLine)
+    const compare = link && allowDirect()
+    if (!onCarrierLost && compare) link.reprobe(nextLine)
     pendingProbe?.abort()
     const controller = new AbortController()
     pendingProbe = controller
-    const result = await pingRoute(routedFetch, entry() === 'lan', controller, !!onCarrierLost)
+    const result =
+      onCarrierLost || compare
+        ? await pingRoute(routedFetch, entry() === 'lan', controller, !!onCarrierLost)
+        : { ms: await measureEntry(true), lost: false }
     if (pendingProbe !== controller) return
     pendingProbe = undefined
-    if (!result) return
+    if (result?.ms === undefined || controller.signal.aborted) return
     const { ms, lost } = result
-    if (!onCarrierLost && (!link || !allowDirect())) runtime.reportLatency({ upstreamLatencyMs: ms })
+    if (onCarrierLost && !compare) {
+      runtime.reportLatency({ ...runtime.api.getSnapshot(), upstreamLatencyMs: ms })
+      publishEntry(ms)
+    }
     if (runtime.api.getSnapshot().phase === 'reconnecting' && !document.hidden) {
       timing?.('network_reachable', { ms })
       cancelHandshake?.()
@@ -84,6 +144,15 @@ export function installRouteProbe(
     let generation = 0
     let wakeTimer: ReturnType<typeof setTimeout> | undefined
     const wake = (event: Event) => {
+      const changed = event.type !== 'visibilitychange' && event.type !== 'pageshow'
+      if (document.hidden || changed) {
+        measuring?.controller.abort()
+        measuring = undefined
+      }
+      if (changed) {
+        freshUntil = 0
+        runtime.reportLatency({ ...runtime.api.getSnapshot(), upstreamLatencyMs: undefined })
+      }
       const id = ++generation
       clearTimeout(wakeTimer)
       cancelHandshake?.()
@@ -121,5 +190,5 @@ export function installRouteProbe(
     const detail = (event as CustomEvent<{ line?: 'lan' | 'public' }>).detail
     void reprobe(detail?.line)
   })
-  return { reprobe, unavailable }
+  return { reprobe, unavailable, measureEntry, publishEntry }
 }

@@ -54,7 +54,6 @@ async function createPreviewFixture() {
     upstreamCookie: () => 'host=1',
     manage: async () => ({}),
     index: async () => '<!doctype html>',
-    boot: () => '',
   })
   await gateway.listen('127.0.0.1')
   cleanups.push(() => gateway.close())

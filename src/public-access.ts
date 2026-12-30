@@ -84,7 +84,6 @@ export class PublicAccess {
       deployDir: options.certificateDir ?? FRPC_CERTIFICATE_DIR,
       proxyAddress: options.proxy,
       log: options.log,
-      shouldAutoRenew: () => this.active,
       beforeIssue: async (domain) => {
         if (domain !== (this.storedDomain ? new URL(this.storedDomain).hostname : undefined))
           throw new Error('自定义域名已变更，请按新域名重新申请证书。')
@@ -124,7 +123,10 @@ export class PublicAccess {
   }
 
   setActive(active: boolean): void {
+    if (this.active === active) return
     this.active = active
+    if (active) this.certificates.startAutoRenew()
+    else this.certificates.pauseAutoRenew()
   }
   certificateStatus(): Promise<CertificateStatus> {
     return this.certificates.status()

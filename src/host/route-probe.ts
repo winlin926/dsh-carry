@@ -3,10 +3,9 @@ import { detectPublicNode, matchesPublicNode, nodeIdentityOf, type PublicNodeIde
 import type { PublicNodeRecord } from '../public-node-config.js'
 import { PUBLIC_IDENTITY_MESSAGE, type PublicUrlCheck } from '../public-access.js'
 import type { PublicChannelId, RouteProbeResult, RouteProbesSnapshot } from '../shared/manage-contract.js'
-import { detectQuickPublicTools, readTailscaleStatus, type QuickPublicProvider } from './quick-public.js'
+import type { QuickPublicProvider } from './quick-public.js'
 
 const PROBE_TIMEOUT_MS = 4_500
-const CLOUDFLARE_EDGE_PROBE_URL = 'https://1.1.1.1/cdn-cgi/trace'
 
 type RouteProbeFetcher = (url: string, init?: RequestInit) => Promise<Response>
 interface RouteTargets {
@@ -45,39 +44,10 @@ async function measureNode(
   return realResult(started, matchesPublicNode(found.node, 'gateway', identity) ? undefined : PUBLIC_IDENTITY_MESSAGE)
 }
 
-async function measureEdge(fetch: RouteProbeFetcher): Promise<RouteProbeResult> {
-  const started = performance.now()
-  try {
-    const response = await fetch(CLOUDFLARE_EDGE_PROBE_URL, {
-      cache: 'no-store',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    })
-    const ms = Math.max(1, Math.round(performance.now() - started))
-    await response.body?.cancel()
-    return response.ok ? { ok: true, ms, kind: 'edge' } : { ok: false, error: `HTTP ${response.status}`, kind: 'edge' }
-  } catch (failure) {
-    return { ok: false, error: failure instanceof Error ? failure.message : 'unreachable', kind: 'edge' }
-  }
-}
-
 function configuredTailscale(input: RouteTargets): string | null {
   if (input.quickProvider === 'tailscale' && input.quickReadyUrl) return input.quickReadyUrl
   if (input.savedDomain && /\.ts\.net$/i.test(new URL(input.savedDomain).hostname)) return input.savedDomain
   return null
-}
-
-async function resolveTailscaleProbeOrigin(input: RouteTargets): Promise<string | null> {
-  const configured = configuredTailscale(input)
-  if (configured) return configured
-  try {
-    const tools = await detectQuickPublicTools({ port: 0 })
-    if (!tools.tailscale) return null
-    const status = await readTailscaleStatus({ port: 0 }, tools.tailscale)
-    return status.running && status.domain ? status.domain : null
-  } catch {
-    return null
-  }
 }
 
 function fastest(entries: Record<string, RouteProbeResult>): string | null {
@@ -104,6 +74,30 @@ function rank(
   return { testedAt, results, bestId: fastest(results) as PublicChannelId | null, bestDomain, domainResults }
 }
 
+/** Only the active public gateway owns a monitor. A manual check never waits for this timer. */
+export function monitorDomain(
+  check: (signal: AbortSignal) => Promise<boolean>,
+  inUse: () => boolean,
+  immediate: boolean,
+) {
+  const lifetime = new AbortController()
+  let timer: ReturnType<typeof setTimeout>
+  const schedule = (delay: number) => {
+    timer = setTimeout(run, delay)
+    timer.unref()
+  }
+  async function run() {
+    const healthy = await check(lifetime.signal).catch(() => false)
+    if (!lifetime.signal.aborted) schedule(healthy && !inUse() ? 120_000 : 30_000)
+  }
+  if (immediate) void run()
+  else schedule(30_000)
+  return () => {
+    clearTimeout(timer)
+    lifetime.abort()
+  }
+}
+
 export async function probePublicRoutes(input: ProbePublicRoutesInput): Promise<RouteProbesSnapshot> {
   const proxy = !input.fetch && input.proxyUrl ? createOutboundProxy(input.proxyUrl) : undefined
   const fetcher: RouteProbeFetcher =
@@ -115,15 +109,17 @@ export async function probePublicRoutes(input: ProbePublicRoutesInput): Promise<
     return result
   }
   try {
+    const ts = configuredTailscale(input)
     const [tailscale, cloudflared, relay, domains] = await Promise.all([
-      resolveTailscaleProbeOrigin(input).then((origin) => (origin ? gateway(origin) : undefined)),
-      input.quickProvider === 'cloudflared' && input.quickReadyUrl
-        ? gateway(input.quickReadyUrl)
-        : measureEdge(fetcher),
+      ts ? gateway(ts) : undefined,
+      input.quickProvider === 'cloudflared' && input.quickReadyUrl ? gateway(input.quickReadyUrl) : undefined,
       input.relay && measureNode(input.relay.url, fetcher, input.identity, input.relay),
       Promise.all(input.savedDomains.map(async (origin) => [origin, await gateway(origin)] as const)),
     ])
-    return rank({ ...(tailscale && { tailscale }), cloudflared, ...(relay && { relay }) }, Object.fromEntries(domains))
+    return rank(
+      { ...(tailscale && { tailscale }), ...(cloudflared && { cloudflared }), ...(relay && { relay }) },
+      Object.fromEntries(domains),
+    )
   } finally {
     await proxy?.close().catch(() => undefined)
   }
@@ -187,7 +183,9 @@ export class RouteProbes {
     const ticket = ++this.probeRevision
     const checkFloor = this.checkSequence
     this.checks.clear()
-    const result = await probePublicRoutes({ ...targets, proxyUrl: await proxy() })
+    const configured =
+      targets.relay || targets.savedDomains.length || targets.quickReadyUrl || configuredTailscale(targets)
+    const result = configured ? await probePublicRoutes({ ...targets, proxyUrl: await proxy() }) : rank({}, {})
     const current = this.sync()
     if (ticket !== this.probeRevision || targetRevision !== this.targetRevision) return
     const merged = {

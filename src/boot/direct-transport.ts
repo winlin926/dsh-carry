@@ -211,6 +211,7 @@ export function createDirectControl(options: {
         allowDirect,
         network: networkHint,
         routeMemory,
+        onUpstreamSample: (ms) => publishEntry(ms),
         onState: (state) => {
           runtime.reportLatency({
             directLatencyMs: state.directLatencyMs,
@@ -251,7 +252,15 @@ export function createDirectControl(options: {
 
   const baseRoutedFetch = createRoutedFetch(link, entryFetch, location, networkHint, timing)
 
-  const { reprobe, unavailable } = installRouteProbe(link, networkHint, baseRoutedFetch, runtime, timing, allowDirect)
+  const { reprobe, unavailable, measureEntry, publishEntry } = installRouteProbe(
+    link,
+    networkHint,
+    baseRoutedFetch,
+    entryFetch,
+    runtime,
+    timing,
+    allowDirect,
+  )
 
   const watchMux = (
     socket: Pick<WebSocket, 'addEventListener' | 'close'>,
@@ -311,26 +320,20 @@ export function createDirectControl(options: {
   }
   // A comparison must never credit a fallback response to the line that failed.
   runtime.api.measureRoute = (line) => {
-    if (line === 'direct' && (!link || !allowDirect() || (!link.ready && (native || !globalThis.RTCPeerConnection))))
-      return
-    return measure(line)
+    if (line === 'entry') return measureEntry()
+    if (!link || !allowDirect() || (!link.ready && (native || !globalThis.RTCPeerConnection))) return
+    return measureDirect(link)
   }
-  async function measure(line: 'entry' | 'direct') {
+  async function measureDirect(direct: NonNullable<typeof link>) {
     if (unavailable()) return
-    let fetchLine = entryFetch
-    if (line === 'direct') {
-      if (!link) return
-      if (!link.ready) {
-        link.resetIceBackoff(true)
-        void link.start()
-        if (!(await waitDirectReady(false)) || !allowDirect()) return
-      }
-      fetchLine = link.fetch
+    if (!direct.ready) {
+      direct.resetIceBackoff(true)
+      void direct.start()
+      if (!(await waitDirectReady(false)) || !allowDirect()) return
     }
-    const result = await pingRoute(fetchLine, line === 'direct' || entry === 'lan')
-    if (!result || (line === 'direct' && (!link?.ready || !allowDirect()))) return
-    const key = line === 'direct' ? 'directLatencyMs' : 'upstreamLatencyMs'
-    runtime.reportLatency({ ...runtime.api.getSnapshot(), [key]: result.ms })
+    const result = await pingRoute(direct.fetch, true)
+    if (!result || !direct.ready || !allowDirect()) return
+    runtime.reportLatency({ ...runtime.api.getSnapshot(), directLatencyMs: result.ms })
     return result.ms
   }
   function waitDirectReady(selected = true): Promise<boolean> {
@@ -394,7 +397,8 @@ export function createDirectControl(options: {
       if (!document.hidden) link.checkLines(wakeIce)
     }
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) checkNetwork(false)
+      if (document.hidden) link.pauseProbes()
+      else checkNetwork(false)
     })
     window.addEventListener('offline', link.invalidateUpstream)
     window.addEventListener('online', () => checkNetwork(true))

@@ -162,15 +162,13 @@ class GeckoSessionEnginePolicyTest {
     }
 
     @Test
-    fun parkedSessionRetains20MinutesAndOnlyClearsOnCriticalOrCompleteTrim() {
+    fun parkedSessionRetains20MinutesButReleasesOnBackgroundOrCriticalTrim() {
         assertEquals(20 * 60_000L, ParkedSession.RETENTION_MS)
         @Suppress("DEPRECATION")
         val keepLevels = listOf(
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
             ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
-            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
-            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
         )
         for (level in keepLevels) {
             assertFalse("level $level must not wipe ParkedSession", ParkedSession.shouldClearOnTrimMemory(level))
@@ -178,6 +176,8 @@ class GeckoSessionEnginePolicyTest {
         @Suppress("DEPRECATION")
         val clearLevels = listOf(
             ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
             ComponentCallbacks2.TRIM_MEMORY_COMPLETE + 20,
         )

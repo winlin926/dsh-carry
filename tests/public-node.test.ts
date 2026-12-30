@@ -651,7 +651,6 @@ describe('gateway discovery endpoint', () => {
       upstreamCookie: () => 'host-private=secret',
       manage: async () => ({ ok: true }),
       index: async () => '<!doctype html><html><body></body></html>',
-      boot: () => '',
       discovery,
     })
     await gateway.listen('127.0.0.1')
@@ -681,6 +680,17 @@ describe('gateway discovery endpoint', () => {
     expect(text).not.toContain('127.0.0.1')
     expect(text).not.toContain('device')
     expect(text).not.toContain('host-private')
+  })
+  it('sends probe headers independently of the discovery body and preserves the full identity', async () => {
+    const url = (await gatewayWith(GATEWAY_DOC)) + PUBLIC_NODE_PATH
+    const probe = await fetch(url, { headers: { 'X-DSH-Probe': '1' } })
+    expect(probe.status).toBe(200)
+    expect(probe.headers.get('transfer-encoding')).toBe('chunked')
+    expect(probe.headers.get('cache-control')).toBe('no-store')
+    expect(await probe.json()).toEqual(GATEWAY_DOC)
+    const legacy = await fetch(url)
+    expect(legacy.headers.get('content-length')).toBe(String(Buffer.byteLength(JSON.stringify(GATEWAY_DOC))))
+    expect(await legacy.json()).toEqual(GATEWAY_DOC)
   })
   it('answers HEAD with the same bytes and no body', async () => {
     const base = await gatewayWith(GATEWAY_DOC)

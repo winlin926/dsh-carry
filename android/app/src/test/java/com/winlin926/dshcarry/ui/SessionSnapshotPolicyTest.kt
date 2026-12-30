@@ -15,6 +15,22 @@ import org.junit.Test
 
 class SessionSnapshotPolicyTest {
     @Test
+    fun skipsOnlyAnIdenticalValidFrameForTheSameHostAndGeneration() {
+        val meta = SnapshotMetadata(true, false, 1000)
+        val pixels = byteArrayOf(1, 2)
+        val saved = SavedFrame("host", 1, 960, 432, meta, pixels)
+        fun matches(next: SnapshotMetadata = meta, host: String = "host", generation: Long = 1L,
+                    digest: ByteArray = pixels.copyOf()) = saved.matches(host, generation, 960, 432, next, digest)
+        assertTrue(matches(meta.copy(capturedAtMs = 2000)))
+        assertFalse(matches(meta.copy(capturedAtMs = 1001 + SessionSnapshotPolicy.TTL_MS)))
+        assertFalse(matches(meta.copy(themeDark = false)))
+        assertFalse(matches(meta.copy(portrait = true)))
+        assertFalse(matches(host = "other"))
+        assertFalse(matches(generation = 2))
+        assertFalse(matches(digest = byteArrayOf(1, 3)))
+    }
+
+    @Test
     fun validatesThemeOrientationAndTtlStrictly() {
         val now = 1_700_000_000_000L
         val fresh = SnapshotMetadata(themeDark = true, portrait = true, capturedAtMs = now - 60_000L)

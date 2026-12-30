@@ -201,7 +201,7 @@ export function MainConnectionCard(props: MainConnectionCardProps): React.ReactE
   const placeholder = !state.enabled
     ? domainBlocked
       ? text('选择仅使用局域网，或配置外网域名', 'Choose LAN only or set a public domain')
-      : text('开启连接后，用手机扫码配对', 'Enable the connection to pair a phone')
+      : text('开启远程后，用手机扫码配对', 'Enable remote control to pair a phone')
     : confirmedDomainFailure || relayDisconnected
       ? text('已停用外网二维码', 'The public QR was withdrawn')
       : expired && pending

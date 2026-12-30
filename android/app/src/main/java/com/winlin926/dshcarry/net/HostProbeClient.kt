@@ -1,5 +1,7 @@
 package com.winlin926.dshcarry.net
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.ConnectException
@@ -8,12 +10,10 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /** Outcome of one liveness probe. Timeouts are deliberately distinct from a confirmed offline host. */
 enum class ProbeOutcome { ONLINE, OFFLINE, UNKNOWN }
@@ -57,47 +57,60 @@ internal class HttpProbeCall(
 ) : ProbeCall {
     private val cancelled = AtomicBoolean(false)
 
-    @Volatile
-    private var connection: HttpURLConnection? = null
+    private val connection = AtomicReference<HttpURLConnection?>()
 
-    override fun cancel() {
-        cancelled.set(true)
-        val active = connection ?: return
+    private fun disconnect() {
         try {
-            active.disconnect()
+            connection.getAndSet(null)?.disconnect()
         } catch (_: Exception) {
             // Best effort: the read/connect timeout still bounds the call.
         }
     }
 
+    override fun cancel() {
+        cancelled.set(true)
+        disconnect()
+    }
+
+    private fun open(method: String, connectMs: Int, readMs: Int): HttpURLConnection {
+        val opened = URL("$origin/.well-known/dsh-remote").openConnection() as HttpURLConnection
+        opened.connectTimeout = connectMs
+        opened.readTimeout = readMs
+        opened.instanceFollowRedirects = false
+        opened.useCaches = false
+        opened.requestMethod = method
+        if (method == "GET") opened.setRequestProperty("Accept", "application/json")
+        opened.setRequestProperty("X-DSH-Probe", "1")
+        connection.set(opened)
+        return opened
+    }
+
+    /** Connect and time one HTTP response header round-trip on the established socket. */
+    private fun measure(opened: HttpURLConnection): Pair<Int, Long>? {
+        if (cancelled.get()) return null
+        opened.connect()
+        if (cancelled.get()) return null
+        val startedAt = System.nanoTime()
+        val code = opened.responseCode
+        val elapsedMs = ((System.nanoTime() - startedAt + 500_000L) / 1_000_000L).coerceAtLeast(1L)
+        return if (cancelled.get()) null else code to elapsedMs
+    }
+
     override fun execute(): ProbeResult {
         if (cancelled.get()) return ProbeResult.OFFLINE
-        var active: HttpURLConnection? = null
         return try {
-            val opened = URL("$origin/.well-known/dsh-remote").openConnection() as? HttpURLConnection
-                ?: return ProbeResult.OFFLINE
-            active = opened
-            connection = opened
-            if (cancelled.get()) return ProbeResult.OFFLINE
-            opened.connectTimeout = connectTimeoutMs
-            opened.readTimeout = readTimeoutMs
-            opened.instanceFollowRedirects = false
-            opened.useCaches = false
-            opened.requestMethod = "GET"
-            opened.setRequestProperty("Accept", "application/json")
-            // Deliberately keep the platform default TLS socket factory and hostname verifier.
-            val startedAt = System.nanoTime()
-            val code = opened.responseCode
-            val elapsedMs = ((System.nanoTime() - startedAt + 500_000L) / 1_000_000L).coerceAtLeast(0L)
-            when {
-                cancelled.get() -> ProbeResult.OFFLINE
-                code == HttpURLConnection.HTTP_OK -> {
-                    val document = discoveryDocument(opened) ?: return ProbeResult.OFFLINE
-                    val identity = discoveryFingerprint(document) ?: return ProbeResult.OFFLINE
-                    ProbeResult(online = true, latencyMs = elapsedMs, fingerprint = identity, discovery = document)
-                }
-                else -> ProbeResult.OFFLINE
+            val opened = open("GET", connectTimeoutMs, readTimeoutMs)
+            val (code, elapsedMs) = measure(opened) ?: return ProbeResult.OFFLINE
+            if (code != HttpURLConnection.HTTP_OK) return ProbeResult.OFFLINE
+            val document = discoveryDocument(opened) ?: return ProbeResult.OFFLINE
+            val identity = discoveryFingerprint(document) ?: return ProbeResult.OFFLINE
+            val latencyMs = if (elapsedMs in WARM_RESAMPLE_MIN_MS..WARM_RESAMPLE_MAX_MS && !cancelled.get()) {
+                confirmWarmMs(elapsedMs)
+            } else {
+                elapsedMs
             }
+            if (cancelled.get()) return ProbeResult.OFFLINE
+            ProbeResult(online = true, latencyMs = latencyMs, fingerprint = identity, discovery = document)
         } catch (_: SocketTimeoutException) {
             // A slow public tunnel or cold TLS handshake does not prove the host is offline.
             ProbeResult.UNKNOWN
@@ -109,15 +122,32 @@ internal class HttpProbeCall(
             // DNS/TLS/protocol failures can be transient or caused by an intermediary; never dim as offline.
             ProbeResult.UNKNOWN
         } finally {
-            connection = null
-            if (active != null) {
-                try {
-                    active.disconnect()
-                } catch (_: Exception) {
-                    // Ignore cleanup failures.
-                }
-            }
+            disconnect()
         }
+    }
+
+    /** Confirm a wake-spike reading once on the now-awake link via zero-body HEAD. */
+    private fun confirmWarmMs(firstMs: Long): Long = try {
+        val followUp = open(
+            "HEAD",
+            minOf(connectTimeoutMs, WARM_RESAMPLE_TIMEOUT_MS),
+            minOf(readTimeoutMs, WARM_RESAMPLE_TIMEOUT_MS),
+        )
+        val result = measure(followUp)
+        try {
+            followUp.inputStream?.close()
+        } catch (_: Exception) {
+            // Best effort stream drain.
+        }
+        if (result != null && result.first == HttpURLConnection.HTTP_OK) minOf(firstMs, result.second) else firstMs
+    } catch (_: Exception) {
+        firstMs
+    }
+
+    companion object {
+        private const val WARM_RESAMPLE_MIN_MS = 50L
+        private const val WARM_RESAMPLE_MAX_MS = 1_000L
+        private const val WARM_RESAMPLE_TIMEOUT_MS = 2_000
     }
 }
 
@@ -138,15 +168,10 @@ class HostProbeClient(
     maxConcurrency: Int = DEFAULT_MAX_CONCURRENCY,
 ) : AutoCloseable {
     private val lifecycleLock = Any()
-    private val threadSeq = AtomicInteger(0)
     private var closed = false
     private val activeBatches = ConcurrentHashMap.newKeySet<ProbeBatch>()
-    private val executor: ExecutorService = Executors.newFixedThreadPool(
-        maxConcurrency,
-        ThreadFactory { runnable ->
-            Thread(runnable, "dsh-host-probe-${threadSeq.incrementAndGet()}").apply { isDaemon = true }
-        },
-    )
+    // Keep the per-screen limit without retaining dedicated workers behind the session.
+    private val executor = Dispatchers.IO.limitedParallelism(maxConcurrency).asExecutor()
 
     /**
      * Probes [rawOrigins] with at most maxConcurrency requests in flight.
@@ -167,18 +192,17 @@ class HostProbeClient(
         return batch
     }
 
-    /** Cancels every active batch and stops the worker pool. Idempotent. */
+    fun cancelAll() {
+        for (batch in activeBatches) batch.cancel()
+    }
+
+    /** Reject future probes and let queued work finish on its cancelled fast path. */
     override fun close() {
-        val batches: List<ProbeBatch>
         synchronized(lifecycleLock) {
             if (closed) return
             closed = true
-            batches = activeBatches.toList()
-            activeBatches.clear()
         }
-        for (batch in batches) batch.cancel()
-        // Let already-queued tasks run their cancelled fast-path so every batch can finish unwinding.
-        executor.shutdown()
+        cancelAll()
     }
 
     inner class ProbeBatch internal constructor(private val onResult: (String, ProbeResult) -> Unit) {
@@ -256,7 +280,7 @@ class HostProbeClient(
             if (!cancelled.compareAndSet(false, true)) return
             // Let any callback that already passed the cancelled check finish before cancel() returns.
             synchronized(callbackLock) { }
-            for (call in calls.toList()) {
+            for (call in calls) {
                 try {
                     call.cancel()
                 } catch (_: Exception) {

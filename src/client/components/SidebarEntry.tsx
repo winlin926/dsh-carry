@@ -1,5 +1,13 @@
 import * as React from 'react'
-import { clientText, command, remoteRuntime, when, type ClientLocale, type ServicePairing } from '../model.js'
+import {
+  clientText,
+  command,
+  remoteRuntime,
+  requestManage,
+  when,
+  type ClientLocale,
+  type ServicePairing,
+} from '../model.js'
 import { mobileSession } from '../mobile-session.js'
 import { RemoteControlPanel, type PanelProps } from '../RemoteControlPanel.js'
 import { isRemotePanelMounted, subscribeRemotePanelMounted } from '../useRemotePanel.js'
@@ -7,6 +15,8 @@ import { PanelIcon, useText } from './Primitives.js'
 
 export interface Waiting {
   enabled: boolean
+  busy?: boolean
+  revision?: number
   node: { name: string; fingerprint: string; fingerprintGroups: string }
   requests: Array<{ id: string; name: string; via: 'lan' | 'public'; nodeConfirmed: boolean; expiresAt: number }>
   servicePairings?: ServicePairing[]
@@ -18,28 +28,62 @@ function canCheckPairings(): boolean {
     : !isRemotePanelMounted()
 }
 
-/** The panel polls only in the foreground. Hidden pages need just the lightweight requests endpoint. */
-export function watchLocalPairings(check: () => void): (() => void) | undefined {
+/** Only an enabled gateway can receive requests. Older hosts lack the revision-based wait. */
+export function watchLocalPairings(
+  check: (signal: AbortSignal, since?: number) => Promise<Waiting>,
+  receive: (state: Waiting) => void,
+) {
   if ((globalThis as { __DSH_REMOTE_CONTROL__?: boolean }).__DSH_REMOTE_CONTROL__ === true) return
-  let timer: ReturnType<typeof setInterval> | undefined
-  const sync = () => {
-    clearInterval(timer)
-    if (!canCheckPairings()) return
-    if (!document.hidden) check()
-    timer = setInterval(
-      () => {
-        if (canCheckPairings()) check()
-      },
-      document.hidden ? 10_000 : 2500,
-    )
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let current: AbortController | undefined
+  const cancel = () => {
+    clearTimeout(timer)
+    timer = undefined
+    current?.abort()
+    current = undefined
   }
-  sync()
-  document.addEventListener('visibilitychange', sync)
-  const unsubscribePanel = subscribeRemotePanelMounted(sync)
-  return () => {
-    clearInterval(timer)
-    document.removeEventListener('visibilitychange', sync)
-    unsubscribePanel()
+  const read = async (since?: number) => {
+    timer = undefined
+    if (!canCheckPairings()) return
+    const controller = new AbortController()
+    current = controller
+    let next: Waiting | undefined
+    try {
+      next = await check(controller.signal, since)
+    } catch {
+      // A restarted Host or a legacy version needs a new baseline.
+    } finally {
+      if (current === controller) current = undefined
+    }
+    if (controller.signal.aborted || !canCheckPairings()) return
+    if (next) {
+      if (since === undefined || next.revision !== since || !next.enabled) receive(next)
+      if (!next.enabled && !next.busy) return
+    }
+    const revision = next?.enabled ? next.revision : undefined
+    const delay = revision !== undefined ? 250 : document.hidden ? 10_000 : 2500
+    timer = setTimeout(() => void read(revision), delay)
+  }
+  const refresh = () => {
+    cancel()
+    void read()
+  }
+  // When remote control is active and already waiting, refocusing the window does not interrupt the wait.
+  const onFocus = () => {
+    if (!current && timer === undefined) void read()
+  }
+  refresh()
+  document.addEventListener('visibilitychange', refresh)
+  window.addEventListener('focus', onFocus)
+  const unsubscribePanel = subscribeRemotePanelMounted(refresh)
+  return {
+    refresh,
+    stop() {
+      cancel()
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', onFocus)
+      unsubscribePanel()
+    },
   }
 }
 
@@ -302,30 +346,18 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
     }
   }, [open])
 
-  const checking = React.useRef<{ hidden: boolean } | null>(null)
+  const watcher = React.useRef<ReturnType<typeof watchLocalPairings>>(undefined)
   const notifiedIds = React.useRef(new Set<string>())
-  const check = React.useCallback(async () => {
-    if (!canCheckPairings() || checking.current?.hidden === document.hidden) return
-    const request = { hidden: document.hidden }
-    checking.current = request
-    try {
-      const next = (await command({ action: 'requests' }, locale)) as unknown as Waiting
-      if (checking.current !== request || request.hidden !== document.hidden) return
-      notifyPendingPairings(next, notifiedIds.current, locale)
-      if (!document.hidden && !isRemotePanelMounted()) setWaiting(next)
-    } catch {
-      /* the Host is restarting: ask again on the next tick */
-    } finally {
-      if (checking.current === request) checking.current = null
-    }
-  }, [locale])
   React.useEffect(() => {
-    const stop = watchLocalPairings(check)
-    return () => {
-      checking.current = null
-      stop?.()
-    }
-  }, [check])
+    watcher.current = watchLocalPairings(
+      (signal, since) => requestManage<Waiting>({ action: 'requests', since }, locale, { signal }),
+      (next) => {
+        notifyPendingPairings(next, notifiedIds.current, locale)
+        if (!document.hidden) setWaiting(next)
+      },
+    )
+    return () => watcher.current?.stop()
+  }, [locale])
 
   const label = text('远程控制', 'Remote Control')
   const pending = waiting.requests.length > 0 || (waiting.servicePairings?.length ?? 0) > 0
@@ -405,7 +437,7 @@ export function SidebarEntry({ manager, locale }: PanelProps): React.ReactElemen
         waiting={waiting}
         locale={locale}
         onDone={() => {
-          void check()
+          watcher.current?.refresh()
         }}
       />
     </>

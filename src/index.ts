@@ -158,6 +158,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     try {
       pushService = new WebPushService({
         storageDir: storage,
+        context: ready,
         resolveProxy: () => activeController.resolveOutboundProxy(),
         proxyFetchImpl: pushProxyFetch,
         onError: (failure) =>
@@ -172,7 +173,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     }
     const manage = createManageHandler(() => activeController)
     let scopeDisposed = false
-    let detachPush: (() => void) | undefined
     let detachServiceWatch: (() => void) | undefined
     let teardownPromise: Promise<void> | undefined
     const isScopeInactive = (): boolean => disposed || scopeDisposed || !ready.get('webServer')
@@ -181,15 +181,13 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
       scopeDisposed = true
       detachServiceWatch?.()
       detachServiceWatch = undefined
-      detachPush?.()
-      detachPush = undefined
       activeController?.markDisposed()
       if (controller === activeController) controller = undefined
       teardownPromise = (async () => {
         try {
           await activeController?.stop({ persist: false })
         } finally {
-          pushService?.dispose()
+          pushService?.stop()
           const proxy = cachedPushProxy?.client
           cachedPushProxy = undefined
           if (proxy) void proxy.close().catch(() => undefined)
@@ -266,8 +264,18 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
           return
         }
         try {
-          json(res, 200, await manage(await body(req), true))
+          const input = await body(req)
+          let signal = peer?.signal
+          if (input.action === 'requests' && typeof input.since === 'number') {
+            if (res.destroyed) return
+            const wait = new AbortController()
+            res.once('close', () => wait.abort())
+            signal = signal ? AbortSignal.any([signal, wait.signal]) : wait.signal
+          }
+          const result = await manage(input, true, undefined, undefined, { signal })
+          if (!res.destroyed) json(res, 200, result)
         } catch (failure) {
+          if (res.destroyed) return
           if (failure instanceof LocalizedManageError) {
             json(res, failure.status, failure.toPayload())
           } else {
@@ -276,13 +284,6 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         }
       }
 
-      ready.effect(() => {
-        detachPush = pushService?.attach(ready)
-        return () => {
-          detachPush?.()
-          detachPush = undefined
-        }
-      }, 'remote-control web push')
       ready.effect(
         () =>
           ready.webServer.register({
@@ -314,10 +315,16 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
                 )
               try {
                 const input = await request.json()
-                return Response.json(await manage(input as Record<string, unknown>, true), {
-                  headers: { 'cache-control': 'no-store' },
-                })
+                return Response.json(
+                  await manage(input as Record<string, unknown>, true, undefined, undefined, {
+                    signal: request.signal,
+                  }),
+                  {
+                    headers: { 'cache-control': 'no-store' },
+                  },
+                )
               } catch (failure) {
+                if (request.signal.aborted) return new Response(null, { status: 499 })
                 if (failure instanceof LocalizedManageError) {
                   return Response.json(failure.toPayload(), { status: failure.status })
                 }

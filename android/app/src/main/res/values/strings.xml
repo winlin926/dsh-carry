@@ -56,7 +56,7 @@
     <string name="device_scan_hint">Scan the pairing code on your computer</string>
     <string name="device_or">or</string>
     <string name="hostlist_scan_action">Scan to add</string>
-    <string name="hostlist_guide_step_1">On your computer, open &lt;b&gt;Remote Control&lt;/b&gt; → &lt;b&gt;Connection &amp; Devices&lt;/b&gt; and select &lt;b&gt;Enable&lt;/b&gt;.</string>
+    <string name="hostlist_guide_step_1">On your computer, open &lt;b&gt;Remote Control&lt;/b&gt; → &lt;b&gt;Connection &amp; Devices&lt;/b&gt; and select &lt;b&gt;Enable remote control&lt;/b&gt;.</string>
     <string name="hostlist_guide_step_2">On your phone, tap &lt;b&gt;Scan to add&lt;/b&gt; and scan the QR code on your computer.</string>
     <string name="hostlist_guide_step_3">Check the device name and allow pairing on the computer. Your session opens automatically.</string>
     <string name="hostlist_background_keepalive_no_host">Connect to a computer first.</string>

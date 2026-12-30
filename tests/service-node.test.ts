@@ -669,7 +669,6 @@ describe('service node tunnel', () => {
       upstreamCookie: () => 'session=host-cookie-secret',
       manage: async () => ({}),
       index: async () => '<head></head>',
-      boot: () => '',
       relayDevice: (value) => (value === 'bound-mark' ? mark : undefined),
       direct: {
         offer: async () => {
@@ -1932,6 +1931,35 @@ describe('tunnel protocol validation', () => {
     )
     expect(hello.frame).toMatchObject({ t: 'hello', tunnelProtocol: 2, capabilities: ['http'] })
     expectInvalid({ t: 'hello', hostId: 'h', version: '1', tunnelProtocol: 2, capabilities: [1] })
+  })
+
+  it('answers relay heartbeats without duplicating them and resumes pinging a silent relay', async () => {
+    const storage = await folder()
+    const fake = await startFakeNode()
+    const upstream = await startUpstream()
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      let now = Date.now()
+      const fixture = serviceNode(fake.origin, storage, upstream.port, { now: () => now })
+      await fixture.start()
+      const tunnel = await fake.waitTunnel()
+      await tunnel.waitFrame('hello')
+      await tunnel.waitFrame('ping')
+      for (let i = 0; i < 3; i++) {
+        tunnel.send({ t: 'ping', at: now })
+        await tunnel.waitFrame('pong')
+        now += 20_000
+        vi.advanceTimersByTime(20_000)
+      }
+      now += 20_000
+      vi.advanceTimersByTime(20_000)
+      const resumed = await tunnel.waitFrame('ping')
+      expect(resumed.frame.at).toBe(now)
+      expect(tunnel.framesOf('ping')).toHaveLength(2)
+      await fixture.node.stop()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('drops a single FRAME_INVALID frame without terminating the tunnel', async () => {

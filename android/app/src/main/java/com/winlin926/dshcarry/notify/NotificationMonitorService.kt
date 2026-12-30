@@ -21,13 +21,8 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.engine.GeckoRuntimeHolder
 import com.winlin926.dshcarry.ui.SessionWebViewActivity
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -36,25 +31,24 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Every poll POSTs `pushHeartbeat` to the host's manage endpoint with the WebView cookie for that
  * exact origin, feeds the returned snapshot into [AttentionTracker], and only posts approval/task
  * notifications while the app is in the background. No push SDK, no custom TLS trust, no logging
- * of cookies/URLs/bodies. Only an explicit revocation stops monitoring. Transient failures,
- * including ordinary proxy denials, retry with 6s -> 12s -> 24s -> 30s backoff.
+ * of cookies/URLs/bodies. Only an explicit revocation stops monitoring. A lost network suspends requests until connectivity returns.
  */
 class NotificationMonitorService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var notificationManager: NotificationManager? = null
     private lateinit var prefs: NotificationPrefs
-    private var executor: ExecutorService? = null
+    private val store by lazy { HostStore(applicationContext) }
+    private val executor = Dispatchers.IO.asExecutor()
 
-    @Volatile
     private var destroyed = false
 
     // Everything below is touched on the main thread only (plus mainHandler-posted callbacks).
     private var monitoring = false
     private var activeOrigin: String? = null
     private var tracker = AttentionTracker()
-    private var generation = 0
-    private var requestInFlight = false
-    private var pollNowRequested = false
+    private var activeCall: NotificationHeartbeat? = null
+    private var revision: Long? = null
+    private var network: Network? = null
     private val pollPolicy = NotificationPollPolicy()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -65,9 +59,6 @@ class NotificationMonitorService : Service() {
         super.onCreate()
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
         prefs = NotificationPrefs(this)
-        executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "dsh-carry-notify").apply { isDaemon = true }
-        }
         runningInstance = this
         createNotificationChannels()
         registerNetworkCallback()
@@ -96,7 +87,7 @@ class NotificationMonitorService : Service() {
             stopMonitoringAndSelf()
             return START_NOT_STICKY
         }
-        val record = HostStore(applicationContext).findByOriginOrRoute(savedOrigin)
+        val record = store.findByOriginOrRoute(savedOrigin)
         if (record == null) {
             prefs.clear()
             stopMonitoringAndSelf(clearPausedNotice = true)
@@ -125,21 +116,13 @@ class NotificationMonitorService : Service() {
 
         monitoring = true
         activeOrigin = origin
-        generation++
         tracker = AttentionTracker()
         pollPolicy.reset()
-        pollNowRequested = false
-        // Drop notifications that belonged to a previous target/run; a stale in-flight result is ignored by generation.
+        cancelRequest()
         cancelNotification(NOTIFICATION_ID_APPROVAL)
         cancelNotification(NOTIFICATION_ID_TASK)
         cancelNotification(NOTIFICATION_ID_PAUSED)
-        if (appVisible.get()) cancelNotification(NOTIFICATION_ID_APPROVAL)
-        mainHandler.removeCallbacks(pollRunnable)
-        if (requestInFlight) {
-            pollNowRequested = true
-        } else {
-            schedulePoll(0L)
-        }
+        schedulePoll(0L)
         return START_STICKY
     }
 
@@ -182,7 +165,7 @@ class NotificationMonitorService : Service() {
     private fun handleRevoked() {
         val origin = activeOrigin
         if (origin != null && origin == prefs.getHostOrigin()) {
-            HostStore(applicationContext).setRevoked(origin, true)
+            store.setRevoked(origin, true)
             prefs.clear()
         }
         stopMonitoringAndSelf(clearPausedNotice = true)
@@ -198,9 +181,7 @@ class NotificationMonitorService : Service() {
 
     private fun stopMonitoringAndSelf(clearPausedNotice: Boolean = true) {
         monitoring = false
-        generation++
-        pollNowRequested = false
-        mainHandler.removeCallbacks(pollRunnable)
+        cancelRequest()
         cancelAllNotifications(includePaused = clearPausedNotice)
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -211,19 +192,24 @@ class NotificationMonitorService : Service() {
     }
 
     private fun registerNetworkCallback() {
-        if (networkCallback != null) return
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                mainHandler.post {
-                    if (destroyed || !monitoring) return@post
-                    pollPolicy.onNetworkAvailable()
-                    requestPollNow()
-                }
+            override fun onAvailable(next: Network) {
+                if (network == next) return
+                network = next
+                pollPolicy.onNetworkAvailable()
+                requestPollNow()
+            }
+
+            override fun onLost(previous: Network) {
+                if (network != previous) return
+                network = null
+                cancelRequest()
             }
         }
         try {
-            cm.registerDefaultNetworkCallback(callback)
+            network = cm.activeNetwork
+            cm.registerDefaultNetworkCallback(callback, mainHandler)
             connectivityManager = cm
             networkCallback = callback
         } catch (_: RuntimeException) {
@@ -242,17 +228,20 @@ class NotificationMonitorService : Service() {
         connectivityManager = null
     }
 
+    private fun cancelRequest() {
+        mainHandler.removeCallbacks(pollRunnable)
+        activeCall?.cancel()
+        activeCall = null
+        revision = null
+    }
+
     private fun requestPollNow() {
-        if (destroyed || !monitoring) return
-        if (requestInFlight) {
-            pollNowRequested = true
-            return
-        }
+        cancelRequest()
         schedulePoll(0L)
     }
 
     private fun schedulePoll(delayMs: Long) {
-        if (destroyed || !monitoring) return
+        if (destroyed || !monitoring || (networkCallback != null && network == null)) return
         mainHandler.removeCallbacks(pollRunnable)
         if (delayMs <= 0L) {
             mainHandler.post(pollRunnable)
@@ -262,9 +251,8 @@ class NotificationMonitorService : Service() {
     }
 
     private fun startRequest() {
-        if (destroyed || !monitoring || requestInFlight) return
+        if (destroyed || !monitoring || activeCall != null) return
         val origin = activeOrigin ?: return
-        val store = HostStore(applicationContext)
         val record = store.findByOriginOrRoute(origin)
         if (record == null || store.isRevoked(origin)) {
             prefs.clear()
@@ -281,116 +269,26 @@ class NotificationMonitorService : Service() {
             }
             return
         }
-        val exec = executor ?: return
-        if (exec.isShutdown) return
-        val requestGeneration = generation
+        val call = NotificationHeartbeat()
+        activeCall = call
         val visible = appVisible.get()
-        requestInFlight = true
-        try {
-            exec.execute {
-                // Read only this origin's engine cookies off the main thread without spawning GeckoRuntime on cold restarts.
-                val cookie = GeckoRuntimeHolder.getCookieHeader(origin, allowRuntimeBoot = false)
-                val result = if (cookie.isNullOrBlank()) {
-                    if (!GeckoRuntimeHolder.isRuntimeInitialized()) {
-                        HeartbeatResult.SessionRequired
-                    } else {
-                        HeartbeatResult.Failure
-                    }
-                } else {
-                    sendHeartbeat(origin, cookie, visible)
-                }
-                mainHandler.post { onHeartbeatResult(requestGeneration, result) }
+        val since = revision
+        executor.execute {
+            val cookie = GeckoRuntimeHolder.getCookieHeader(origin, allowRuntimeBoot = false)
+            val result = when {
+                !cookie.isNullOrBlank() -> call.execute(origin, cookie, visible, since)
+                !GeckoRuntimeHolder.isRuntimeInitialized() -> HeartbeatResult.SessionRequired
+                else -> HeartbeatResult.Failure
             }
-        } catch (_: RuntimeException) {
-            requestInFlight = false
+            mainHandler.post {
+                if (activeCall === call) onHeartbeatResult(result)
+            }
         }
     }
 
-    private fun sendHeartbeat(origin: String, cookie: String, visible: Boolean): HeartbeatResult {
-        var connection: HttpURLConnection? = null
-        return try {
-            val url = URL(origin + MANAGE_PATH)
-            connection = url.openConnection() as? HttpURLConnection ?: return HeartbeatResult.Failure
-            connection.requestMethod = "POST"
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.connectTimeout = REQUEST_TIMEOUT_MS
-            connection.readTimeout = REQUEST_TIMEOUT_MS
-            connection.doOutput = true
-            connection.doInput = true
-            connection.setRequestProperty("Content-Type", "application/json")
-            connection.setRequestProperty("Accept", "application/json")
-            connection.setRequestProperty("Origin", origin)
-            connection.setRequestProperty("Cookie", cookie)
-            val body = (if (visible) HEARTBEAT_VISIBLE else HEARTBEAT_HIDDEN).toByteArray(Charsets.UTF_8)
-            connection.setFixedLengthStreamingMode(body.size)
-            connection.outputStream.use { it.write(body) }
-            val code = connection.responseCode
-            if (NotificationPollPolicy.explicitlyRevoked(code, connection.getHeaderField("X-DSH-Access"))) {
-                HeartbeatResult.Revoked
-            } else if (code == HttpURLConnection.HTTP_OK) {
-                val text = readLimited(connection.inputStream) ?: return HeartbeatResult.Failure
-                val snapshot = parseSnapshot(text) ?: return HeartbeatResult.Failure
-                HeartbeatResult.Success(snapshot)
-            } else {
-                // 401, 404, 429, 5xx and redirects are ordinary failures: back off and retry.
-                HeartbeatResult.Failure
-            }
-        } catch (_: Exception) {
-            // Network/TLS failures retry with backoff. Deliberately no logging of URLs, cookies or bodies.
-            HeartbeatResult.Failure
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
-    private fun readLimited(input: InputStream): String? {
-        return try {
-            input.use { stream ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(4096)
-                while (true) {
-                    val read = stream.read(buffer)
-                    if (read < 0) break
-                    if (out.size() + read > MAX_RESPONSE_BYTES) return null
-                    out.write(buffer, 0, read)
-                }
-                out.toByteArray().toString(Charsets.UTF_8)
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseSnapshot(text: String): AttentionTracker.Snapshot? {
-        return try {
-            val root = JSONObject(text)
-            if (!root.optBoolean("ok", false)) return null
-            val pending = root.optJSONObject("pendingAttention") ?: return null
-            val approvals = pending.optInt("approvals", 0)
-            val questions = pending.optInt("questions", 0)
-            val endedAt = when (val raw = pending.opt("lastTurnEndedAt")) {
-                is Number -> raw.toLong()
-                is String -> raw.toLongOrNull()
-                else -> null
-            }
-            val kind = pending.optString("lastTurnEndKind", "").takeIf { it.isNotBlank() }
-            AttentionTracker.Snapshot(approvals, questions, endedAt, kind)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun onHeartbeatResult(resultGeneration: Int, result: HeartbeatResult) {
-        requestInFlight = false
-        if (destroyed) return
-        if (resultGeneration != generation || !monitoring) {
-            if (monitoring) {
-                pollNowRequested = false
-                schedulePoll(0L)
-            }
-            return
-        }
+    private fun onHeartbeatResult(result: HeartbeatResult) {
+        activeCall = null
+        revision = (result as? HeartbeatResult.Success)?.revision
         val outcome = when (result) {
             HeartbeatResult.Revoked -> NotificationPollPolicy.PollOutcome.Revoked
             HeartbeatResult.SessionRequired -> NotificationPollPolicy.PollOutcome.SessionRequired
@@ -401,12 +299,11 @@ class NotificationMonitorService : Service() {
                     pendingCount = result.snapshot.approvals.coerceAtLeast(0) + result.snapshot.questions.coerceAtLeast(0),
                     hasNewEvents = hasNewEvents,
                     appVisible = appVisible.get(),
+                    supportsWait = revision != null,
                 )
             }
         }
-        val pollNow = pollNowRequested
-        pollNowRequested = false
-        when (val action = pollPolicy.decide(outcome, pollNowRequested = pollNow)) {
+        when (val action = pollPolicy.decide(outcome)) {
             NotificationPollPolicy.NextAction.StopRevoked -> handleRevoked()
             NotificationPollPolicy.NextAction.PauseNeedsSession -> handleSessionRequired()
             is NotificationPollPolicy.NextAction.Schedule -> schedulePoll(action.delayMs)
@@ -597,14 +494,9 @@ class NotificationMonitorService : Service() {
     override fun onDestroy() {
         destroyed = true
         monitoring = false
-        generation++
         mainHandler.removeCallbacksAndMessages(null)
         unregisterNetworkCallback()
-        try {
-            executor?.shutdownNow()
-        } catch (_: RuntimeException) {
-        }
-        executor = null
+        cancelRequest()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: RuntimeException) {
@@ -614,13 +506,6 @@ class NotificationMonitorService : Service() {
         cancelAllNotifications(includePaused = false)
         if (runningInstance === this) runningInstance = null
         super.onDestroy()
-    }
-
-    private sealed interface HeartbeatResult {
-        data class Success(val snapshot: AttentionTracker.Snapshot) : HeartbeatResult
-        data object Revoked : HeartbeatResult
-        data object SessionRequired : HeartbeatResult
-        data object Failure : HeartbeatResult
     }
 
     companion object {
@@ -639,11 +524,6 @@ class NotificationMonitorService : Service() {
         const val NOTIFICATION_ID_TASK = 1003
         const val NOTIFICATION_ID_PAUSED = 1004
 
-        private const val MANAGE_PATH = "/api/dsh-remote-connect/manage"
-        private const val REQUEST_TIMEOUT_MS = 5_000
-        private const val MAX_RESPONSE_BYTES = 64 * 1024
-        private const val HEARTBEAT_VISIBLE = "{\"action\":\"pushHeartbeat\",\"visible\":true}"
-        private const val HEARTBEAT_HIDDEN = "{\"action\":\"pushHeartbeat\",\"visible\":false}"
         private const val REQUEST_OPEN_APPROVAL = 1
         private const val REQUEST_OPEN_TASK = 2
         private const val REQUEST_OPEN_STATUS = 3
@@ -658,7 +538,7 @@ class NotificationMonitorService : Service() {
         /** Activity onResume -> true, onPause -> false. Thread-safe; cancels approval alerts when foregrounded. */
         @JvmStatic
         fun setAppVisible(visible: Boolean) {
-            appVisible.set(visible)
+            if (appVisible.getAndSet(visible) == visible) return
             runningInstance?.onAppVisibilityChanged(visible)
         }
 

@@ -24,10 +24,12 @@
 ## Quick start
 
 1. On your computer, open **Plugins → Add Plugin** in DSH, install [`@winlin926/dsh-carry`](https://awesome-dsh-plugin.com/p/winlin926/dsh-carry/), and restart DSH.
-2. Connect both devices to the same Wi-Fi. Open **Remote Control → Connection & Devices** and click **Enable**. When **Same Wi-Fi only** appears, scan with your phone camera to open a browser, or tap **Add device → Scan to add** in the [Android app](#android-app).
+2. Connect both devices to the same Wi-Fi. Open **Remote Control → Connection & Devices** and click **Enable remote control**. When **Same Wi-Fi only** appears, scan with your phone camera to open a browser, or tap **Add device → Scan to add** in the [Android app](#android-app).
 3. Check the device name on the computer and click **Allow**. A paired device shares your DSH permissions. Approve only your own devices and keep pairing codes and links private.
 
 The desktop panel shows **Ready to scan** in terracotta orange. When a device connects, the badge turns green and shows how many devices are online.
+
+When working only on the computer, select **Turn off remote control** to disconnect phones, close the remote port and pause push notifications. Remote control stays off after DSH restarts. Existing pairings still work when you turn it back on, except for temporary Cloudflare tunnels, which require a new scan.
 
 ![](assets/carry-en.png)
 

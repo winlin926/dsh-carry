@@ -1,9 +1,9 @@
 import { GatewayTransitions, type GatewaySession } from './gateway-transitions.js'
+import { ChangeSignal } from './changes.js'
 import { Usage } from './usage.js'
 import { join } from 'node:path'
 import { sign } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { bootScript } from '../boot.js'
 import { DirectHost } from '../direct/peer.js'
 import { Gateway } from '../gateway.js'
 import { fingerprintGroupsOf, type HostIdentity } from '../host-identity.js'
@@ -11,7 +11,7 @@ import { readLanTls, type LanTlsMaterial } from '../lan-tls.js'
 import { PairingService } from '../pairing.js'
 import { PUBLIC_PORT, PublicAccess } from '../public-access.js'
 import { PublicNodeConfig, type PublicNodeRecord } from '../public-node-config.js'
-import { discoveryRoutes, lanOrigins } from './discovery.js'
+import { LanDiscovery } from './discovery.js'
 import type { PublicNodeDiscovery } from '../public-node.js'
 import { normalizePublicUrl } from '../public-url-settings.js'
 import {
@@ -42,10 +42,9 @@ import { preferenceChange, loadPreferences, resolveHostAlias, savePreferencesFil
 import { handleSetCurrentPublicNode, type PublicNodeDeps } from './public-node-actions.js'
 import { QuickPublicCoordinator } from './quick-public-coordinator.js'
 import { installHints, type QuickPublicProvider } from './quick-public.js'
-import { RouteProbes } from './route-probe.js'
+import { monitorDomain, RouteProbes } from './route-probe.js'
 import { ServiceNodeCoordinator } from './service-node-coordinator.js'
 import {
-  PhonePanelChanges,
   pairingEntryStatus,
   projectStatusDevices,
   resolveActivePublicChannel,
@@ -110,10 +109,12 @@ export class HostController {
   private readonly transitions = new GatewayTransitions()
   private disposed = false
   private preferredLanBase: string | undefined
+  private readonly lanDiscovery = new LanDiscovery()
   private deferredDisconnect: string | undefined
   private error: LocalizedText | undefined
   private readonly routeProbes = new RouteProbes(() => this.routeTargets())
-  private readonly phonePanels = new PhonePanelChanges()
+  private readonly phonePanels = new ChangeSignal()
+  private readonly pairingChanges = new ChangeSignal()
   private readonly keepAwake: KeepAwakeController
   private readonly androidApk: AndroidApkService
   private readonly pendingPushRemovals = new Set<string>()
@@ -154,6 +155,7 @@ export class HostController {
 
     this.pairing = new PairingService({
       file: join(options.storage, 'devices.json'),
+      onRequestsChanged: () => this.pairingChanges.notify(),
       onRevoke: (id, relayClientId, fromRelay) => {
         if (this.deferredDisconnect === id) return
         this.disconnectRevoked(id, relayClientId, fromRelay)
@@ -198,6 +200,7 @@ export class HostController {
       isDisposed: () => this.disposed,
       currentPlan: () => this.activePlan,
       planNode: (plan) => this.planNode(plan),
+      onRequestsChanged: () => this.pairingChanges.notify(),
       revokeGatewayDevice: (id) => this.gateway?.revoke(id),
       log: (event, fields) => this.logServiceNode(event, fields),
     })
@@ -290,7 +293,6 @@ export class HostController {
         `[quick-public] stale Tailscale Funnel cleanup error: ${failure instanceof Error ? failure.message : String(failure)}`,
       )
     })
-    this.access.certificates.startAutoRenew()
   }
 
   async restoreConnection(): Promise<void> {
@@ -319,7 +321,8 @@ export class HostController {
 
   disposeResources(): void {
     this.phonePanels.notify()
-    this.stopMonitor()
+    this.pairingChanges.notify()
+    this.transitions.active?.stopMonitor?.()
     if (this.pushCleanupTimer) clearTimeout(this.pushCleanupTimer)
     this.pushCleanupTimer = undefined
     this.usage.dispose()
@@ -404,7 +407,7 @@ export class HostController {
   }
 
   private lanURLs() {
-    return lanOrigins(this.activePlan?.port, this.transitions.active?.lanTls?.origin, this.preferredLanBase)
+    return this.lanDiscovery.refresh(this.activePlan, this.transitions.active?.lanTls?.origin, this.preferredLanBase)
   }
 
   private discoveryDocument(): PublicNodeDiscovery {
@@ -415,7 +418,7 @@ export class HostController {
         return host.hostDisplayName()
       },
       get routes() {
-        return discoveryRoutes(host.activePlan, host.transitions.active?.lanTls?.origin, host.preferredLanBase)
+        return host.lanDiscovery.routes(host.activePlan, host.transitions.active?.lanTls?.origin, host.preferredLanBase)
       },
     }
   }
@@ -516,10 +519,6 @@ export class HostController {
     if (this.pendingPushRemovals.size) this.schedulePushCleanupRetry()
   }
 
-  private stopMonitor(): void {
-    clearInterval(this.transitions.active?.monitor)
-  }
-
   private get toleratedMiss(): boolean {
     return (
       this.activePlan?.kind === 'quick' &&
@@ -530,40 +529,36 @@ export class HostController {
     )
   }
 
-  private async probeDomain(): Promise<void> {
-    const active = this.transitions.active
-    const plan = active?.plan
-    if (!active || !plan || (plan.kind !== 'gateway' && plan.kind !== 'quick') || active.probing) return
-    active.probing = true
-    try {
-      let started = performance.now()
-      let result = await this.access.checkDomain(undefined, plan.origin, { countMiss: false })
-      if (!result.reachable && this.activePlan === plan) {
-        started = performance.now()
-        result = await this.access.checkDomain(undefined, plan.origin, { countMiss: true })
-      }
-      if (this.activePlan === plan) {
-        this.routeProbes.record(plan.origin, result, started)
-      }
-    } catch {
-      /* the check reports its own failures */
-    } finally {
-      active.probing = false
-    }
-  }
-
   private startMonitor(immediate = true): void {
     const active = this.transitions.active
-    if (!active) return
-    this.stopMonitor()
-    active.monitor = setInterval(() => void this.probeDomain(), 30_000)
-    active.monitor.unref()
-    if (immediate) void this.probeDomain()
+    const plan = active?.plan
+    if (!active || !plan || (plan.kind !== 'gateway' && plan.kind !== 'quick')) return
+    active.stopMonitor?.()
+    active.stopMonitor = monitorDomain(
+      async (signal) => {
+        let started = performance.now()
+        let result = await this.access.checkDomain(signal, plan.origin, { countMiss: false })
+        if (!result.reachable && !signal.aborted) {
+          started = performance.now()
+          result = await this.access.checkDomain(signal, plan.origin, { countMiss: true })
+        }
+        if (!signal.aborted) this.routeProbes.record(plan.origin, result, started)
+        return result.reachable
+      },
+      () => active.gateway.onlineIds().length > 0 || this.pairing.outstanding() > 0,
+      immediate,
+    )
   }
 
   private async stopGateway(restarting = false): Promise<void> {
     await this.transitions.close(restarting, () => {
       this.access.setActive(false)
+      if (!restarting) {
+        this.pushBridge?.stop()
+        this.usage.dispose()
+        this.phonePanels.notify()
+        this.pairingChanges.notify()
+      }
       this.access.setRuntimeDomain(null)
       this.pairing.invalidate()
     })
@@ -672,7 +667,7 @@ export class HostController {
             manage: this.options.onManage,
             onUsage: (channel) => this.usage.record(channel),
             index: () => this.renderIndex(),
-            boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
+            nodeVersion: this.options.nodeVersion,
             discovery: this.discoveryDocument(),
             signConnection: (statement) =>
               sign(null, Buffer.from(statement), this.options.hostIdentity.privateKey).toString('base64url'),
@@ -754,6 +749,8 @@ export class HostController {
 
         session = { gateway: next, plan: { ...plan, port: next.port }, lanTls: tls }
         this.transitions.activate(ticket, session)
+        this.pushBridge?.start()
+        this.pairingChanges.notify()
         if (!tls) this.lanTlsError = undefined
         this.access.setRuntimeDomain(publicGateway ? plan.origin : null)
         this.access.setActive(plan.kind === 'gateway')
@@ -1070,8 +1067,10 @@ export class HostController {
     this.phonePanels.notify()
   }
 
-  pushHeartbeat(deviceId: string, visible: boolean) {
-    return this.pushBridge?.heartbeat(deviceId, visible)
+  async pushHeartbeat(deviceId: string, visible: boolean, since: unknown, signal?: AbortSignal) {
+    if (this.pushBridge && typeof since === 'number')
+      return this.pushBridge.waitForAttention(deviceId, visible, since, signal)
+    return { pendingAttention: this.pushBridge?.heartbeat(deviceId, visible) }
   }
 
   async setKeepAwake(enabled: boolean): Promise<void> {
@@ -1241,16 +1240,20 @@ export class HostController {
     }
   }
 
-  requestsStatus(local: boolean) {
+  async requestsStatus(local: boolean, since?: unknown, signal?: AbortSignal) {
+    if (local && this.enabled && signal) await this.pairingChanges.wait(since, signal)
+    const requests = local ? this.pairing.requests() : []
+    const servicePairings = local ? this.serviceCoordinator.pendingPairings : []
     return {
+      ...(local && { busy: this.busy, revision: this.pairingChanges.revision }),
       enabled: this.enabled,
       node: {
         name: this.hostDisplayName(),
         fingerprint: this.options.hostIdentity.fingerprint,
         fingerprintGroups: fingerprintGroupsOf(this.options.hostIdentity.fingerprint),
       },
-      requests: local ? this.pairing.requests() : [],
-      servicePairings: local ? this.serviceCoordinator.pendingPairings : [],
+      requests,
+      servicePairings,
     }
   }
 

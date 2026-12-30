@@ -37,6 +37,7 @@ export interface RemoteDirectOptions extends DirectStreamOptions {
   localPreference?: () => RoutePreference | undefined
   network?: () => NetworkHint
   routeMemory?: RouteMemoryAccess
+  onUpstreamSample?: (ms: number) => void
   onState?: (state: {
     ready: boolean
     line: DirectRouteLine
@@ -234,6 +235,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
         if (response.status !== 204 || abort.signal.aborted) throw new Error('入口不可达。')
         const preferred = options.localPreference?.() ?? response.headers.get('x-dsh-line-preference')
         const { preferenceChanged } = selector.recordUpstreamSuccess(started, Date.now(), preferred)
+        options.onUpstreamSample?.(selector.upstreamLatencyMs!)
         // Do not poison or refresh Wi-Fi/VPN route memory on every probe while `icePaused` or `public`.
         // Record `upstream` only when preference explicitly switches to `public` or on an initial plain-cellular probe.
         if (selector.line === 'upstream') {
@@ -308,7 +310,20 @@ export function remoteDirect(options: RemoteDirectOptions) {
     helloSentAt = Date.now()
     send('hello', 'hello', controlPayload({ protocol: DIRECT_PROTOCOL, sessionId }))
     probe()
-    ticker = options.setInterval(() => probe(), 5_000)
+    startTicker()
+  }
+
+  function startTicker() {
+    if (ticker === undefined && options.visible?.() !== false) ticker = options.setInterval(() => probe(), 5_000)
+  }
+
+  function pauseProbes() {
+    if (ticker !== undefined) options.clearInterval(ticker)
+    ticker = undefined
+    if (probing !== undefined) options.clearTimeout(probing)
+    probing = undefined
+    pendingPingId = ''
+    probingUrgent = false
   }
 
   function probe(opts: { urgent?: boolean } = {}): void {
@@ -456,17 +471,14 @@ export function remoteDirect(options: RemoteDirectOptions) {
     channel = undefined
     opened = false
     sessionId = ''
-    pendingPingId = ''
+    pauseProbes()
     pendingPingStarted = 0
     helloSentAt = 0
     suspectDisconnect = false
-    probingUrgent = false
     lastDrainAt = 0
     selector.resetDirect()
-    if (ticker !== undefined) options.clearInterval(ticker)
-    if (probing !== undefined) options.clearTimeout(probing)
     if (connectTimer !== undefined) options.clearTimeout(connectTimer)
-    ticker = probing = connectTimer = undefined
+    connectTimer = undefined
     connectTimerTimeoutMs = 0
     selectLine(reason)
     streams.reset(reason)
@@ -685,6 +697,9 @@ export function remoteDirect(options: RemoteDirectOptions) {
     get line(): DirectRouteLine {
       return selector.line
     },
+    get probingUpstream() {
+      return publicProbe !== undefined
+    },
     state() {
       return {
         ready: selector.ready,
@@ -775,6 +790,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       if (!selector.isUpstreamFresh(Date.now())) void probeUpstream()
       return false
     },
+    pauseProbes,
     checkLines(networkChanged = false) {
       if (options.allowDirect?.() === false) return
       resetUpstreamBackoff()
@@ -787,6 +803,7 @@ export function remoteDirect(options: RemoteDirectOptions) {
       const fpChanged = lastKnownFingerprint !== '' && fp !== lastKnownFingerprint
       lastKnownFingerprint = fp
       if (peer && channel?.readyState === 'open') {
+        startTicker()
         if (networkChanged || fpChanged) checkOpenChannel(hint)
         else probe()
         return

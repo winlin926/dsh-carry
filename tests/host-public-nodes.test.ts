@@ -28,7 +28,6 @@ vi.mock('../src/host/quick-public.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/host/quick-public.js')>()
   return {
     ...actual,
-    detectQuickPublicTools: async () => ({}),
     openQuickPublic: async (): Promise<QuickPublicOpening> => {
       const opening = tunnel.opening
       if (!opening) throw new actual.QuickPublicError('没有可用的隧道。')

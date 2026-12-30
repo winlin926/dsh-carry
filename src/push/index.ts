@@ -30,12 +30,19 @@ export interface PushBridge {
   updatePreferences(deviceId: string, patch: Partial<PushSubscriptionPreferences>): PushStatus
   heartbeat(deviceId: string, visible: boolean): PushPendingAttention
   onDeviceRevoked(deviceId: string): void
-  attach(ctx: CordisLikeContext): () => void
-  dispose(): void
+  start(): void
+  stop(): void
+  waitForAttention(
+    deviceId: string,
+    visible: boolean,
+    since: unknown,
+    signal?: AbortSignal,
+  ): Promise<{ pendingAttention: PushPendingAttention; revision: number }>
 }
 
 export interface WebPushServiceOptions {
   storageDir: string
+  context?: CordisLikeContext
   subject?: string
   fetchImpl?: PushFetch
   lookup?: PushLookup
@@ -52,10 +59,11 @@ export class WebPushService implements PushBridge {
   readonly vapid: VapidKeys
   readonly store: SubscriptionStore
   readonly engine: WebPushEngine
-  readonly observer: SessionPushObserver
+  private current?: SessionPushObserver
+  private started = false
   private readonly now: () => number
 
-  constructor(options: WebPushServiceOptions) {
+  constructor(private readonly options: WebPushServiceOptions) {
     this.now = options.now ?? (() => Date.now())
     this.vapid = loadOrCreateVapidKeys(join(options.storageDir, VAPID_KEYS_FILE))
     this.store = new SubscriptionStore(join(options.storageDir, PUSH_SUBSCRIPTIONS_FILE))
@@ -67,7 +75,11 @@ export class WebPushService implements PushBridge {
       resolveProxy: options.resolveProxy,
       proxyFetchImpl: options.proxyFetchImpl,
     })
-    this.observer = new SessionPushObserver({
+  }
+
+  get observer() {
+    const options = this.options
+    this.current ??= new SessionPushObserver({
       store: this.store,
       engine: this.engine,
       approvalDelayMs: options.approvalDelayMs,
@@ -76,6 +88,7 @@ export class WebPushService implements PushBridge {
       now: this.now,
       onError: options.onError,
     })
+    return this.current
   }
 
   status(deviceId?: string, isSecureContext?: boolean | PushStatusOptions): PushStatus {
@@ -87,7 +100,7 @@ export class WebPushService implements PushBridge {
       secureContextRequired,
       vapidPublicKey: this.vapid.publicKey,
       ...(subscription ? { subscription } : {}),
-      pendingAttention: this.observer.getPendingAttention(),
+      pendingAttention: this.current?.getPendingAttention(),
     }
   }
 
@@ -108,19 +121,31 @@ export class WebPushService implements PushBridge {
 
   heartbeat(deviceId: string, visible: boolean): PushPendingAttention {
     this.store.recordHeartbeat(deviceId, visible, this.now())
-    return this.observer.getPendingAttention()
+    return this.current?.getPendingAttention() ?? { approvals: 0, questions: 0 }
   }
 
   onDeviceRevoked(deviceId: string): void {
     this.store.remove(deviceId)
   }
 
-  attach(ctx: CordisLikeContext): () => void {
-    return this.observer.attach(ctx)
+  async waitForAttention(deviceId: string, visible: boolean, since: unknown, signal?: AbortSignal) {
+    this.store.recordHeartbeat(deviceId, visible, this.now())
+    const observer = this.current
+    if (!observer) return { pendingAttention: { approvals: 0, questions: 0 }, revision: 0 }
+    if (signal) await observer.changes.wait(since, signal, visible ? 25_000 : 50_000)
+    return { pendingAttention: observer.getPendingAttention(), revision: observer.changes.revision }
   }
 
-  dispose(): void {
-    this.observer.dispose()
+  start() {
+    if (this.started) return
+    this.started = true
+    this.observer.attach(this.options.context)
+  }
+
+  stop() {
+    this.started = false
+    this.current?.dispose()
+    this.current = undefined
   }
 }
 

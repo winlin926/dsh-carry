@@ -71,6 +71,7 @@ export interface WebPushTarget {
 }
 
 export interface WebPushSendOptions {
+  signal?: AbortSignal
   ttl?: number
   urgency?: 'very-low' | 'low' | 'normal' | 'high'
   topic?: string
@@ -614,6 +615,7 @@ export class WebPushEngine {
       } else {
         pinnedAddresses = await this.assertPublicHost(endpointUrl)
       }
+      options.signal?.throwIfAborted()
       const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload)
       encrypted = encryptWebPushPayload(serialized, target.keys.p256dh, target.keys.auth)
       authorization = createVapidAuthHeader(endpointUrl.href, this.subject, this.vapid)
@@ -643,7 +645,9 @@ export class WebPushEngine {
       method: 'POST',
       headers,
       body: Uint8Array.from(encrypted),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+        : AbortSignal.timeout(timeoutMs),
       redirect: 'error',
     }
     try {

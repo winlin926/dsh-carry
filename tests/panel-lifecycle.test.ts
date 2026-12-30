@@ -48,6 +48,45 @@ it('keeps a completed command ahead of an older poll, rejects duplicate actions 
   expect(network).toHaveBeenCalledTimes(2)
 })
 
+it('leaves no periodic work while off and resumes polling when remote control starts', async () => {
+  vi.useFakeTimers()
+  const active = { ...panelStatus(), requests: [], expiresAt: undefined, phase: 'ready' }
+  const inactive = { ...active, enabled: false, phase: 'off', links: [] }
+  const network = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(inactive))
+    .mockResolvedValueOnce(Response.json(active))
+    .mockResolvedValueOnce(Response.json(active))
+    .mockResolvedValueOnce(Response.json({ stopped: true }))
+    .mockResolvedValueOnce(Response.json(inactive))
+  transport(network)
+  const lookup = vi.fn(manager)
+  const { result } = renderHook(() => useRemotePanel(lookup))
+  const elapse = async (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
+  await elapse(0)
+  lookup.mockClear()
+  await elapse(3_600_000)
+  expect(lookup).not.toHaveBeenCalled()
+  expect(network).toHaveBeenCalledOnce()
+  await act(async () => {
+    await result.current.act('start')
+  })
+  await elapse(5000)
+  expect(network).toHaveBeenCalledTimes(3)
+  await act(async () => {
+    await result.current.act('stop')
+  })
+  await elapse(3_600_000)
+  expect(result.current.state?.enabled).toBe(false)
+  expect(network.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).action)).toEqual([
+    'status',
+    'start',
+    'status',
+    'stop',
+    'status',
+  ])
+})
+
 it('finishes an in-flight command when the host replaces its locale service', async () => {
   const action = Promise.withResolvers<Response>()
   const state = { ...panelStatus(), expiresAt: undefined }

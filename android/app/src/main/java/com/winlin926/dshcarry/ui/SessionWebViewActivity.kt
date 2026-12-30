@@ -76,6 +76,8 @@ import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.net.LanFastProbe
 import com.winlin926.dshcarry.net.ProbeResult
 import com.winlin926.dshcarry.net.RouteReachabilityCache
+import com.winlin926.dshcarry.net.RouteSamples
+import com.winlin926.dshcarry.net.probeNetwork
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
 import com.winlin926.dshcarry.ui.SessionPagePolicy.Landing
@@ -197,7 +199,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var directLatencyMs by mutableStateOf<Long?>(null)
     private var directReady = false
     private var routePicker by mutableStateOf<HostRecord?>(null)
-    private val routeProbes = RouteProbes()
+    private val routeProbes = RouteProbes(this)
     private var routeCheck: Job? = null
     private var vpnProbe: Deferred<ProbeResult>? = null
     private val compareEntries = Runnable { compareRoutes() }
@@ -522,7 +524,7 @@ class SessionWebViewActivity : ComponentActivity() {
                     activeOrigin = activeOrigin,
                     directActive = directLatencyMs != null,
                     probes = routeProbes,
-                    onReprobe = { checkRoutes(record) },
+                    onReprobe = { checkRoutes(record, fresh = true) },
                     onDismiss = ::dismissRoutes,
                     onPick = { mode ->
                         dismissRoutes()
@@ -786,9 +788,10 @@ class SessionWebViewActivity : ComponentActivity() {
         vpnProbe = null
         val cache = RouteReachabilityCache.shared
         cache.invalidateHost(hostOrigin)
+        RouteSamples.shared.clear()
         directLatencyMs = null
         directReady = false
-        routePicker?.let { checkRoutes(it) }
+        if (foreground) routePicker?.let { checkRoutes(it, fresh = true) }
         val active = activeOrigin
         val host = if (state.needsVpnLanProbe()) store.findByOrigin(hostOrigin) else null
         if (host != null && host.allows(active) && ConnectionPolicy.isLanOrigin(host, active)) {
@@ -1413,12 +1416,22 @@ class SessionWebViewActivity : ComponentActivity() {
         checkRoutes(record)
     }
 
-    private fun checkRoutes(record: HostRecord) {
+    private fun checkRoutes(record: HostRecord, fresh: Boolean = false) {
         val direct = engine?.takeIf { directReady && record.mode == ConnectionMode.AUTO }
-        routeProbes.start(listOf(record), direct?.let { it::probeDirect })
+        routeProbes.start(listOf(record), fresh, direct?.let { it::probeDirect })
     }
 
     internal fun onDirectSample(id: Long, ms: Long?) = routeProbes.completeDirect(id, ms)
+
+    internal fun onEntryLatency(ms: Long, lan: Boolean) {
+        val active = activeOrigin
+        val transport = engine?.transport ?: return
+        if (ms <= 0 || !foreground || transport.lost || store.isRevoked(active)) return
+        val record = store.findByOrigin(hostOrigin) ?: return
+        if (lan != ConnectionPolicy.isLanOrigin(record, active) || transport.fingerprint != record.fingerprintFor(active)) return
+        RouteSamples.shared.onNetwork(probeNetwork())
+        RouteSamples.shared.recordEntry(record, active, ms)
+    }
 
     private fun dismissRoutes() {
         routePicker = null
@@ -1947,6 +1960,7 @@ class SessionWebViewActivity : ComponentActivity() {
         captureSnapshot(immediate = true)
         saveWorkspace()
         foreground = false
+        if (routePicker != null) routeProbes.cancel()
         cancelRouteCheck()
         resetBackSequence()
         AppUpdateManager.detachForegroundUi(this)
@@ -1971,7 +1985,10 @@ class SessionWebViewActivity : ComponentActivity() {
         val immediateFailover = engine?.transport?.lost == true ||
             (isLanEntry && LaunchTiming.detectNetworkState(applicationContext).shouldPauseLan())
         scheduleRouteCheck(if (immediateFailover) 0L else 500L)
+        // Resuming a suspended engine synchronously notifies us of the network and restarts the picker.
+        val epoch = networkSwitchEpoch
         engine?.onResume()
+        if (epoch == networkSwitchEpoch) routePicker?.let { checkRoutes(it) }
         if (canCaptureSnapshot()) {
             snapshots.scheduleIdleCapture(SessionSnapshotController.IDLE_INITIAL_MS) { captureSnapshot(immediate = false) }
         }

@@ -310,87 +310,79 @@ describe('pairing page', () => {
 })
 
 describe('sidebar pairing approvals', () => {
-  it('only watches on the local page, including a foreground return', () => {
+  it('sleeps when off, joins a pairing wait when enabled and cancels while the panel is open', async () => {
     vi.useFakeTimers()
     const page = Object.assign(new EventTarget(), { hidden: false })
     vi.stubGlobal('document', page)
-    const check = vi.fn()
+    vi.stubGlobal('window', page)
+    const state = {
+      enabled: false,
+      revision: 1,
+      requests: [],
+      node: { name: 'pc', fingerprint: 'fp', fingerprintGroups: 'fp' },
+    }
+    const pending = Promise.withResolvers<typeof state>()
+    const check = vi.fn(async (_signal: AbortSignal, since?: number) => (since === undefined ? state : pending.promise))
+    const receive = vi.fn()
     try {
       vi.stubGlobal('__DSH_REMOTE_CONTROL__', true)
-      expect(watchLocalPairings(check)).toBeUndefined()
-      expect(vi.getTimerCount()).toBe(0)
-      vi.advanceTimersByTime(60_000)
-      page.dispatchEvent(new Event('visibilitychange'))
+      expect(watchLocalPairings(check, receive)).toBeUndefined()
       expect(check).not.toHaveBeenCalled()
-
-      vi.stubGlobal('__DSH_REMOTE_CONTROL__', undefined)
-      const stop = watchLocalPairings(check)!
+      vi.stubGlobal('__DSH_REMOTE_CONTROL__', false)
+      const watcher = watchLocalPairings(check, receive)!
+      await vi.advanceTimersByTimeAsync(3_600_000)
       expect(check).toHaveBeenCalledTimes(1)
-      vi.advanceTimersByTime(2500)
-      expect(check).toHaveBeenCalledTimes(2)
-      page.hidden = true
-      vi.advanceTimersByTime(2500)
-      page.hidden = false
-      page.dispatchEvent(new Event('visibilitychange'))
+      state.enabled = true
+      page.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(60_000)
       expect(check).toHaveBeenCalledTimes(3)
-      stop()
-      page.dispatchEvent(new Event('visibilitychange'))
+      const [signal, since] = check.mock.calls[2]!
+      expect(since).toBe(1)
+      // Refocusing while a long poll is already active must not abort and restart it.
+      page.dispatchEvent(new Event('focus'))
+      expect(signal.aborted).toBe(false)
       expect(check).toHaveBeenCalledTimes(3)
+      setRemotePanelMounted(true)
+      expect(signal.aborted).toBe(true)
+      pending.resolve({ ...state, revision: 2 })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(receive).toHaveBeenCalledTimes(2)
+      watcher.stop()
       expect(vi.getTimerCount()).toBe(0)
     } finally {
+      setRemotePanelMounted(false)
       vi.unstubAllGlobals()
       vi.useRealTimers()
     }
   })
 
-  it('polls hidden desktops every ten seconds with permission, including while the full panel sleeps', () => {
+  it('supports legacy hosts, only watches hidden pages with permission, and notifies once', async () => {
     vi.useFakeTimers()
     const page = Object.assign(new EventTarget(), { hidden: true })
-    const notifications = { permission: 'default' }
     vi.stubGlobal('document', page)
-    vi.stubGlobal('Notification', notifications)
-    const check = vi.fn()
-    const stop = watchLocalPairings(check)!
+    vi.stubGlobal('window', page)
+    vi.stubGlobal('Notification', { permission: 'default' })
+    const check = vi.fn(async () => ({
+      enabled: true,
+      requests: [],
+      node: { name: 'pc', fingerprint: 'fp', fingerprintGroups: 'fp' },
+    }))
     try {
-      vi.advanceTimersByTime(20_000)
+      const watcher = watchLocalPairings(check, vi.fn())!
+      await vi.advanceTimersByTimeAsync(20_000)
       expect(check).not.toHaveBeenCalled()
-      notifications.permission = 'granted'
+      vi.stubGlobal('Notification', { permission: 'granted' })
       setRemotePanelMounted(true)
-      vi.advanceTimersByTime(9999)
-      expect(check).not.toHaveBeenCalled()
-      vi.advanceTimersByTime(1)
-      expect(check).toHaveBeenCalledTimes(1)
-      setRemotePanelMounted(false)
-      vi.advanceTimersByTime(10_000)
+      await vi.advanceTimersByTimeAsync(10_000)
       expect(check).toHaveBeenCalledTimes(2)
       page.hidden = false
       page.dispatchEvent(new Event('visibilitychange'))
-      expect(check).toHaveBeenCalledTimes(3)
-      vi.advanceTimersByTime(2500)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(check).toHaveBeenCalledTimes(2)
+      setRemotePanelMounted(false)
+      await vi.advanceTimersByTimeAsync(2500)
       expect(check).toHaveBeenCalledTimes(4)
-    } finally {
-      stop()
-      setRemotePanelMounted(false)
-      vi.unstubAllGlobals()
-      vi.useRealTimers()
-    }
-  })
-
-  it('pauses sidebar polling while the desktop panel is mounted and notifies once when hidden', () => {
-    vi.useFakeTimers()
-    const page = Object.assign(new EventTarget(), { hidden: false })
-    vi.stubGlobal('document', page)
-    const check = vi.fn()
-    try {
-      vi.stubGlobal('__DSH_REMOTE_CONTROL__', undefined)
-      setRemotePanelMounted(true)
-      const stop = watchLocalPairings(check)!
-      expect(check).not.toHaveBeenCalled()
-      vi.advanceTimersByTime(5000)
-      expect(check).not.toHaveBeenCalled()
-      setRemotePanelMounted(false)
-      expect(check).toHaveBeenCalledTimes(1)
-      stop()
+      watcher.stop()
 
       const created: Array<{ title: string; options: unknown }> = []
       class FakeNotification {

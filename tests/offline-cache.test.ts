@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDirectControl } from '../src/boot/direct-transport.js'
+import { restoreOfflineState } from '../src/boot/offline-database.js'
 import { createOfflineCache } from '../src/boot/offline-cache.js'
 import {
   applySessionListEvent,
@@ -18,7 +19,8 @@ import { createRemoteRuntime } from '../src/remote-runtime.js'
 
 // One snapshot database per test. A delete stays blocked until the last handle closes.
 function createFakeIdb(initial?: OfflineCacheState) {
-  let data = initial ? new Map([['v1', initial]]) : undefined
+  let data = initial ? new Map<string, unknown>([['v1', initial]]) : undefined
+  const writes: string[] = []
   const handles = new Set<IDBDatabase>()
   let release: (() => void) | undefined
   const open = vi.fn((name: string) => {
@@ -43,7 +45,17 @@ function createFakeIdb(initial?: OfflineCacheState) {
                 queueMicrotask(() => read.onsuccess?.(new Event('success')))
                 return read
               },
-              put: (value: OfflineCacheState, key: string) => store.set(key, structuredClone(value)),
+              getAll() {
+                const read = { result: structuredClone([...store.values()]) } as IDBRequest
+                queueMicrotask(() => read.onsuccess?.(new Event('success')))
+                return read
+              },
+              clear: () => store.clear(),
+              delete: (key: string) => store.delete(key),
+              put: (value: unknown, key: string) => {
+                writes.push(key)
+                store.set(key, structuredClone(value))
+              },
             }),
           }
         },
@@ -74,7 +86,16 @@ function createFakeIdb(initial?: OfflineCacheState) {
       return request
     },
   } as unknown as IDBFactory
-  return { factory, open, readRaw: () => data?.get('v1'), hasDb: () => !!data }
+  return {
+    factory,
+    open,
+    writes,
+    readRaw: () =>
+      restoreOfflineState(
+        structuredClone(Array.from(data?.values() ?? [])) as Parameters<typeof restoreOfflineState>[0],
+      ),
+    hasDb: () => !!data,
+  }
 }
 
 class FakeWebSocket extends EventTarget {
@@ -254,6 +275,40 @@ describe('offline-cache protocol folding (TRAP #4)', () => {
     expect(st.sessionList!.items.map((i) => i.sessionId)).toEqual(['s-2'])
     expect(st.sessionSnapshots['session:s-1']).toBeUndefined()
     expect(st.sessionControl!.projections['s-1']).toBeUndefined()
+  })
+
+  it('indexes only owned session rows and drops stale activity after removal or replacement', () => {
+    const source = { items: [{ sessionId: 's1', updatedAt: 1, running: true }] }
+    const st = sampleState({ sessionList: normalizeSessionList(source) })
+    const update = (at: number) => applySessionListEvent(st, 'api-session/activity', ['s1', at])
+    expect(update(2)).toBe(true)
+    expect(update(1)).toBe(false)
+    expect(source.items[0]!.updatedAt).toBe(1)
+    expect(st.sessionList!.items[0]!.updatedAt).toBe(2)
+    applySessionListEvent(st, 'api-session/removed', ['s1'])
+    expect(update(3)).toBe(false)
+    applySessionListEvent(st, 'api-session/added', [{ sessionId: 's1', updatedAt: 4 }])
+    expect(update(5)).toBe(true)
+    expect(st.sessionList!.items[0]!.updatedAt).toBe(5)
+    st.sessionList = structuredClone(source)
+    expect(update(6)).toBe(true)
+    expect(st.sessionList.items[0]!.updatedAt).toBe(6)
+  })
+
+  it('updates one projection without enumerating unrelated chats or mutating the live baseline', () => {
+    const raw = { s1: { asOfSeq: 1, values: { title: 'Original' } } }
+    const ctrl = foldSessionControlFrame(null, { type: 'baseline', value: { projections: raw } })!
+    const keys = vi.fn((target: typeof ctrl.projections) => Reflect.ownKeys(target))
+    const frame = { type: 'projection', sessionId: 's1', seq: 2, changes: [{ key: 'title', val: 'Changed' }] }
+    const next = foldSessionControlFrame({ projections: new Proxy(ctrl.projections, { ownKeys: keys }) }, frame)!
+    expect(keys).not.toHaveBeenCalled()
+    expect(next.projections.s1?.values.title).toBe('Changed')
+    expect(raw.s1.values.title).toBe('Original')
+    const restored = structuredClone(ctrl)
+    const prototype = Object.getPrototypeOf(restored.projections)
+    const updated = foldSessionControlFrame(restored, { ...frame, sessionId: '__proto__' })!
+    expect(Object.hasOwn(updated.projections, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(updated.projections)).toBe(prototype)
   })
 
   it('folds session/control baseline and projection updates preserving null sentinels', () => {
@@ -492,6 +547,55 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     expect(Object.keys(saved.sessionSnapshots).sort()).toEqual(['session:s2', 'session:s3', 'session:s4', 'session:s5'])
     expect(saved.sessionSnapshots['session:s5']!.cursor).toBe(3)
     expect(saved.sessionSnapshots['session:s5']!.records.map((r) => r.event.seq)).toEqual([1, 2, 3])
+    idb.writes.length = 0
+    liveSock.emitMessage({ type: 'item', streamId: 'ws', value: { type: 'unrelated' } })
+    liveSock.emitMessage({
+      type: 'item',
+      streamId: 'ev',
+      value: { type: 'emit', event: 'api-session/activity', args: ['s1', 99] },
+    })
+    doc.dispatchEvent(new Event('visibilitychange'))
+    await flushMicrotasks()
+    expect(idb.writes).toEqual([])
+    liveSock.emitMessage({ type: 'item', streamId: 'f-5', value: makeRecord(4) })
+    cache.flushNow()
+    await flushMicrotasks()
+    expect(idb.writes).toEqual(['session:s5', 'v1'])
+    expect(idb.readRaw()!.sessionSnapshots['session:s5']!.cursor).toBe(4)
+    tapped.send(JSON.stringify({ type: 'open', streamId: 'control', endpoint: 'session/control' }))
+    liveSock.emitMessage({ type: 'item', streamId: 'control', value: { type: 'baseline', value: { projections: {} } } })
+    cache.flushNow()
+    await flushMicrotasks()
+    idb.writes.length = 0
+    liveSock.emitMessage({
+      type: 'item',
+      streamId: 'control',
+      value: { type: 'projection', sessionId: 's1', seq: 1, changes: [{ key: 'title', val: 'Changed' }] },
+    })
+    liveSock.emitMessage({
+      type: 'item',
+      streamId: 'ev',
+      value: { type: 'emit', event: 'api-session/activity', args: ['s1', 120] },
+    })
+    cache.flushNow()
+    await flushMicrotasks()
+    expect(idb.writes).toEqual(['updates', 'v1'])
+    const restored = idb.readRaw()!
+    expect(restored.sessionList?.items[0]?.updatedAt).toBe(120)
+    expect(restored.sessionControl?.projections.s1?.values.title).toBe('Changed')
+    expect(restored.modelCatalog).toEqual(saved.modelCatalog)
+    idb.writes.length = 0
+    liveSock.emitMessage({
+      type: 'item',
+      streamId: 'ev',
+      value: { type: 'emit', event: 'api-session/removed', args: ['s1'] },
+    })
+    cache.flushNow()
+    await flushMicrotasks()
+    expect(idb.writes).toEqual(['base', 'v1'])
+    expect(idb.readRaw()!.sessionSnapshots['session:s5']!.cursor).toBe(4)
+    expect(idb.readRaw()!.sessionControl?.projections.s1).toBeUndefined()
+    expect(idb.readRaw()!.sessionList?.items).toEqual([])
   })
 
   it('forgets pending offline writes after Android deletes the database without closing the current chat', async () => {
@@ -568,7 +672,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
 
     const reconnect = vi.fn()
     let connState: 'connecting' | 'connected' = 'connecting'
-    let connGen: unknown = undefined
+    let connGen: unknown
     const listeners = new Set<() => void>()
     runtime.api.bindConnection({
       state: {
@@ -651,7 +755,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     await vi.waitFor(() => expect(globals.__DSH_RC_OFFLINE_READY__).toBe(true))
 
     let connState: 'connecting' | 'connected' | 'disconnected' = 'disconnected'
-    let connGen: unknown = undefined
+    let connGen: unknown
     const listeners = new Set<() => void>()
     const setConn = (state: typeof connState, gen: unknown) => {
       connState = state
@@ -828,7 +932,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     expect(globals.__DSH_RC_OFFLINE_READY__).toBe(true)
 
     let connState: 'connecting' | 'connected' | 'disconnected' = 'connecting'
-    let connGen: unknown = undefined
+    let connGen: unknown
     const listeners = new Set<() => void>()
     const updateConn = (s: typeof connState, g: unknown) => {
       connState = s
@@ -1232,7 +1336,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     ;(win as any).__DSH_RC_CONNECTION__ = runtime.api
 
     let connState: 'connecting' | 'connected' | 'disconnected' = 'disconnected'
-    let connGen: unknown = undefined
+    let connGen: unknown
     const stateListeners = new Set<() => void>()
     const genListeners = new Set<() => void>()
     const reconnect = vi.fn()

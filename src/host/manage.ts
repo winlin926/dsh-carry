@@ -69,7 +69,8 @@ const ACTIONS = {
   },
   requests: {
     access: 'any',
-    run: (controller, _input, local) => controller.requestsStatus(local),
+    run: (controller, input, local, _id, _after, context) =>
+      controller.requestsStatus(local, input.since, context?.signal),
   },
   start: {
     localOnly: { zh: '远程连接只能在本机面板开启。', en: 'Remote control can only be started on the computer.' },
@@ -187,9 +188,14 @@ const ACTIONS = {
   },
   pushHeartbeat: {
     access: 'device',
-    run: (controller, input, _local, callerDeviceId) => {
-      const pendingAttention = controller.pushHeartbeat(callerDeviceId!, input.visible !== false)
-      return { ok: true, pendingAttention }
+    run: async (controller, input, _local, callerDeviceId, _after, context) => {
+      const state = await controller.pushHeartbeat(
+        callerDeviceId!,
+        input.visible !== false,
+        input.since,
+        context?.signal,
+      )
+      return { ok: true, ...state }
     },
   },
   usage: {

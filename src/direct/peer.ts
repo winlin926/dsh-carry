@@ -47,6 +47,7 @@ interface Session {
   disconnectedTimer?: ReturnType<typeof setTimeout>
   offerTimer?: ReturnType<typeof setTimeout>
   pingSentAt?: number
+  peerProbed?: boolean
   missed: number
   connected: boolean
 }
@@ -248,6 +249,7 @@ export class DirectHost {
       // The channel is ordered, so a data frame proves the peer is alive even when its keepalive pong
       // is stuck behind queued bytes.
       session.missed = 0
+      if (frame.t === 'ping') session.peerProbed = true
       if (frame.t === 'pong' && frame.id === 'ka') {
         if (session.pingSentAt !== undefined) {
           let matched = true
@@ -275,12 +277,17 @@ export class DirectHost {
 
   private startKeepAlive(session: Session): void {
     const period = this.options.keepAliveMs ?? 10_000
+    let skipped = false
     const sendPing = () => {
       if (session.missed >= 2) {
         this.drop(session.sessionId, 'idle')
         return
       }
       if ((session.channel?.bufferedAmount ?? 0) > KEEPALIVE_CONGESTION_WATER) return
+      // Foreground phones already probe every 5s. Still sample host RTT at least every other tick.
+      skipped = session.peerProbed === true && !skipped && session.pingSentAt === undefined
+      session.peerProbed = false
+      if (skipped) return
       session.missed += 1
       const sentAt = Date.now()
       session.pingSentAt = sentAt

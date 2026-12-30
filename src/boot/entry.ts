@@ -43,12 +43,7 @@ export function shouldLocalNotify(): boolean {
 }
 
 export function shouldHeartbeat(): boolean {
-  return (
-    readStorageFlag(PUSH_STORAGE_KEY) ||
-    readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) ||
-    readStorageFlag(WAKELOCK_STORAGE_KEY) ||
-    readStorageFlag(HTTP_ALERTS_STORAGE_KEY)
-  )
+  return readStorageFlag(PUSH_STORAGE_KEY) || readStorageFlag(LOCAL_NOTIFY_STORAGE_KEY) || httpAlertsActive()
 }
 
 export function httpAlertsActive(): boolean {
@@ -192,7 +187,7 @@ export function runRemoteBoot(context: BootContext | null): void {
   if (link || (nativeShell && context?.fingerprint) || typeof window.Worker !== 'function')
     globals.__DSH_FILE_UPLOAD__ = { fetch: window.fetch }
 
-  // Lightweight foreground visibility heartbeat for Web Push suppression, local notifications & Wake Lock sync.
+  // Lightweight foreground visibility heartbeat for Web Push suppression and local/HTTP notifications.
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined
   let heartbeat: AbortController | undefined
   let lastPendingCount: number | undefined
@@ -451,7 +446,7 @@ export function runRemoteBoot(context: BootContext | null): void {
     syncWakeLock()
   }
   document.addEventListener('visibilitychange', syncActivity)
-  window.addEventListener('dsh-rc-wakelock-change', syncActivity)
+  window.addEventListener('dsh-rc-wakelock-change', syncWakeLock)
   window.addEventListener('dsh-rc-native-ready', syncWakeLock)
   window.addEventListener('dsh-rc-push-change', sendHeartbeat)
   window.addEventListener('dsh-rc-http-alerts-change', refreshHttpAlerts)

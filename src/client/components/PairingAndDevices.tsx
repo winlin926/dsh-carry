@@ -123,7 +123,7 @@ export function QuickPublicBar({
       ) : (
         <button
           type="button"
-          className="dsrc-summary-cta"
+          className="dsrc-button dsrc-cta"
           disabled={disabled}
           onClick={() => {
             void act('quickPublicStart')

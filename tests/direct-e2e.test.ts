@@ -15,7 +15,6 @@ import { RTCPeerConnection } from 'werift'
 import { WebSocketServer } from 'ws'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
-import { bootScript } from '../src/boot.js'
 import { DirectHost } from '../src/direct/peer.js'
 import { remoteDirect } from '../src/boot-direct.js'
 
@@ -67,7 +66,6 @@ async function scene(keepAliveMs?: number, fileHandler?: RequestListener, public
     upstreamCookie: () => 'host-private=secret',
     manage: async () => ({}),
     index: async () => '<!doctype html><title>Host</title>',
-    boot: () => bootScript(),
     direct: {
       offer: (deviceId, sdp) => host.offer(deviceId, sdp),
       resolve: (mark) => host.mark(mark),

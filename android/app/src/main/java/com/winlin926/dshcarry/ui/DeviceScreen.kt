@@ -26,8 +26,6 @@ import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.model.ConnectionMode
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRouteView
-import com.winlin926.dshcarry.model.RouteProbe
-import com.winlin926.dshcarry.model.routeView
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
@@ -43,7 +41,7 @@ internal fun DeviceScreen(
     currentId: String?,
     grid: Boolean,
     onToggleLayout: () -> Unit,
-    probeStates: Map<String, RouteProbe>,
+    probes: RouteProbes,
     updateSnapshot: AppUpdateSnapshot,
     showUpdateSheet: Boolean,
     isRefreshing: Boolean,
@@ -104,7 +102,7 @@ internal fun DeviceScreen(
             }
             PullToRefreshBox(isRefreshing, onRefresh, Modifier.weight(1f).fillMaxWidth()) {
                 DeviceBrowser(
-                    hosts, currentId, probeStates, scroll, grid, onToggleLayout, onOpenHost,
+                    hosts, currentId, probes, scroll, grid, onToggleLayout, onOpenHost,
                     onDetails = { selected = it }, onAdd = { add = AddEntry.CHOOSE },
                 )
             }
@@ -165,7 +163,7 @@ internal fun DeviceScreen(
                             onBack = { editingWallpaper = false }, onDone = close,
                         )
                         else DeviceDetails(
-                            detail, detail.routeView(probeStates), close, onRename,
+                            detail, probes.view(detail), close, onRename,
                             onWallpaper = { editingWallpaper = true },
                             onSelectMode = { onSelectMode(detail.id, it) },
                             onDelete = { if (onDelete(detail.id)) selected = null },
@@ -201,7 +199,7 @@ private fun LayoutToggle(grid: Boolean, onToggle: () -> Unit, singleCard: Boolea
 private fun DeviceBrowser(
     hosts: List<HostRecord>,
     currentId: String?,
-    probes: Map<String, RouteProbe>,
+    probes: RouteProbes,
     scroll: LazyGridState,
     grid: Boolean,
     onToggle: () -> Unit,
@@ -217,7 +215,7 @@ private fun DeviceBrowser(
     val tiled = grid && others.isNotEmpty()
     val heading: @Composable () -> Unit = {
         if (primary != null) {
-            val view = remember(primary, probes) { primary.routeView(probes) }
+            val view = probes.view(primary)
             FeaturedDevice(
                 primary, view, current = primary.id == currentId,
                 centered = single && !grid && currentId == null,
@@ -264,7 +262,7 @@ private fun DeviceBrowser(
             ) {
                 if (inlineHeader) item(span = { GridItemSpan(maxLineSpan) }) { Column { heading() } }
                 itemsIndexed(others, key = { _, host -> host.id }) { index, host ->
-                    val view = remember(host, probes) { host.routeView(probes) }
+                    val view = probes.view(host)
                     OtherDevice(
                         host, view, grid, counts.getValue(host.name) > 1, index == 0, index == others.lastIndex,
                         Modifier.animateItem(), onOpen = { onOpen(host, view) }, onDetails = { onDetails(host.id) },
