@@ -1,10 +1,10 @@
 package com.winlin926.dshcarry.ui
 
-import androidx.compose.animation.animateContentSize
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.*
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -20,11 +21,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -32,7 +33,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,7 +43,12 @@ import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import java.util.Locale
 
-private enum class SettingsDialog { CLEAR_CACHE, ABOUT }
+internal val compactSettings @Composable get() = LocalConfiguration.current.screenWidthDp < 350
+internal val rowInset @Composable get() = if (compactSettings) 15.dp else 18.dp
+
+internal val settingsShape @Composable get() = RoundedCornerShape(if (compactSettings) 19.dp else 22.dp)
+
+private enum class SettingsPage { MAIN, ABOUT, STORAGE }
 
 @Composable
 internal fun SettingsScreen(
@@ -52,8 +57,7 @@ internal fun SettingsScreen(
     notificationTarget: String?,
     showBatteryHint: Boolean,
     themeMode: AppThemeMode,
-    cacheBytes: Long?,
-    clearingCache: Boolean,
+    storage: StorageState,
     updateSnapshot: AppUpdateSnapshot,
     checkResult: Int?,
     onBack: () -> Unit,
@@ -61,102 +65,135 @@ internal fun SettingsScreen(
     onBackgroundKeepAliveChange: (Boolean) -> Unit,
     onBatteryOptimizationClick: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
-    onClearCache: () -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenGithub: () -> Unit,
+    onOpenReleases: () -> Unit,
 ) {
-    var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().background(pageTint).systemBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.action_back), Modifier.size(23.dp))
-            }
-            Text(stringResource(R.string.action_settings), Modifier.semantics { heading() },
-                fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        }
-        Column(
-            Modifier.widthIn(max = 600.dp).fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(top = 6.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            SettingsGroup(R.string.settings_appearance) {
-                AppearanceSelector(themeMode, onThemeModeChange)
-            }
-            SettingsGroup(R.string.settings_section_connection_alerts) {
-                SwitchRow(R.drawable.ic_auto_connect, R.string.settings_auto_connect, autoConnectLastHost, onAutoConnectChange)
-                SettingsDivider()
-                SwitchRow(R.drawable.ic_bell, R.string.settings_background_alerts, backgroundKeepAlive, onBackgroundKeepAliveChange,
-                    subtitle = notificationTarget?.let {
-                        stringResource(if (backgroundKeepAlive) R.string.notify_listening_to else R.string.notify_enable_for, it)
-                    },
-                )
-                if (showBatteryHint) {
-                    Row(
-                        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onBatteryOptimizationClick)
-                            .heightIn(min = 48.dp).padding(start = 50.dp, end = 18.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(stringResource(R.string.settings_battery_hint), Modifier.weight(1f),
-                            color = colors.onPrimaryContainer, fontSize = 13.sp, lineHeight = 19.sp)
-                        Icon(painterResource(R.drawable.ic_open_external), null, Modifier.size(16.dp), tint = colors.onPrimaryContainer)
-                    }
-                }
-            }
-            SettingsGroup(R.string.settings_section_general) {
-                val cacheLabel = when {
-                    clearingCache -> stringResource(R.string.settings_cache_clearing)
-                    cacheBytes == null -> stringResource(R.string.settings_cache_calculating)
-                    else -> formatCacheSize(cacheBytes)
-                }
-                ActionRow(R.drawable.ic_trash, R.string.settings_web_cache, cacheLabel,
-                    enabled = cacheBytes != null && !clearingCache) { dialog = SettingsDialog.CLEAR_CACHE }
-                SettingsDivider()
-                UpdateRow(updateSnapshot, checkResult, onCheckUpdates)
-                SettingsDivider()
-                ActionRow(R.drawable.ic_info, R.string.settings_about_app) { dialog = SettingsDialog.ABOUT }
-            }
-            Text(
-                stringResource(R.string.app_name) + "  ·  " + stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME),
-                Modifier.align(Alignment.CenterHorizontally), fontSize = 13.sp, color = colors.onSurfaceVariant,
-            )
+    var showBattery by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf(SettingsPage.MAIN) }
+    val scrollState = rememberScrollState()
+    val layoutSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    val back = { page = SettingsPage.MAIN }
+    BackHandler(page != SettingsPage.MAIN, onBack = back)
+    LaunchedEffect(page) {
+        if (page == SettingsPage.STORAGE) storage.refresh()
+    }
+    // Only offer the shortcut automatically when alerts become active on this screen.
+    var batteryHintSeen by rememberSaveable { mutableStateOf(backgroundKeepAlive) }
+    LaunchedEffect(backgroundKeepAlive) {
+        if (showBatteryHint && !batteryHintSeen) {
+            batteryHintSeen = true
+            showBattery = true
         }
     }
-    when (dialog) {
-        SettingsDialog.CLEAR_CACHE -> AlertDialog(
-            onDismissRequest = { dialog = null },
-            containerColor = colors.surface,
-            title = { Text(stringResource(R.string.settings_clear_cache_title)) },
-            text = { Text(stringResource(R.string.settings_clear_cache_message)) },
-            confirmButton = {
-                TextButton(onClick = { dialog = null; onClearCache() }) {
-                    Text(stringResource(R.string.settings_clear_cache_confirm), color = colors.error)
+
+    AnimatedContent(
+        page,
+        label = "settings page",
+        transitionSpec = {
+            val direction = (if (targetState == SettingsPage.MAIN) -1 else 1) * layoutSign
+            (fadeIn() + slideInHorizontally { direction * it / 10 }) togetherWith
+                (fadeOut() + slideOutHorizontally { -direction * it / 10 })
+        },
+    ) { current ->
+        if (current == SettingsPage.STORAGE) {
+            StorageScreen(storage, back)
+            return@AnimatedContent
+        }
+        if (current == SettingsPage.ABOUT) {
+            AboutScreen(
+                onBack = back,
+                onOpenGithub = onOpenGithub,
+                onOpenReleases = onOpenReleases,
+            )
+            return@AnimatedContent
+        }
+        val width = Modifier.widthIn(max = 600.dp).fillMaxWidth()
+        Column(Modifier.fillMaxSize().background(pageTint).systemBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            SettingsTitle(R.string.action_settings, onBack)
+            Column(
+                width.weight(1f).verticalScroll(scrollState)
+                    .padding(horizontal = pageInset + 1.dp).padding(top = 14.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactSettings) 20.dp else 24.dp),
+            ) {
+                SettingsGroup(R.string.settings_appearance) {
+                    AppearanceSelector(themeMode, onThemeModeChange)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.action_cancel), color = colors.onSurfaceVariant) }
-            },
-        )
-        SettingsDialog.ABOUT -> AboutSheet(onDismiss = { dialog = null }, onOpenGithub = {
-            dialog = null
-            onOpenGithub()
-        })
-        null -> Unit
+                SettingsGroup(R.string.settings_section_connection_alerts) {
+                    SettingRow(
+                        stringResource(R.string.settings_auto_connect),
+                        Modifier.toggleable(autoConnectLastHost, role = Role.Switch, onValueChange = onAutoConnectChange),
+                    ) { SwitchIndicator(autoConnectLastHost) }
+                    SettingsDivider()
+                    SettingRow(
+                        stringResource(R.string.settings_background_alerts),
+                        Modifier.toggleable(backgroundKeepAlive, role = Role.Switch, onValueChange = onBackgroundKeepAliveChange),
+                        subtitle = notificationTarget?.let {
+                            stringResource(if (backgroundKeepAlive) R.string.notify_listening_to else R.string.notify_enable_for, it)
+                        },
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (showBatteryHint) {
+                                IconButton(onClick = onBatteryOptimizationClick) {
+                                    Icon(painterResource(R.drawable.ic_info), stringResource(R.string.settings_battery_hint),
+                                        Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            SwitchIndicator(backgroundKeepAlive)
+                        }
+                    }
+                }
+                SettingsGroup(R.string.settings_section_general) {
+                    SettingRow(
+                        stringResource(R.string.storage_title),
+                        Modifier.clickable(role = Role.Button) { page = SettingsPage.STORAGE },
+                    ) {
+                        val bytes = storage.bytes
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            when {
+                                storage.clearing -> SettingValue(stringResource(R.string.settings_cache_clearing))
+                                bytes != null -> SettingValue(formatCacheSize(bytes))
+                                storage.busy -> SettingValue(stringResource(R.string.settings_cache_calculating))
+                            }
+                            SettingsChevron()
+                        }
+                    }
+                    SettingsDivider()
+                    UpdateRow(updateSnapshot, checkResult, onCheckUpdates)
+                    SettingsDivider()
+                    SettingRow(
+                        stringResource(R.string.settings_about_app),
+                        Modifier.clickable(role = Role.Button) { page = SettingsPage.ABOUT },
+                    ) { SettingsChevron() }
+                }
+            }
+        }
+    }
+    if (showBattery) BatteryDialog(onDismiss = { showBattery = false }, onConfirm = onBatteryOptimizationClick)
+}
+
+@Composable
+internal fun SettingsTitle(title: Int, onBack: () -> Unit) {
+    Row(
+        Modifier.widthIn(max = 600.dp).fillMaxWidth().heightIn(min = 65.dp)
+            .padding(start = 5.dp, end = 16.dp, bottom = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.action_back), Modifier.size(24.dp))
+        }
+        Text(stringResource(title), Modifier.semantics { heading() },
+            fontSize = 25.sp, lineHeight = 34.sp, fontWeight = FontWeight.Bold)
     }
 }
 
 @Composable
-private fun SettingsGroup(title: Int, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(stringResource(title), Modifier.padding(start = 4.dp).semantics { heading() },
-            fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Surface(
-            shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
+internal fun SettingsGroup(title: Int, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(title), Modifier.padding(start = rowInset).semantics { heading() },
+            fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium, color = colors.onSurfaceVariant)
+        Surface(shape = settingsShape, color = colors.surface) {
             Column(Modifier.fillMaxWidth().animateContentSize(), content = content)
         }
     }
@@ -165,89 +202,111 @@ private fun SettingsGroup(title: Int, content: @Composable ColumnScope.() -> Uni
 @Composable
 private fun AppearanceSelector(selected: AppThemeMode, onSelect: (AppThemeMode) -> Unit) {
     val modes = AppThemeMode.entries
-    val colors = MaterialTheme.colorScheme
-    val position = animateFloatAsState(selected.ordinal.toFloat(), tween(220), label = "appearance")
-    Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(6.dp).selectableGroup().drawBehind {
-            val width = size.width / modes.size
-            val index = if (layoutDirection == LayoutDirection.Rtl) modes.lastIndex - position.value else position.value
-            drawRoundRect(colors.primaryContainer, Offset(width * index, 0f), Size(width, size.height), CornerRadius(15.dp.toPx()))
-        },
-    ) {
-        modes.forEach { mode ->
-            val (icon, label) = when (mode) {
-                AppThemeMode.SYSTEM -> R.drawable.ic_theme_system to R.string.settings_appearance_system
-                AppThemeMode.LIGHT -> R.drawable.ic_theme_light to R.string.settings_appearance_light
-                AppThemeMode.DARK -> R.drawable.ic_theme_dark to R.string.settings_appearance_dark
-            }
-            val checked = mode == selected
-            Column(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(15.dp))
-                    .selectable(checked, role = Role.RadioButton) { if (!checked) onSelect(mode) }
-                    .padding(horizontal = 4.dp, vertical = 13.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
-            ) {
-                Icon(painterResource(icon), null, Modifier.size(24.dp), tint = if (checked) carryAccent else colors.onSurfaceVariant)
-                Text(stringResource(label), fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
-                    fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (checked) colors.onPrimaryContainer else colors.onSurfaceVariant)
+    val dark = rememberAppDarkTheme()
+    val blue = Color(0xFF4689D7)
+    val wash = blue.copy(alpha = if (dark) .19f else .13f)
+    val accent = if (dark) Color(0xFFA7C8EF) else Color(0xFF2C6BB3)
+    val wave = if (dark) accent else blue
+    val tile = RoundedCornerShape(if (compactSettings) 14.dp else 17.dp)
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    val position = animateFloatAsState(selected.ordinal.toFloat(),
+        tween(310, easing = CubicBezierEasing(.2f, .84f, .22f, 1f)), label = "appearance")
+    val flow = animateFloatAsState(selected.ordinal * .2f, tween(680), label = "wave")
+    Box(Modifier.fillMaxWidth().padding(6.dp)) {
+        Spacer(
+            Modifier.matchParentSize().wrapContentWidth(Alignment.Start).fillMaxWidth(1f / modes.size)
+                .graphicsLayer {
+                    translationX = position.value * size.width * direction
+                    shape = tile
+                    clip = true
+                }
+                .background(Brush.verticalGradient(listOf(wash.copy(alpha = wash.alpha * .81f), wash)))
+                .deviceWave(wave.copy(alpha = .12f)) { flow.value }
+                .deviceWave(wave.copy(alpha = .14f)) { flow.value + .38f },
+        )
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).selectableGroup()) {
+            modes.forEach { mode ->
+                val checked = mode == selected
+                val (icon, label, angle) = when (mode) {
+                    AppThemeMode.SYSTEM -> Triple(R.drawable.ic_theme_system, R.string.settings_appearance_system, if (checked) 0f else 180f)
+                    AppThemeMode.LIGHT -> Triple(R.drawable.ic_theme_light, R.string.settings_appearance_light, if (checked) 45f else 0f)
+                    AppThemeMode.DARK -> Triple(R.drawable.ic_theme_dark, R.string.settings_appearance_dark, if (checked) -12f else 0f)
+                }
+                val rotation = animateFloatAsState(angle, tween(350), label = "appearance icon")
+                val tint = if (checked) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clip(tile)
+                        .selectable(checked, role = Role.RadioButton) { if (!checked) onSelect(mode) }
+                        .heightIn(min = if (compactSettings) 69.dp else 80.dp)
+                        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 11.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                ) {
+                    Icon(painterResource(icon), null, Modifier.size(25.dp).graphicsLayer { rotationZ = rotation.value }, tint)
+                    Text(stringResource(label), fontSize = 14.5.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
+                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium, color = tint)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SettingsDivider() {
-    HorizontalDivider(Modifier.padding(start = 50.dp, end = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+internal fun SettingsDivider() {
+    HorizontalDivider(Modifier.padding(horizontal = rowInset), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
-private fun SettingRow(
-    icon: Int, title: Int, modifier: Modifier, subtitle: String? = null,
-    iconColor: Color = MaterialTheme.colorScheme.onSurface,
+internal fun SettingRow(
+    title: String,
+    modifier: Modifier,
+    subtitle: String? = null,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailing: @Composable () -> Unit,
 ) {
     Row(
-        modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier.fillMaxWidth().heightIn(min = if (compactSettings) 53.dp else 56.dp)
+            .padding(horizontal = rowInset, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = iconColor)
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(title), fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
-            if (subtitle != null) Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(
+            Modifier.weight(1f).padding(vertical = if (compactSettings) 7.dp else 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(title, fontSize = if (compactSettings) 15.5.sp else 16.sp,
+                lineHeight = 23.sp, fontWeight = FontWeight(450))
+            if (subtitle != null) Text(subtitle, fontSize = 13.sp, lineHeight = 19.sp, color = subtitleColor)
         }
         trailing()
     }
 }
 
 @Composable
-private fun SwitchRow(icon: Int, title: Int, checked: Boolean, onChange: (Boolean) -> Unit, subtitle: String? = null) {
-    SettingRow(icon, title, Modifier.toggleable(checked, role = Role.Switch, onValueChange = onChange), subtitle,
-        iconColor = if (checked) carryAccent else MaterialTheme.colorScheme.onSurface) {
-        Switch(
-            checked, onCheckedChange = null,
-            colors = SwitchDefaults.colors(
-                checkedTrackColor = carryAccent, checkedThumbColor = MaterialTheme.colorScheme.surface,
-            ),
-        )
+private fun SwitchIndicator(checked: Boolean) {
+    val dark = rememberAppDarkTheme()
+    val off = if (dark) Color(0xFF5E6065) else Color(0xFFC3C6CB)
+    val on = if (dark) Color(0xFFD97453) else carryAccent
+    val track by animateColorAsState(if (checked) on else off, tween(200), label = "switch track")
+    val position = animateFloatAsState(if (checked) 1f else 0f, tween(240), label = "switch thumb")
+    val size = if (compactSettings) 20.dp else 22.dp
+    val travel = size - 3.dp
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    Box(Modifier.background(track, CircleShape).padding(3.dp).width(size + travel)) {
+        Spacer(Modifier.size(size).graphicsLayer { translationX = direction * travel.toPx() * position.value }
+            .background(Color.White, CircleShape))
     }
 }
 
 @Composable
-private fun ActionRow(
-    icon: Int, title: Int, value: String? = null, enabled: Boolean = true, onClick: () -> Unit,
-) {
-    SettingRow(icon, title, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
-        if (value != null) Text(value, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (enabled) Chevron()
-    }
+internal fun SettingValue(value: String) {
+    Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = if (compactSettings) 13.5.sp else 14.5.sp, lineHeight = 22.sp)
 }
 
 @Composable
-private fun Chevron() {
-    Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun SettingsChevron() {
+    Icon(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -259,77 +318,38 @@ private fun UpdateRow(snapshot: AppUpdateSnapshot, checkResult: Int?, onClick: (
             else stringResource(R.string.update_settings_downloading_badge, phase.percent)
         is AppUpdatePhase.ReadyToInstall -> stringResource(R.string.update_settings_ready_badge)
         is AppUpdatePhase.InstallFailed -> stringResource(R.string.update_failed_title)
-        is AppUpdatePhase.Available -> stringResource(R.string.settings_update_available_badge, phase.manifest.versionName)
+        is AppUpdatePhase.Available -> stringResource(R.string.settings_update_available_badge, displayVersion(phase.manifest.versionName))
         is AppUpdatePhase.Verifying -> stringResource(R.string.update_install_verifying_title)
-        AppUpdatePhase.Idle -> if (snapshot.checking) null else checkResult?.let { stringResource(it) }
-    }
-    if (!busy && status == null) {
-        ActionRow(R.drawable.ic_update, R.string.hostlist_check_updates,
-            stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME), onClick = onClick)
-        return
+        AppUpdatePhase.Idle -> null
     }
     val colors = MaterialTheme.colorScheme
     SettingRow(
-        R.drawable.ic_update, R.string.hostlist_check_updates,
+        stringResource(R.string.hostlist_check_updates),
         Modifier.clickable(enabled = phase !is AppUpdatePhase.Idle || !busy, role = Role.Button, onClick = onClick),
         subtitle = status,
-        iconColor = when (phase) {
+        subtitleColor = when (phase) {
             is AppUpdatePhase.ReadyToInstall -> colors.secondary
             is AppUpdatePhase.InstallFailed -> colors.error
-            AppUpdatePhase.Idle -> colors.onSurface
-            else -> carryAccent
+            AppUpdatePhase.Idle -> colors.onSurfaceVariant
+            else -> deviceAccent
         },
     ) {
-        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = carryAccent)
-        else Chevron()
-    }
-}
-
-@Composable
-private fun AboutSheet(onDismiss: () -> Unit, onOpenGithub: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    CarrySheet(onDismiss) { close ->
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            SheetHeader(stringResource(R.string.settings_about_app), close)
-            Image(painterResource(R.drawable.ic_dsh_logo_clean), null,
-                Modifier.size(68.dp).background(Color.White, RoundedCornerShape(18.dp)).padding(5.dp))
-            Text(stringResource(R.string.hostlist_tagline), textAlign = TextAlign.Center, color = colors.onSurfaceVariant, fontSize = 14.sp)
-            Surface(color = colors.surfaceContainerHigh, shape = RoundedCornerShape(16.dp)) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                    AboutValue(R.string.settings_about_version, stringResource(R.string.settings_version_label, BuildConfig.VERSION_NAME))
-                    HorizontalDivider()
-                    AboutValue(R.string.settings_about_engine, "GeckoView 150")
-                    HorizontalDivider()
-                    AboutValue(R.string.settings_about_license, "MIT")
-                }
-            }
-            FilledTonalButton(
-                onClick = onOpenGithub, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Icon(painterResource(R.drawable.ic_github), null, Modifier.size(19.dp))
-                Spacer(Modifier.width(9.dp))
-                Text(stringResource(R.string.hostlist_github_repo), fontWeight = FontWeight.SemiBold)
-            }
+        when {
+            busy -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = deviceAccent)
+            phase !is AppUpdatePhase.Idle -> SettingsChevron()
+            checkResult != null -> SettingValue(stringResource(checkResult))
+            else -> SettingValue(stringResource(R.string.settings_version_label, displayVersion(BuildConfig.VERSION_NAME)))
         }
     }
 }
 
-@Composable
-private fun AboutValue(label: Int, value: String) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(label), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-        Text(value, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-    }
-}
-
 internal fun formatCacheSize(bytes: Long): String {
-    val safe = bytes.coerceAtLeast(0L)
-    if (safe == 0L) return "0 MB"
-    val mb = safe / (1024.0 * 1024.0)
-    return if (mb < 0.1) "< 0.1 MB" else String.format(Locale.US, "%.1f MB", mb)
+    if (bytes <= 0) return "0 MB"
+    if (bytes < 1024) return "$bytes B"
+    val mb = bytes / (1024.0 * 1024.0)
+    return when {
+        mb < 0.1 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        mb < 1024 -> String.format(Locale.US, "%.1f MB", mb)
+        else -> String.format(Locale.US, "%.1f GB", mb / 1024)
+    }
 }

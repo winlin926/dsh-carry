@@ -459,7 +459,7 @@ describe('plugin manager RPC timeouts', () => {
 })
 
 describe('resolvePluginManager', () => {
-  it.each([0, 1])('honors %i listBundles parameters on discovery and after an interrupted install', async (arity) => {
+  it('calls listBundles with names filter on discovery and after an interrupted install', async () => {
     let version = '0.6.0'
     const { face, calls } = manager({
       bundles: async () => ({ ok: true, value: [bundle({ version })] }),
@@ -469,14 +469,11 @@ describe('resolvePluginManager', () => {
       },
     })
     const list = vi.spyOn(face, 'listBundles')
-    const get = vi.fn(() => ({ parameters: Array.from({ length: arity }) }))
-    const { update } = store(resolvePluginManager({ manager: face, typert: { remotes: { get } } }))
-    expect(get).toHaveBeenCalledWith('pluginManager/listBundles')
+    const { update } = store(resolvePluginManager(face))
     expect(await update.check()).toMatchObject({ phase: 'available', installed: '0.6.0' })
     update.ask()
     expect(await update.update()).toMatchObject({ phase: 'installed', installed: '0.7.0' })
-    const args = arity ? [{ names: [NAME] }] : []
-    expect(list.mock.calls).toEqual([args, args])
+    expect(list.mock.calls).toEqual([[{ names: [NAME] }], [{ names: [NAME] }]])
     expect(calls.updates).toHaveLength(1)
   })
 
@@ -486,17 +483,17 @@ describe('resolvePluginManager', () => {
         throw new Error('unavailable')
       },
     })
-    const { update } = store(resolvePluginManager({ manager: face }))
+    const { update } = store(resolvePluginManager(face))
     expect(await update.check()).toMatchObject({ phase: 'error', detailText: { zh: 'unavailable' } })
     expect(calls).toEqual({ bundles: 1, versions: 0, updates: [] })
   })
 
   it('uses the injected manager and tolerates its absence', () => {
     const { face } = manager()
-    expect(resolvePluginManager({ manager: face })).toBe(face)
-    expect(resolvePluginManager({ manager: null })).toBeNull()
-    expect(resolvePluginManager({ manager: { listBundles: () => {} } as unknown as PluginManagerFace })).toBeNull()
-    expect(resolvePluginManager({})).toBeNull()
+    expect(resolvePluginManager(face)).toBe(face)
+    expect(resolvePluginManager(null)).toBeNull()
+    expect(resolvePluginManager({ listBundles: () => {} } as unknown as PluginManagerFace)).toBeNull()
+    expect(resolvePluginManager(undefined)).toBeNull()
   })
 
   it('honours the browser QA fixture only when it exposes the full face', () => {
@@ -504,11 +501,11 @@ describe('resolvePluginManager', () => {
     const scope = globalThis as { __DSH_RC_UPDATE_FIXTURE__?: unknown }
     scope.__DSH_RC_UPDATE_FIXTURE__ = face
     try {
-      expect(resolvePluginManager({ manager: null })).toBe(face)
+      expect(resolvePluginManager(null)).toBe(face)
     } finally {
       delete scope.__DSH_RC_UPDATE_FIXTURE__
     }
-    expect(resolvePluginManager({ manager: null })).toBeNull()
+    expect(resolvePluginManager(null)).toBeNull()
   })
 
   it('rechecks on demand without caching a manual answer', async () => {
@@ -579,8 +576,7 @@ describe('resolvePluginManager', () => {
 describe('panel wiring', () => {
   it('resolves the plugin manager by name instead of injecting it', () => {
     expect(SOURCE).toContain("export const inject = ['slots', 'connection']")
-    expect(SOURCE).toContain("ctx.get?.('remote:pluginManager') ?? ctx.get?.('remote.pluginManager')")
-    expect(SOURCE).toContain('resolvePluginManager({ manager:')
+    expect(SOURCE).toContain("resolvePluginManager(ctx.get?.('remote:pluginManager'))")
   })
 
   it('hides the update controls from the phone: only the local panel wires the store', () => {

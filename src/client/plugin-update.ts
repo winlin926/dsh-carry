@@ -246,8 +246,8 @@ export class PluginUpdate {
         busy: false,
         messageText: MANUAL_TEXT,
         detailText: t(
-          '当前面板没有连到 DSH 插件管理器，可能是宿主版本较旧或面板在受限环境下打开。',
-          'DSH Plugin Manager is unavailable in this panel (older Host or restricted environment).',
+          '当前面板没有连到 DSH 插件管理器，可能是面板在受限环境下打开。',
+          'DSH Plugin Manager is unavailable in this panel.',
         ),
         checkedAt: null,
       })
@@ -581,28 +581,10 @@ export class PluginUpdate {
   }
 }
 
-interface TypertRegistry {
-  remotes: { get(endpoint: string): { parameters: readonly unknown[] } | undefined }
-}
-
-export function resolvePluginManager({
-  manager,
-  typert,
-}: {
-  manager?: unknown
-  typert?: unknown
-}): PluginManagerFace | null {
+export function resolvePluginManager(manager?: unknown): PluginManagerFace | null {
   const fixture = (globalThis as { __DSH_RC_UPDATE_FIXTURE__?: unknown }).__DSH_RC_UPDATE_FIXTURE__
   if (face(fixture)) return fixture
-  if (!face(manager)) return null
-  // DSH checks argument counts before dispatch. Its generated functions use rest parameters on both versions.
-  const descriptor = (typert as TypertRegistry | undefined)?.remotes.get('pluginManager/listBundles')
-  if (descriptor?.parameters.length !== 0) return manager
-  return {
-    listBundles: () => manager.listBundles(),
-    listVersions: (name, options) => manager.listVersions(name, options),
-    updateBundle: (name, version, options) => manager.updateBundle(name, version, options),
-  }
+  return face(manager) ? manager : null
 }
 
 function face(value: unknown): value is PluginManagerFace {

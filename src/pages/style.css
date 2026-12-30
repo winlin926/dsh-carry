@@ -153,3 +153,13 @@ body [hidden] {
 .language:hover {
   background: var(--rc-fill);
 }
+
+button.secondary {
+  margin-top: 10px;
+  background: var(--rc-fill);
+  color: var(--rc-ink);
+}
+
+button.secondary:hover {
+  opacity: .88;
+}

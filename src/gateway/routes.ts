@@ -13,7 +13,14 @@ import { fingerprintGroupsOf } from '../host-identity.js'
 import type { AndroidApkDownloadFile } from '../host/android-apk.js'
 import { body, cookie, gzipFor, isLoopback, json } from '../http.js'
 import { DEVICE_MODEL_HEADER, type Device, PairingError } from '../pairing.js'
-import { deniedPage, pairingPage, unavailablePage, type PageLanguage, type PairingNode } from '../pages.js'
+import {
+  appUpgradeRequiredPage,
+  deniedPage,
+  pairingPage,
+  unavailablePage,
+  type PageLanguage,
+  type PairingNode,
+} from '../pages.js'
 import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
 import { previewWorkerScript } from '../preview-worker.js'
 import { unifiedWorkerScript } from '../pwa-paths.js'
@@ -455,12 +462,23 @@ export class GatewayRoutes {
     }
   }
 
+  upgradeRequired(req: IncomingMessage, res: ServerResponse, installedVersion: string, minVersion: string): void {
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'DENY',
+    })
+    res.end(appUpgradeRequiredPage(installedVersion, minVersion, pageLanguage(req)))
+  }
+
   async manage(
     req: IncomingMessage,
     res: ServerResponse,
     callerDeviceId: string,
     context?: ManageRequestContext,
     cookies?: { renew: string; clear: string },
+    allowedActions?: ReadonlySet<string>,
   ): Promise<void> {
     if (req.method !== 'POST') {
       json(res, 405, { error: 'POST only' })
@@ -483,6 +501,14 @@ export class GatewayRoutes {
     try {
       const input = await body(req)
       action = input.action
+      if (allowedActions && (typeof action !== 'string' || !allowedActions.has(action))) {
+        json(res, 426, {
+          error: '请先将 Android 客户端升级至最新版本。',
+          code: 'app_update_required',
+          minAppVersion: this.options.minAppVersion,
+        })
+        return
+      }
       if (action === 'status' && input.mobile === true && typeof input.since === 'number') {
         if (res.destroyed) return
         const wait = new AbortController()

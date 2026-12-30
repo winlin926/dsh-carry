@@ -13,6 +13,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.winlin926.dshcarry.data.AppThemePolicy
 import com.winlin926.dshcarry.data.AppThemeState
@@ -127,12 +129,14 @@ internal fun Activity.syncSystemBarIcons(darkTheme: Boolean = isNightMode(resour
 }
 
 internal val pageTint = Brush.verticalGradient(0f to Color(0x0A4693DF), .32f to Color.Transparent)
+internal val pageInset @Composable get() = if (LocalConfiguration.current.screenWidthDp < 350) 12.dp else 16.dp
 
 internal val carryAccent: Color
     @Composable get() = if (rememberAppDarkTheme()) Color(0xFFF2997E) else Color(0xFFCC5733)
 
+internal val deviceBlue = Color(0xFF268BDC)
 internal val pairingBlue = Color(0xFF1068C8)
-internal val pairingAccent: Color
+internal val deviceAccent: Color
     @Composable get() = if (rememberAppDarkTheme()) Color(0xFF73C2FF) else pairingBlue
 
 /** DSH page canvas behind the edge-to-edge WebView: white in light, matching the pairing page in dark. */

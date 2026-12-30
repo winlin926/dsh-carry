@@ -1112,7 +1112,7 @@ it('counts an immediate retry within a single background probe tick as at most o
     expect(after.routeProbes?.domainResults?.['https://retry-miss.example.com']).toMatchObject({ ok: false })
   }))
 
-it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission without legacy launch tokens', async () => {
+it('uses DSH 0.4.0+ connection:authentication providers and route-level Peer admission', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'dsh-rc-modern-'))
   const previous = process.env.DSH_HOME
   process.env.DSH_HOME = folder
@@ -1170,6 +1170,19 @@ it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission
   await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', () => resolve()))
   const upstreamPort = (upstream.address() as { port: number }).port
 
+  const authentication = {
+    register: (provider: {
+      authenticate(request: {
+        headers: Record<string, string | string[] | undefined>
+      }): { signal: AbortSignal; principal: { kind: string } } | undefined
+    }) => {
+      providers.add(provider)
+      return async () => {
+        providers.delete(provider)
+        providerWithdrawn = true
+      }
+    },
+  }
   const stopConnection = ctx.provide('connection', {
     createPeer: (options: { principal: { kind: string } }) => {
       const ac = new AbortController()
@@ -1182,19 +1195,6 @@ it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission
         },
       }
     },
-    authentication: {
-      register: (provider: {
-        authenticate(request: {
-          headers: Record<string, string | string[] | undefined>
-        }): { signal: AbortSignal; principal: { kind: string } } | undefined
-      }) => {
-        providers.add(provider)
-        return async () => {
-          providers.delete(provider)
-          providerWithdrawn = true
-        }
-      },
-    },
     fetch: {
       register: (route: { path: string; fetch: (req: Request) => Promise<Response> }) => {
         fetchRoutes.set(route.path, route)
@@ -1204,6 +1204,7 @@ it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission
       },
     },
   })
+  const stopAuthentication = ctx.provide('connection:authentication', authentication)
   const stopWebServer = ctx.provide('webServer', {
     port: upstreamPort,
     host: '127.0.0.1',
@@ -1288,6 +1289,7 @@ it('adapts to DSH 0.2.3+ authentication providers and route-level Peer admission
     ctx.registry.delete(Plugin)
     await vi.waitFor(() => expect(providerWithdrawn && peerDisposed).toBe(true))
     await stopWebServer()
+    await stopAuthentication()
     await stopConnection()
     await new Promise<void>((resolve) => upstream.close(() => resolve()))
     if (previous === undefined) delete process.env.DSH_HOME

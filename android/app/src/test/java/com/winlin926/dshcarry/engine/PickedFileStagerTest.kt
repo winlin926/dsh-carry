@@ -48,10 +48,4 @@ class PickedFileStagerTest {
         assertEquals(80, sanitized.length)
         assertTrue(sanitized.endsWith(".jpeg"))
     }
-
-    @Test
-    fun cacheClearingPreservesExactPickedFilesDirectoryName() {
-        assertEquals("picked-files", PickedFileStager.STAGING_DIR)
-        assertTrue(PickedFileStager.STAGING_DIR in CachePreservationPolicy.PRESERVED_CACHE_DIRS)
-    }
 }

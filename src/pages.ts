@@ -2,13 +2,14 @@ import type { PublicNodeKind } from './public-node.js'
 import { pairingScript } from './pages/pairing-script.js'
 import PAGE_CSS from './pages/style.css?carry-inline'
 import { APPLE_TOUCH_ICON_URL, PWA_MANIFEST_PATH } from './remote/pwa.js'
+import { ANDROID_APP_RELEASES_URL } from './shared/manage-contract.js'
 
 /** The phone paints its own chrome from these, so it matches the page on both themes. */
 const themeColor =
   '<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme:light)"><meta name="theme-color" content="#151517" media="(prefers-color-scheme:dark)">'
 export type PageLanguage = 'zh' | 'en'
 
-const head = (title: string, language: PageLanguage, page: 'pair' | 'denied' | 'revoked' | 'unavailable') =>
+const head = (title: string, language: PageLanguage, page: 'pair' | 'denied' | 'revoked' | 'unavailable' | 'upgrade') =>
   `<!doctype html><html lang="${language === 'en' ? 'en' : 'zh-CN'}" data-dsh-carry-page="${page}"><head>
     <meta charset="utf-8">
     <link rel="icon" href="data:,">
@@ -152,5 +153,25 @@ export function unavailablePage(language: PageLanguage): string {
   return (
     head(title, language, 'unavailable') +
     `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><button type="button" onclick="location.reload()">${en ? 'Try again' : '重试'}</button></main></body></html>`
+  )
+}
+
+/** Shown to outdated Android apps across LAN, public gateways, and self-hosted relays until updated. */
+export function appUpgradeRequiredPage(
+  installedVersion: string,
+  minVersion: string,
+  language: PageLanguage = 'zh',
+): string {
+  const en = language === 'en'
+  const title = en ? 'App update required' : '需要更新 App'
+  const message = en
+    ? `This computer requires DSH Carry v${escapeHTML(minVersion)} or newer (installed: v${escapeHTML(installedVersion)}). Update in place to keep your paired devices and settings.`
+    : `这台电脑上的插件需要 DSH Carry v${escapeHTML(minVersion)} 或更高版本（当前为 v${escapeHTML(installedVersion)}）。直接升级将保留已有配对和配置。`
+  const updateLabel = en ? 'Update now' : '立即更新'
+  const switchLabel = en ? 'Switch device' : '切换设备'
+  const releases = JSON.stringify(ANDROID_APP_RELEASES_URL)
+  return (
+    head(title, language, 'upgrade') +
+    `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><button id="update" type="button">${updateLabel}</button><button id="hosts" class="secondary" type="button" hidden>${switchLabel}</button></main><script>(function(){var r=false,h=document.getElementById('hosts');function sync(){var b=window.dshCarryNative;if(!b)return;if(!r&&typeof b.reportBootState==='function'){r=true;try{b.reportBootState('{"stage":"ready"}')}catch(e){}}if(h&&typeof b.openHostList==='function')h.hidden=false;}document.getElementById('update').onclick=function(){var b=window.dshCarryNative;if(b&&typeof b.openAppUpdate==='function'){try{if(b.openAppUpdate())return;}catch(e){}}window.open(${releases},'_blank','noopener');};if(h)h.onclick=function(){try{window.dshCarryNative&&window.dshCarryNative.openHostList();}catch(e){}};window.addEventListener('dsh-rc-native-ready',sync);sync();})()</script></body></html>`
   )
 }

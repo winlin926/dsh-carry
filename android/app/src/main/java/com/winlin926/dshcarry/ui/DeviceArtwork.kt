@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.R
@@ -50,7 +51,7 @@ import kotlinx.coroutines.delay
 // Only the drawing layer reads the clock. Scrolling, probes and the rest of the screen never
 // depend on a frame tick, and no animation runs behind a dialog or another activity.
 @Composable
-private fun drawingClock(period: Int): State<Float> {
+internal fun drawingClock(period: Int): State<Float> {
     if (!LocalWindowInfo.current.isWindowFocused) return rememberUpdatedState(0f)
     return rememberInfiniteTransition(label = "device").animateFloat(
         initialValue = 0f, targetValue = 1f,
@@ -122,6 +123,23 @@ private fun compactWhileScrolling(scroll: LazyGridState): Boolean {
 
 private val pillEasing = CubicBezierEasing(.2f, .8f, .18f, 1f)
 
+internal fun Modifier.deviceWave(color: Color, levelInset: Dp = 7.dp, phase: () -> Float = { 0f }) = drawWithCache {
+    val level = size.height - levelInset.toPx()
+    val wave = Path().apply {
+        moveTo(0f, level)
+        repeat(4) { i ->
+            val dy = if (i % 2 == 0) -6.dp.toPx() else 6.dp.toPx()
+            quadraticTo(size.width * (i + .5f) / 2, level + dy, size.width * (i + 1) / 2, level)
+        }
+        lineTo(2 * size.width, size.height)
+        lineTo(0f, size.height)
+        close()
+    }
+    onDrawBehind {
+        translate(-phase() * size.width) { drawPath(wave, color) }
+    }
+}
+
 @Composable
 internal fun AddDeviceButton(onClick: () -> Unit, scroll: LazyGridState?, modifier: Modifier = Modifier) {
     val compact = scroll != null && compactWhileScrolling(scroll)
@@ -133,25 +151,10 @@ internal fun AddDeviceButton(onClick: () -> Unit, scroll: LazyGridState?, modifi
     val clock = drawingClock(7000)
     Surface(
         onClick, modifier.semantics { role = Role.Button }, shape = CircleShape,
-        color = Color(0xFF268BDC), contentColor = Color.White,
+        color = deviceBlue, contentColor = Color.White,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Spacer(Modifier.matchParentSize().graphicsLayer().drawWithCache {
-                val level = size.height - 7.dp.toPx()
-                val wave = Path().apply {
-                    moveTo(0f, level)
-                    repeat(4) { i ->
-                        val dy = if (i % 2 == 0) -6.dp.toPx() else 6.dp.toPx()
-                        quadraticTo(size.width * (i + .5f) / 2, level + dy, size.width * (i + 1) / 2, level)
-                    }
-                    lineTo(2 * size.width, size.height)
-                    lineTo(0f, size.height)
-                    close()
-                }
-                onDrawBehind {
-                    translate(-clock.value * size.width) { drawPath(wave, Color(0x529BDEFF)) }
-                }
-            })
+            Spacer(Modifier.matchParentSize().graphicsLayer().deviceWave(Color(0x529BDEFF)) { clock.value })
             Row(
                 Modifier.heightIn(min = 52.dp).padding(horizontal = 12.dp * (1f + expansion)),
                 verticalAlignment = Alignment.CenterVertically,

@@ -249,8 +249,8 @@ internal fun AddDeviceTile(onClick: () -> Unit, wide: Boolean) {
         }
         .clickable(role = Role.Button, onClick = onClick)
     val label: @Composable () -> Unit = {
-        Icon(Icons.Default.Add, null, Modifier.size(if (wide) 22.dp else 29.dp), tint = pairingAccent)
-        Text(stringResource(R.string.device_add), color = pairingAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Icon(Icons.Default.Add, null, Modifier.size(if (wide) 22.dp else 29.dp), tint = deviceAccent)
+        Text(stringResource(R.string.device_add), color = deviceAccent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
     }
     if (wide) {
         Row(tile, verticalAlignment = Alignment.CenterVertically,

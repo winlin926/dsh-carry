@@ -64,13 +64,15 @@ Give each computer its own **Device wallpaper**. Only the main card shows a wall
 
 Tap **Add device** to scan a code, paste a pairing link or enter an address. The button shrinks to **+** when you swipe up through a long list and expands when you swipe down or pause. Tap the question mark at the top of **Add device** for the pairing guide.
 
-Tap the gear on **Devices** to open **Settings**. Under **Appearance**, tap **System**, **Light** or **Dark** to switch themes. You can also manage auto-connect and background alerts or clear the web cache. Open **Device details** to see each computer’s connection mode and route latency.
+Tap the gear on **Devices** to open **Settings**. Under **Appearance**, choose **System**, **Light** or **Dark**. A blue wave marks the selected option. You can also manage auto-connect and background alerts. Open **Device details** to see each computer’s connection mode and route latency.
 
 Press Back twice within two seconds on the main chat screen to return to **Devices**. Reopen the same computer within 20 minutes after a normal exit to reuse the live page when available. On a cold start, the app bridges back into your last chat with an encrypted last-frame preview, opens cached HTTPS entries immediately without waiting for network checks, and restores your conversation, plain-text draft, and reading position. Let uploads finish before leaving.
 
 Each computer defaults to **Automatic**. When you leave Wi-Fi, the app checks allowed public routes in parallel. If both the app and computer plugin support background switching, your page stays open and reconnects silently in the background without banners or popups; if reconnection takes longer, the top-bar title smoothly cross-fades in place to a connection status and fades back once connected—tap it to retry or open connection options such as switching to public access. The app compares routes again when Wi-Fi returns. Older versions may reload the page and try to restore your conversation and plain-text draft.
 
-You can keep reading recent cached chats or editing an open chat while offline, and seamlessly catch up or send once the connection returns. Clearing the cache, removing a computer, or revoking access immediately wipes local snapshots and offline chat caches.
+You can keep reading recent cached chats or editing an open chat while offline, and seamlessly catch up or send once the connection returns.
+
+In **Settings → Storage usage**, tap a computer to clear its web resources, offline chats or previews. Tap a category to preselect it, or **Clear cache** to manage all computers together. **Shared cache** includes data from addresses used by multiple computers and old addresses that can no longer be matched. Clearing one computer leaves this shared data intact. Clearing local copies preserves chats on the computer, pairings, sign-in, drafts and pending uploads.
 
 Open **Remote Control** in the mobile browser or app to see your computer, active route and latency. Tap **Mode & latency** to check individual routes. Latency is green below 100 ms, amber from 100 to 300 ms and red above 300 ms. Under **More**, you can rename your phone, copy diagnostics, check the plugin version or unpair.
 
@@ -107,9 +109,9 @@ Carry reuses versioned files at the same address. Supported HTTPS pages can open
 
 | DeepSeek Harness | Node.js |
 | --- | --- |
-| 0.2.2-rc.1 and later (0.2.x) | `>=24.9.0` |
-| 0.3.x (including 0.3.0 RCs) | `^24.22.3` or `>=26.13.1` |
-| 0.4.0-alpha.1, 0.4.0-rc.1, 0.4.0-rc.2, 0.4.1-alpha.1 | `^24.22.3` or `>=26.13.1` |
+| 0.4.0-rc.1, 0.4.0-rc.2, 0.4.1-alpha.1 | `^24.22.3` or `>=26.13.1` |
+
+DSH Carry v1.5.0 requires DSH `0.4.0-rc.1` or newer (currently supporting `0.4.0-rc.1`, `0.4.0-rc.2`, and `0.4.1-alpha.1`) and Android app v1.5.0 or newer. Older Android app versions must update to the latest release before continuing; existing pairings, sign-in state, drafts, and settings are preserved.
 
 ## Common questions
 

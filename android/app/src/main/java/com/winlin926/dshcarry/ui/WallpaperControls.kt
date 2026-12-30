@@ -100,7 +100,7 @@ internal fun WallpaperOptions(
             Row(Modifier.weight(1f).clickable(role = Role.Button) { if (recent != null) select(recent) else pick() }
                 .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (recent == null) Icon(painterResource(R.drawable.ic_wallpaper_photo), null, Modifier.size(22.dp), tint = pairingAccent)
+                if (recent == null) Icon(painterResource(R.drawable.ic_wallpaper_photo), null, Modifier.size(22.dp), tint = deviceAccent)
                 else WallpaperSurface(recent, photo, Modifier.width(43.dp).clip(RoundedCornerShape(6.dp)))
                 val text = when {
                     recent != null -> R.string.wallpaper_recent

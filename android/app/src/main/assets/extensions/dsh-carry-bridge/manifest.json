@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "DSH Carry Bridge",
-  "version": "1.1.29",
+  "version": "1.1.30",
   "browser_specific_settings": {
     "gecko": {
       "id": "dsh-carry-bridge@winlin926.local"
@@ -16,6 +16,16 @@
   ],
   "background": {
     "scripts": ["background.js", "route-pipe.js"]
+  },
+  "experiment_apis": {
+    "carryStorage": {
+      "schema": "storage-schema.json",
+      "parent": {
+        "scopes": ["addon_parent"],
+        "paths": [["carryStorage"]],
+        "script": "storage.js"
+      }
+    }
   },
   "content_scripts": [
     {

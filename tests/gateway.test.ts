@@ -32,6 +32,7 @@ async function fixture(
     publicDomain?: string
     ephemeral?: boolean
     discovery?: PublicNodeDiscovery
+    minAppVersion?: string
     addresses?: string[]
     directResolve?: (mark: string) => string | undefined
     relayDevice?: (mark: string) => string | undefined
@@ -123,6 +124,7 @@ async function fixture(
     ephemeral: () => options.ephemeral === true,
     ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
     ...(options.discovery ? { discovery: () => options.discovery! } : {}),
+    ...(options.minAppVersion ? { minAppVersion: options.minAppVersion } : {}),
     ...(options.addresses ? { addresses: () => options.addresses! } : {}),
     ...(options.directResolve
       ? { direct: { resolve: options.directResolve, offer: async () => ({ sessionId: '', sdp: '' }) } }
@@ -2002,5 +2004,69 @@ describe('dual independent LAN and public credentials', () => {
     expect((await rawRequest(f.gateway.port, '/api/data', { host: 'dsh.example', cookie: lanCookie })).status).toBe(403)
     expect((await fetch(`${f.base}/api/data`, { headers: { cookie: lanCookie } })).status).toBe(200)
     expect((await fetch(`${f.base}/api/data`, { headers: { cookie: `dsh_rc=${credential}` } })).status).toBe(200)
+  })
+})
+
+describe('minimum Android app version gate', () => {
+  it('blocks Android apps older than minAppVersion while preserving discovery, update, and browser access', async () => {
+    const f = await fixture({ discovery: TEST_DISCOVERY, minAppVersion: '1.5.0' })
+    const oldUa = 'Mozilla/5.0 (Linux; Android 14) Gecko/150.0 Firefox/150.0 DshCarry/1.4.0'
+    const rcUa = 'Mozilla/5.0 (Linux; Android 14) Gecko/150.0 Firefox/150.0 DshCarry/1.5.0-rc.1'
+    const newUa = 'Mozilla/5.0 (Linux; Android 14) Gecko/150.0 Firefox/150.0 DshCarry/1.5.0'
+    const browserUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
+
+    for (const ua of [oldUa, rcUa]) {
+      const page = await fetch(`${f.base}/`, {
+        headers: { cookie: f.cookie, 'user-agent': ua, 'if-none-match': '"any-stale-etag"' },
+      })
+      expect(page.status).toBe(200)
+      expect(page.headers.get('cache-control')).toBe('no-store')
+      expect(page.headers.get('x-dsh-shell')).toBeNull()
+      const html = await page.text()
+      expect(html).toContain('data-dsh-carry-page="upgrade"')
+      expect(html).toContain('v1.5.0')
+      expect(html).toContain('reportBootState')
+      expect(html).toContain('openAppUpdate')
+      expect(html).toContain('openHostList')
+    }
+
+    const blockedApi = await fetch(`${f.base}/api/data`, {
+      headers: { cookie: f.cookie, 'user-agent': oldUa },
+    })
+    expect(blockedApi.status).toBe(426)
+    expect(await blockedApi.json()).toMatchObject({ code: 'app_update_required', minAppVersion: '1.5.0' })
+
+    const blockedManage = await fetch(`${f.base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: f.base, cookie: f.cookie, 'user-agent': oldUa, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'status' }),
+    })
+    expect(blockedManage.status).toBe(426)
+
+    const allowedUpdateManage = await fetch(`${f.base}${MANAGE_PATH}`, {
+      method: 'POST',
+      headers: { origin: f.base, cookie: f.cookie, 'user-agent': oldUa, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'androidAppInfo' }),
+    })
+    expect(allowedUpdateManage.status).toBe(200)
+
+    const ws = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/echo`, {
+      headers: { origin: f.base, cookie: f.cookie, 'user-agent': oldUa },
+    })
+    const [wsErr] = await once(ws, 'error')
+    expect(String(wsErr.message)).toContain('426')
+
+    expect((await fetch(`${f.base}/.well-known/dsh-remote`, { headers: { 'user-agent': oldUa } })).status).toBe(200)
+    expect((await fetch(`${f.base}/rc/ping`, { headers: { cookie: f.cookie, 'user-agent': oldUa } })).status).toBe(204)
+    expect(f.calls()).toBe(0)
+
+    for (const ua of [newUa, browserUa]) {
+      const okPage = await fetch(`${f.base}/`, { headers: { cookie: f.cookie, 'user-agent': ua } })
+      expect(okPage.status).toBe(200)
+      expect(okPage.headers.get('x-dsh-shell')).toBe('1')
+      const okApi = await fetch(`${f.base}/api/data`, { headers: { cookie: f.cookie, 'user-agent': ua } })
+      expect(okApi.status).toBe(200)
+    }
+    expect(f.calls()).toBe(2)
   })
 })

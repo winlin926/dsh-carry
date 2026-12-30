@@ -652,7 +652,7 @@ it.each(['refused', 'malformed', 'throws'])('shows a recoverable native alert er
   expect(screen.getByRole('alert').textContent).toMatch(/background alert/)
 })
 
-it('clears only Carry asset caches and offers the fallback to older native versions', async () => {
+it('clears only Carry asset caches in browsers and delegates cache clearing to Android Settings in the app', async () => {
   const { update } = mobile()
   const clear = () => document.querySelector('[data-action="clear-asset-cache"]')
   expect(clear()).toBeNull()
@@ -667,12 +667,7 @@ it('clears only Carry asset caches and offers the fallback to older native versi
   expect(await clearMobileAssetCaches()).toBe(2)
   expect(remove.mock.calls).toEqual([['dsh-rc-assets'], ['dsh-rc-assets-v2']])
   transport(async () => Response.json({ ok: true, status: 'not-published' }))
-  native({ getAppVersion: () => '1.3.3' })
-  await act(async () => {
-    update({})
-  })
-  expect(clear()).toBeTruthy()
-  native({ getAppVersion: () => '1.3.4' })
+  native({ getAppVersion: () => '1.5.0' })
   await act(async () => {
     update({})
   })

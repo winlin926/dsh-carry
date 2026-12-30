@@ -5,17 +5,16 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.winlin926.dshcarry.BuildConfig
-import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.data.AppThemeMode
 import com.winlin926.dshcarry.data.AppThemeState
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.util.MainProcessGuard
+import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -64,6 +63,7 @@ internal object GeckoRuntimeHolder {
     // A built-in extension update can deliver two ports in the same main-loop turn.
     // Keep commands queued until the replacement port has settled.
     private var connectingPort: WebExtension.Port? = null
+    private var waitingForPort: CompletableDeferred<WebExtension.Port>? = null
     private val activateBridge = Runnable {
         val port = connectingPort ?: return@Runnable
         connectingPort = null
@@ -81,6 +81,8 @@ internal object GeckoRuntimeHolder {
             }
         }
         for (origin in trackedOrigins) sendCookieCommand("trackOrigin", origin)
+        waitingForPort?.complete(port)
+        waitingForPort = null
     }
 
     private val cookiePortDelegate = object : WebExtension.PortDelegate {
@@ -88,6 +90,10 @@ internal object GeckoRuntimeHolder {
             if (port !== cookiePort) return
             val json = message as? JSONObject ?: return
             val type = json.optString("type")
+            if (type == "storageResult") {
+                StorageBridge.complete(json)
+                return
+            }
             if (type == "setOriginCookieResult") {
                 val id = json.optString("id", "")
                 pendingSetOriginWaiters[id]?.let { waiter ->
@@ -120,9 +126,7 @@ internal object GeckoRuntimeHolder {
                 mainHandler.removeCallbacks(activateBridge)
                 connectingPort = null
             }
-            synchronized(cookieCommandLock) {
-                if (cookiePort === port) cookiePort = null
-            }
+            if (cookiePort === port) dropActivePort()
         }
     }
 
@@ -132,9 +136,8 @@ internal object GeckoRuntimeHolder {
                 port.disconnect()
                 return
             }
-            val replacing = synchronized(cookieCommandLock) {
-                (cookiePort != null || connectingPort != null).also { cookiePort = null }
-            }
+            val replacing = cookiePort != null || connectingPort != null
+            if (cookiePort != null) dropActivePort()
             port.setDelegate(cookiePortDelegate)
             connectingPort = port
             mainHandler.removeCallbacks(activateBridge)
@@ -144,6 +147,20 @@ internal object GeckoRuntimeHolder {
                 mainHandler.post(activateBridge)
             }
         }
+    }
+
+    private fun dropActivePort() {
+        synchronized(cookieCommandLock) { cookiePort = null }
+        StorageBridge.disconnected()
+    }
+
+    fun isBridgeReady() = cookiePort != null
+
+    // Main thread only. Storage waits for the existing extension and takes no part in startup.
+    suspend fun awaitBridgePort(): WebExtension.Port {
+        cookiePort?.let { return it }
+        val pending = waitingForPort ?: CompletableDeferred<WebExtension.Port>().also { waitingForPort = it }
+        return pending.await()
     }
 
     fun initContext(context: Context) {
@@ -398,93 +415,5 @@ internal object GeckoRuntimeHolder {
         }
         if (Looper.myLooper() == Looper.getMainLooper()) applyAction.run()
         else mainHandler.post(applyAction)
-    }
-
-    private val PRESERVED_CACHE_DIRS = CachePreservationPolicy.PRESERVED_CACHE_DIRS
-
-    /**
-     * Estimates web/HTTP cache disk usage (excluding in-progress update APKs and staged upload files).
-     * Safe to call from a background thread.
-     */
-    fun calculateWebCacheBytes(context: Context): Long {
-        val ctx = context.applicationContext ?: context
-        var total = 0L
-        ctx.cacheDir?.listFiles()?.forEach { child ->
-            if (child.name !in PRESERVED_CACHE_DIRS) {
-                total += directoryBytes(child)
-            }
-        }
-        findGeckoCacheDirs(ctx).forEach { dir ->
-            total += directoryBytes(dir)
-        }
-        return total
-    }
-
-    /**
-     * Clears network and image caches and bumps the Service Worker asset-cache clear epoch
-     * while preserving cookies, localStorage, and paired hosts.
-     * Invokes [onComplete] on the main thread when finished.
-     */
-    fun clearWebCaches(context: Context, onComplete: (Boolean) -> Unit) {
-        val ctx = context.applicationContext ?: context
-        ParkedSession.clear()
-        AppCacheState.bumpClearEpoch(ctx)
-        fun clearDiskCaches(engineCleared: Boolean) {
-            Thread({
-                var cleared = engineCleared
-                fun removeCache(file: File) {
-                    if (!runCatching { file.deleteRecursively() }.getOrDefault(false)) cleared = false
-                }
-                ctx.cacheDir?.listFiles()?.forEach { child ->
-                    if (child.name !in PRESERVED_CACHE_DIRS) removeCache(child)
-                }
-                findGeckoCacheDirs(ctx).forEach { dir ->
-                    dir.listFiles()?.forEach(::removeCache)
-                }
-                mainHandler.post { onComplete(cleared) }
-            }, "dsh-clear-cache").apply { isDaemon = true }.start()
-        }
-        val active = runtime
-        if (active == null) {
-            clearDiskCaches(true)
-            return
-        }
-        val runClear = Runnable {
-            try {
-                active.storageController.clearData(StorageController.ClearFlags.ALL_CACHES).accept(
-                    { clearDiskCaches(true) },
-                    { clearDiskCaches(false) },
-                )
-            } catch (_: Throwable) {
-                clearDiskCaches(false)
-            }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) runClear.run()
-        else mainHandler.post(runClear)
-    }
-
-    private fun findGeckoCacheDirs(context: Context): List<File> {
-        val mozillaDir = File(context.filesDir, "mozilla")
-        if (!mozillaDir.isDirectory) return emptyList()
-        val found = ArrayList<File>()
-        mozillaDir.listFiles()?.forEach { profile ->
-            if (!profile.isDirectory) return@forEach
-            for (name in listOf("cache2", "startupCache", "shader-cache")) {
-                val candidate = File(profile, name)
-                if (candidate.isDirectory) found.add(candidate)
-            }
-        }
-        return found
-    }
-
-    private fun directoryBytes(file: File): Long {
-        if (!file.exists()) return 0L
-        if (file.isFile) return file.length().coerceAtLeast(0L)
-        var sum = 0L
-        val children = file.listFiles() ?: return 0L
-        for (child in children) {
-            sum += directoryBytes(child)
-        }
-        return sum
     }
 }

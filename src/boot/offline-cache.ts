@@ -296,7 +296,10 @@ export function createOfflineCache(options: OfflineCacheOptions) {
     const factory = resolveIdb()
     if (!factory?.open) return Promise.resolve(null)
     dbOpening = new Promise<IDBDatabase | null>((resolve) => {
+      let settled = false
       const done = (result: IDBDatabase | null) => {
+        if (settled) return
+        settled = true
         dbOpening = null
         resolve(result)
       }
@@ -306,8 +309,17 @@ export function createOfflineCache(options: OfflineCacheOptions) {
           if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME)
         }
         req.onsuccess = () => {
+          if (settled) {
+            try {
+              req.result.close()
+            } catch {}
+            return
+          }
           db = req.result
-          db.onversionchange = () => {
+          db.onversionchange = (event) => {
+            // Android may remove this origin's offline copy while the workspace stays open.
+            // Cancel pending writes without touching live sockets or the editor.
+            if (event.newVersion === null) forgetSnapshot()
             db?.close()
             db = null
           }
@@ -329,7 +341,7 @@ export function createOfflineCache(options: OfflineCacheOptions) {
     const snapshot = state
     dirty = false
     void openDb().then((database) => {
-      if (!database) return
+      if (!database || state !== snapshot) return
       try {
         database.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).put(snapshot, STATE_KEY)
       } catch {}
@@ -378,15 +390,19 @@ export function createOfflineCache(options: OfflineCacheOptions) {
     setVirtualHydration(false)
   }
 
-  const wipeMemory = (): void => {
+  const forgetSnapshot = (): void => {
     clearTimeout(flushTimer)
     flushTimer = undefined
     dirty = false
     state = null
     prefetchedList = null
-    hydratedCursors.clear()
     virtualUsed = true
     globals.__DSH_RC_OFFLINE_READY__ = false
+  }
+
+  const wipeMemory = (): void => {
+    forgetSnapshot()
+    hydratedCursors.clear()
     discardPending()
     const virt = virtualSocket
     endVirtual()
@@ -418,7 +434,7 @@ export function createOfflineCache(options: OfflineCacheOptions) {
               }),
           )
           .then((loaded) => {
-            if (!loaded) return false
+            if (!loaded || !db) return false
             if (fingerprint && loaded.fingerprint && loaded.fingerprint !== fingerprint) {
               void clearOfflineCache()
               return false
@@ -688,12 +704,20 @@ export function createOfflineCache(options: OfflineCacheOptions) {
   }
 
   const handleVirtualOpen = (
-    snapshot: OfflineCacheState,
     streamId: string,
     endpoint: string,
     payload: unknown,
     reply: (frame: ServerFrame) => void,
   ): void => {
+    const snapshot = state
+    if (!snapshot) {
+      reply({
+        type: 'error',
+        streamId,
+        error: { code: 'gateway/unavailable', message: 'Offline cache cleared', details: {} },
+      })
+      return
+    }
     const item = (value: unknown) => reply({ type: 'item', streamId, value })
     if (endpoint === '$events') {
       item({
@@ -760,17 +784,14 @@ export function createOfflineCache(options: OfflineCacheOptions) {
     },
     canServeVirtualGen1: () => enabled && !virtualUsed && isHydratableState(state),
     openVirtualMux(url: string): WebSocket {
-      const snapshot = state!
       virtualUsed = true
-      const onOpen = (streamId: string, endpoint: string, payload: unknown, reply: (frame: ServerFrame) => void) =>
-        handleVirtualOpen(snapshot, streamId, endpoint, payload, reply)
 
       // Offline / Airplane Mode: hydrate Virtual Gen 1 immediately at 0ms.
       if (unavailable()) {
         virtualActive = didHydrateVirtual = true
         globals.__DSH_RC_OFFLINE_HYDRATED__ = true
         setVirtualHydration(true)
-        const sock = new HybridMuxSocket(url, 'virtual', onOpen, endVirtual)
+        const sock = new HybridMuxSocket(url, 'virtual', handleVirtualOpen, endVirtual)
         virtualSocket = sock
         return sock as unknown as WebSocket
       }
@@ -784,13 +805,13 @@ export function createOfflineCache(options: OfflineCacheOptions) {
         virtualActive = didHydrateVirtual = true
         globals.__DSH_RC_OFFLINE_HYDRATED__ = true
         setVirtualHydration(true)
-        const sock = new HybridMuxSocket(url, 'virtual', onOpen, endVirtual)
+        const sock = new HybridMuxSocket(url, 'virtual', handleVirtualOpen, endVirtual)
         virtualSocket = sock
         scheduleRedial()
         return sock as unknown as WebSocket
       }
 
-      const facade = new HybridMuxSocket(url, 'racing', onOpen, () => {
+      const facade = new HybridMuxSocket(url, 'racing', handleVirtualOpen, () => {
         if (racing?.facade === facade) cancelRace(false)
         endVirtual()
       })

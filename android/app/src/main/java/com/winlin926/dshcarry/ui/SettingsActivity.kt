@@ -7,7 +7,6 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,14 +24,10 @@ import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.net.HostUrlPolicy
 import com.winlin926.dshcarry.notify.NotificationMonitorService
 import com.winlin926.dshcarry.notify.NotificationPrefs
-import com.winlin926.dshcarry.update.ApkInstallPolicy
 import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.ManualCheckOutcome
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** Full-screen native settings shared by both HostListActivity and SessionWebViewActivity. */
 class SettingsActivity : ComponentActivity() {
@@ -46,8 +41,6 @@ class SettingsActivity : ComponentActivity() {
     private var backgroundKeepAlive by mutableStateOf(false)
     private var notificationTarget by mutableStateOf<String?>(null)
     private var batteryOptimizationIgnored by mutableStateOf(false)
-    private var cacheBytes by mutableStateOf<Long?>(null)
-    private var clearingCache by mutableStateOf(false)
     private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
     private var checkResult by mutableStateOf<Int?>(null)
     private var showUpdateSheet by mutableStateOf(false)
@@ -85,10 +78,9 @@ class SettingsActivity : ComponentActivity() {
         hostOrigin = intent?.getStringExtra(EXTRA_HOST_ORIGIN)?.let { HostUrlPolicy.normalizeHostOrigin(it) }
         activeOrigin = intent?.getStringExtra(EXTRA_ACTIVE_ORIGIN)?.let { HostUrlPolicy.normalizeHostOrigin(it) }
 
-        refreshCacheSize()
-        if (intent?.getBooleanExtra(EXTRA_OPEN_UPDATE, false) == true) {
-            handleCheckUpdatesTap()
-        } else if (!BuildConfig.DEBUG) {
+        val storage = StorageState(applicationContext, store, lifecycleScope)
+        storage.preview()
+        if (!BuildConfig.DEBUG) {
             AppUpdateManager.checkForUpdates(this, activeOrigin ?: hostOrigin)
         }
 
@@ -104,8 +96,7 @@ class SettingsActivity : ComponentActivity() {
                     },
                     showBatteryHint = backgroundKeepAlive && !batteryOptimizationIgnored,
                     themeMode = AppThemeState.mode,
-                    cacheBytes = cacheBytes,
-                    clearingCache = clearingCache,
+                    storage = storage,
                     updateSnapshot = updateSnapshot,
                     checkResult = checkResult,
                     onBack = { finish() },
@@ -117,28 +108,16 @@ class SettingsActivity : ComponentActivity() {
                     onBackgroundKeepAliveChange = ::updateBackgroundKeepAlive,
                     onBatteryOptimizationClick = { AppUpdateHelper.openBatteryOptimizationSettings(this) },
                     onThemeModeChange = ::applyThemeMode,
-                    onClearCache = ::clearWebCache,
                     onCheckUpdates = ::handleCheckUpdatesTap,
                     onOpenGithub = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.REPOSITORY_URL) },
+                    onOpenReleases = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.RELEASES_URL) },
                 )
                 if (showUpdateSheet) {
-                    BackHandler {
-                        if (updateSnapshot.phase is AppUpdatePhase.Downloading) AppUpdateManager.moveDownloadToBackground()
-                        showUpdateSheet = false
-                    }
-                    AppUpdateBottomSheet(
+                    ActivityUpdateSheet(
+                        activity = this,
                         phase = updateSnapshot.phase,
+                        preferredOrigin = activeOrigin ?: hostOrigin,
                         onDismiss = { showUpdateSheet = false },
-                        onStartOrInstall = { manifest, method ->
-                            AppUpdateManager.startOrInstall(
-                                activity = this, manifest = manifest, preferredOrigin = activeOrigin ?: hostOrigin,
-                                method = method ?: ApkInstallPolicy.preferredMethod(),
-                            )
-                        },
-                        onMoveToBackground = { AppUpdateManager.moveDownloadToBackground() },
-                        onCancelDownload = { AppUpdateManager.cancelDownload(this) },
-                        onSkipVersion = { AppUpdateManager.skipVersion(this, it.versionCode) },
-                        onOpenReleases = { AppUpdateHelper.openExternalUrl(this, AppUpdateHelper.RELEASES_URL) },
                     )
                 }
             }
@@ -187,24 +166,6 @@ class SettingsActivity : ComponentActivity() {
         AppThemeState.set(applicationContext, mode)
         GeckoRuntimeHolder.applyPreferredColorScheme(mode)
         syncSystemBarIcons()
-    }
-
-    private fun refreshCacheSize() {
-        lifecycleScope.launch {
-            cacheBytes = withContext(Dispatchers.IO) { GeckoRuntimeHolder.calculateWebCacheBytes(applicationContext) }
-        }
-    }
-
-    private fun clearWebCache() {
-        if (clearingCache) return
-        clearingCache = true
-        GeckoRuntimeHolder.clearWebCaches(applicationContext) { cleared ->
-            if (isDestroyed) return@clearWebCaches
-            if (!cleared) Toast.makeText(this, R.string.settings_clear_cache_failed, Toast.LENGTH_SHORT).show()
-            clearingCache = false
-            cacheBytes = null
-            refreshCacheSize()
-        }
     }
 
     private fun updateBackgroundKeepAlive(enabled: Boolean) {
@@ -268,7 +229,6 @@ class SettingsActivity : ComponentActivity() {
     }
 
     companion object {
-        const val EXTRA_OPEN_UPDATE = "open_update"
         const val EXTRA_HOST_ORIGIN = "host_origin"
         const val EXTRA_ACTIVE_ORIGIN = "active_origin"
     }

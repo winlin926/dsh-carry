@@ -31,6 +31,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +85,7 @@ import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.AppUpdateSnapshot
 import com.winlin926.dshcarry.update.AppUpdateStore
+import com.winlin926.dshcarry.update.ManualCheckOutcome
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -178,6 +180,9 @@ class SessionWebViewActivity : ComponentActivity() {
     internal var availableAppVersion = ""
         private set
     private var requiredUpdateVersion by mutableStateOf<String?>(null)
+    private var updateSnapshot by mutableStateOf(AppUpdateManager.currentSnapshot())
+    private var showUpdateSheet by mutableStateOf(false)
+    private var recommendedUpdateHost by mutableStateOf(false)
     private var pendingTargetOrigin: String? = null
     private var pendingTargetName: String? = null
     private var lastTimedBootStage: BootStage? = null
@@ -188,7 +193,7 @@ class SessionWebViewActivity : ComponentActivity() {
     private var restoreSeq = 0
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var foreground = false
+    private var foreground by mutableStateOf(false)
     private var directLatencyMs by mutableStateOf<Long?>(null)
     private var directReady = false
     private var routePicker by mutableStateOf<HostRecord?>(null)
@@ -285,13 +290,23 @@ class SessionWebViewActivity : ComponentActivity() {
         if (startupRetry == StartupRetry.PENDING && !isFinishing && !isDestroyed && loadingShown && pageError == null) retryLoad()
     }
     private val sessionUpdateListener: (AppUpdateSnapshot) -> Unit = { snapshot ->
-        val candidate = (snapshot.phase as? AppUpdatePhase.Available)?.manifest
-        val version = candidate?.takeIf {
-            !BuildConfig.DEBUG && !AppUpdateStore(applicationContext).isSkippedForAutoCheck(it.versionCode)
-        }?.versionName.orEmpty()
-        if (version != availableAppVersion) {
-            availableAppVersion = version
-            engine?.notifyStateChanged()
+        if (!isDestroyed) {
+            updateSnapshot = snapshot
+            if (snapshot.phase is AppUpdatePhase.Idle) showUpdateSheet = false
+            val candidate = when (val phase = snapshot.phase) {
+                is AppUpdatePhase.Available -> phase.manifest
+                is AppUpdatePhase.ReadyToInstall -> phase.manifest
+                else -> null
+            }
+            val unskipped = candidate?.takeIf {
+                !BuildConfig.DEBUG && !AppUpdateStore(applicationContext).isSkippedForAutoCheck(it.versionCode)
+            }
+            val version = unskipped?.versionName.orEmpty()
+            if (version != availableAppVersion) {
+                availableAppVersion = version
+                engine?.notifyStateChanged()
+            }
+            maybeAutoPresentRecommendedUpdate(snapshot)
         }
     }
     private val filePicker = SessionFilePicker(this) { code, data -> engine?.deliverFileChooserResult(code, data) }
@@ -459,12 +474,25 @@ class SessionWebViewActivity : ComponentActivity() {
     @Composable
     private fun SessionOverlays(overlays: ComposeView) {
         val validLaunch = launchValid
-        val launch = validLaunch && loading?.home == true
-        val requiredVersion = requiredUpdateVersion?.takeIf { validLaunch && !loadingShown && pageError == null }
+        val requiredVersion = requiredUpdateVersion?.takeIf { validLaunch && pageError == null }
+        val launch = validLaunch && loading?.home == true && requiredVersion == null
         val failureFallback = validLaunch && failureDocument && !loadingShown && pageError == null && requiredVersion == null
-        val blocking = !validLaunch || pageError != null || launch || requiredVersion != null || failureFallback
+        val updatePhase = updateSnapshot.phase
+        val updateSheetActive = validLaunch && pageError == null && updatePhase !is AppUpdatePhase.Idle &&
+            (requiredVersion != null || (!loadingShown && showUpdateSheet))
+        val blocking = !validLaunch || pageError != null || launch || requiredVersion != null || failureFallback || updateSheetActive
         val fading = snapshots.fading
         val overlayVisible = blocking || fading != null
+        DisposableEffect(updateSheetActive, foreground) {
+            if (foreground && updateSheetActive) {
+                AppUpdateManager.attachForegroundUi(this@SessionWebViewActivity) {
+                    if (!isDestroyed && !isFinishing) showUpdateSheet = true
+                }
+            } else {
+                AppUpdateManager.detachForegroundUi(this@SessionWebViewActivity)
+            }
+            onDispose { AppUpdateManager.detachForegroundUi(this@SessionWebViewActivity) }
+        }
         SideEffect {
             overlays.visibility = if (overlayVisible) View.VISIBLE else View.GONE
             engine?.view?.importantForAccessibility = if (blocking) {
@@ -542,16 +570,31 @@ class SessionWebViewActivity : ComponentActivity() {
                     onBack = { returnToHostList() },
                 )
             }
-            if (requiredVersion != null) {
+            if (requiredVersion != null && updatePhase is AppUpdatePhase.Idle) {
                 ErrorOverlay(
                     title = stringResource(R.string.update_required_title),
-                    message = stringResource(R.string.update_required_message, BuildConfig.VERSION_NAME, requiredVersion),
+                    message = stringResource(
+                        R.string.update_required_message,
+                        displayVersion(BuildConfig.VERSION_NAME),
+                        displayVersion(requiredVersion),
+                    ),
                     retryLabel = stringResource(R.string.update_required_action),
                     backLabel = stringResource(R.string.update_switch_host_action),
                     iconRes = R.drawable.ic_update,
                     tone = ErrorOverlayTone.WARN,
-                    onRetry = { openSettings(update = true) },
-                    onBack = { returnToHostList() },
+                    onRetry = ::openInAppUpdate,
+                    onBack = ::returnToHostList,
+                )
+            }
+            if (updateSheetActive) {
+                ActivityUpdateSheet(
+                    activity = this@SessionWebViewActivity,
+                    phase = updatePhase,
+                    preferredOrigin = activeOrigin.ifEmpty { hostOrigin },
+                    onDismiss = ::dismissUpdateSheet,
+                    required = requiredVersion != null,
+                    requiredMinVersion = requiredVersion,
+                    onSwitchHost = ::returnToHostList,
                 )
             }
             val cover = snapshots.cover
@@ -1419,18 +1462,66 @@ class SessionWebViewActivity : ComponentActivity() {
         routeProbes.cancel()
     }
 
-    internal fun openSettings(update: Boolean = false) {
+    internal fun openSettings() {
         if (isFinishing || isDestroyed) return
         try {
             panelLauncher.launch(
                 Intent(this, SettingsActivity::class.java)
-                    .putExtra(SettingsActivity.EXTRA_OPEN_UPDATE, update)
                     .putExtra(SettingsActivity.EXTRA_HOST_ORIGIN, hostOrigin.ifEmpty { expectedOrigin })
                     .putExtra(SettingsActivity.EXTRA_ACTIVE_ORIGIN, activeOrigin.ifEmpty { hostOrigin }),
             )
         } catch (_: Exception) {
             Toast.makeText(this, R.string.settings_open_failed, Toast.LENGTH_SHORT).show()
         }
+    }
+
+    internal fun openInAppUpdate() {
+        if (isFinishing || isDestroyed) return
+        if (BuildConfig.DEBUG) {
+            Toast.makeText(this, getString(R.string.update_debug_build_unavailable), Toast.LENGTH_LONG).show()
+            return
+        }
+        if (updateSnapshot.phase !is AppUpdatePhase.Idle) {
+            showUpdateSheet = true
+            return
+        }
+        if (updateSnapshot.checking) return
+        AppUpdateManager.checkForUpdates(this, activeOrigin.ifEmpty { hostOrigin }, force = true) { outcome ->
+            if (isDestroyed || isFinishing) return@checkForUpdates
+            when (outcome) {
+                is ManualCheckOutcome.UpdateAvailable -> showUpdateSheet = true
+                ManualCheckOutcome.UpToDate -> Toast.makeText(this, R.string.update_dialog_up_to_date_title, Toast.LENGTH_SHORT).show()
+                ManualCheckOutcome.NoRelease -> Toast.makeText(this, R.string.update_dialog_no_release_title, Toast.LENGTH_SHORT).show()
+                is ManualCheckOutcome.Failed -> {
+                    Toast.makeText(this, AppUpdateHelper.updateCheckErrorMessage(this, outcome.error), Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun maybeAutoPresentRecommendedUpdate(snapshot: AppUpdateSnapshot) {
+        if (!recommendedUpdateHost || showUpdateSheet || BuildConfig.DEBUG) return
+        val manifest = when (val phase = snapshot.phase) {
+            is AppUpdatePhase.Available -> phase.manifest
+            is AppUpdatePhase.ReadyToInstall -> phase.manifest
+            else -> null
+        } ?: return
+        if (!AppUpdateStore(applicationContext).isSkippedForAutoCheck(manifest.versionCode)) {
+            showUpdateSheet = true
+        }
+    }
+
+    private fun dismissUpdateSheet() {
+        if (requiredUpdateVersion != null) return
+        val versionCode = when (val phase = updateSnapshot.phase) {
+            is AppUpdatePhase.Available -> phase.manifest.versionCode
+            is AppUpdatePhase.ReadyToInstall -> phase.manifest.versionCode
+            else -> null
+        }
+        if (versionCode != null && recommendedUpdateHost) {
+            AppUpdateManager.skipVersion(applicationContext, versionCode)
+        }
+        showUpdateSheet = false
     }
 
     private fun changeConnectionMode(mode: ConnectionMode) {
@@ -1609,7 +1700,7 @@ class SessionWebViewActivity : ComponentActivity() {
         val pressedAt = SystemClock.elapsedRealtime()
         val previous = exitHint
         resetBackSequence()
-        if (requiredUpdateVersion != null && !loadingShown && pageError == null) {
+        if (requiredUpdateVersion != null && pageError == null) {
             returnToHostList()
             return
         }
@@ -1886,6 +1977,7 @@ class SessionWebViewActivity : ComponentActivity() {
         foreground = false
         cancelRouteCheck()
         resetBackSequence()
+        AppUpdateManager.detachForegroundUi(this)
         AppUpdateManager.removeListener(sessionUpdateListener)
         NotificationMonitorService.setAppVisible(false)
         super.onPause()
@@ -1912,7 +2004,6 @@ class SessionWebViewActivity : ComponentActivity() {
             snapshots.scheduleIdleCapture(SessionSnapshotController.IDLE_INITIAL_MS) { captureSnapshot(immediate = false) }
         }
         AppUpdateManager.addListener(sessionUpdateListener)
-        syncPendingAssetCacheClear()
         NotificationMonitorService.setAppVisible(true)
         if (::store.isInitialized) {
             val prefs = NotificationPrefs(applicationContext)
@@ -1930,15 +2021,6 @@ class SessionWebViewActivity : ComponentActivity() {
         checkForUpdatesSilently(force = false)
     }
 
-    private fun syncPendingAssetCacheClear() {
-        val origin = expectedOrigin
-        if (origin.isEmpty() || !AppCacheState.needsSwCacheClear(applicationContext, origin)) return
-        val epoch = AppCacheState.currentEpoch(applicationContext)
-        engine?.clearAssetCaches { ok ->
-            if (ok) AppCacheState.markSwCacheCleared(applicationContext, origin, epoch)
-        }
-    }
-
     private fun evaluateHostCompatibility(record: HostRecord?) {
         val eval = AppCompatibilityPolicy.evaluate(
             installedVersion = BuildConfig.VERSION_NAME,
@@ -1946,6 +2028,8 @@ class SessionWebViewActivity : ComponentActivity() {
             recommendedAppVersion = record?.recommendedAppVersion,
         )
         requiredUpdateVersion = eval.minAppVersion.takeIf { eval.level == AppCompatibilityPolicy.CompatibilityLevel.UPDATE_REQUIRED }
+        recommendedUpdateHost = eval.level == AppCompatibilityPolicy.CompatibilityLevel.UPDATE_RECOMMENDED
+        maybeAutoPresentRecommendedUpdate(updateSnapshot)
         if (eval.level != AppCompatibilityPolicy.CompatibilityLevel.COMPATIBLE && !hostLinkedUpdateChecked) {
             hostLinkedUpdateChecked = true
             checkForUpdatesSilently(force = true)

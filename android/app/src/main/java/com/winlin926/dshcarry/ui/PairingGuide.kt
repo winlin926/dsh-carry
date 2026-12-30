@@ -20,7 +20,7 @@ import com.winlin926.dshcarry.R
 @Composable
 internal fun PairingGuide(onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val accent = pairingAccent
+    val accent = deviceAccent
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,

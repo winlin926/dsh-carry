@@ -8,10 +8,6 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 
-internal object CachePreservationPolicy {
-    val PRESERVED_CACHE_DIRS = setOf("apk_updates", PickedFileStager.STAGING_DIR)
-}
-
 /**
  * Materializes system-picker content URIs as app-private files before handing them to GeckoView.
  *

@@ -12,7 +12,7 @@ import { loadHostIdentity } from './host-identity.js'
 import { HostController } from './host/controller.js'
 import { installInventoryCache } from './host/inventory.js'
 import { createManageHandler } from './host/manage.js'
-import { hostCookie, lanAddresses, type HostUpstreamAuthentication, readConnectionService } from './host/network.js'
+import { lanAddresses } from './host/network.js'
 import type { HostPluginConfig } from './host/types.js'
 import { body, isLoopback, json, sameOrigin } from './http.js'
 import { createOutboundProxy, type OutboundProxy } from './outbound-proxy.js'
@@ -26,10 +26,10 @@ import { WebPushService, type PushProxyFetch } from './push/index.js'
 import { LocalizedManageError } from './shared/manage-contract.js'
 import { webServerOrigin } from './upstream-http.js'
 
-export { hostCookie, lanAddresses }
+export { lanAddresses }
 
-/** Minimum Android App version required by this host plugin; bump only on breaking bridge/shell changes. */
-export const MIN_ANDROID_APP_VERSION = '1.3.0'
+/** Minimum Android App version required by this host plugin; bump on breaking bridge/shell changes. */
+export const MIN_ANDROID_APP_VERSION = '1.5.0'
 
 /** Advertised by discovery; read from the installed package so it always matches the running build. */
 const NODE_VERSION = (() => {
@@ -137,9 +137,9 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
     'remote-control cleanup',
   )
 
-  ctx.inject(['webServer'], async (ready) => {
+  ctx.inject(['webServer', 'connection:authentication'], async (ready) => {
     const upstreamOrigin = webServerOrigin(ready.webServer)
-    const authentication = readConnectionService<HostUpstreamAuthentication>(ready, ready.connection, 'authentication')
+    const authentication = ready['connection:authentication']
 
     let activeController!: HostController
     let cachedPushProxy: { url: string; client: OutboundProxy } | undefined
@@ -240,19 +240,7 @@ export async function apply(ctx: Context, config: Config = {}): Promise<void> {
         res: ServerResponse,
         peer?: { readonly signal?: AbortSignal; readonly principal?: { readonly kind?: string } },
       ) => {
-        const legacyReject = readConnectionService<(request: IncomingMessage) => number | undefined>(
-          ready,
-          ready.connection,
-          'requestRejection',
-        )
-        const rejection =
-          typeof legacyReject === 'function'
-            ? legacyReject.call(ready.connection, req)
-            : !peer || peer.signal?.aborted
-              ? 401
-              : peer.principal?.kind !== 'owner'
-                ? 403
-                : undefined
+        const rejection = !peer || peer.signal?.aborted ? 401 : peer.principal?.kind !== 'owner' ? 403 : undefined
         // The gateway is itself a loopback caller holding the Host session; what it forwards is never local.
         if (
           rejection ||

@@ -35,7 +35,6 @@ export function clearOfflineCache(): Promise<void> {
       const req = idb.deleteDatabase(OFFLINE_CACHE_DB)
       req.onsuccess = done
       req.onerror = done
-      req.onblocked = done
     } catch {
       done()
     }

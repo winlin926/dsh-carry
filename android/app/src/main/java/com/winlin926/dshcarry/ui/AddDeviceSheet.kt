@@ -104,12 +104,12 @@ internal fun AddDeviceSheet(
                     input = it
                     error = null
                 }
-            }) { Text(stringResource(R.string.action_paste), color = pairingAccent) }
+            }) { Text(stringResource(R.string.action_paste), color = deviceAccent) }
         }
         val shape = RoundedCornerShape(17.dp)
         val outline = when {
             error != null -> colors.error
-            focused -> pairingAccent
+            focused -> deviceAccent
             else -> colors.outlineVariant
         }
         Row(
@@ -122,7 +122,7 @@ internal fun AddDeviceSheet(
                 value = input, onValueChange = { input = it; error = null },
                 modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused = it.isFocused },
                 singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(pairingAccent),
+                cursorBrush = SolidColor(deviceAccent),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 decorationBox = { field ->

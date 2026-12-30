@@ -42,7 +42,7 @@ it('leaves the Host mobile layout alone and only refuses the browser translate o
   expect(script.startsWith(inject('bootBundle'))).toBe(true)
   expect(script).toContain('__DSH_REMOTE_CONTROL__')
   expect(script).toContain('translate')
-  // 0.2.2 owns the viewport, the theme colour, the document language and the keyboard policy.
+  // DSH Host owns the viewport, the theme colour, the document language and the keyboard policy.
   expect(script).not.toContain('interactive-widget')
   expect(script).not.toContain('dsh-rc-mobile')
   expect(script).toContain('__DSH_TRANSPORT__')

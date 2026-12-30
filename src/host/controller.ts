@@ -105,7 +105,6 @@ export class HostController {
   private publicNodesError: LocalizedText | undefined
   private preferences: Preferences
   private prefsMigrated: boolean
-  private credentialTimer: ReturnType<typeof setInterval>
   private detectedProxy: { at: number; value: SystemProxy | null } | undefined
   private lanTlsError: string | undefined
   private readonly transitions = new GatewayTransitions()
@@ -165,15 +164,7 @@ export class HostController {
       isOnline: (id) => this.gateway?.onlineIds().includes(id) ?? false,
     })
 
-    this.upstreamAuth = createHostUpstreamAuth(options.connection, options.upstreamOrigin, options.authentication)
-    this.credentialTimer = setInterval(() => {
-      try {
-        this.upstreamAuth.refresh()
-      } catch {
-        /* keep the current cookie */
-      }
-    }, 12 * 3600_000)
-    this.credentialTimer.unref()
+    this.upstreamAuth = createHostUpstreamAuth(options.connection, options.authentication)
 
     this.qrImage = createQrCache()
     this.access = new PublicAccess({
@@ -331,7 +322,6 @@ export class HostController {
     this.stopMonitor()
     if (this.pushCleanupTimer) clearTimeout(this.pushCleanupTimer)
     this.pushCleanupTimer = undefined
-    clearInterval(this.credentialTimer)
     this.usage.dispose()
     this.upstreamAuth.dispose()
     void this.keepAwake.dispose()
@@ -409,13 +399,8 @@ export class HostController {
     }
   }
 
-  private async renderIndex(): Promise<string> {
-    try {
-      return await fetchUpstreamIndex(this.options.upstreamOrigin, this.upstreamAuth.cookie())
-    } catch (failure) {
-      if ((failure as { status?: number }).status !== 401) throw failure
-      return fetchUpstreamIndex(this.options.upstreamOrigin, this.upstreamAuth.refresh())
-    }
+  private renderIndex(): Promise<string> {
+    return fetchUpstreamIndex(this.options.upstreamOrigin, this.upstreamAuth.cookie())
   }
 
   private lanURLs() {
@@ -670,7 +655,6 @@ export class HostController {
         signal?.throwIfAborted()
         if (this.disposed || ticket !== this.transitions.generation) return
 
-        this.upstreamAuth.refresh()
         let session: GatewaySession | undefined
         const create = () =>
           new Gateway({
@@ -682,6 +666,7 @@ export class HostController {
             index: () => this.renderIndex(),
             boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
             discovery: () => this.discoveryDocument(),
+            minAppVersion: this.options.discovery.appCompatibility?.minAppVersion,
             signConnection: (statement) =>
               sign(null, Buffer.from(statement), this.options.hostIdentity.privateKey).toString('base64url'),
             lanTls: tls,

@@ -4,7 +4,7 @@
 
 | 能力 | 宿主接口或服务 | 说明 |
 |---|---|---|
-| 认证网关 | `connection.authentication`（0.2.3+）/ `connection.authorizeIndex`（0.2.2） | 远程请求先过设备授权，再用插件内部凭据（0.2.3+ 注册内部 peer 会话；0.2.2 持有宿主 cookie，在启动、取首页及每 12 小时定时刷新时续期）转发给宿主 |
+| 认证网关 | `connection:authentication`、`connection.createPeer` | 远程请求先过设备授权，再通过注册的内部 peer 会话凭据转发给宿主；对低于最低版本要求的旧版 Android 客户端返回升级提示并放行发现与更新下载接口 |
 | 首页 | 宿主 `GET /` | 取回宿主 HTML，在宿主前端启动前注入 `/rc/boot.js` 并补齐 PWA 元数据。带版本标识的静态资源可单独缓存 |
 | 主屏幕添加 | PWA manifest 与应用图标 | 网关和自建服务器提供手机浏览器将 DSH 页面添加到主屏幕所需的清单与图标；启动后网关打开宿主页面，自建服务器则按配对状态显示配对页、多机切换页或宿主页面 |
 | 资源与接口 | 透明代理 | `/assets/*`、插件模块、API、WebSocket 全部转发；剔除 `set-cookie`、归一 `accept-encoding`、重写回环 `location` |
@@ -21,13 +21,13 @@
 | 后台切网与连接方式 | `SessionTransport`、`/rc/session-transport`、`ConnectionPolicy` | Android 在后台 Gecko 会话中用目标站点 Cookie 打开受保护的 `/rc/session-transport`，核对电脑指纹后由内置扩展转发工作区请求与 WebSocket，切网不重载页面；支持按电脑设置「自动选路」「仅使用局域网」「仅使用公网」（浏览器按当前入口限定，限定模式下不协商 WebRTC） |
 | 热保留与加密末帧 | `ParkedSession`、`SessionSnapshot`（`SessionSnapshot.kt`） | Android 在所有健康退出的 `onDestroy` 时保留单个热 Gecko 会话最长 20 分钟（前台 `PRIORITY_HIGH`，仅严重内存压力、换机、删除或撤销时释放）；空闲及离开前以 Android Keystore AES-GCM（绑定 `hostId` AAD）将缩放 WebP 末帧原子写入 `noBackupFilesDir/session_snapshots/`（24 小时有效），冷启动时以带顶栏「恢复中」胶囊的全屏末帧遮罩替代白屏转圈，撤销、删除、清缓存或主题/方向变化立即失效 |
 | 零等待冷启入口 | `CachedShellLaunchPolicy`、Service Worker `SHELL_CACHE` | 首次访问即把 `/` 写入 `SHELL_CACHE` 并上报 `dsh-rc-shell-cached`；Android 冷启优先选取单一未撤销的已缓存规范 HTTPS 源以 0 ms 免探测直开（飞行模式不短路到离线页），并行竞争局域网探测并在就绪后经 `SessionTransport` 无重载热挂接，同源免往返恢复本地草稿与阅读位置 |
-| 离线会话回填 | `offline-cache.ts`、`offline-protocol.ts` | 传输层被动录制 `/api/remote.mux`、`/api/session/list` 与 `/api/models/catalog` 到同源 IndexedDB（`dsh-rc-offline-v1`，LRU 保留最近 4 个会话、单会话 120 条连续事件）。离线 0 ms 回填 Virtual Gen 1；在线先竞速实时 WebSocket 200 ms，快网直连零双水合抖动，慢网先显缓存再预取列表无感切入 Gen 2 实时同步；401/403 撤销、删除或清缓存时立即清空 IndexedDB 并停止重连 |
+| 离线会话回填 | `offline-cache.ts`、`offline-protocol.ts` | 传输层被动录制 `/api/remote.mux`、`/api/session/list` 与 `/api/models/catalog` 到同源 IndexedDB（`dsh-rc-offline-v1`，LRU 保留最近 4 个会话、单会话 120 条连续事件）。离线 0 ms 回填 Virtual Gen 1；在线先竞速实时 WebSocket 200 ms，快网直连零双水合抖动，慢网先显缓存再预取列表无感切入 Gen 2 实时同步；Android「存储空间」按电脑和类别清理，清除离线对话时丢弃旧快照和待写入内容，保留当前连接和草稿 |
 | 证书 | ACME HTTP-01、SakuraFrp 目录约定 | 并发操作复用同一申请；只写证书文件，签发和部署前复核域名与端口 |
 | 本机管理 | `MANAGE_PATH`（本机 HTTP 或桌面 IPC） | 带 `REMOTE_MARK` 或内部网关 cookie 的转发请求一律拒绝；配对批准、添加/检测/切换/删除自建服务器与证书管理只允许本机 |
 | 桌面面板 | `slots`（`settings.section`、`settings.section.icon`、`sidebar.footer.action`） | 官方侧栏底部按钮；宽屏双列、窄屏单列，不搬移宿主 DOM；随宿主语言切换中英文，手机端提供独立控制中心，管理操作仍由服务端校验 |
 | 自动化 | 宿主界面与原生接口 | 手机直接使用宿主的自动化管理；插件不另设创建任务的桥接接口 |
 | 手机文件预览 | `/rc/workspace-file` + 预览站点 | HTML 保留脚本交互，XML 和 SVG 等文档也使用沙箱。额外文件在原会话中集中确认。在支持 Service Worker 的 HTTPS 页面上，已打开的手机会话可以通过直连传输沙箱预览。普通文件发送前检查 48 MiB 上限 |
 | boot 脚本 | `/rc/boot.js`（同源，非内联） | 本机文件链接、顶栏原地连接状态（正常切网静默过渡；持续重连时经 `html[data-carry-connecting]` 与顶栏 `<nav>` 平滑交叉淡显，恢复后自动淡出；点击直接重试或按需展开统一连接气泡以重试或切至公网，绝不自动弹出或占据输入区）、现代居中授权失效弹窗、boot 报告、拒绝浏览器翻译提示 |
-| 自有页面 | `pages.ts` | 配对页、拒绝页沿用宿主 0.2.2 的设计 token（#FFFFFF / #0F1115 / 12px 圆角等），只让主操作使用固定的陶土橙 `#D97757` |
+| 自有页面 | `pages.ts` | 配对页、拒绝页与升级提示页沿用宿主设计 token（#FFFFFF / #0F1115 / 12px 圆角等），只让主操作使用固定的陶土橙 `#D97757` |
 
 宿主提供聊天页面与主题。Carry 的 `mobile-gestures.ts` 处理侧栏滑动、文本选择和 Android 返回操作，`mobile-composer.ts` 为触控浏览器、PWA 和 Android 优化输入字号和点击区域，宽度不足时折叠次要操作。仅 App 使用附件面板，浏览器和 PWA 保留原生文件选择。修改相关逻辑时，请分别验证手机浏览器与 Android 客户端。

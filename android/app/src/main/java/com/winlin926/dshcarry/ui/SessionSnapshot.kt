@@ -20,7 +20,6 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -123,7 +122,6 @@ internal object SessionSnapshot {
     private const val IV_BYTES = 12
     private const val TAG_BITS = 128
 
-    private val globalGeneration = AtomicLong(0L)
     private val hostGenerations = ConcurrentHashMap<String, Long>()
     private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "dsh-carry-snapshot").apply { isDaemon = true }
@@ -165,6 +163,7 @@ internal object SessionSnapshot {
     fun saveAsync(
         context: Context,
         hostId: String,
+        startHost: Long,
         bitmap: Bitmap,
         themeDark: Boolean,
         portrait: Boolean,
@@ -174,12 +173,10 @@ internal object SessionSnapshot {
             return
         }
         val appContext = context.applicationContext ?: context
-        val startGlobal = globalGeneration.get()
-        val startHost = hostGenerations[hostId] ?: 0L
         ioExecutor.execute {
             var scaled: Bitmap? = null
             try {
-                if (isSuperseded(hostId, startGlobal, startHost)) return@execute
+                if (isSuperseded(hostId, startHost)) return@execute
                 val (targetW, targetH) = SessionSnapshotPolicy.targetDimensions(bitmap.width, bitmap.height)
                 if (targetW <= 0 || targetH <= 0) return@execute
                 val toEncode = if (targetW != bitmap.width || targetH != bitmap.height) {
@@ -191,7 +188,7 @@ internal object SessionSnapshot {
                     if (!toEncode.compress(webpFormat(), SessionSnapshotPolicy.WEBP_QUALITY, out)) return@execute
                     out.toByteArray()
                 }
-                if (encoded.isEmpty() || isSuperseded(hostId, startGlobal, startHost)) return@execute
+                if (encoded.isEmpty() || isSuperseded(hostId, startHost)) return@execute
                 val meta = SnapshotMetadata(themeDark, portrait, System.currentTimeMillis())
                 val plain = SessionSnapshotPolicy.encodePayload(meta, encoded)
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -199,7 +196,7 @@ internal object SessionSnapshot {
                 cipher.updateAAD(aad(hostId))
                 val sealed = cipher.doFinal(plain)
                 val iv = cipher.iv
-                if (iv.size != IV_BYTES || isSuperseded(hostId, startGlobal, startHost)) return@execute
+                if (iv.size != IV_BYTES || isSuperseded(hostId, startHost)) return@execute
 
                 val dir = snapshotDir(appContext)
                 if (!dir.isDirectory && !dir.mkdirs()) return@execute
@@ -211,15 +208,8 @@ internal object SessionSnapshot {
                     out.write(sealed)
                     out.flush()
                 }
-                if (isSuperseded(hostId, startGlobal, startHost)) {
-                    temp.delete()
-                    return@execute
-                }
-                if (!temp.renameTo(target)) {
-                    target.delete()
-                    if (!temp.renameTo(target)) {
-                        temp.delete()
-                    }
+                synchronized(hostGenerations) {
+                    if (isSuperseded(hostId, startHost) || !temp.renameTo(target)) temp.delete()
                 }
             } catch (_: Throwable) {
                 // Best-effort visual continuity cache; ignore storage/keystore errors cleanly.
@@ -230,27 +220,18 @@ internal object SessionSnapshot {
         }
     }
 
-    fun delete(context: Context, hostId: String) {
-        if (hostId.isBlank()) return
-        hostGenerations.compute(hostId) { _, prev -> (prev ?: 0L) + 1L }
-        val appContext = context.applicationContext ?: context
-        val file = snapshotFile(appContext, hostId)
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        runCatching { file.delete() }
-        runCatching { temp.delete() }
+    fun bytes(context: Context, hostId: String): Long = snapshotFile(context, hostId).length()
+
+    fun generation(hostId: String) = hostGenerations[hostId] ?: 0L
+
+    fun delete(context: Context, hostId: String): Boolean = synchronized(hostGenerations) {
+        // A pending save cannot publish a frame after deletion. Only the writer owns its temp file.
+        hostGenerations[hostId] = generation(hostId) + 1L
+        val file = snapshotFile(context, hostId)
+        !file.exists() || file.delete()
     }
 
-    fun deleteAll(context: Context) {
-        globalGeneration.incrementAndGet()
-        val appContext = context.applicationContext ?: context
-        val dir = snapshotDir(appContext)
-        runCatching {
-            dir.listFiles()?.forEach { child -> runCatching { child.delete() } }
-        }
-    }
-
-    private fun isSuperseded(hostId: String, startGlobal: Long, startHost: Long): Boolean =
-        globalGeneration.get() != startGlobal || (hostGenerations[hostId] ?: 0L) != startHost
+    private fun isSuperseded(hostId: String, startHost: Long) = generation(hostId) != startHost
 
     private fun snapshotDir(context: Context): File =
         File(context.applicationContext.noBackupFilesDir, DIR_NAME)
@@ -409,10 +390,11 @@ internal class SessionSnapshotController(
         if (now - lastCaptureAtMs < cooldown) return
         val dark = currentDark()
         val portrait = currentPortrait()
+        val generation = SessionSnapshot.generation(hostId)
         fun captureNow() {
             browser.captureFrame { bitmap ->
                 if (bitmap != null) {
-                    SessionSnapshot.saveAsync(appContext, hostId, bitmap, dark, portrait)
+                    SessionSnapshot.saveAsync(appContext, hostId, generation, bitmap, dark, portrait)
                 }
             }
         }

@@ -22,6 +22,7 @@ import { PWA_ICONS, PWA_MANIFEST_PATH } from './remote/pwa.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
 import { muxAlive } from './remote/mux-probe.js'
+import { isOlderAppVersion, parseAndroidAppVersion } from './shared/android-manifest.js'
 import { MANAGE_PATH, type ManageRequestContext } from './shared/manage-contract.js'
 import { PREVIEW_PREFIX, WorkspacePreviews } from './workspace-preview.js'
 
@@ -83,9 +84,12 @@ export interface GatewayOptions {
   }
   /** LAN-only Android APK relay; when absent, `/rc/app-download/*` is not enabled. */
   androidApkDownload?: AndroidApkDownloadHandler
+  /** Minimum Android App semver allowed to open a workspace session on this gateway. */
+  minAppVersion?: string
 }
 
 const ANDROID_APP_DOWNLOAD_PREFIX = '/rc/app-download/'
+const OUTDATED_APP_MANAGE_ACTIONS = new Set(['androidAppInfo', 'androidAppPrepareLan'])
 const RATE_WINDOW_MS = 60_000
 const MAX_RATE_ENTRIES = 20_000
 
@@ -259,6 +263,13 @@ export class Gateway {
     this.server.setSecureContext({ cert: material.cert, key: material.key })
     this.lanTls = material
   }
+  private outdatedAppVersion(req: IncomingMessage): string | undefined {
+    const min = this.options.minAppVersion
+    if (!min) return undefined
+    const installed = parseAndroidAppVersion(req.headers['user-agent'])
+    return installed && isOlderAppVersion(installed, min) ? installed : undefined
+  }
+
   private sameOrigin(req: IncomingMessage): boolean {
     return sameOrigin(req, this.lanTls?.origin)
   }
@@ -477,27 +488,6 @@ export class Gateway {
         Array.isArray(reported) ? reported[0] : reported,
       )
     }
-    if (url.pathname === '/rc/lan-credential' || url.pathname === '/rc/connection') {
-      if (
-        req.method !== 'POST' ||
-        !((source === 'cookie' && authorization.scope === 'primary') || source === 'relay')
-      ) {
-        json(res, 403, { error: '需要主凭据或中继会话才能签发局域网凭据。' })
-        return
-      }
-      if (!this.rate('lan-credential', device.id, 20)) {
-        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
-        return
-      }
-      if (url.pathname === '/rc/connection') {
-        if (!publicRequest) return json(res, 403, { error: 'public entry required' })
-        return this.localRoutes.connection(req, res, device)
-      }
-      return this.localRoutes.issueLanCredential(res, device.id)
-    }
-    if (url.pathname === '/rc/session-transport' && req.method === 'GET') {
-      return sendRoutePage(res, this.localRoutes.hostIdentity()?.fingerprint)
-    }
     if (url.pathname === '/rc/ping' && req.method === 'GET') {
       if (source === 'cookie' && req.headers['x-dsh-check-mux'] === '1') {
         const expectedRoute: SessionRoute = publicRequest ? 'public' : 'lan'
@@ -527,6 +517,46 @@ export class Gateway {
       res.writeHead(204, { 'cache-control': 'no-store' })
       res.end()
       return
+    }
+    const outdatedApp = this.outdatedAppVersion(req)
+    if (outdatedApp) {
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        this.localRoutes.upgradeRequired(req, res, outdatedApp, this.options.minAppVersion!)
+        return
+      }
+      if (url.pathname === PWA_WORKER_PATH && source !== 'direct') {
+        this.localRoutes.pwaWorker(req, res)
+        return
+      }
+      if (pathname !== MANAGE_PATH) {
+        json(res, 426, {
+          error: '请先将 Android 客户端升级至最新版本。',
+          code: 'app_update_required',
+          minAppVersion: this.options.minAppVersion,
+        })
+        return
+      }
+    }
+    if (url.pathname === '/rc/lan-credential' || url.pathname === '/rc/connection') {
+      if (
+        req.method !== 'POST' ||
+        !((source === 'cookie' && authorization.scope === 'primary') || source === 'relay')
+      ) {
+        json(res, 403, { error: '需要主凭据或中继会话才能签发局域网凭据。' })
+        return
+      }
+      if (!this.rate('lan-credential', device.id, 20)) {
+        json(res, 429, { error: '请求过于频繁，请稍后再试。' })
+        return
+      }
+      if (url.pathname === '/rc/connection') {
+        if (!publicRequest) return json(res, 403, { error: 'public entry required' })
+        return this.localRoutes.connection(req, res, device)
+      }
+      return this.localRoutes.issueLanCredential(res, device.id)
+    }
+    if (url.pathname === '/rc/session-transport' && req.method === 'GET') {
+      return sendRoutePage(res, this.localRoutes.hostIdentity()?.fingerprint)
     }
     if (url.pathname === DIRECT_SIGNAL_PATH) {
       return this.localRoutes.directSignal(req, res, device.id, source === 'direct', () =>
@@ -571,6 +601,7 @@ export class Gateway {
               clear: clearDeviceCookieHeader(cookieSecure, device.ephemeral && authorization.scope === 'primary'),
             }
           : undefined,
+        outdatedApp ? OUTDATED_APP_MANAGE_ACTIONS : undefined,
       )
     }
     if (url.pathname === '/rc/preview-access') {
@@ -610,6 +641,10 @@ export class Gateway {
     const authorization = this.auth.authenticate(req)
     if (!authorization) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return
+    }
+    if (this.outdatedAppVersion(req)) {
+      socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n')
       return
     }
     const { device, source } = authorization

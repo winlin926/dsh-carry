@@ -124,6 +124,18 @@
     port.onMessage.addListener((message) => {
       reconnectDelay = 25
       if (!message || typeof message !== 'object') return
+      if (message.type === 'storage') {
+        const { id, origins, targets, web, offline, shared } = message
+        if (!origins.every(isCanonicalHttpOrigin) || !targets.every((target) => origins.includes(target))) {
+          safePost({ type: 'storageResult', id, ok: false })
+          return
+        }
+        browser.carryStorage.manage(origins, targets, web, offline, shared).then(
+          (result) => safePost({ type: 'storageResult', id, ...result }),
+          () => safePost({ type: 'storageResult', id, ok: false }),
+        )
+        return
+      }
       const origin = typeof message.origin === 'string' ? message.origin : ''
       if (!origin) return
       if (message.type === 'getCookies') {

@@ -94,7 +94,8 @@ function createFakeIdb(initial?: Record<string, Map<string, unknown>>) {
     deleteDatabase(name: string) {
       const req: any = { onsuccess: null, onerror: null, onblocked: null }
       queueMicrotask(() => {
-        for (const handle of [...openHandles]) handle.onversionchange?.(new Event('versionchange'))
+        const deletion = Object.assign(new Event('versionchange'), { newVersion: null })
+        for (const handle of [...openHandles]) handle.onversionchange?.(deletion)
         dbs.delete(name)
         deletedCount++
         req.onsuccess?.()
@@ -394,6 +395,26 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     await expect(clearOfflineCache()).resolves.toBeUndefined()
   })
 
+  it('clearOfflineCache waits past transient onblocked until onsuccess completes', async () => {
+    let finished = false
+    const blockingIdb = {
+      deleteDatabase: vi.fn(() => {
+        const req: any = { onsuccess: null, onerror: null, onblocked: null }
+        queueMicrotask(() => {
+          req.onblocked?.()
+          setTimeout(() => {
+            finished = true
+            req.onsuccess?.()
+          }, 15)
+        })
+        return req
+      }),
+    } as unknown as IDBFactory
+    vi.stubGlobal('indexedDB', blockingIdb)
+    await clearOfflineCache()
+    expect(finished).toBe(true)
+  })
+
   it('taps live mux frames + RPC responses, enforces 4-session LRU, and flushes on hidden/pagehide', async () => {
     vi.useFakeTimers()
     const win = new EventTarget()
@@ -483,6 +504,33 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     expect(Object.keys(saved.sessionSnapshots).sort()).toEqual(['session:s2', 'session:s3', 'session:s4', 'session:s5'])
     expect(saved.sessionSnapshots['session:s5']!.cursor).toBe(3)
     expect(saved.sessionSnapshots['session:s5']!.records.map((r) => r.event.seq)).toEqual([1, 2, 3])
+  })
+
+  it('forgets pending offline writes after Android deletes the database without closing the current chat', async () => {
+    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const cache = createOfflineCache({
+      globals: {},
+      unavailable: () => true,
+      liveFetch: vi.fn(),
+      openLiveMux: vi.fn(),
+      setVirtualHydration: vi.fn(),
+      onCutover: vi.fn(),
+      idb: idb.factory,
+    })
+    expect(await cache.ready).toBe(true)
+    const mux = cache.openVirtualMux('wss://example.test/api/remote.mux')
+    cache.recordRpcValue('/api/models/catalog', { groups: [] })
+    idb.factory.deleteDatabase(OFFLINE_CACHE_DB)
+    await flushMicrotasks()
+    cache.flushNow()
+    await flushMicrotasks()
+    expect(idb.hasDb()).toBe(false)
+    expect(mux.readyState).toBe(1)
+    const messages: unknown[] = []
+    mux.onmessage = (event) => messages.push(JSON.parse(event.data))
+    mux.send(JSON.stringify({ type: 'open', streamId: '1', endpoint: 'workspace/follow' }))
+    await flushMicrotasks()
+    expect(messages).toMatchObject([{ type: 'error' }])
   })
 
   it('fast online launch (<200ms) hands live WS straight to DSH with zero Virtual Gen 1 churn', async () => {

@@ -12,8 +12,48 @@ export const ANDROID_UPDATE_ALLOWED_HOSTS = [
 ] as const
 const ALLOWED_HOST_SET = new Set<string>(ANDROID_UPDATE_ALLOWED_HOSTS)
 export const VERSION_NAME_PATTERN = /^[0-9][0-9A-Za-z.+-]{0,63}$/
+const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/
+const APP_UA_PATTERN = /\bDshCarry\/([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)/
 const HEX64_PATTERN = /^[0-9a-fA-F]{64}$/
 const PUBLISHED_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
+
+export function parseAndroidAppVersion(userAgent: string | undefined): string | undefined {
+  if (typeof userAgent !== 'string') return undefined
+  return APP_UA_PATTERN.exec(userAgent)?.[1]
+}
+
+/** Returns true when `installed` is a valid semver strictly older than `target` (prerelease-aware). */
+export function isOlderAppVersion(installed: string, target: string): boolean {
+  const parse = (raw: string) => {
+    const match = SEMVER_PATTERN.exec(raw.trim())
+    if (!match) return null
+    const pre = match[4] ? match[4].split('.') : null
+    if (pre?.some((part) => !part)) return null
+    return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]), pre }
+  }
+  const a = parse(installed)
+  const b = parse(target)
+  if (!a || !b) return false
+  if (a.major !== b.major) return a.major < b.major
+  if (a.minor !== b.minor) return a.minor < b.minor
+  if (a.patch !== b.patch) return a.patch < b.patch
+  if (!a.pre && !b.pre) return false
+  if (!a.pre) return false
+  if (!b.pre) return true
+  const count = Math.min(a.pre.length, b.pre.length)
+  for (let i = 0; i < count; i++) {
+    const l = a.pre[i]!
+    const r = b.pre[i]!
+    if (l === r) continue
+    const lNum = /^\d+$/.test(l) ? Number(l) : null
+    const rNum = /^\d+$/.test(r) ? Number(r) : null
+    if (lNum !== null && rNum !== null) return lNum < rNum
+    if (lNum !== null) return true
+    if (rNum !== null) return false
+    return l < r
+  }
+  return a.pre.length < b.pre.length
+}
 
 /** Signed Android release manifest published as `android-update.json` on GitHub Releases. */
 export interface AndroidReleaseManifest {

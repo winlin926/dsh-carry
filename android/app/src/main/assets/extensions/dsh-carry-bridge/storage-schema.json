@@ -1,0 +1,19 @@
+[
+  {
+    "namespace": "carryStorage",
+    "functions": [
+      {
+        "name": "manage",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          { "name": "origins", "type": "array", "items": { "type": "string" } },
+          { "name": "targets", "type": "array", "items": { "type": "string" } },
+          { "name": "web", "type": "boolean" },
+          { "name": "offline", "type": "boolean" },
+          { "name": "shared", "type": "boolean" }
+        ]
+      }
+    ]
+  }
+]

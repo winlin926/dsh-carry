@@ -221,7 +221,10 @@ class HostStore(context: Context) {
         updated[bound.origin] = bound
         if (previous != null) updated.remove(previous.origin)
         save(updated)
-        if (previous != null) WallpaperStore(appContext).remove(current.id, mergedInto = previous.id)
+        if (previous != null) {
+            WallpaperStore(appContext).remove(current.id, mergedInto = previous.id)
+            SessionSnapshot.delete(appContext, current.id)
+        }
         bound
     }
 

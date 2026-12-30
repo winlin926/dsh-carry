@@ -22,7 +22,6 @@ import {
   WAKELOCK_KEY,
   canOpenHostsPage,
   isIosBrowser,
-  isOlderAppVersion,
   isStandalonePwa,
   openNativeSettings,
   readStorage,
@@ -142,15 +141,12 @@ export function MobileControlCenter({
   const nativeBridge = getNativeBridge()
 
   const app = useMobileAndroidApp({ nativeBridge, runtime, entry: remote?.entry ?? state?.entry, locale, text })
-  const { backgroundNotify, handleToggleBackgroundNotify, installedAppVersion } = app
+  const { backgroundNotify, handleToggleBackgroundNotify } = app
   const notifyOn =
     backgroundNotify.pending === true && !backgroundNotify.permissionGranted
       ? backgroundNotify.enabled
       : (backgroundNotify.pending ?? backgroundNotify.enabled)
-  // Android < 1.3.4 native Settings only clears Gecko disk cache, not SW CacheStorage; keep web fallback available.
-  const nativeMissingSwCacheClear =
-    nativeBridge !== null && installedAppVersion.length > 0 && isOlderAppVersion(installedAppVersion, '1.3.4')
-  const showClearAssetCache = (!nativeBridge || nativeMissingSwCacheClear) && Boolean(globalThis.caches)
+  const showClearAssetCache = !nativeBridge && Boolean(globalThis.caches)
 
   const {
     pushBusy,

@@ -87,7 +87,7 @@ function bindSessionRestore(ctx: ClientContext) {
       }
       event.preventDefault()
     } catch {
-      // Older hosts can still use the visible sidebar row.
+      // Fall back to the visible sidebar row when the workspace service is unavailable.
     }
   }
   window.addEventListener('dsh-rc-restore-session', restore)
@@ -169,7 +169,7 @@ function bindSessionRestore(ctx: ClientContext) {
       }
       inspect()
     } catch {
-      /* Older hosts may omit these services. */
+      /* Optional client UI services may not be mounted in minimal profiles. */
     }
   }
   const offRuntime =
@@ -188,11 +188,8 @@ function bindSessionRestore(ctx: ClientContext) {
 }
 
 export function apply(ctx: ClientContext): void {
-  // The manager can be mounted after the panel. Read its live descriptor along with the service.
-  const manager = () => {
-    const service = ctx.get?.('remote:pluginManager') ?? ctx.get?.('remote.pluginManager')
-    return resolvePluginManager({ manager: service, typert: ctx.get?.('typert') })
-  }
+  // The manager can be mounted after the panel. Read its live service on demand.
+  const manager = () => resolvePluginManager(ctx.get?.('remote:pluginManager'))
   const panelProps = (): PanelProps => ({ manager, locale: resolveClientLocale(ctx) })
 
   ctx.effect(() => {

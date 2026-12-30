@@ -194,21 +194,4 @@ export function measureBrowserRoutes(entry: 'lan' | 'public', allowDirect: boole
   return routes
 }
 
-/** Returns true when `installed` is a valid semver strictly older than `latest`. */
-export function isOlderAppVersion(installed: string, latest: string): boolean {
-  const parse = (raw: string): number[] | null => {
-    const core = raw.trim().replace(/^v/i, '').split(/[-+]/)[0] ?? ''
-    if (!/^\d+(\.\d+)*$/.test(core)) return null
-    return core.split('.').map((part) => Number(part))
-  }
-  const a = parse(installed)
-  const b = parse(latest)
-  if (!a || !b) return false
-  const len = Math.max(a.length, b.length)
-  for (let i = 0; i < len; i++) {
-    const av = a[i] ?? 0
-    const bv = b[i] ?? 0
-    if (av !== bv) return av < bv
-  }
-  return false
-}
+export { isOlderAppVersion } from '../../shared/android-manifest.js'

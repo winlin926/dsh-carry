@@ -1,13 +1,8 @@
 import type * as React from 'react'
 
 /**
- * The glyph DSH shows beside the "远程控制" settings section.
- *
- * DSH 0.2.2 gave the settings navigation an icon seat addressed by section id
- * (`settings.section.icon`), so the row no longer needs the label-search and
- * CSS-swap trick earlier releases required. The shell supplies `size` and
- * `active`; the outline is drawn in `currentColor` so both the resting and the
- * selected colour come from the shell.
+ * The glyph DSH shows beside the "远程控制" settings section (`settings.section.icon`).
+ * The shell supplies `size` and `active`; the outline uses `currentColor`.
  */
 export function PhoneIcon(props: { size?: number; active?: boolean }): React.ReactElement {
   const size = props.size ?? 16

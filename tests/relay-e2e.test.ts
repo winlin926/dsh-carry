@@ -14,7 +14,6 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { createApp, type RemoteServerApp } from '../remote-server/src/app.js'
 import { loadHostIdentity } from '../src/host-identity.js'
 import { HostController } from '../src/host/controller.js'
-import { readConnectionService } from '../src/host/network.js'
 import { createManageHandler } from '../src/host/manage.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery } from '../src/public-node.js'
 import { WebPushService } from '../src/push/index.js'
@@ -155,7 +154,7 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     discovery,
     nodeVersion: '0.11.1',
     connection: ctx.connection,
-    authentication: readConnectionService(ctx, ctx.connection, 'authentication'),
+    authentication: ctx.get('connection:authentication'),
     upstreamOrigin: loopbackOrigin(upstreamPort),
     onManage: manageHandler,
     pushBridge: pushService,

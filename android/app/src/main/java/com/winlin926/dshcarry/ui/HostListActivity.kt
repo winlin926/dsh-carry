@@ -259,7 +259,6 @@ open class HostListActivity : ComponentActivity() {
                     },
                     onMoveUpdateToBackground = { AppUpdateManager.moveDownloadToBackground() },
                     onCancelUpdateDownload = { AppUpdateManager.cancelDownload(this@HostListActivity) },
-                    onSkipUpdateVersion = { manifest -> AppUpdateManager.skipVersion(this@HostListActivity, manifest.versionCode) },
                     onOpenReleases = { AppUpdateHelper.openExternalUrl(this@HostListActivity, AppUpdateHelper.RELEASES_URL) },
                     onRootBack = ::handleHostListBackPressed,
                 )

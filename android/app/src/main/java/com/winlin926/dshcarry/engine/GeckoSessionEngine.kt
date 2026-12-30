@@ -14,7 +14,6 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
-import com.winlin926.dshcarry.data.AppCacheState
 import com.winlin926.dshcarry.data.HostStore
 import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.net.HostUrlPolicy
@@ -66,12 +65,6 @@ internal class GeckoSessionEngine(
     private var bridgeDocument = 0L
     private var pendingBackCallback: ((WebBackResult) -> Unit)? = null
     private var pendingBackTimeout: Runnable? = null
-    private var pendingNavCacheClearEpoch: Long = 0L
-    private var pendingNavCacheClearOrigin: String? = null
-    private var cacheClearSeq = 0
-    private var pendingCacheClearId: String? = null
-    private var pendingCacheClearCallback: ((Boolean) -> Unit)? = null
-    private var pendingCacheClearTimeout: Runnable? = null
     private var pageStateSeq = 0
     private var pendingPageStateId: String? = null
     private var pendingPageStateCallback: ((PageStateSnapshot?, Boolean) -> Unit)? = null
@@ -167,7 +160,7 @@ internal class GeckoSessionEngine(
                     if (payload.isNull("ms")) null else payload.optLong("ms"),
                 )
                 "openAppSettings" -> if (payload.optBoolean("routes", false)) host.openRoutes() else host.openSettings()
-                "openAppUpdate" -> host.openSettings(update = true)
+                "openAppUpdate" -> host.openInAppUpdate()
                 "setBackgroundNotifyEnabled" -> {
                     if (!host.setBackgroundNotifyEnabled(payload.optBoolean("enabled", false))) {
                         Toast.makeText(host, R.string.notify_enable_failed, Toast.LENGTH_SHORT).show()
@@ -196,11 +189,6 @@ internal class GeckoSessionEngine(
                     }
                     resolvePendingBack(result)
                 }
-                "clearAssetCachesResult" -> {
-                    val id = payload.optString("id", "")
-                    if (port !== activeBridgePort || id.isEmpty() || id != pendingCacheClearId) return
-                    resolvePendingCacheClear(payload.optBoolean("ok", false))
-                }
                 "pageStateResult" -> {
                     val id = payload.optString("id", "")
                     if (port !== activeBridgePort || id.isEmpty() || id != pendingPageStateId) return
@@ -227,7 +215,6 @@ internal class GeckoSessionEngine(
             if (activeBridgePort === port) {
                 activeBridgePort = null
                 resolvePendingBack(WebBackResult.Unknown)
-                resolvePendingCacheClear(false)
                 resolvePendingPageState(null, false)
             }
         }
@@ -436,16 +423,6 @@ internal class GeckoSessionEngine(
                 if (HostUrlPolicy.sameOrigin(url, host.expectedOrigin)) {
                     GeckoRuntimeHolder.trackOriginCookies(host.expectedOrigin)
                 }
-                val clearEpoch = pendingNavCacheClearEpoch
-                val clearOrigin = pendingNavCacheClearOrigin
-                if (clearEpoch > 0L && clearOrigin != null && HostUrlPolicy.sameOrigin(url, clearOrigin)) {
-                    // Reaching a page (including a proxy error) does not prove that CacheStorage was cleared.
-                    clearAssetCaches { cleared ->
-                        if (cleared) AppCacheState.markSwCacheCleared(host, clearOrigin, clearEpoch)
-                    }
-                    pendingNavCacheClearEpoch = 0L
-                    pendingNavCacheClearOrigin = null
-                }
             }
         }
 
@@ -616,7 +593,7 @@ internal class GeckoSessionEngine(
             if (!host.selectEntry(selected, cachedShell = cachedOrigin != null)) return@InitialNavigation
             val target = if (cachedOrigin != null) "cached_shell" else if (host.isLanEntry) "lan" else "upstream"
             LaunchTiming.mark("load_uri", mapOf("target" to target))
-            loadSessionUri(host.initialUrl)
+            session.loadUri(host.initialUrl)
         }
         initialNavigation = navigation
         host.resolveEntry { selected ->
@@ -634,33 +611,10 @@ internal class GeckoSessionEngine(
         }
     }
 
-    private fun loadSessionUri(url: String) {
-        val origin = HostUrlPolicy.normalizeHostOrigin(url)
-        if (origin != null && AppCacheState.needsSwCacheClear(host, origin)) {
-            val target = SessionPagePolicy.appendClearCacheQuery(url, host.expectedOrigin)
-            pendingNavCacheClearEpoch = AppCacheState.currentEpoch(host)
-            pendingNavCacheClearOrigin = origin
-            session.load(
-                GeckoSession.Loader()
-                    .uri(target)
-                    .flags(GeckoSession.LOAD_FLAGS_BYPASS_CACHE),
-            )
-            return
-        }
-        pendingNavCacheClearEpoch = 0L
-        pendingNavCacheClearOrigin = null
-        session.loadUri(url)
-    }
-
     fun reloadOrLoadInitial() {
         val current = currentUrl
         if (current != null) {
-            val origin = HostUrlPolicy.normalizeHostOrigin(current)
-            if (origin != null && AppCacheState.needsSwCacheClear(host, origin)) {
-                loadSessionUri(current)
-            } else {
-                session.reload()
-            }
+            session.reload()
         } else {
             initialNavigation = null
             loadInitial()
@@ -671,7 +625,7 @@ internal class GeckoSessionEngine(
         if (destroyed) return
         initialNavigation = null // Ignore a stale probe or cookie copy after an explicit retry.
         LaunchTiming.mark("load_url")
-        loadSessionUri(url)
+        session.loadUri(url)
     }
 
     fun moveEntry(target: String, lan: Boolean, current: () -> Boolean, complete: (Boolean) -> Unit) {
@@ -808,43 +762,6 @@ internal class GeckoSessionEngine(
                 result.complete(response)
             }
         }
-    }
-
-    fun clearAssetCaches(onComplete: (Boolean) -> Unit) {
-        val port = activeBridgePort
-        if (destroyed || port == null) {
-            onComplete(false)
-            return
-        }
-        resolvePendingCacheClear(false)
-        val id = "cache-clear-${++cacheClearSeq}"
-        pendingCacheClearId = id
-        pendingCacheClearCallback = onComplete
-        val timeout = Runnable {
-            if (pendingCacheClearId == id) resolvePendingCacheClear(false)
-        }
-        pendingCacheClearTimeout = timeout
-        mainHandler.postDelayed(timeout, 2_500L)
-        val sent = runCatching {
-            port.postMessage(JSONObject().put("type", "clearAssetCaches").put("id", id))
-            true
-        }.getOrDefault(false)
-        if (!sent && pendingCacheClearId == id) {
-            resolvePendingCacheClear(false)
-        }
-    }
-
-    private fun clearPendingCacheClear() {
-        pendingCacheClearTimeout?.let { mainHandler.removeCallbacks(it) }
-        pendingCacheClearTimeout = null
-        pendingCacheClearId = null
-        pendingCacheClearCallback = null
-    }
-
-    private fun resolvePendingCacheClear(ok: Boolean) {
-        val cb = pendingCacheClearCallback ?: return
-        clearPendingCacheClear()
-        cb(ok)
     }
 
     fun captureFrame(onResult: (Bitmap?) -> Unit) {
@@ -1045,7 +962,6 @@ internal class GeckoSessionEngine(
         pendingFilePrompt = null
         pendingFileResult = null
         clearPendingBack()
-        clearPendingCacheClear()
         clearPendingPageState()
         clearPendingRestore()
         dismissPopup()

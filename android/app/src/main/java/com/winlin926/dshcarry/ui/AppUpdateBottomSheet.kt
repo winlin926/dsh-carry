@@ -1,5 +1,13 @@
 package com.winlin926.dshcarry.ui
 
+import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -8,7 +16,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,40 +30,87 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winlin926.dshcarry.BuildConfig
 import com.winlin926.dshcarry.R
+import com.winlin926.dshcarry.update.ApkInstallPolicy
+import com.winlin926.dshcarry.update.AppUpdateManager
 import com.winlin926.dshcarry.update.AppUpdatePhase
 import com.winlin926.dshcarry.update.InstallMethod
 import com.winlin926.dshcarry.update.UpdateManifest
-import java.util.Locale
+
+/** Shared Activity host wiring for [AppUpdateBottomSheet] used by Settings and Session screens. */
+@Composable
+internal fun ActivityUpdateSheet(
+    activity: Activity,
+    phase: AppUpdatePhase,
+    preferredOrigin: String?,
+    onDismiss: () -> Unit,
+    required: Boolean = false,
+    requiredMinVersion: String? = null,
+    onSwitchHost: (() -> Unit)? = null,
+) {
+    BackHandler {
+        if (required) return@BackHandler
+        if (phase is AppUpdatePhase.Downloading) AppUpdateManager.moveDownloadToBackground()
+        onDismiss()
+    }
+    AppUpdateBottomSheet(
+        phase = phase,
+        onDismiss = onDismiss,
+        onStartOrInstall = { manifest, method ->
+            AppUpdateManager.startOrInstall(
+                activity = activity,
+                manifest = manifest,
+                preferredOrigin = preferredOrigin,
+                method = method ?: ApkInstallPolicy.preferredMethod(),
+            )
+        },
+        onMoveToBackground = { AppUpdateManager.moveDownloadToBackground() },
+        onCancelDownload = { AppUpdateManager.cancelDownload(activity) },
+        onOpenReleases = { AppUpdateHelper.openExternalUrl(activity, AppUpdateHelper.RELEASES_URL) },
+        required = required,
+        requiredMinVersion = requiredMinVersion,
+        onSwitchHost = onSwitchHost,
+    )
+}
 
 /**
- * Modern non-blocking bottom sheet for in-app updates, matching DSH Carry's terracotta surface
- * language (pure white / #2C2C2E surfaces, #D97757 primary actions, 24dp sheet corners).
+ * Centered-brand bottom sheet for in-app updates in DSH Carry's terracotta palette.
+ * Download progress fills directly inside the full-width 60dp capsule button.
  */
 @Composable
 internal fun AppUpdateBottomSheet(
@@ -65,8 +119,10 @@ internal fun AppUpdateBottomSheet(
     onStartOrInstall: (UpdateManifest, InstallMethod?) -> Unit,
     onMoveToBackground: () -> Unit,
     onCancelDownload: () -> Unit,
-    onSkipVersion: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
+    required: Boolean = false,
+    requiredMinVersion: String? = null,
+    onSwitchHost: (() -> Unit)? = null,
 ) {
     val manifest = when (phase) {
         is AppUpdatePhase.Available -> phase.manifest
@@ -77,26 +133,56 @@ internal fun AppUpdateBottomSheet(
         AppUpdatePhase.Idle -> return
     }
 
+    val colors = MaterialTheme.colorScheme
     val dark = rememberAppDarkTheme()
-    val scrim = Color.Black.copy(alpha = if (dark) 0.56f else 0.36f)
+    val scrim = Color.Black.copy(alpha = if (dark) 0.60f else 0.42f)
     val resources = LocalContext.current.resources
     val notesText = remember(manifest) { releaseNotesForCurrentLocale(resources, manifest).trim() }
-    val dateLabel = remember(manifest.publishedAt) { extractIsoDate(manifest.publishedAt) }
 
     val sheetTitle = when (phase) {
-        is AppUpdatePhase.Available -> stringResource(R.string.update_available_title)
-        is AppUpdatePhase.Downloading -> stringResource(if (phase.waitingLabel != null) R.string.update_available_title else R.string.update_install_progress_title)
+        is AppUpdatePhase.Available -> stringResource(
+            if (required) R.string.update_required_title else R.string.update_available_title,
+        )
+        is AppUpdatePhase.Downloading -> stringResource(
+            if (phase.waitingLabel != null) R.string.update_available_title else R.string.update_install_progress_title,
+        )
         is AppUpdatePhase.Verifying -> stringResource(R.string.update_install_verifying_title)
         is AppUpdatePhase.ReadyToInstall -> stringResource(R.string.update_ready_title)
         is AppUpdatePhase.InstallFailed -> stringResource(R.string.update_failed_title)
         AppUpdatePhase.Idle -> ""
     }
 
-    val handleScrimDismiss: () -> Unit = {
-        if (phase is AppUpdatePhase.Downloading) {
-            onMoveToBackground()
+    val handleDismiss: () -> Unit = {
+        if (!required) {
+            if (phase is AppUpdatePhase.Downloading) onMoveToBackground()
+            onDismiss()
         }
-        onDismiss()
+    }
+
+    val logoBg = if (dark) {
+        Brush.verticalGradient(listOf(Color(0xFFE8EEF5), Color(0xFFDCE6F2)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF2F7FE)))
+    }
+    val logoBorder = if (dark) {
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+    } else {
+        BorderStroke(1.dp, Color(0xFFE3EAF3))
+    }
+
+    val requiredIntro = if (required && requiredMinVersion != null) {
+        stringResource(
+            R.string.update_required_message,
+            displayVersion(BuildConfig.VERSION_NAME),
+            displayVersion(requiredMinVersion),
+        )
+    } else {
+        ""
+    }
+    val topCopy = when {
+        requiredIntro.isNotEmpty() && notesText.isNotEmpty() -> "$requiredIntro\n\n$notesText"
+        requiredIntro.isNotEmpty() -> requiredIntro
+        else -> notesText
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -107,13 +193,13 @@ internal fun AppUpdateBottomSheet(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = handleScrimDismiss,
+                    onClick = handleDismiss,
                 ),
         )
         Surface(
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
             tonalElevation = 0.dp,
             shadowElevation = 18.dp,
             modifier = Modifier
@@ -129,101 +215,38 @@ internal fun AppUpdateBottomSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 18.dp),
+                    .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 26.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(MaterialTheme.colorScheme.outline),
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = sheetTitle,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(14.dp))
-
-                // App identity header row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.size(50.dp),
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize().padding(4.dp)) {
-                            Image(
-                                painter = painterResource(R.drawable.ic_dsh_logo_clean),
-                                contentDescription = stringResource(R.string.hostlist_logo_content_description),
-                                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
+                    Text(
+                        text = sheetTitle,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                        fontSize = 19.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurface,
+                    )
+                    if (!required) {
+                        IconButton(onClick = handleDismiss, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.action_close),
+                                modifier = Modifier.size(20.dp),
+                                tint = colors.onSurfaceVariant,
                             )
                         }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.update_sheet_version_title, manifest.versionName),
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (phase is AppUpdatePhase.ReadyToInstall) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    tonalElevation = 0.dp,
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.update_badge_downloaded),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        val meta = buildString {
-                            append(stringResource(R.string.update_sheet_current_meta, BuildConfig.VERSION_NAME))
-                            append(" · ")
-                            append(formatUpdateSize(manifest.size))
-                            if (dateLabel != null) {
-                                append(" · ")
-                                append(dateLabel)
-                            }
-                        }
-                        Text(
-                            text = meta,
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = TextStyle(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
 
-                // Error banner when installation or download failed
                 if (phase is AppUpdatePhase.InstallFailed) {
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
+                        color = colors.errorContainer,
                         tonalElevation = 0.dp,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -231,103 +254,97 @@ internal fun AppUpdateBottomSheet(
                             text = phase.message,
                             fontSize = 13.5.sp,
                             lineHeight = 20.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            color = colors.onErrorContainer,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         )
                     }
-                }
-
-                // Release notes card (shown in Available / Downloading / Verifying / Ready states)
-                if (phase !is AppUpdatePhase.InstallFailed && notesText.isNotEmpty()) {
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(R.string.update_sheet_whats_new),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.background,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        tonalElevation = 0.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 210.dp)
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                        ) {
-                            Text(
-                                text = notesText,
-                                fontSize = 13.5.sp,
-                                lineHeight = 21.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-
-                // Download / verifying progress block
-                if (phase is AppUpdatePhase.Downloading || phase is AppUpdatePhase.Verifying) {
-                    Spacer(Modifier.height(16.dp))
-                    if (phase is AppUpdatePhase.Downloading && phase.waitingLabel == null) {
-                        val fraction = (phase.percent.coerceIn(0, 100) / 100f)
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${formatUpdateSize(phase.downloadedBytes)} / ${formatUpdateSize(phase.totalBytes)}",
-                                fontSize = 12.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                            )
-                            Text(
-                                text = "${phase.percent}%",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                                style = TextStyle(fontFeatureSettings = "tnum"),
-                            )
-                        }
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            strokeCap = StrokeCap.Round,
-                        )
-                        Spacer(Modifier.height(8.dp))
+                } else if (topCopy.isNotEmpty()) {
+                    val notesScroll = rememberScrollState()
+                    Box(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                         Text(
-                            text = stringResource((phase as? AppUpdatePhase.Downloading)?.waitingLabel ?: R.string.update_install_verifying_text),
-                            fontSize = 12.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = topCopy,
+                            fontSize = 13.5.sp,
+                            lineHeight = 22.sp,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 128.dp)
+                                .verticalScroll(notesScroll)
+                                .padding(bottom = 4.dp),
                         )
+                        if (notesScroll.canScrollForward) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(28.dp)
+                                    .background(Brush.verticalGradient(listOf(Color.Transparent, colors.surface))),
+                            )
+                        }
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                // Centered brand identity hero (84dp squircle with ~72dp optical whale)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Surface(
+                        modifier = Modifier.size(84.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color.Transparent,
+                        border = logoBorder,
+                        tonalElevation = 0.dp,
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize().background(logoBg)) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_dsh_logo_clean),
+                                contentDescription = stringResource(R.string.hostlist_logo_content_description),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.update_sheet_version_title, displayVersion(manifest.versionName)),
+                            fontSize = 20.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (phase is AppUpdatePhase.ReadyToInstall) {
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.secondaryContainer,
+                                tonalElevation = 0.dp,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_badge_downloaded),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = stringResource(R.string.update_sheet_current_meta, displayVersion(BuildConfig.VERSION_NAME)),
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        color = colors.onSurfaceVariant,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                    )
+                }
 
-                // Dual symmetric pill-corner action buttons
+                // Single full-width 60dp capsule button with embedded progress fill
                 when (phase) {
                     is AppUpdatePhase.Available -> {
                         val resumePercent = if (phase.partialBytes > 0L && manifest.size > 0L) {
@@ -335,72 +352,54 @@ internal fun AppUpdateBottomSheet(
                         } else {
                             0
                         }
-                        val primaryLabel = if (resumePercent > 0) {
-                            stringResource(R.string.update_action_resume_percent, resumePercent)
+                        if (resumePercent > 0) {
+                            UpdateCapsuleButton(
+                                label = stringResource(R.string.update_action_resume_percent, resumePercent),
+                                progress = resumePercent / 100f,
+                                onClick = { onStartOrInstall(manifest, null) },
+                            )
                         } else {
-                            stringResource(R.string.update_action_update_now)
+                            UpdateCapsuleButton(
+                                label = stringResource(R.string.update_action_update_now),
+                                onClick = { onStartOrInstall(manifest, null) },
+                            )
                         }
-                        SheetDualActions(
-                            secondaryLabel = stringResource(R.string.update_later_action),
-                            onSecondary = onDismiss,
-                            primaryLabel = primaryLabel,
-                            onPrimary = { onStartOrInstall(manifest, null) },
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        TextButton(
-                            onClick = {
-                                onSkipVersion(manifest)
-                                onDismiss()
-                            },
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        ) {
-                            Text(stringResource(R.string.update_action_skip_version), fontSize = 13.sp)
-                        }
-                    }
-
-                    is AppUpdatePhase.ReadyToInstall -> {
-                        SheetDualActions(
-                            secondaryLabel = stringResource(R.string.update_later_action),
-                            onSecondary = onDismiss,
-                            primaryLabel = stringResource(R.string.update_action_install_ready),
-                            onPrimary = { onStartOrInstall(manifest, null) },
-                        )
                     }
 
                     is AppUpdatePhase.Downloading -> {
-                        SheetDualActions(
-                            secondaryLabel = stringResource(R.string.action_cancel),
-                            onSecondary = {
-                                onCancelDownload()
-                                onDismiss()
-                            },
-                            primaryLabel = stringResource(R.string.update_action_background_download),
-                            onPrimary = {
-                                onMoveToBackground()
-                                onDismiss()
-                            },
-                        )
+                        val waiting = phase.waitingLabel
+                        if (waiting != null) {
+                            UpdateCapsuleButton(
+                                label = stringResource(waiting),
+                                pulsing = true,
+                                enabled = false,
+                                onClick = {},
+                            )
+                        } else {
+                            val pct = phase.percent.coerceIn(0, 100)
+                            UpdateCapsuleButton(
+                                label = stringResource(R.string.update_action_downloading_percent, pct),
+                                progress = pct / 100f,
+                                enabled = false,
+                                onClick = {},
+                            )
+                        }
                     }
 
                     is AppUpdatePhase.Verifying -> {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.update_action_background_download),
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
+                        UpdateCapsuleButton(
+                            label = stringResource(R.string.update_install_verifying_text),
+                            pulsing = true,
+                            enabled = false,
+                            onClick = {},
+                        )
+                    }
+
+                    is AppUpdatePhase.ReadyToInstall -> {
+                        UpdateCapsuleButton(
+                            label = stringResource(R.string.update_action_install_ready),
+                            onClick = { onStartOrInstall(manifest, null) },
+                        )
                     }
 
                     is AppUpdatePhase.InstallFailed -> {
@@ -409,30 +408,66 @@ internal fun AppUpdateBottomSheet(
                         } else {
                             stringResource(R.string.action_retry)
                         }
-                        SheetDualActions(
-                            secondaryLabel = stringResource(R.string.action_close),
-                            onSecondary = onDismiss,
-                            primaryLabel = primaryLabel,
-                            onPrimary = { onStartOrInstall(manifest, phase.retryMethod) },
+                        UpdateCapsuleButton(
+                            label = primaryLabel,
+                            onClick = { onStartOrInstall(manifest, phase.retryMethod) },
                         )
-                        if (phase.showBrowserFallback) {
-                            Spacer(Modifier.height(4.dp))
-                            TextButton(
-                                onClick = {
-                                    onOpenReleases()
-                                    onDismiss()
-                                },
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
-                                colors = ButtonDefaults.textButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                            ) {
-                                Text(stringResource(R.string.update_install_browser_fallback), fontSize = 13.sp)
-                            }
-                        }
                     }
 
                     AppUpdatePhase.Idle -> Unit
+                }
+
+                // Quiet footer links shown only when a genuine secondary action exists
+                val showCancel = phase is AppUpdatePhase.Downloading
+                val showBrowser = phase is AppUpdatePhase.InstallFailed && phase.showBrowserFallback
+                val showSwitch = required && onSwitchHost != null
+                if (showCancel || showBrowser || showSwitch) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showCancel) {
+                            TextButton(
+                                onClick = {
+                                    onCancelDownload()
+                                    if (!required) onDismiss()
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_action_cancel_download),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (showBrowser) {
+                            TextButton(
+                                onClick = {
+                                    onOpenReleases()
+                                    if (!required) onDismiss()
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.update_install_browser_fallback),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onPrimaryContainer,
+                                )
+                            }
+                        }
+                        if (showSwitch) {
+                            TextButton(onClick = onSwitchHost!!) {
+                                Text(
+                                    text = stringResource(R.string.update_switch_host_action),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -440,54 +475,89 @@ internal fun AppUpdateBottomSheet(
 }
 
 @Composable
-private fun SheetDualActions(
-    secondaryLabel: String,
-    onSecondary: () -> Unit,
-    primaryLabel: String,
-    onPrimary: () -> Unit,
+private fun UpdateCapsuleButton(
+    label: String,
+    progress: Float? = null,
+    pulsing: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .clip(CircleShape)
+            .background(if (progress != null) colors.primaryContainer else colors.primary)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        OutlinedButton(
-            onClick = onSecondary,
-            modifier = Modifier.weight(1f).height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp),
-        ) {
-            Text(
-                text = secondaryLabel,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (progress != null) {
+            val animated by animateFloatAsState(
+                targetValue = progress.coerceIn(0f, 1f),
+                animationSpec = tween(durationMillis = 150, easing = LinearEasing),
+                label = "update progress",
             )
-        }
-        Button(
-            onClick = onPrimary,
-            modifier = Modifier.weight(1f).height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp),
-        ) {
-            Text(
-                text = primaryLabel,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Spacer(
+                modifier = Modifier.matchParentSize().drawBehind {
+                    val fillW = size.width * animated
+                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - fillW else 0f
+                    drawRect(colors.primary, Offset(left, 0f), Size(fillW, size.height))
+                },
             )
+            CapsuleLabel(label, colors.onPrimaryContainer)
+            Box(
+                modifier = Modifier.matchParentSize().drawWithContent {
+                    val fillW = size.width * animated
+                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - fillW else 0f
+                    clipRect(left, 0f, left + fillW, size.height) {
+                        this@drawWithContent.drawContent()
+                    }
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                CapsuleLabel(label, colors.onPrimary)
+            }
+        } else {
+            if (pulsing) {
+                val transition = rememberInfiniteTransition(label = "update pulse")
+                val sheen by transition.animateFloat(
+                    initialValue = -1f,
+                    targetValue = 2f,
+                    animationSpec = infiniteRepeatable(tween(durationMillis = 1450, easing = LinearEasing)),
+                    label = "sheen",
+                )
+                Spacer(
+                    modifier = Modifier.matchParentSize().drawBehind {
+                        val band = size.width * 0.45f
+                        val startX = sheen * size.width - band * 0.5f
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.22f), Color.Transparent),
+                                startX = startX,
+                                endX = startX + band,
+                            ),
+                        )
+                    },
+                )
+            }
+            CapsuleLabel(label, colors.onPrimary)
         }
     }
+}
+
+@Composable
+private fun CapsuleLabel(text: String, color: Color) {
+    Text(
+        text = text,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = color,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        style = TextStyle(fontFeatureSettings = "tnum"),
+        modifier = Modifier.padding(horizontal = 18.dp),
+    )
 }
 
 /**
@@ -530,7 +600,7 @@ internal fun UpdateStatusBanner(
                     Text(
                         text = if (waiting != null) stringResource(waiting) else stringResource(
                             R.string.update_banner_downloading,
-                            phase.manifest.versionName,
+                            displayVersion(phase.manifest.versionName),
                             phase.percent,
                         ),
                         modifier = Modifier.weight(1f),
@@ -615,7 +685,7 @@ internal fun UpdateStatusBanner(
                             .background(MaterialTheme.colorScheme.secondary),
                     )
                     Text(
-                        text = stringResource(R.string.update_banner_ready, phase.manifest.versionName),
+                        text = stringResource(R.string.update_banner_ready, displayVersion(phase.manifest.versionName)),
                         modifier = Modifier.weight(1f),
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -665,7 +735,7 @@ internal fun UpdateStatusBanner(
                             .background(MaterialTheme.colorScheme.primary),
                     )
                     Text(
-                        text = stringResource(R.string.update_banner_cancelled, phase.manifest.versionName),
+                        text = stringResource(R.string.update_banner_cancelled, displayVersion(phase.manifest.versionName)),
                         modifier = Modifier.weight(1f),
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -693,11 +763,4 @@ internal fun UpdateStatusBanner(
 
         else -> Unit
     }
-}
-
-private fun extractIsoDate(publishedAt: String): String? {
-    val trimmed = publishedAt.trim()
-    if (trimmed.length < 10) return null
-    val candidate = trimmed.substring(0, 10)
-    return if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(candidate)) candidate else null
 }

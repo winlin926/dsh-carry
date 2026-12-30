@@ -108,9 +108,8 @@ export function runRemoteBoot(context: BootContext | null): void {
   })()
   const say: SayFn = (zh, en) => (language === 'en' ? en : zh)
 
-  // The Host owns the document language, theme colour and keyboard policy since 0.2.2: a phone
-  // gets its mobile layout from the Host itself. Only the browser's translate offer is ours to
-  // refuse, because the app's own copy is what the reader is looking at.
+  // The Host owns the document language, theme colour, mobile layout and keyboard policy.
+  // Only the browser's translate offer is ours to refuse.
   document.documentElement.setAttribute('translate', 'no')
 
   // Capture Android/Chromium PWA install prompt early so MobileControlCenter can invoke it on demand.

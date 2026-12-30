@@ -16,7 +16,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -63,7 +62,6 @@ internal fun DeviceScreen(
     onStartOrInstallUpdate: (UpdateManifest, InstallMethod?) -> Unit,
     onMoveUpdateToBackground: () -> Unit,
     onCancelUpdateDownload: () -> Unit,
-    onSkipUpdateVersion: (UpdateManifest) -> Unit,
     onOpenReleases: () -> Unit,
     onRootBack: () -> Unit,
 ) {
@@ -128,7 +126,7 @@ internal fun DeviceScreen(
     if (updating) {
         AppUpdateBottomSheet(
             phase, onDismissUpdateSheet, onStartOrInstallUpdate, onMoveUpdateToBackground,
-            onCancelUpdateDownload, onSkipUpdateVersion, onOpenReleases,
+            onCancelUpdateDownload, onOpenReleases,
         )
     } else if (picking || add != null || detail != null) {
         val switching = picking && add == null && detail == null
@@ -215,7 +213,6 @@ private fun DeviceBrowser(
     val primary = remember(hosts, currentId) { hosts.firstOrNull { it.id == currentId } ?: hosts.firstOrNull() }
     val others = remember(hosts, primary) { hosts.filterNot { it == primary } }
     val counts = remember(hosts) { hosts.groupingBy { it.name }.eachCount() }
-    val padding = if (LocalConfiguration.current.screenWidthDp < 350) 12.dp else 16.dp
     val single = hosts.size == 1
     val tiled = grid && others.isNotEmpty()
     val heading: @Composable () -> Unit = {
@@ -240,7 +237,7 @@ private fun DeviceBrowser(
             LayoutToggle(grid, onToggle)
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = padding)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = pageInset)) {
         // In a short window the header scrolls with the devices. The add action stays reachable.
         val inlineHeader = single || maxHeight < 430.dp * LocalDensity.current.fontScale
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {

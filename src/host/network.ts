@@ -2,53 +2,29 @@ import type { Context } from '@deepseek-ai/cordis'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { loopbackOrigin, upstreamRequest } from '../upstream-http.js'
+import { upstreamRequest } from '../upstream-http.js'
 
 const INTERNAL_COOKIE_NAME = 'dsh-rc-internal'
 
-/** Older hosts expose properties directly. Cordis can restrict sibling access to ctx.get(). */
-export function readConnectionService<T>(
-  ctx: Pick<Context, 'get'>,
-  connection: object,
-  name: 'authentication' | 'requestRejection',
-): T | undefined {
-  try {
-    const value = (connection as Record<string, unknown>)[name]
-    if (value != null) return value as T
-  } catch {
-    // The Cordis proxy can reject property reads for services not explicitly injected.
-  }
-  return (ctx.get(`connection:${name}`) ?? ctx.get(`connection.${name}`)) as T | undefined
-}
-
-interface LegacyHostConnection {
-  authenticatedUrl?: (base: string) => string
-  authorizeIndex?: (
-    req: { method: string; url: string; headers: { host: string } },
-    res: { writeHead(status: number, headers?: Record<string, string>): void; end(): void },
-  ) => void
-}
-
-interface ModernPeer {
+interface HostPeer {
   readonly signal?: AbortSignal
   readonly principal?: { readonly kind?: string }
   dispose?: () => Promise<unknown> | unknown
 }
 
-interface ModernHostConnection {
-  createPeer?: (options: { readonly principal: { readonly kind: 'owner' } }) => ModernPeer
+interface HostConnection {
+  createPeer?: (options: { readonly principal: { readonly kind: 'owner' } }) => HostPeer
   authentication?: {
     register(provider: {
       authenticate(request: {
         readonly headers: Headers | Readonly<Record<string, string | readonly string[] | undefined>>
-      }): ModernPeer | undefined
+      }): HostPeer | undefined
     }): (() => unknown) | undefined
   }
 }
 
 export interface HostUpstreamAuth {
   cookie(): string
-  refresh(): string
   isInternalRequest(req: IncomingMessage): boolean
   dispose(): void
 }
@@ -110,63 +86,22 @@ export function lanAddresses(interfaces = networkInterfaces()): string[] {
   return lanInterfaces(interfaces).addresses
 }
 
-/** Exchange the Host's launch token entirely inside the process. */
-export function hostCookie(connection: Context['connection'], target: number | URL): string {
-  const legacy = connection as unknown as LegacyHostConnection
-  if (typeof legacy.authenticatedUrl !== 'function' || typeof legacy.authorizeIndex !== 'function') {
-    throw new Error('DSH 宿主认证接口不提供 legacy launch token。')
-  }
-  const origin = typeof target === 'number' ? loopbackOrigin(target) : target
-  const authenticated = new URL(legacy.authenticatedUrl(origin.href))
-  let cookie = ''
-  legacy.authorizeIndex(
-    {
-      method: 'GET',
-      url: authenticated.pathname + authenticated.search,
-      headers: { host: origin.host },
-    },
-    {
-      writeHead(_status, headers) {
-        cookie = headers?.['set-cookie']?.split(';')[0] ?? ''
-      },
-      end() {},
-    },
-  )
-  if (!cookie) throw new Error('DSH 宿主认证接口无法建立内部会话。')
-  return cookie
-}
-
 /**
- * Establish loopback authentication for the gateway against the Host's WebServer.
- * Supports both DSH 0.2.2 (`authenticatedUrl`/`authorizeIndex`) and DSH 0.2.3+
- * (`connection.authentication.register` + `connection.createPeer`).
+ * Establish loopback authentication for the gateway against the Host's WebServer via
+ * `connection:authentication.register` and `connection.createPeer`.
  */
-export type HostUpstreamAuthentication = NonNullable<ModernHostConnection['authentication']>
+export type HostUpstreamAuthentication = NonNullable<HostConnection['authentication']>
 
 export function createHostUpstreamAuth(
   connection: Context['connection'],
-  origin: URL,
   authentication?: HostUpstreamAuthentication,
 ): HostUpstreamAuth {
-  const legacy = connection as unknown as LegacyHostConnection
-  if (typeof legacy.authenticatedUrl === 'function' && typeof legacy.authorizeIndex === 'function') {
-    let current = hostCookie(connection, origin)
-    return {
-      cookie: () => current,
-      refresh: () => {
-        current = hostCookie(connection, origin)
-        return current
-      },
-      isInternalRequest: () => false,
-      dispose: () => {},
-    }
-  }
-  const modern = connection as unknown as ModernHostConnection
-  if (typeof modern.createPeer === 'function' && typeof authentication?.register === 'function') {
+  const host = connection as unknown as HostConnection
+  if (typeof host.createPeer === 'function' && typeof authentication?.register === 'function') {
     const secret = randomBytes(32).toString('base64url')
     const expected = Buffer.from(secret, 'ascii')
     const headerCookie = `${INTERNAL_COOKIE_NAME}=${secret}`
-    const peer = modern.createPeer({ principal: { kind: 'owner' } })
+    const peer = host.createPeer({ principal: { kind: 'owner' } })
     let disposed = false
     const withdraw = authentication.register({
       authenticate(request) {
@@ -177,7 +112,6 @@ export function createHostUpstreamAuth(
     })
     return {
       cookie: () => headerCookie,
-      refresh: () => headerCookie,
       isInternalRequest: (req) => readCookiePair(req.headers, INTERNAL_COOKIE_NAME) !== undefined,
       dispose: () => {
         if (disposed) return
