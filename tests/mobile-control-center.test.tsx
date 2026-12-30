@@ -7,7 +7,6 @@ import {
   urlBase64ToUint8Array,
   waitForPushRegistration,
 } from '../src/client/components/mobile-control-helpers.js'
-import { clearMobileAssetCaches } from '../src/pwa-paths.js'
 import { SidebarEntry } from '../src/client/components/SidebarEntry.js'
 import { RemoteControlPanel } from '../src/client/RemoteControlPanel.js'
 import { action, button, en, zh, transport } from './fixtures/panel.js'
@@ -672,16 +671,32 @@ it('clears only Carry asset caches in browsers and delegates cache clearing to A
   const { update } = mobile()
   const clear = () => document.querySelector('[data-action="clear-asset-cache"]')
   expect(clear()).toBeNull()
-  const remove = vi.fn(async () => true)
-  vi.stubGlobal('caches', { keys: async () => ['dsh-rc-assets', 'other', 'dsh-rc-assets-v2'], delete: remove })
+  const stored = new Set(['dsh-rc-assets', 'other', 'dsh-rc-assets-v2'])
+  vi.stubGlobal('caches', { keys: async () => [...stored], delete: (key: string) => stored.delete(key) })
+  const reload = vi.fn()
+  vi.stubGlobal(
+    'window',
+    new Proxy(window, { get: (target, key) => (key === 'location' ? { reload } : Reflect.get(target, key)) }),
+  )
   update({})
   fireEvent.click(screen.getByText('More'))
   fireEvent.click(action('clear-asset-cache'))
-  expect(button('Clear & reload')).toBeTruthy()
+  const request = {} as IDBOpenDBRequest
+  const deleteDatabase = vi.fn(() => request)
+  vi.stubGlobal('indexedDB', { deleteDatabase })
   fireEvent.click(button('Cancel'))
-  expect(remove).not.toHaveBeenCalled()
-  expect(await clearMobileAssetCaches()).toBe(2)
-  expect(remove.mock.calls).toEqual([['dsh-rc-assets'], ['dsh-rc-assets-v2']])
+  expect(deleteDatabase).not.toHaveBeenCalled()
+  expect(stored.size).toBe(3)
+  fireEvent.click(action('clear-asset-cache'))
+  fireEvent.click(button('Clear & reload'))
+  expect(deleteDatabase).toHaveBeenCalledExactlyOnceWith('dsh-rc-offline-v1')
+  await act(async () => request.onerror?.(new Event('error')))
+  expect(screen.getByText(/Failed to clear cached assets/)).toBeTruthy()
+  expect(reload).not.toHaveBeenCalled()
+  fireEvent.click(button('Clear & reload'))
+  await act(async () => request.onsuccess?.(new Event('success')))
+  expect([...stored]).toEqual(['other'])
+  expect(reload).toHaveBeenCalledOnce()
   transport(async () => Response.json({ ok: true, status: 'not-published' }))
   native({ getAppVersion: () => '1.5.0' })
   await act(async () => {

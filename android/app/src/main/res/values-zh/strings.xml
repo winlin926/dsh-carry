@@ -99,6 +99,7 @@
     <string name="storage_empty">暂无缓存</string>
     <string name="storage_nothing">暂无可清除的缓存</string>
     <string name="storage_unavailable">无法读取缓存占用</string>
+    <string name="storage_partial">部分文件无法读取，当前仅显示已统计的占用。</string>
     <string name="storage_by_computer">按电脑管理</string>
     <string name="storage_computer">电脑</string>
     <string name="storage_shared">共享缓存</string>

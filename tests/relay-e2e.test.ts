@@ -17,6 +17,8 @@ import { HostController } from '../src/host/controller.js'
 import { createManageHandler } from '../src/host/manage.js'
 import { PUBLIC_NODE_CAPABILITIES, PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery } from '../src/public-node.js'
 import { WebPushService } from '../src/push/index.js'
+import { unifiedWorkerScript } from '../src/pwa-paths.js'
+import { TEST_DISCOVERY } from './fixtures/gateway.js'
 
 const CERT = readFileSync(resolve(import.meta.dirname, 'fixtures/lan-tls/server.pem'))
 const KEY = readFileSync(resolve(import.meta.dirname, 'fixtures/lan-tls/key-1.pem'))
@@ -136,7 +138,8 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     protocol: PUBLIC_NODE_PROTOCOL_V2,
     kind: 'gateway',
     name: 'DeepSeek Harness',
-    version: '0.11.1',
+    version: TEST_DISCOVERY.version,
+    appCompatibility: TEST_DISCOVERY.appCompatibility,
     capabilities: [...PUBLIC_NODE_CAPABILITIES],
     node: { id: hostIdentity.hostId, fingerprint: hostIdentity.fingerprint, publicKey: hostIdentity.publicKey },
     hostId: hostIdentity.hostId,
@@ -152,7 +155,7 @@ async function createRelayFixture(options: { sseDelayMs?: number } = {}): Promis
     config: { gatewayPort: 0, certificateDir: join(root, 'certs') },
     hostIdentity,
     discovery,
-    nodeVersion: '0.11.1',
+    nodeVersion: discovery.version,
     connection: ctx.connection,
     authentication: ctx.get('connection:authentication'),
     upstreamOrigin: loopbackOrigin(upstreamPort),
@@ -281,6 +284,21 @@ async function pairPhoneOverRelay(fixture: RelayFixture, deviceName = 'iPhone 16
 }
 
 describe('Host <-> remote-server end-to-end integration', () => {
+  it('enforces the selected computer’s Android minimum over the relay and accepts the same pairing after update', async () => {
+    const fixture = await createRelayFixture()
+    const { cookieHeader: cookie } = await pairPhoneOverRelay(fixture, 'Android')
+    const get = (path: string, version: string) =>
+      fetch(fixture.origin + path, { headers: { cookie, 'user-agent': `DshCarry/${version}` } })
+    expect((await get('/api/ping', '1.4.0')).status).toBe(426)
+    const root = await get('/', '1.4.0')
+    expect(root.headers.get('x-dsh-shell')).toBe('1')
+    const page = await get('/index.html', '1.4.0')
+    expect(page.status).toBe(200)
+    expect(page.headers.get('x-dsh-shell')).toBeNull()
+    expect(await page.text()).toContain('v1.5.0')
+    expect(await (await get('/api/ping', '1.5.0')).json()).toEqual({ ok: true })
+  })
+
   it('verifies SameSite=Lax cookie, /assets/* pass-through, SSE streaming, single-host offline /hosts redirect, and pair.revoked sync', async () => {
     const fixture = await createRelayFixture({ sseDelayMs: 180 })
     const { cookieHeader, sessionSetCookie } = await pairPhoneOverRelay(fixture)
@@ -320,9 +338,7 @@ describe('Host <-> remote-server end-to-end integration', () => {
     // Verify /rc/pwa-sw.js proxies the Host's unified Web Push + Workspace Preview Service Worker when online.
     const swRes = await fetch(`${fixture.origin}/rc/pwa-sw.js`, { headers: { cookie: cookieHeader } })
     expect(swRes.status).toBe(200)
-    const swScript = await swRes.text()
-    expect(swScript).toContain("addEventListener('push'")
-    expect(swScript).toContain("addEventListener('notificationclick'")
+    expect(await swRes.text()).toBe(unifiedWorkerScript())
 
     // 4. Desktop revokes the relay device -> Host sends pair.revoked over tunnel -> remote-server clears the relationship
     // and deletes the orphaned device session (B-4) because no paired hosts remain.

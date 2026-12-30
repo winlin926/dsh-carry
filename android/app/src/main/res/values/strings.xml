@@ -99,6 +99,7 @@
     <string name="storage_empty">No cache</string>
     <string name="storage_nothing">No cache to clear</string>
     <string name="storage_unavailable">Cache size unavailable</string>
+    <string name="storage_partial">Some files could not be read. Sizes include only the files we could measure.</string>
     <string name="storage_by_computer">By computer</string>
     <string name="storage_computer">Computer</string>
     <string name="storage_shared">Shared cache</string>

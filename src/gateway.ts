@@ -16,8 +16,7 @@ import type { AndroidApkDownloadHandler } from './host/android-apk.js'
 import { isLoopback, json, sameOrigin } from './http.js'
 import type { LanTlsMaterial } from './lan-tls.js'
 import { DEVICE_MODEL_HEADER, type PairingService } from './pairing.js'
-import { PREVIEW_WORKER_PATH } from './preview-worker.js'
-import { PWA_WORKER_PATH } from './pwa-paths.js'
+import { PREVIEW_WORKER_PATH, PWA_WORKER_PATH } from './pwa-paths.js'
 import { PWA_ICONS, PWA_MANIFEST_PATH } from './remote/pwa.js'
 import type { PublicAccess } from './public-access.js'
 import { PUBLIC_NODE_PATH, type PublicNodeDiscovery } from './public-node.js'
@@ -67,8 +66,8 @@ export interface GatewayOptions {
     report: Record<string, unknown>,
     device: { id: string; name: string } | undefined,
   ) => void | Promise<void>
-  /** Public identity document at {@link PUBLIC_NODE_PATH}; a getter keeps route hints current. Absent means "not advertised". */
-  discovery?: PublicNodeDiscovery | (() => PublicNodeDiscovery)
+  /** The host advertises its own Android minimum here. Name and route hints are live getters. */
+  discovery?: PublicNodeDiscovery
   /**
    * The direct line. Its offer is answered here, and the bridge's mark is resolved back to the
    * device it was bound to, so a direct request is admitted by the same rules as a remote one.
@@ -84,12 +83,9 @@ export interface GatewayOptions {
   }
   /** LAN-only Android APK relay; when absent, `/rc/app-download/*` is not enabled. */
   androidApkDownload?: AndroidApkDownloadHandler
-  /** Minimum Android App semver allowed to open a workspace session on this gateway. */
-  minAppVersion?: string
 }
 
 const ANDROID_APP_DOWNLOAD_PREFIX = '/rc/app-download/'
-const OUTDATED_APP_MANAGE_ACTIONS = new Set(['androidAppInfo', 'androidAppPrepareLan'])
 const RATE_WINDOW_MS = 60_000
 const MAX_RATE_ENTRIES = 20_000
 
@@ -263,11 +259,12 @@ export class Gateway {
     this.server.setSecureContext({ cert: material.cert, key: material.key })
     this.lanTls = material
   }
-  private outdatedAppVersion(req: IncomingMessage): string | undefined {
-    const min = this.options.minAppVersion
-    if (!min) return undefined
-    const installed = parseAndroidAppVersion(req.headers['user-agent'])
-    return installed && isOlderAppVersion(installed, min) ? installed : undefined
+  private requiredAppUpdate(req: IncomingMessage) {
+    const minAppVersion = this.options.discovery?.appCompatibility?.minAppVersion
+    if (!minAppVersion) return
+    const installedVersion = parseAndroidAppVersion(req.headers['user-agent'])
+    if (installedVersion && isOlderAppVersion(installedVersion, minAppVersion))
+      return { installedVersion, minAppVersion }
   }
 
   private sameOrigin(req: IncomingMessage): boolean {
@@ -518,24 +515,10 @@ export class Gateway {
       res.end()
       return
     }
-    const outdatedApp = this.outdatedAppVersion(req)
-    if (outdatedApp) {
-      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-        this.localRoutes.upgradeRequired(req, res, outdatedApp, this.options.minAppVersion!)
-        return
-      }
-      if (url.pathname === PWA_WORKER_PATH && source !== 'direct') {
-        this.localRoutes.pwaWorker(req, res)
-        return
-      }
-      if (pathname !== MANAGE_PATH) {
-        json(res, 426, {
-          error: '请先将 Android 客户端升级至最新版本。',
-          code: 'app_update_required',
-          minAppVersion: this.options.minAppVersion,
-        })
-        return
-      }
+    const worker = url.pathname === PWA_WORKER_PATH && source !== 'direct'
+    const update = this.requiredAppUpdate(req)
+    if (update && !worker && pathname !== MANAGE_PATH) {
+      return this.localRoutes.upgradeRequired(req, res, url.pathname, update)
     }
     if (url.pathname === '/rc/lan-credential' || url.pathname === '/rc/connection') {
       if (
@@ -601,7 +584,7 @@ export class Gateway {
               clear: clearDeviceCookieHeader(cookieSecure, device.ephemeral && authorization.scope === 'primary'),
             }
           : undefined,
-        outdatedApp ? OUTDATED_APP_MANAGE_ACTIONS : undefined,
+        update?.minAppVersion,
       )
     }
     if (url.pathname === '/rc/preview-access') {
@@ -611,14 +594,8 @@ export class Gateway {
       await this.previews.serveFile(url, req, res, device.id, source === 'direct')
       return
     }
-    if (url.pathname === PWA_WORKER_PATH && source !== 'direct') {
-      this.localRoutes.pwaWorker(req, res)
-      return
-    }
-    if (url.pathname === PREVIEW_WORKER_PATH && this.options.direct && !this.lanTls && source !== 'direct') {
-      this.localRoutes.previewWorker(req, res)
-      return
-    }
+    if (worker || (url.pathname === PREVIEW_WORKER_PATH && this.options.direct && !this.lanTls && source !== 'direct'))
+      return this.localRoutes.pwaWorker(req, res)
     if (url.pathname === BOOT_PATH) {
       this.localRoutes.bootScript(req, res, url, publicRequest)
       return
@@ -643,7 +620,7 @@ export class Gateway {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       return
     }
-    if (this.outdatedAppVersion(req)) {
+    if (this.requiredAppUpdate(req)) {
       socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n')
       return
     }

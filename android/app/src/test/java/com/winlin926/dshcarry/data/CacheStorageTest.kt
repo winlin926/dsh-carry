@@ -5,85 +5,50 @@ import com.winlin926.dshcarry.model.HostRecord
 import com.winlin926.dshcarry.model.HostRoute
 import com.winlin926.dshcarry.model.HostRouteType
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import java.io.IOException
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class CacheStorageTest {
-    private fun host(
-        id: String,
-        name: String,
-        origin: String,
-        routes: List<HostRoute>,
-        mode: ConnectionMode = ConnectionMode.AUTO,
-    ) = HostRecord(
-        id = id,
-        name = name,
-        origin = origin,
-        kind = HostRecord.KIND_GATEWAY,
-        routes = routes,
-        mode = mode,
-    )
+
+    private val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.5:1234")
+    private val relay = HostRoute(HostRouteType.SELF_HOSTED, "https://shared.example")
+    private val a = HostRecord("a", "PC", "https://pc.example:8001", HostRecord.KIND_GATEWAY,
+        routes = listOf(lan, relay), mode = ConnectionMode.PUBLIC_ONLY)
+    private val b = a.copy(id = "b", origin = "https://pc.example:8002", routes = listOf(relay))
+    private val hosts = listOf(a, b)
+    private val history = "http://192.168.1.5:1233"
+    private val owners = CacheOwnership(hosts).owners(setOf(a.origin, history))
+    private val usage = CacheUsage(owners.zip(listOf(CacheSize(10, 20, 3), CacheSize(40, 50, 6), CacheSize(7, 8))).toMap())
 
     @Test
-    fun isolatesDistinctPortsAndGroupsSharedRelayAndFormerOriginsUnderShared() {
-        val pcA = host(
-            id = "a",
-            name = "Work PC",
-            origin = "http://192.168.1.5:43128",
-            routes = listOf(
-                HostRoute(HostRouteType.LAN, "http://192.168.1.5:43128"),
-                HostRoute(HostRouteType.PUBLIC, "https://relay.example"),
-            ),
-            mode = ConnectionMode.LAN_ONLY,
-        )
-        val pcB = host(
-            id = "b",
-            name = "Home PC",
-            origin = "http://192.168.1.5:43129",
-            routes = listOf(
-                HostRoute(HostRouteType.LAN, "http://192.168.1.5:43129"),
-                HostRoute(HostRouteType.PUBLIC, "https://relay.example"),
-            ),
-        )
-
-        val owners = cacheOwners(
-            hosts = listOf(pcA, pcB),
-            storedOrigins = setOf("http://192.168.1.99:43128", "http://192.168.1.5:43128"),
-        )
-        val ownerA = owners.first { it.id == "a" }
-        val ownerB = owners.first { it.id == "b" }
-        val shared = owners.first { it.shared }
-
-        assertEquals(setOf("http://192.168.1.5:43128"), ownerA.origins)
-        assertEquals(setOf("http://192.168.1.5:43129"), ownerB.origins)
-        assertEquals(setOf("https://relay.example", "http://192.168.1.99:43128"), shared.origins)
+    fun singleComputerKeepsOtherPortsSharedRelayAndFormerAddresses() {
+        val (first, second, shared) = owners
+        val selection = CacheSelection(first, setOf(CacheKind.OFFLINE))
+        val selected = usage.selected(selection, hosts)
+        assertEquals(setOf(a.origin, lan.origin), selected.flatMap { it.origins }.toSet())
+        assertEquals(setOf(b.origin), second.origins)
+        assertEquals(setOf(relay.origin, history), shared.origins)
+        val after = usage.remaining(selected, selection.kinds)
+        assertEquals(CacheSize(10, 0, 3), after.size(first))
+        assertEquals(usage.size(second), after.size(second))
+        assertEquals(usage.size(shared), after.size(shared))
+        assertEquals(CacheSize(57, 58, 9), after.totals)
     }
 
     @Test
-    fun clearingSingleComputerPreservesOtherComputersAndSharedUsage() {
-        val ownerA = CacheOwner("a", "Work PC", setOf("http://192.168.1.5:43128"))
-        val ownerB = CacheOwner("b", "Home PC", setOf("http://192.168.1.5:43129"))
-        val shared = CacheOwner(null, null, setOf("https://relay.example"))
+    fun allWebIncludesSharedButPreservesOfflineChatsAndPreviews() {
+        val selection = CacheSelection(null, setOf(CacheKind.WEB))
+        val after = usage.remaining(usage.selected(selection, hosts), selection.kinds)
+        assertEquals(CacheSize(0, 78, 9), after.totals)
+        assertEquals(usage.origins, after.origins)
+    }
 
-        val usage = CacheUsage(
-            linkedMapOf(
-                ownerA to CacheSize(web = 100, offline = 200, preview = 30),
-                ownerB to CacheSize(web = 400, offline = 500, preview = 60),
-                shared to CacheSize(web = 700, offline = 800, preview = 0),
-            ),
-        )
-        assertEquals(CacheSize(web = 1200, offline = 1500, preview = 90), usage.totals)
-
-        val afterClearAOffline = CacheSelection(ownerA, setOf(CacheKind.OFFLINE)).remaining(usage)
-        assertEquals(CacheSize(web = 100, offline = 0, preview = 30), afterClearAOffline.size(ownerA))
-        assertEquals(CacheSize(web = 400, offline = 500, preview = 60), afterClearAOffline.size(ownerB))
-        assertEquals(CacheSize(web = 700, offline = 800, preview = 0), afterClearAOffline.size(shared))
-        assertEquals(2590L, afterClearAOffline.totals.total)
-
-        val afterClearAllWeb = CacheSelection(null, setOf(CacheKind.WEB)).remaining(afterClearAOffline)
-        assertEquals(0L, afterClearAllWeb.totals.web)
-        assertEquals(1300L, afterClearAllWeb.totals.offline)
-        assertEquals(90L, afterClearAllWeb.totals.preview)
-        assertTrue(afterClearAllWeb.origins.containsAll(setOf("http://192.168.1.5:43128", "http://192.168.1.5:43129", "https://relay.example")))
+    @Test
+    fun refusesStaleSelectionWhenAnotherComputerNowUsesTheAddress() {
+        val selection = CacheSelection(owners.first(), setOf(CacheKind.WEB))
+        assertThrows(IOException::class.java) {
+            usage.selected(selection, listOf(a, b.copy(routes = listOf(lan, relay))))
+        }
     }
 }

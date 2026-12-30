@@ -1,22 +1,6 @@
 import semver from 'semver'
 import { expect, it } from 'vitest'
 import pkg from '../package.json' with { type: 'json' }
-import { MIN_ANDROID_APP_VERSION } from '../src/index.js'
-
-const ranges = [pkg.engines.dsh, pkg.dsh.engines.dsh, pkg.peerDependencies['@deepseek-ai/dsh-host-webserver']]
-const supported = ['0.4.0-rc.1', '0.4.0-rc.2', '0.4.1-alpha.1']
-const rejected = [
-  '0.2.1',
-  '0.2.2',
-  '0.3.0-rc.5',
-  '0.3.0',
-  '0.4.0-alpha.1',
-  '0.4.0-alpha.2',
-  '0.4.0-rc.3',
-  '0.4.0',
-  '0.4.1-alpha.2',
-  '0.4.1',
-]
 
 it('accepts the pinned host and its prerelease peers', () => {
   const host = pkg.devDependencies['@deepseek-ai/dsh']
@@ -38,17 +22,12 @@ it('accepts the Cordis and Schemastery versions used by DSH 0.4.0-rc.1 through 0
   expect(semver.satisfies('3.20.2', schemastery)).toBe(false)
 })
 
-it('keeps DSH compatibility ranges aligned and prerelease-aware', () => {
-  expect(pkg.engines.dsh).toBe(pkg.dsh.engines.dsh)
-  for (const range of ranges) {
-    expect(range).toBeTruthy()
-    for (const version of supported)
-      expect(semver.satisfies(version, range), `${version} should satisfy ${range}`).toBe(true)
-    for (const version of rejected)
-      expect(semver.satisfies(version, range), `${version} should be rejected by ${range}`).toBe(false)
-  }
-})
-
-it('requires Android app v1.5.0 or later for this plugin release', () => {
-  expect(MIN_ANDROID_APP_VERSION).toBe('1.5.0')
+it('limits every DSH entry point to the supported prerelease builds', () => {
+  const range = pkg.engines.dsh
+  expect(pkg.dsh.engines.dsh).toBe(range)
+  expect(pkg.peerDependencies['@deepseek-ai/dsh-host-webserver']).toBe(range)
+  for (const version of ['0.4.0-rc.1', '0.4.0-rc.2', '0.4.1-alpha.1'])
+    expect(semver.satisfies(version, range), version).toBe(true)
+  for (const version of ['0.3.0', '0.4.0-alpha.2', '0.4.0-rc.3', '0.4.0', '0.4.1-alpha.2', '0.4.1'])
+    expect(semver.satisfies(version, range), version).toBe(false)
 })

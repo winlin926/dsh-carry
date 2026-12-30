@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { button, en, zh, locale } from './fixtures/panel.js'
-import { panelStatus } from './fixtures/panel-status.js'
+import { apply, inject } from '../src/client/index.js'
+import { button, en, zh, locale, transport } from './fixtures/panel.js'
+import { panelStatus, makeMobileStatus } from './fixtures/panel-status.js'
 import { AuthorizedDevicesSection, DeviceRow, QuickPublicBar } from '../src/client/components/PairingAndDevices.js'
 import { HostControls } from '../src/client/components/HostControls.js'
-import { PluginUpdate } from '../src/client/plugin-update.js'
+import { PluginUpdate, type PluginManagerFace } from '../src/client/plugin-update.js'
 import { PanelHeader } from '../src/client/components/PanelHeader.js'
 import {
   CustomDomainDrawer,
@@ -524,34 +525,68 @@ function createUpdateStore(nextVersion?: string) {
     ok: true as const,
     value: { result: { changed: true, application: 'restart-required' as const } },
   }))
-  const store = new PluginUpdate({
-    packageName: 'carry',
-    manager: () => ({
-      listBundles: async () => ({
-        ok: true,
-        value: [{ name: 'carry', installed: true, version: '1.0.1', update: 'registry' }],
-      }),
-      listVersions: async () => ({
-        ok: true,
-        value: {
-          status: 'listed',
-          versions: nextVersion ? [{ version: nextVersion, bundle: true, prerelease: false }] : [],
-        },
-      }),
-      updateBundle,
+  const packageName = '@winlin926/dsh-carry'
+  const manager: PluginManagerFace = {
+    listBundles: async () => ({
+      ok: true,
+      value: [{ name: packageName, installed: true, version: '1.0.1', update: 'registry' }],
     }),
-  })
-  return { store, updateBundle }
+    listVersions: async () => ({
+      ok: true,
+      value: {
+        status: 'listed',
+        versions: nextVersion ? [{ version: nextVersion, bundle: true, prerelease: false }] : [],
+      },
+    }),
+    updateBundle,
+  }
+  const store = new PluginUpdate({ packageName, manager: () => manager })
+  return { store, manager, updateBundle }
 }
 
+it('resolves the optional manager for the local settings panel and withholds its offer remotely', async () => {
+  const { manager } = createUpdateStore('1.1.0')
+  const lookup = vi.fn((name: string) =>
+    name === 'remote:pluginManager' ? manager : name === 'locale' ? en : undefined,
+  )
+  let settings!: () => React.ReactElement
+  expect(inject).not.toContain('remote:pluginManager')
+  apply({
+    effect: vi.fn(),
+    get: lookup,
+    slots: {
+      inject(name, install) {
+        if (name === 'settings.section') install()
+      },
+      register(_meta, renderPanel) {
+        settings = () => renderPanel({}) as React.ReactElement
+      },
+    },
+  })
+  transport(async () => Response.json({ ...panelStatus(), version: '1.0.1' }))
+  const local = render(settings())
+  await screen.findByRole('button', { name: 'Update v1.1.0' })
+  local.unmount()
+  lookup.mockClear()
+  transport(async () => Response.json(makeMobileStatus()))
+  render(settings())
+  expect(screen.queryByRole('button', { name: 'Update v1.1.0' })).toBeNull()
+  await screen.findByText('More')
+  expect(screen.queryByRole('button', { name: 'Update v1.1.0' })).toBeNull()
+  expect(lookup).not.toHaveBeenCalledWith('remote:pluginManager')
+})
+
 it.each(['zh', 'en'] as const)('offers a manual version check and safe GitHub link in %s', async (lang) => {
-  const { store } = createUpdateStore()
+  const { store, manager } = createUpdateStore()
   await store.check()
   render(<PanelHeader version="1.0.1" store={store} showToast={vi.fn()} locale={locale(lang)} />)
   expect(screen.getByRole('heading').textContent).toBe(lang === 'zh' ? '远程控制' : 'Remote Control')
-  const check = vi.spyOn(store, 'check').mockResolvedValue(store.snapshot())
+  manager.listVersions = async () => ({
+    ok: true,
+    value: { status: 'listed', versions: [{ version: '1.1.0', bundle: true, prerelease: false }] },
+  })
   fireEvent.click(button(/v1.0.1/))
-  expect(check).toHaveBeenCalledWith(true)
+  await screen.findByRole('button', { name: /v1.1.0/ })
   expect(screen.getByRole('link', { name: 'GitHub' })).toMatchObject({
     href: 'https://github.com/winlin926/dsh-carry',
     target: '_blank',
@@ -589,26 +624,16 @@ it('requires confirmation before installing and reports the required restart', a
   expect(showToast).toHaveBeenCalledWith(expect.stringContaining('1.1.0'), 4200)
 })
 
-it('labels an uncertain update distinctly from a failed update check', () => {
-  const snapshot = {
-    phase: 'error',
-    statusCode: 'uncertain',
-    installed: '1.0.1',
-    latest: '1.0.2',
-    checkedAt: now,
-    progress: null,
-    messageText: { zh: '更新结果不确定', en: 'Update status uncertain' },
-    detailText: {
-      zh: 'timeout 请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。',
-      en: 'timeout Open DSH Plugin Manager to check the installed version before retrying.',
-    },
-    confirm: false,
-    busy: false,
-  } as const
-  const { store } = createUpdateStore()
-  vi.spyOn(store, 'snapshot').mockReturnValue(snapshot)
+it('rechecks an uncertain installation without submitting it again', async () => {
+  const { store, updateBundle } = createUpdateStore('1.1.0')
+  updateBundle.mockRejectedValueOnce(new Error('connection closed'))
+  await store.check()
   render(<PanelHeader version="1.0.1" store={store} showToast={vi.fn()} locale={en} />)
-  expect(button(/Update uncertain/).dataset.phase).toBe('error')
+  fireEvent.click(button('Update v1.1.0'))
+  fireEvent.click(button('Confirm update'))
+  fireEvent.click(await screen.findByRole('button', { name: /Update uncertain/ }))
+  await screen.findByRole('button', { name: 'Update v1.1.0' })
+  expect(updateBundle).toHaveBeenCalledOnce()
 })
 
 it('shows a visible error pill after a failed update check and retries on click', async () => {

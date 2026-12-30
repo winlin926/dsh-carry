@@ -42,27 +42,6 @@ class AppPreferencesTest {
     }
 
     @Test
-    fun cacheSelectionGroupsRoutesButNeverIncludesAnotherPortOrASharedOrigin() {
-        val lan = HostRoute(HostRouteType.LAN, "http://192.168.1.5:1234")
-        val relay = HostRoute(HostRouteType.SELF_HOSTED, "https://shared.example")
-        val a = HostRecord("a", "PC", "https://pc.example:8001", HostRecord.KIND_GATEWAY,
-            routes = listOf(lan, relay), mode = ConnectionMode.PUBLIC_ONLY)
-        val b = a.copy(id = "b", origin = "https://pc.example:8002", routes = listOf(relay))
-        val oldAddress = "http://192.168.1.5:1233"
-        val (first, second, shared) = cacheOwners(listOf(a, b), setOf(a.origin, oldAddress))
-        assertEquals(setOf(a.origin, lan.origin), first.origins)
-        assertEquals(setOf(b.origin), second.origins)
-        assertEquals(setOf(relay.origin, oldAddress), shared.origins)
-        val size = CacheSize(10, 20, 3)
-        val initial = CacheUsage(mapOf(first to size, second to size, shared to CacheSize(7)))
-        val result = CacheSelection(first, setOf(CacheKind.WEB)).remaining(initial)
-        assertEquals(CacheSize(0, 20, 3), result.size(first))
-        assertEquals(size, result.size(second))
-        assertEquals(CacheSize(7), result.size(shared))
-        assertEquals(CacheSize(17, 40, 6), result.totals)
-    }
-
-    @Test
     fun cachedShellLaunchPolicySelectsSingleCanonicalHttpsOriginAndSkipsHttpOrRevoked() {
         assertTrue(AppCachePolicy.supportsCachedShell("https://dsh.example"))
         assertFalse(AppCachePolicy.supportsCachedShell("http://127.0.0.1:8765"))

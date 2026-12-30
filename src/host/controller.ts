@@ -408,8 +408,16 @@ export class HostController {
   }
 
   private discoveryDocument(): PublicNodeDiscovery {
-    const routes = discoveryRoutes(this.activePlan, this.transitions.active?.lanTls?.origin, this.preferredLanBase)
-    return { ...this.options.discovery, name: this.hostDisplayName(), routes }
+    const host = this
+    return {
+      ...this.options.discovery,
+      get name() {
+        return host.hostDisplayName()
+      },
+      get routes() {
+        return discoveryRoutes(host.activePlan, host.transitions.active?.lanTls?.origin, host.preferredLanBase)
+      },
+    }
   }
 
   selectLanAddress(base: unknown): void {
@@ -665,8 +673,7 @@ export class HostController {
             onUsage: (channel) => this.usage.record(channel),
             index: () => this.renderIndex(),
             boot: (context) => bootScript({ ...context, version: this.options.nodeVersion }),
-            discovery: () => this.discoveryDocument(),
-            minAppVersion: this.options.discovery.appCompatibility?.minAppVersion,
+            discovery: this.discoveryDocument(),
             signConnection: (statement) =>
               sign(null, Buffer.from(statement), this.options.hostIdentity.privateKey).toString('base64url'),
             lanTls: tls,

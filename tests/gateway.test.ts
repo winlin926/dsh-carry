@@ -1,4 +1,5 @@
 import { tempDir, listenLoopback } from './fixtures/resources.js'
+import { TEST_DISCOVERY } from './fixtures/gateway.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto'
@@ -10,6 +11,7 @@ import { once } from 'node:events'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Gateway, MANAGE_PATH, closeCode, safePath } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
+import { unifiedWorkerScript } from '../src/pwa-paths.js'
 import { bootScript } from '../src/boot.js'
 import { DIRECT_MARK, RELAY_MARK } from '../src/direct/protocol.js'
 import type { PublicAccess } from '../src/public-access.js'
@@ -18,21 +20,13 @@ const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const fn of cleanup.splice(0).reverse()) await fn()
 })
-const TEST_FINGERPRINT = 'a'.repeat(32)
-const TEST_DISCOVERY = {
-  protocol: 1,
-  name: 'Test Host',
-  kind: 'gateway',
-  hostId: 'b'.repeat(43),
-  fingerprint: TEST_FINGERPRINT,
-} as unknown as PublicNodeDiscovery
+const TEST_FINGERPRINT = TEST_DISCOVERY.fingerprint
 
 async function fixture(
   options: {
     publicDomain?: string
     ephemeral?: boolean
     discovery?: PublicNodeDiscovery
-    minAppVersion?: string
     addresses?: string[]
     directResolve?: (mark: string) => string | undefined
     relayDevice?: (mark: string) => string | undefined
@@ -123,8 +117,7 @@ async function fixture(
     },
     ephemeral: () => options.ephemeral === true,
     ...(options.publicDomain ? { public: () => ({ domain: options.publicDomain }) as unknown as PublicAccess } : {}),
-    ...(options.discovery ? { discovery: () => options.discovery! } : {}),
-    ...(options.minAppVersion ? { minAppVersion: options.minAppVersion } : {}),
+    discovery: options.discovery,
     ...(options.addresses ? { addresses: () => options.addresses! } : {}),
     ...(options.directResolve
       ? { direct: { resolve: options.directResolve, offer: async () => ({ sessionId: '', sdp: '' }) } }
@@ -1385,8 +1378,8 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
     expect(f.gateway.latency(f.deviceId)).toBeUndefined()
   })
 
-  it('serves PWA manifest and icon without pairing and serves minimal pwa-sw for paired devices', async () => {
-    const f = await fixture()
+  it('serves public PWA icons and manifest but requires pairing for both worker URLs', async () => {
+    const f = await fixture({ directResolve: () => undefined })
     const manifest = await fetch(`${f.base}/rc/manifest.webmanifest`)
     expect(manifest.status).toBe(200)
     expect(manifest.headers.get('content-type')).toContain('application/manifest+json')
@@ -1413,15 +1406,13 @@ describe('gateway latency measurement and route-switch cache clearing', () => {
       expect(Buffer.from(await icon.arrayBuffer()).equals(readFileSync(`assets/${file}`))).toBe(true)
     }
 
-    const deniedSw = await fetch(`${f.base}/rc/pwa-sw.js`)
-    expect(deniedSw.status).toBe(403)
-
-    const sw = await fetch(`${f.base}/rc/pwa-sw.js`, {
-      headers: { cookie: `dsh_rc=${f.credential}` },
-    })
-    expect(sw.status).toBe(200)
-    expect(sw.headers.get('service-worker-allowed')).toBe('/')
-    expect(await sw.text()).toContain("addEventListener('fetch'")
+    for (const path of ['/rc/pwa-sw.js', '/rc/preview-worker.js']) {
+      expect((await fetch(f.base + path)).status).toBe(403)
+      const sw = await fetch(f.base + path, { headers: { cookie: f.cookie } })
+      expect(sw.status).toBe(200)
+      expect(sw.headers.get('service-worker-allowed')).toBe('/')
+      expect(await sw.text()).toBe(unifiedWorkerScript())
+    }
   })
 
   it('isolates /rc/boot-report rate limit from pairing and passes callerDeviceId to manage', async () => {
@@ -2007,66 +1998,40 @@ describe('dual independent LAN and public credentials', () => {
   })
 })
 
-describe('minimum Android app version gate', () => {
-  it('blocks Android apps older than minAppVersion while preserving discovery, update, and browser access', async () => {
-    const f = await fixture({ discovery: TEST_DISCOVERY, minAppVersion: '1.5.0' })
-    const oldUa = 'Mozilla/5.0 (Linux; Android 14) Gecko/150.0 Firefox/150.0 DshCarry/1.4.0'
-    const rcUa = 'Mozilla/5.0 (Linux; Android 14) Gecko/150.0 Firefox/150.0 DshCarry/1.5.0-rc.1'
-    const newUa = 'Mozilla/5.0 (Linux; Android 14) Gecko/150.0 Firefox/150.0 DshCarry/1.5.0'
-    const browserUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
-
-    for (const ua of [oldUa, rcUa]) {
-      const page = await fetch(`${f.base}/`, {
-        headers: { cookie: f.cookie, 'user-agent': ua, 'if-none-match': '"any-stale-etag"' },
-      })
-      expect(page.status).toBe(200)
-      expect(page.headers.get('cache-control')).toBe('no-store')
-      expect(page.headers.get('x-dsh-shell')).toBeNull()
-      const html = await page.text()
-      expect(html).toContain('data-dsh-carry-page="upgrade"')
-      expect(html).toContain('v1.5.0')
-      expect(html).toContain('reportBootState')
-      expect(html).toContain('openAppUpdate')
-      expect(html).toContain('openHostList')
-    }
-
-    const blockedApi = await fetch(`${f.base}/api/data`, {
-      headers: { cookie: f.cookie, 'user-agent': oldUa },
-    })
-    expect(blockedApi.status).toBe(426)
-    expect(await blockedApi.json()).toMatchObject({ code: 'app_update_required', minAppVersion: '1.5.0' })
-
-    const blockedManage = await fetch(`${f.base}${MANAGE_PATH}`, {
-      method: 'POST',
-      headers: { origin: f.base, cookie: f.cookie, 'user-agent': oldUa, 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'status' }),
-    })
-    expect(blockedManage.status).toBe(426)
-
-    const allowedUpdateManage = await fetch(`${f.base}${MANAGE_PATH}`, {
-      method: 'POST',
-      headers: { origin: f.base, cookie: f.cookie, 'user-agent': oldUa, 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'androidAppInfo' }),
-    })
-    expect(allowedUpdateManage.status).toBe(200)
-
-    const ws = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/echo`, {
-      headers: { origin: f.base, cookie: f.cookie, 'user-agent': oldUa },
-    })
-    const [wsErr] = await once(ws, 'error')
-    expect(String(wsErr.message)).toContain('426')
-
-    expect((await fetch(`${f.base}/.well-known/dsh-remote`, { headers: { 'user-agent': oldUa } })).status).toBe(200)
-    expect((await fetch(`${f.base}/rc/ping`, { headers: { cookie: f.cookie, 'user-agent': oldUa } })).status).toBe(204)
-    expect(f.calls()).toBe(0)
-
-    for (const ua of [newUa, browserUa]) {
-      const okPage = await fetch(`${f.base}/`, { headers: { cookie: f.cookie, 'user-agent': ua } })
-      expect(okPage.status).toBe(200)
-      expect(okPage.headers.get('x-dsh-shell')).toBe('1')
-      const okApi = await fetch(`${f.base}/api/data`, { headers: { cookie: f.cookie, 'user-agent': ua } })
-      expect(okApi.status).toBe(200)
-    }
-    expect(f.calls()).toBe(2)
+it('blocks outdated Android workspace traffic without treating the device as revoked', async () => {
+  const f = await fixture({ discovery: TEST_DISCOVERY, publicDomain: 'https://dsh.example' })
+  const headers = { cookie: f.cookie, 'user-agent': 'Mozilla/5.0 (Android 14) Firefox/150 DshCarry/1.4.0' }
+  const get = (path: string) => fetch(f.base + path, { headers })
+  expect((await get('/rc/ping')).status).toBe(204)
+  expect((await get('/rc/pwa-sw.js')).status).toBe(200)
+  const manage = await fetch(`${f.base}${MANAGE_PATH}`, {
+    method: 'POST',
+    headers: { ...headers, origin: f.base, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'status' }),
   })
+  expect(manage.status).toBe(426)
+  expect(f.seenCallers).toEqual([])
+  const ws = new WebSocket(`${f.base.replace('http:', 'ws:')}/api/echo`, { headers, origin: f.base })
+  ws.on('error', () => {})
+  const [, response] = await once(ws, 'unexpected-response')
+  ws.terminate()
+  expect(response.statusCode).toBe(426)
+  expect(f.calls()).toBe(0)
+
+  const page = await rawRequest(f.gateway.port, '/index.html', {
+    host: 'dsh.example',
+    cookie: f.cookie,
+    'user-agent': 'DshCarry/1.5.0-rc.1',
+    'if-none-match': '*',
+  })
+  expect(page.status).toBe(200)
+  expect(page.headers['cache-control']).toBe('no-store')
+  expect(page.headers['x-dsh-shell']).toBeUndefined()
+  expect(page.body).toContain('v1.5.0-rc.1')
+  for (const ua of ['DshCarry/1.5.0', 'Mozilla/5.0 (Android 14) Firefox/150']) {
+    const allowed = { headers: { cookie: f.cookie, 'user-agent': ua } }
+    expect((await fetch(`${f.base}/`, allowed)).headers.get('x-dsh-shell')).toBe('1')
+    expect((await fetch(`${f.base}/api/data`, allowed)).status).toBe(200)
+  }
+  expect(f.calls()).toBe(2)
 })

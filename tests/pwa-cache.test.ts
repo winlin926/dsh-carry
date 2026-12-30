@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Gateway } from '../src/gateway.js'
 import { PairingService } from '../src/pairing.js'
-import { previewWorkerScript } from '../src/preview-worker.js'
 import { unifiedWorkerScript } from '../src/pwa-paths.js'
 import { loopbackOrigin } from '../src/upstream-http.js'
+import { TEST_DISCOVERY } from './fixtures/gateway.js'
 
 const ORIGIN = 'https://dsh.example'
 const ASSET_CACHE = 'dsh-rc-assets-v1'
@@ -167,21 +167,6 @@ function createWorker(
 const get = (path: string, init?: RequestInit) => new Request(ORIGIN + path, init)
 
 describe('unified service worker versioned asset cache', () => {
-  it('ships the same worker for both paths and keeps the existing handlers', () => {
-    const worker = createWorker()
-    expect(previewWorkerScript()).toBe(unifiedWorkerScript())
-    expect([...worker.listeners.keys()].sort()).toEqual([
-      'activate',
-      'fetch',
-      'install',
-      'message',
-      'notificationclick',
-      'push',
-    ])
-    expect(unifiedWorkerScript()).toContain('dsh-rc-assets-v1')
-    expect(unifiedWorkerScript()).toContain('workspace-preview')
-  })
-
   it('serves cacheable assets cache-first with zero network on a hit', async () => {
     const worker = createWorker({
       fetchImpl: async (request) =>
@@ -397,55 +382,6 @@ describe('unified service worker versioned asset cache', () => {
     expect(worker.storage.buckets.get(ASSET_CACHE)!.urls()).toEqual([`${ORIGIN}/rc/boot.js?v=versionTwo5678`])
   })
 
-  it('clears all dsh-rc-assets caches via message event and rc_clear_cache navigation query', async () => {
-    const storage = new MemoryCacheStorage()
-    const bucket = await storage.open(ASSET_CACHE)
-    await bucket.put(get('/assets/index-BX2k3_a9.js'), new Response('cached', { status: 200 }))
-    const unrelated = await storage.open('unrelated-cache')
-    await unrelated.put(get('/keep.txt'), new Response('keep', { status: 200 }))
-    const worker = createWorker({ storage })
-
-    const posted: unknown[] = []
-    const pending: Promise<unknown>[] = []
-    worker.listeners.get('message')!({
-      data: { type: 'dsh-clear-asset-cache' },
-      ports: [{ postMessage: (msg: unknown) => posted.push(msg) }],
-      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
-    })
-    await Promise.all(pending)
-    expect(posted).toEqual([{ ok: true, cleared: 1 }])
-    expect(await storage.has(ASSET_CACHE)).toBe(false)
-    expect(await storage.has('unrelated-cache')).toBe(true)
-
-    // Re-populate and verify navigation with ?rc_clear_cache=1 wipes asset caches before forwarding.
-    const refilled = await storage.open(ASSET_CACHE)
-    await refilled.put(get('/plugins/??a/client.js&rev=r1'), new Response('old', { status: 200 }))
-    const nav = await worker.dispatchFetch(get('/?rc_clear_cache=1'))
-    expect(nav.intercepted).toBe(true)
-    expect(nav.response!.status).toBe(200)
-    expect(await storage.has(ASSET_CACHE)).toBe(false)
-    expect(await storage.has('unrelated-cache')).toBe(true)
-
-    // Deep-path navigation with ?rc_clear_cache=1 also clears asset caches (P2-12).
-    const deepRefilled = await storage.open(ASSET_CACHE)
-    await deepRefilled.put(get('/assets/index-BX2k3_a9.js'), new Response('stale', { status: 200 }))
-    const deepNav = await worker.dispatchFetch(
-      { url: `${ORIGIN}/chat/session-42?rc_clear_cache=1`, method: 'GET', mode: 'navigate' },
-      { preloadResponse: Promise.resolve(new Response('<html>chat</html>', { status: 200 })) },
-    )
-    expect(deepNav.intercepted).toBe(true)
-    expect(await deepNav.response!.text()).toBe('<html>chat</html>')
-    expect(await storage.has(ASSET_CACHE)).toBe(false)
-    expect(await storage.has('unrelated-cache')).toBe(true)
-
-    // Non-navigation API fetch with rc_clear_cache query does not wipe asset caches.
-    const apiRefilled = await storage.open(ASSET_CACHE)
-    await apiRefilled.put(get('/assets/index-BX2k3_a9.js'), new Response('keep-asset', { status: 200 }))
-    const apiReq = await worker.dispatchFetch(get('/api/state?rc_clear_cache=1'))
-    expect(apiReq.intercepted).toBe(false)
-    expect(await storage.has(ASSET_CACHE)).toBe(true)
-  })
-
   it('enables navigation preload on activate and consumes preloadResponse on document navigations', async () => {
     const enable = vi.fn(async () => {})
     const storage = new MemoryCacheStorage()
@@ -629,6 +565,42 @@ describe('unified service worker versioned asset cache', () => {
     `<!doctype html><html><head><script src="/rc/boot.js?v=${boot}"></script><script src="/plugins/?rev=${rev}"></script></head></html>`
   const shellResponse = (html: string) => new Response(html, { status: 200, headers: { 'x-dsh-shell': '1' } })
 
+  it('replaces a stale workspace with a fresh version check without caching the upgrade decision', async () => {
+    const { base, cookie } = await proxyFixture()
+    const headers = { cookie, 'user-agent': 'DshCarry/1.4.0' }
+    const worker = createWorker({
+      clients: [{ id: 'phone' }],
+      fetchImpl: (request) => fetch(request.url.replace(ORIGIN, base), { headers }),
+    })
+    const cache = await worker.storage.open(SHELL_CACHE)
+    const old = shell('previousVersion1234', 'rev1')
+    await cache.put(`${ORIGIN}/`, shellResponse(old))
+
+    const first = await worker.dispatchFetch(nav('/'))
+    expect(await first.response!.text()).toBe(old)
+    expect(worker.posted).toContainEqual({ type: 'dsh-shell-updated' })
+    const entry = await (await worker.dispatchFetch(nav('/'))).response!.text()
+    const replace = vi.fn()
+    const location = { replace, search: '?rc=lan', hash: '#/chat' }
+    new Function('location', entry.match(/<script>([\s\S]+?)<\/script>/)![1]!)(location)
+    expect(replace).toHaveBeenCalledExactlyOnceWith('/index.html?rc=lan#/chat')
+
+    // If the browser evicted boot.js, the cached document cannot hear the worker's refresh message.
+    replace.mockClear()
+    const { response: boot } = await worker.dispatchFetch(get('/rc/boot.js?v=previousVersion1234'))
+    expect(boot!.status).toBe(200)
+    expect(boot!.headers.get('content-type')).toContain('javascript')
+    expect(boot!.headers.get('cache-control')).toBe('no-store')
+    new Function('location', await boot!.text())(location)
+    expect(replace).toHaveBeenCalledExactlyOnceWith('/index.html?rc=lan#/chat')
+
+    headers['user-agent'] = 'DshCarry/1.5.0'
+    const updated = await fetch(`${base}/index.html`, { headers })
+    expect(updated.headers.get('x-dsh-shell')).toBe('1')
+    await worker.dispatchFetch(nav('/'))
+    expect(await (await cache.match(`${ORIGIN}/`))!.text()).toBe(await updated.text())
+  })
+
   it('caches only x-dsh-shell: 1 root shells and serves the cached shell immediately during silent SWR', async () => {
     const storage = new MemoryCacheStorage()
     let html = shell('bootVersionOne1234', 'rev1')
@@ -747,33 +719,37 @@ describe('unified service worker versioned asset cache', () => {
     expect(worker.posted).toEqual([{ type: revoked ? 'dsh-shell-revoked' : 'dsh-check-access' }])
   })
 
-  it('clears shell and asset caches via dsh-clear-asset-cache message and navigation query', async () => {
-    const storage = new MemoryCacheStorage()
-    const seed = async () => {
-      const shellCache = await storage.open(SHELL_CACHE)
-      await shellCache.put(ORIGIN + '/', shellResponse(shell('bootVersionOne1234', 'rev1')))
-      const assetCache = await storage.open(ASSET_CACHE)
-      await assetCache.put(ORIGIN + '/plugins/??a/client.js&rev=r1', new Response('old', { status: 200 }))
-    }
-    await seed()
-    const worker = createWorker({ storage })
-    const posted: unknown[] = []
-    const pending: Promise<unknown>[] = []
+  it('acknowledges clearing both Carry caches and leaves other apps intact', async () => {
+    const worker = createWorker()
+    const { storage } = worker
+    for (const name of [ASSET_CACHE, SHELL_CACHE, 'other']) await storage.open(name)
+    const reply = Promise.withResolvers<unknown>()
     worker.listeners.get('message')!({
       data: { type: 'dsh-clear-asset-cache' },
-      ports: [{ postMessage: (msg: unknown) => posted.push(msg) }],
-      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+      ports: [{ postMessage: reply.resolve }],
+      waitUntil: (work: Promise<void>) => work.catch(reply.reject),
     })
-    await Promise.all(pending)
-    expect(posted).toEqual([{ ok: true, cleared: 2 }])
-    expect(await storage.has(SHELL_CACHE)).toBe(false)
-    expect(await storage.has(ASSET_CACHE)).toBe(false)
-    await seed()
-    const cleared = await worker.dispatchFetch(nav('/?dsh-clear-asset-cache=1'))
-    expect(cleared.response!.status).toBe(200)
-    expect(await storage.has(SHELL_CACHE)).toBe(false)
-    expect(await storage.has(ASSET_CACHE)).toBe(false)
+    expect(await reply.promise).toEqual({ ok: true, cleared: 2 })
+    expect(await storage.keys()).toEqual(['other'])
   })
+
+  it.each(['/?rc_clear_cache=1', '/chat/session-42?rc_clear_cache=1', '/?dsh-clear-asset-cache=1'])(
+    'clears the shell and assets on navigation to %s but never for an API query',
+    async (path) => {
+      const worker = createWorker()
+      const { storage } = worker
+      await (await storage.open(SHELL_CACHE)).put(ORIGIN + '/', shellResponse('stale'))
+      await storage.open(ASSET_CACHE)
+      await storage.open('other')
+      expect((await worker.dispatchFetch(get('/api/state?rc_clear_cache=1'))).intercepted).toBe(false)
+      expect(await storage.keys()).toHaveLength(3)
+      const { response } = await worker.dispatchFetch(nav(path), {
+        preloadResponse: Promise.resolve(new Response('fresh')),
+      })
+      expect(await response!.text()).toBe('fresh')
+      expect(await storage.keys()).toEqual(['other'])
+    },
+  )
 
   it('races uncached /plugins/ assets against WebRTC direct and falls back to the network', async () => {
     const immutable = { 'cache-control': 'public, max-age=31536000, immutable' }
@@ -877,6 +853,7 @@ async function proxyFixture() {
   })
   const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: (id) => gateway.revoke(id) })
   gateway = new Gateway({
+    discovery: TEST_DISCOVERY,
     pairing,
     upstreamOrigin: loopbackOrigin((upstream.address() as { port: number }).port),
     upstreamCookie: () => 'host-private=secret',

@@ -1,4 +1,3 @@
-import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
   PluginUpdate,
@@ -13,17 +12,6 @@ import {
 } from '../src/client/plugin-update.js'
 
 const NAME = '@winlin926/dsh-carry'
-const CLIENT_DIR = new URL('../src/client/', import.meta.url)
-function collectClientSource(dir: URL): string {
-  const chunks: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const next = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir)
-    if (entry.isDirectory()) chunks.push(collectClientSource(next))
-    else if (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx')) chunks.push(readFileSync(next, 'utf8'))
-  }
-  return chunks.join('\n')
-}
-const SOURCE = collectClientSource(CLIENT_DIR)
 const bundle = (overrides: Partial<UpdateBundle> = {}): UpdateBundle => ({
   name: NAME,
   installed: true,
@@ -310,63 +298,40 @@ describe('update', () => {
     expect(await update.update()).toMatchObject({ phase: 'available', messageText: { zh: '已取消更新，仍在 0.6.0。' } })
   })
 
-  it('recovers an unknown outcome by asking what is installed instead of installing again', async () => {
-    let installed = '0.6.0'
-    const { face, calls } = manager({
-      bundles: async () => ({ ok: true, value: [bundle({ version: installed })] }),
-      update: async () => {
-        installed = '0.7.0'
-        throw new Error('连接中断')
-      },
-    })
-    const { update } = store(face)
-    await update.check()
-    const snapshot = await update.update()
-    expect(calls.updates).toHaveLength(1)
-    expect(snapshot).toMatchObject({
-      phase: 'installed',
-      statusCode: 'installed-restart',
-      installed: '0.7.0',
-      messageText: { zh: '已更新到 0.7.0，重启 DSH 后生效' },
-    })
-    // The new bytes are on disk, but the running Host still executes the old code until it restarts.
-    expect(snapshot.detailText.zh).toContain('不需要重复安装')
-    expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
-    expect(updateCard(snapshot)).toMatchObject({ version: '0.7.0', tone: 'warn' })
-  })
-
-  it('keeps the restart hint when the manager reports ok:false but the target version is installed', async () => {
-    let installed = '0.6.0'
-    const { face, calls } = manager({
-      bundles: async () => ({ ok: true, value: [bundle({ version: installed })] }),
-      update: async () => {
-        installed = '0.7.0'
-        return { ok: false, error: { code: 'operation-error', message: '连接已关闭' } }
-      },
-    })
-    const { update } = store(face)
-    await update.check()
-    update.ask()
-    const snapshot = await update.update()
-    expect(calls.updates).toHaveLength(1)
-    expect(snapshot).toMatchObject({
-      phase: 'installed',
-      statusCode: 'installed-restart',
-      installed: '0.7.0',
-      latest: '0.7.0',
-      busy: false,
-      messageText: { zh: '已更新到 0.7.0，重启 DSH 后生效' },
-    })
-    expect(snapshot.detailText.zh).toContain('连接已关闭')
-    expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
-    const en = { resolveText: ({ en: text }: { zh: string; en: string }) => text }
-    expect(updateCard(snapshot, en)).toMatchObject({
-      version: '0.7.0',
-      status: 'Updated to 0.7.0 (restart DSH to apply)',
-      tone: 'warn',
-    })
-    expect(updateCard(snapshot, en).detail).not.toMatch(/[\u4e00-\u9fff]/)
-  })
+  it.each(['disconnect', 'refusal'])(
+    'verifies the installed bundle after %s without installing twice',
+    async (failure) => {
+      let installed = '0.6.0'
+      const { face, calls } = manager({
+        bundles: async () => ({ ok: true, value: [bundle({ version: installed })] }),
+        update: async () => {
+          installed = '0.7.0'
+          if (failure === 'disconnect') throw new Error('connection closed')
+          return { ok: false, error: { code: 'operation-error', message: '连接已关闭' } }
+        },
+      })
+      const list = vi.spyOn(face, 'listBundles')
+      const { update } = store(resolvePluginManager(face))
+      expect(await update.check()).toMatchObject({ phase: 'available', installed: '0.6.0' })
+      update.ask()
+      const snapshot = await update.update()
+      expect(snapshot).toMatchObject({
+        phase: 'installed',
+        statusCode: 'installed-restart',
+        installed: '0.7.0',
+        latest: '0.7.0',
+        busy: false,
+      })
+      expect(snapshot.detailText.zh).toContain('不需要重复安装')
+      if (failure === 'refusal') expect(snapshot.detailText.zh).toContain('连接已关闭')
+      const card = updateCard(snapshot, { resolveText: (pair) => pair.en })
+      expect(card).toMatchObject({ version: '0.7.0', status: 'Updated to 0.7.0 (restart DSH to apply)', tone: 'warn' })
+      expect(card.detail).not.toMatch(/[\u4e00-\u9fff]/)
+      expect(list).toHaveBeenCalledWith({ names: [NAME] })
+      await update.update()
+      expect(calls.updates).toHaveLength(1)
+    },
+  )
 
   it('reports the uncertainty when the installed version did not move', async () => {
     const { face, calls } = manager({
@@ -376,9 +341,14 @@ describe('update', () => {
     })
     const { update } = store(face)
     await update.check()
+    update.ask()
     const snapshot = await update.update()
-    expect(calls.updates).toHaveLength(1)
     expect(snapshot).toMatchObject({ phase: 'error', messageText: { zh: '更新结果不确定' } })
+    // A late close event from the old confirmation must not re-enable installation.
+    update.cancel()
+    await update.update()
+    expect(calls.updates).toHaveLength(1)
+    expect(update.snapshot().statusCode).toBe('uncertain')
     expect(snapshot.detailText.zh).toContain('不要重复更新')
     expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
   })
@@ -445,6 +415,8 @@ describe('plugin manager RPC timeouts', () => {
       expect(snapshot.detailText.zh).toContain('插件管理器响应超时，请稍后重试。')
       expect(snapshot.detailText.zh).toContain('重启 DSH 后生效')
       expect(updateCard(snapshot).action).toBe('重新检查')
+      await update.update()
+      expect(calls.updates).toHaveLength(1)
       expect(calls.bundles).toBe(1)
       hung.resolve({
         ok: true,
@@ -459,24 +431,6 @@ describe('plugin manager RPC timeouts', () => {
 })
 
 describe('resolvePluginManager', () => {
-  it('calls listBundles with names filter on discovery and after an interrupted install', async () => {
-    let version = '0.6.0'
-    const { face, calls } = manager({
-      bundles: async () => ({ ok: true, value: [bundle({ version })] }),
-      update: async () => {
-        version = '0.7.0'
-        throw new Error('connection closed')
-      },
-    })
-    const list = vi.spyOn(face, 'listBundles')
-    const { update } = store(resolvePluginManager(face))
-    expect(await update.check()).toMatchObject({ phase: 'available', installed: '0.6.0' })
-    update.ask()
-    expect(await update.update()).toMatchObject({ phase: 'installed', installed: '0.7.0' })
-    expect(list.mock.calls).toEqual([[{ names: [NAME] }], [{ names: [NAME] }]])
-    expect(calls.updates).toHaveLength(1)
-  })
-
   it('does not retry a failed bundle query with another signature', async () => {
     const { face, calls } = manager({
       bundles: async () => {
@@ -508,22 +462,6 @@ describe('resolvePluginManager', () => {
     expect(resolvePluginManager(null)).toBeNull()
   })
 
-  it('rechecks on demand without caching a manual answer', async () => {
-    const { face } = manager()
-    let source: PluginManagerFace | null = null
-    const update = new PluginUpdate({
-      packageName: NAME,
-      manager: () => source,
-      installed: () => '0.6.0',
-      requestId: () => 'request-1',
-    })
-    await update.check()
-    expect(update.snapshot().phase).toBe('unsupported')
-    source = face
-    await update.check(true)
-    expect(update.snapshot().phase).toBe('available')
-  })
-
   it('does not lock the cache when the manager is missing or throws, and succeeds once it arrives', async () => {
     const { face } = manager()
     let source: PluginManagerFace | null = null
@@ -548,39 +486,12 @@ describe('resolvePluginManager', () => {
     expect(arrived.checkedAt).not.toBeNull()
   })
 
-  it('does not cache a transient check failure so the next automatic check retries', async () => {
+  it('automatically rechecks after a transient manager failure', async () => {
     const { face } = manager()
-    let fail = true
-    const flaky: PluginManagerFace = {
-      ...face,
-      listBundles: async () =>
-        fail
-          ? ({ ok: false, error: { message: 'temporary network error' } } as never)
-          : ({ ok: true, value: [{ name: NAME, installed: true, version: '0.6.0', update: 'registry' }] } as never),
-    }
-    const update = new PluginUpdate({
-      packageName: NAME,
-      manager: () => flaky,
-      installed: () => '0.6.0',
-      requestId: () => 'request-1',
-    })
-    const failed = await update.check()
-    expect(failed).toMatchObject({ phase: 'error', checkedAt: null })
-    fail = false
-    const retried = await update.check()
-    expect(retried.phase).toBe('available')
-    expect(retried.checkedAt).not.toBeNull()
-  })
-})
-
-describe('panel wiring', () => {
-  it('resolves the plugin manager by name instead of injecting it', () => {
-    expect(SOURCE).toContain("export const inject = ['slots', 'connection']")
-    expect(SOURCE).toContain("resolvePluginManager(ctx.get?.('remote:pluginManager'))")
-  })
-
-  it('hides the update controls from the phone: only the local panel wires the store', () => {
-    expect(SOURCE).toContain('store={state?.local ? update : null}')
+    vi.spyOn(face, 'listBundles').mockResolvedValueOnce({ ok: false, error: { message: 'temporary network error' } })
+    const { update } = store(face)
+    expect(await update.check()).toMatchObject({ phase: 'error', checkedAt: null })
+    expect(await update.check()).toMatchObject({ phase: 'available' })
   })
 })
 

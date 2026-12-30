@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { it, vi, expect } from 'vitest'
+import { appUpgradeRequiredPage } from '../src/pages.js'
 import { AndroidAppDialog, requestAndroidManage } from '../src/client/components/AndroidAppDialog.js'
 import {
   isAndroidBrowser,
@@ -265,6 +266,31 @@ it.each(['missing', 'offline'])('silently omits the Android offer for %s release
   expect(request).toHaveBeenCalledOnce()
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+})
+
+it('opens the required upgrade page with a late native bridge', ({ onTestFinished }) => {
+  const container = document.body.appendChild(document.createElement('div'))
+  onTestFinished(() => container.remove())
+  container.innerHTML = appUpgradeRequiredPage('1.4.0', '1.5.0', 'en')
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  new Function(container.querySelector('script')!.textContent!)()
+  const update = button('Update now')
+  expect(screen.queryByRole('button', { name: 'Switch device' })).toBeNull()
+  const stages: string[] = []
+  const openAppUpdate = vi.fn(() => true)
+  const openHostList = vi.fn()
+  native({ reportBootState: (payload) => stages.push(JSON.parse(payload).stage), openAppUpdate, openHostList })
+  window.dispatchEvent(new Event('dsh-rc-native-ready'))
+  expect(stages).toContain('ready')
+  update.click()
+  expect(openAppUpdate).toHaveBeenCalledOnce()
+  expect(open).not.toHaveBeenCalled()
+  button('Switch device').click()
+  expect(openHostList).toHaveBeenCalledOnce()
+
+  openAppUpdate.mockReturnValue(false)
+  update.click()
+  expect(open).toHaveBeenCalledWith(releases, '_blank', 'noopener')
 })
 
 it('uses the native update result without a second release lookup', async () => {

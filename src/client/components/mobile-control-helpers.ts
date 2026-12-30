@@ -1,4 +1,3 @@
-import { clearMobileAssetCaches } from '../../pwa-paths.js'
 import type { RemoteRuntime } from '../../remote-runtime.js'
 import type { MobileStatus } from '../../shared/manage-contract.js'
 import type { DshCarryNativeBridge } from '../../shared/native-bridge.js'
@@ -37,10 +36,6 @@ export async function waitForPushRegistration<T extends { active: unknown }>(
   } finally {
     clearTimeout(timer)
   }
-}
-
-export async function clearBrowserCaches(): Promise<number> {
-  return clearMobileAssetCaches()
 }
 
 export async function cleanupLocalPushSubscription(): Promise<void> {

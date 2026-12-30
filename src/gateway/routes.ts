@@ -21,8 +21,7 @@ import {
   type PageLanguage,
   type PairingNode,
 } from '../pages.js'
-import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeDiscovery, type PublicNodeIdentityFields } from '../public-node.js'
-import { previewWorkerScript } from '../preview-worker.js'
+import { PUBLIC_NODE_PROTOCOL_V2, type PublicNodeIdentityFields } from '../public-node.js'
 import { unifiedWorkerScript } from '../pwa-paths.js'
 import { PWA_MANIFEST, readPwaIcon } from '../remote/pwa-assets.js'
 import { LocalizedManageError, type ManageRequestContext } from '../shared/manage-contract.js'
@@ -31,6 +30,10 @@ import { deviceCookieHeader, deviceCookieMaxAge, type GatewayAuth } from './auth
 function pageLanguage(req: IncomingMessage): PageLanguage {
   const preferred = req.headers['accept-language']?.split(',')[0]?.trim()
   return preferred && !/^zh\b/i.test(preferred) ? 'en' : 'zh'
+}
+
+function rejectOutdatedApp(res: ServerResponse, minAppVersion: string): void {
+  json(res, 426, { error: '请先将 Android 客户端升级至最新版本。', code: 'app_update_required', minAppVersion })
 }
 
 const PAIR_LIMITS = {
@@ -53,10 +56,6 @@ export class GatewayRoutes {
 
   private digest(value: string): string {
     return createHash('sha256').update(value).digest('base64url')
-  }
-  private discoveryDocument(): PublicNodeDiscovery | undefined {
-    const discovery = this.options.discovery
-    return typeof discovery === 'function' ? discovery() : discovery
   }
 
   /** Only a direct peer address is a real client identity; loopback is the shared local proxy. */
@@ -128,7 +127,7 @@ export class GatewayRoutes {
       json(res, 405, { error: '发现接口只支持 GET 或 HEAD。' })
       return
     }
-    const document = this.discoveryDocument()
+    const document = this.options.discovery
     if (!document) {
       json(res, 404, { error: 'not found' })
       return
@@ -146,7 +145,7 @@ export class GatewayRoutes {
   }
   /** This computer's own identity as the discovery document names it: protocol-2 `node`, protocol-1 flat fields. */
   hostIdentity(): PublicNodeIdentityFields | undefined {
-    const discovery = this.discoveryDocument()
+    const discovery = this.options.discovery
     if (!discovery) return undefined
     if (discovery.protocol === PUBLIC_NODE_PROTOCOL_V2) {
       const node = discovery.node
@@ -158,7 +157,7 @@ export class GatewayRoutes {
   }
   /** The public pairing page shows the node before anything is sent; LAN pages stay as they were. */
   private pairingNode(): PairingNode | undefined {
-    const discovery = this.discoveryDocument()
+    const discovery = this.options.discovery
     const identity = this.hostIdentity()
     if (!discovery || !identity || this.hasLanTls()) return undefined
     return {
@@ -288,7 +287,7 @@ export class GatewayRoutes {
     // Bind a new HTTPS alias to the actual host key. Public discovery alone cannot merge records.
     const domain = this.options.public?.()?.domain
     const origin = domain && URL.parse(domain)?.origin
-    const publicKey = this.discoveryDocument()?.node?.publicKey
+    const publicKey = this.options.discovery?.node?.publicKey
     const signature =
       origin && publicKey && typeof input.nonce === 'string' && /^[a-f0-9]{32}$/.test(input.nonce)
         ? this.options.signConnection?.(`dsh-connection-v1\n${origin}\n${fingerprint}\n${device.id}\n${input.nonce}`)
@@ -462,14 +461,30 @@ export class GatewayRoutes {
     }
   }
 
-  upgradeRequired(req: IncomingMessage, res: ServerResponse, installedVersion: string, minVersion: string): void {
+  upgradeRequired(
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+    { installedVersion, minAppVersion }: { installedVersion: string; minAppVersion: string },
+  ): void {
+    if (req.method !== 'GET' || (path !== '/' && path !== '/index.html' && path !== BOOT_PATH)) {
+      rejectOutdatedApp(res, minAppVersion)
+      return
+    }
+
+    // v1.4 only refreshes a cached "/" for a changed shell. Cache a neutral navigation,
+    // never a decision tied to one app or computer. A missing boot script takes the same path.
+    const recheck = 'location.replace("/index.html" + location.search + location.hash)'
     res.writeHead(200, {
-      'content-type': 'text/html; charset=utf-8',
+      'content-type': path === BOOT_PATH ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+      ...(path === '/' && { 'x-dsh-shell': '1' }),
       'cache-control': 'no-store',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
     })
-    res.end(appUpgradeRequiredPage(installedVersion, minVersion, pageLanguage(req)))
+    if (path === BOOT_PATH) res.end(recheck)
+    else if (path === '/') res.end(`<!doctype html><script>${recheck}</script>`)
+    else res.end(appUpgradeRequiredPage(installedVersion, minAppVersion, pageLanguage(req)))
   }
 
   async manage(
@@ -478,7 +493,7 @@ export class GatewayRoutes {
     callerDeviceId: string,
     context?: ManageRequestContext,
     cookies?: { renew: string; clear: string },
-    allowedActions?: ReadonlySet<string>,
+    requiredAppVersion?: string,
   ): Promise<void> {
     if (req.method !== 'POST') {
       json(res, 405, { error: 'POST only' })
@@ -501,14 +516,8 @@ export class GatewayRoutes {
     try {
       const input = await body(req)
       action = input.action
-      if (allowedActions && (typeof action !== 'string' || !allowedActions.has(action))) {
-        json(res, 426, {
-          error: '请先将 Android 客户端升级至最新版本。',
-          code: 'app_update_required',
-          minAppVersion: this.options.minAppVersion,
-        })
-        return
-      }
+      if (requiredAppVersion && action !== 'androidAppInfo' && action !== 'androidAppPrepareLan')
+        return rejectOutdatedApp(res, requiredAppVersion)
       if (action === 'status' && input.mobile === true && typeof input.since === 'number') {
         if (res.destroyed) return
         const wait = new AbortController()
@@ -638,19 +647,6 @@ export class GatewayRoutes {
       'x-content-type-options': 'nosniff',
     })
     res.end(req.method === 'HEAD' ? undefined : unifiedWorkerScript())
-  }
-
-  previewWorker(req: IncomingMessage, res: ServerResponse): void {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      json(res, 405, { error: 'GET only' })
-      return
-    }
-    res.writeHead(200, {
-      'content-type': 'text/javascript; charset=utf-8',
-      'cache-control': 'no-store',
-      'service-worker-allowed': '/',
-    })
-    res.end(req.method === 'HEAD' ? undefined : previewWorkerScript())
   }
 
   private preparedBoot(

@@ -9,40 +9,29 @@ export const SHELL_CACHE = ASSET_CACHE_PREFIX + '-shell-v1'
 export const OFFLINE_CACHE_DB = 'dsh-rc-offline-v1'
 export const CACHE_CLEAR_QUERY = 'rc_clear_cache'
 
-export function clearOfflineCache(): Promise<void> {
+export async function clearOfflineCache(): Promise<boolean> {
+  const scope = globalThis as { __DSH_RC_CLEAR_OFFLINE_CACHE__?: () => void }
+  scope.__DSH_RC_CLEAR_OFFLINE_CACHE__?.()
   try {
-    ;(globalThis as { __DSH_RC_CLEAR_OFFLINE_CACHE__?: () => void }).__DSH_RC_CLEAR_OFFLINE_CACHE__?.()
+    if (!globalThis.indexedDB) return true
+    const request = indexedDB.deleteDatabase(OFFLINE_CACHE_DB)
+    return new Promise((resolve) => {
+      // A parked tab may hold a connection. A timeout cannot confirm deletion.
+      const timer = setTimeout(() => resolve(false), 1500)
+      const finish = (deleted: boolean) => {
+        clearTimeout(timer)
+        resolve(deleted)
+      }
+      request.onsuccess = () => finish(true)
+      request.onerror = () => finish(false)
+    })
   } catch {
-    /* best-effort in-memory reset */
+    return false
   }
-  let idb: IDBFactory | undefined
-  try {
-    idb = globalThis.indexedDB
-  } catch {
-    return Promise.resolve()
-  }
-  if (!idb?.deleteDatabase) return Promise.resolve()
-  return new Promise((resolve) => {
-    let settled = false
-    const done = () => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve()
-    }
-    const timer = setTimeout(done, 1500)
-    try {
-      const req = idb.deleteDatabase(OFFLINE_CACHE_DB)
-      req.onsuccess = done
-      req.onerror = done
-    } catch {
-      done()
-    }
-  })
 }
 
 export async function clearMobileAssetCaches(): Promise<number> {
-  await clearOfflineCache()
+  if (!(await clearOfflineCache())) throw new Error('Offline cache could not be cleared')
   const store = window.caches
   if (!store) return 0
   const names = (await store.keys()).filter((name) => name.startsWith(ASSET_CACHE_PREFIX))

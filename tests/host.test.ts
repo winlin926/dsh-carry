@@ -508,6 +508,7 @@ async function remoteClient(command: (action: string, fields?: Record<string, un
   return {
     state,
     base,
+    cookie,
     post: (path: string, data: unknown) => post(path, data, cookie),
     manage: async (action: string, fields: Record<string, unknown> = {}) => {
       const response = await post(MANAGE_PATH, { action, ...fields }, cookie)
@@ -524,6 +525,16 @@ async function approve(command: (action: string, fields?: Record<string, unknown
   const approved = await command('approve', { id, name: pending.name, fingerprint: state.node.fingerprint })
   expect(approved.status).toBe(200)
 }
+
+it('enforces the Android minimum advertised by the running plugin after pairing', () =>
+  withHost(async (command) => {
+    const { base, cookie } = await remoteClient(command)
+    const discovery = await fetch(`${base}/.well-known/dsh-remote`)
+    expect(await discovery.json()).toMatchObject({ appCompatibility: { minAppVersion: '1.5.0' } })
+    const blocked = await fetch(`${base}/api/data`, { headers: { cookie, 'user-agent': 'DshCarry/1.4.0' } })
+    expect(blocked.status).toBe(426)
+    expect(await blocked.json()).toMatchObject({ code: 'app_update_required', minAppVersion: '1.5.0' })
+  }))
 
 it('stores bounded boot diagnostics without credentials or client-controlled metadata', async () =>
   withHost(async (command) => {

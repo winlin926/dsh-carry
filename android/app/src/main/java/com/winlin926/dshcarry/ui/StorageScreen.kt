@@ -126,6 +126,11 @@ internal fun StorageScreen(storage: StorageState, onBack: () -> Unit) {
                     }
                 }
             }
+            if (usage.partial) {
+                Text(stringResource(R.string.storage_partial), Modifier.padding(horizontal = rowInset).padding(top = 11.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 20.sp)
+                TextButton(onClick = storage::refresh, enabled = !clearing) { Text(stringResource(R.string.action_retry), color = deviceAccent) }
+            }
             Text(stringResource(R.string.storage_overview_note), Modifier.padding(horizontal = rowInset).padding(top = 11.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 20.sp)
         }

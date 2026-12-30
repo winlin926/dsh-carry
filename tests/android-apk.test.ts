@@ -1,4 +1,5 @@
 import { tempDir, listenLoopback, availablePort } from './fixtures/resources.js'
+import { TEST_DISCOVERY } from './fixtures/gateway.js'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from 'node:http'
@@ -887,6 +888,7 @@ async function gatewayFixture(
   const pairing = new PairingService({ file: join(folder, 'devices.json'), onRevoke: () => {} })
   const gateway = new Gateway({
     pairing,
+    discovery: TEST_DISCOVERY,
     upstreamOrigin: loopbackOrigin(upstreamPort),
     upstreamCookie: () => '',
     manage: options.manage ?? (async () => ({})),
@@ -933,7 +935,7 @@ describe('Gateway LAN-only APK download route', () => {
     const folder = tempDir()
     const handler = fileHandler(folder, token)
     const { port } = await gatewayFixture(handler)
-    const res = await rawHttpCall(port, `/rc/app-download/${token}`)
+    const res = await rawHttpCall(port, `/rc/app-download/${token}`, { 'user-agent': 'DshCarry/1.4.0' })
     expect(res.status).toBe(200)
     expect(res.headers['content-type']).toBe('application/vnd.android.package-archive')
     expect(res.headers['content-disposition']).toBe('attachment; filename="dsh-carry-v1.2.3.apk"')
@@ -1169,7 +1171,13 @@ describe('Gateway manage context for Android App downloads', () => {
       rawHttpCall(
         port,
         MANAGE_PATH,
-        { origin: lanOrigin, cookie: `dsh_rc=${credential}`, 'content-type': 'application/json', ...headers },
+        {
+          origin: lanOrigin,
+          cookie: `dsh_rc=${credential}`,
+          'user-agent': 'DshCarry/1.4.0',
+          'content-type': 'application/json',
+          ...headers,
+        },
         'POST',
         JSON.stringify({ action }),
       )

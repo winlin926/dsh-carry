@@ -25,7 +25,7 @@ internal class StorageState(private val app: Context, private val store: HostSto
     var failed by mutableStateOf(false)
         private set
     val clearing get() = busy && usage != null
-    val bytes get() = usage?.totals?.total ?: lastBytes.takeIf { lastHostKey == hostKey() }
+    val bytes get() = lastBytes.takeIf { lastHostKey == hostKey() }
 
     private fun hostKey() = store.getAll().map { it.id to it.effectiveRoutes.map { route -> route.origin } }
 
@@ -54,8 +54,11 @@ internal class StorageState(private val app: Context, private val store: HostSto
             val before = usage
             try {
                 val after = operation()
-                usage = after
-                lastBytes = after.totals.total
+                if (after.partial && after.totals.total == 0L) {
+                    usage = null
+                    failed = true
+                } else usage = after
+                lastBytes = after.totals.total.takeUnless { after.partial }
                 lastHostKey = hostKey()
                 updatedAt = SystemClock.elapsedRealtime()
                 if (before != null) {

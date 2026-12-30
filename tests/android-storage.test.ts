@@ -1,408 +1,226 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { runInNewContext } from 'node:vm'
-import { describe, expect, it, vi } from 'vitest'
+import { setImmediate } from 'node:timers/promises'
+import { expect, it, vi } from 'vitest'
+import { tempDir } from './fixtures/resources.js'
 
-const STORAGE_JS = readFileSync(
-  resolve(import.meta.dirname, '../android/app/src/main/assets/extensions/dsh-carry-bridge/storage.js'),
+const source = readFileSync(
+  new URL('../android/app/src/main/assets/extensions/dsh-carry-bridge/storage.js', import.meta.url),
   'utf8',
 )
+const a = 'http://192.168.1.5:43128'
+const b = 'http://192.168.1.5:43129'
+const former = 'https://old.example'
+const database = 'dsh-rc-offline-v1'
+const assets = 'dsh-rc-assets-v1'
+type Site = { origin: string; web: number; offline: number }
+type Manage = (
+  origins: string[],
+  targets: string[],
+  web: boolean,
+  offline: boolean,
+  shared: boolean,
+) => Promise<{ ok: boolean; partial?: boolean; sites: Site[] }>
+type Entry = { url: string; partitionKey?: string; pinned?: boolean; status?: number; broken?: boolean }
 
-const NS_OK = 0
-const NS_ERROR_FAILURE = 0x80004005
-const NS_ERROR_NOT_AVAILABLE = 0x804b006d
-
-function utf16Bytes(value: string): Uint8Array {
-  const buf = new Uint16Array(value.length)
-  for (let i = 0; i < value.length; i++) buf[i] = value.charCodeAt(i)
-  return new Uint8Array(buf.buffer)
-}
-
-function fakeRow(values: unknown[]) {
-  return { getResultByIndex: (index: number) => values[index] }
-}
-
-interface NetworkEntry {
-  url: string
-  extension?: string
-  bytes: number
-  alt?: number
-  pinned?: boolean
-  partitionKey?: string
-  schemelessSite?: string
-  throwOnSite?: boolean
-  doomStatus?: number
-  syncDoom?: boolean
-  throwOnDoom?: boolean
-}
-
-interface HarnessOptions {
-  listedOrigins?: string[] | 'error'
-  files?: Record<string, { type?: 'regular' | 'directory'; size?: number; children?: string[]; statError?: boolean }>
-  sqlite?: Record<string, { rows?: unknown[][]; error?: boolean }>
-  networkEntries?: NetworkEntry[]
-  sandboxes?: Record<
-    string,
-    {
-      caches?: Record<string, boolean> | null
-      deleteDatabase?: (name: string) => (req: any) => void
-    }
-  >
-}
-
-function loadCarryStorage(options: HarnessOptions = {}) {
-  const files = options.files ?? {}
-  const sqlite = options.sqlite ?? {}
-  const nuked: string[] = []
-  const deletedCaches: Array<{ origin: string; name: string }> = []
-  const doomedUrls: string[] = []
-
-  const joinPath = (...parts: string[]) => parts.join('/').replace(/\/+/g, '/')
-  const IOUtils = {
-    exists: vi.fn(async (path: string) => Object.hasOwn(files, path)),
-    getChildren: vi.fn(async (path: string) => {
-      const entry = files[path]
-      if (!entry?.children) throw new Error(`missing dir ${path}`)
-      return entry.children
-    }),
-    stat: vi.fn(async (path: string) => {
-      const entry = files[path]
-      if (!entry || entry.statError) throw new Error(`stat failed ${path}`)
-      return { type: entry.type ?? 'regular', size: entry.size ?? 0 }
-    }),
+function fixture(entries: Entry[] = []) {
+  const profileDir = tempDir()
+  const dir = (origin: string, name: string) => {
+    const path = join(profileDir, 'storage', 'default', origin.replace(/[:/]/g, '+'), name)
+    mkdirSync(path, { recursive: true })
+    return path
   }
-
   const Sqlite = {
-    openConnection: vi.fn(async ({ path }: { path: string }) => {
-      const spec = sqlite[path]
-      if (!spec || spec.error) throw new Error(`SQLITE_CORRUPT: ${path}`)
+    openConnection({ path, readOnly }: { path: string; readOnly: boolean }) {
+      const db = new DatabaseSync(path, { readOnly })
       return {
-        execute: vi.fn(async () => (spec.rows ?? []).map(fakeRow)),
-        close: vi.fn(async () => {}),
+        execute: (sql: string) =>
+          db
+            .prepare(sql)
+            .all()
+            .map((row) => ({ getResultByIndex: (i: number) => Object.values(row)[i] })),
+        close: () => db.close(),
       }
-    }),
+    },
   }
-
-  const ChromeUtils = {
-    importESModule: vi.fn(() => ({ Sqlite })),
-    generateQI: vi.fn(() => () => {}),
+  const IOUtils = {
+    exists: existsSync,
+    getChildren: (path: string) => readdirSync(path).map((name) => join(path, name)),
+    stat: async (path: string) => ({ type: 'regular', size: statSync(path).size }),
   }
-
+  const deleted: string[] = []
+  const caches = new Map([a, b].map((origin) => [origin, new Set([assets, 'unrelated'])]))
+  const deletion = {} as IDBOpenDBRequest
+  const deleteDatabase = vi.fn(() => deletion)
+  const nukeSandbox = vi.fn()
+  const Cu = {
+    Sandbox(origin: string) {
+      const bucket = caches.get(origin)!
+      return {
+        caches: { keys: async () => [...bucket], delete: async (name: string) => bucket.delete(name) },
+        indexedDB: { deleteDatabase },
+      }
+    },
+    nukeSandbox,
+  }
   const Services = {
-    io: {
-      newURI: (origin: string) => ({ spec: origin }),
-    },
-    scriptSecurityManager: {
-      createContentPrincipal: (uri: { spec: string }) => ({ origin: uri.spec }),
-    },
-    eTLD: {
-      getSchemelessSite: (uri: { _entry?: NetworkEntry; host: string }) => {
-        if (uri._entry?.throwOnSite) throw new Error('bad host')
-        return uri._entry?.schemelessSite ?? uri.host
-      },
-    },
+    io: { newURI: (value: string) => value },
+    scriptSecurityManager: { createContentPrincipal: (uri: string) => uri },
+    eTLD: { getSchemelessSite: (uri: URL) => uri.hostname },
     qms: {
-      listOrigins: () => {
-        const req: { callback?: (r: any) => void } = {}
-        queueMicrotask(() => {
-          if (options.listedOrigins === 'error') {
-            req.callback?.({ resultCode: NS_ERROR_FAILURE, result: [] })
-          } else {
-            req.callback?.({ resultCode: NS_OK, result: options.listedOrigins ?? [] })
-          }
-        })
-        return req
-      },
+      listOrigins: () => ({
+        set callback(cb: (r: unknown) => void) {
+          cb({ resultCode: 0, result: [former, former + '^userContextId=1'] })
+        },
+      }),
     },
     cache2: {
-      asyncVisitAllStorages: (visitor: any) => {
-        queueMicrotask(() => {
-          for (const entry of options.networkEntries ?? []) {
-            const parsed = new URL(entry.url)
-            const port = parsed.port ? Number(parsed.port) : -1
-            const uri = {
-              spec: entry.url,
-              prePath: parsed.origin,
-              scheme: parsed.protocol.slice(0, -1),
-              host: parsed.hostname,
-              port,
-              schemeIs: (scheme: string) => parsed.protocol === `${scheme}:`,
-              _entry: entry,
-            }
-            const info = {
-              originAttributes: entry.partitionKey ? { partitionKey: entry.partitionKey } : {},
-              _entry: entry,
-            }
-            visitor.onCacheEntryInfo(
-              uri,
-              entry.extension ?? '',
-              entry.bytes,
-              entry.alt ?? 0,
-              1,
-              0,
-              0,
-              Boolean(entry.pinned),
-              info,
-            )
-          }
-          visitor.onCacheEntryVisitCompleted()
-        })
+      asyncVisitAllStorages(visitor: any) {
+        for (const entry of entries) {
+          const uri = new URL(entry.url)
+          Object.assign(uri, {
+            prePath: uri.origin,
+            scheme: uri.protocol.slice(0, -1),
+            schemeIs: (s: string) => uri.protocol === s + ':',
+          })
+          visitor.onCacheEntryInfo(uri, '', 100, 20, 0, 0, 0, entry.pinned, { originAttributes: entry, entry })
+        }
+        visitor.onCacheEntryVisitCompleted()
       },
-      diskCacheStorage: (info: { _entry: NetworkEntry }) => ({
-        asyncDoomURI: (uri: { spec: string }, _ext: string, listener: { onCacheEntryDoomed: (s: number) => void }) => {
-          if (info._entry.throwOnDoom) throw new Error('doom sync throw')
-          doomedUrls.push(uri.spec)
-          const status = info._entry.doomStatus ?? NS_OK
-          if (info._entry.syncDoom) listener.onCacheEntryDoomed(status)
-          else queueMicrotask(() => listener.onCacheEntryDoomed(status))
+      diskCacheStorage: ({ entry }: { entry: Entry }) => ({
+        asyncDoomURI(uri: URL, _extension: string, listener: { onCacheEntryDoomed(status: number): void }) {
+          if (entry.broken) throw new Error('storage closed')
+          deleted.push(uri.href)
+          queueMicrotask(() => listener.onCacheEntryDoomed(entry.status ?? 0))
         },
       }),
     },
   }
-
-  const Cu = {
-    Sandbox: vi.fn((principal: { origin: string }) => {
-      const spec = options.sandboxes?.[principal.origin] ?? {}
-      const cacheMap = spec.caches === undefined ? {} : spec.caches
-      return {
-        _origin: principal.origin,
-        caches:
-          cacheMap === null
-            ? undefined
-            : {
-                keys: vi.fn(async () => Object.keys(cacheMap)),
-                delete: vi.fn(async (name: string) => {
-                  deletedCaches.push({ origin: principal.origin, name })
-                  return true
-                }),
-              },
-        indexedDB: {
-          deleteDatabase: vi.fn((name: string) => {
-            const req: any = { onsuccess: null, onerror: null, onblocked: null, error: null }
-            const drive = spec.deleteDatabase?.(name)
-            if (drive) drive(req)
-            else queueMicrotask(() => req.onsuccess?.())
-            return req
-          }),
-        },
-      }
-    }),
-    nukeSandbox: vi.fn((box: { _origin: string }) => {
-      nuked.push(box._origin)
-    }),
-  }
-
-  class ExtensionAPI {}
-
-  const sandbox: Record<string, unknown> = {
-    ExtensionAPI,
-    ChromeUtils,
-    IOUtils,
-    PathUtils: { profileDir: '/profile', join: joinPath },
+  const context = {
+    ExtensionAPI: class {},
     Services,
     Cu,
-    Cr: { NS_OK, NS_ERROR_NOT_AVAILABLE },
+    IOUtils,
+    PathUtils: { profileDir, join },
     URL,
-    Uint8Array,
-    Uint16Array,
-    Promise,
-    Set,
-    Map,
-    Array,
-    Error,
-    Number,
-    Math,
-    String,
-    Object,
+    ChromeUtils: { generateQI: vi.fn(), importESModule: () => ({ Sqlite }) },
+    Cr: { NS_OK: 0, NS_ERROR_NOT_AVAILABLE: 2 },
   }
-
-  runInNewContext(STORAGE_JS, sandbox)
-  const ApiCtor = sandbox.carryStorage as new () => {
-    getAPI(): {
-      carryStorage: {
-        manage(
-          origins: string[],
-          targets: string[],
-          web: boolean,
-          offline: boolean,
-          shared: boolean,
-        ): Promise<{ ok: boolean; sites?: Array<{ origin: string; web: number; offline: number }> }>
-      }
-    }
-  }
-  const api = new ApiCtor().getAPI().carryStorage
-  return { manage: api.manage, nuked, deletedCaches, doomedUrls }
+  const manage: Manage = runInNewContext(source + '; new carryStorage().getAPI().carryStorage.manage', context)
+  return { dir, manage, caches, deleted, deletion, deleteDatabase, nukeSandbox, IOUtils, Services }
 }
 
-describe('Android GeckoView storage.js', () => {
-  it('treats IndexedDB blocked as non-terminal while waiting for versionchange close and nukes sandbox', async () => {
-    const origin = 'https://pc-a.example'
-    const dir = '/profile/storage/default/https+++pc-a.example'
-    const { manage, nuked } = loadCarryStorage({
-      files: { [`${dir}/idb`]: { type: 'directory' } },
-      sandboxes: {
-        [origin]: {
-          deleteDatabase: () => (req) => {
-            queueMicrotask(() => {
-              req.onblocked?.()
-              queueMicrotask(() => req.onsuccess?.())
-            })
-          },
-        },
-      },
-    })
+it.each(['success', 'error'])('holds the origin open while blocked, then reports IndexedDB %s', async (outcome) => {
+  const { manage, dir, deletion, deleteDatabase, nukeSandbox } = fixture()
+  dir(a, 'idb')
+  const settled = vi.fn()
+  const result = manage([a], [a], false, true, false)
+  void result.then(settled)
+  await setImmediate()
+  expect(deleteDatabase).toHaveBeenCalledExactlyOnceWith(database)
+  deletion.onblocked?.(new Event('blocked') as IDBVersionChangeEvent)
+  await setImmediate()
+  expect(settled).not.toHaveBeenCalled()
+  expect(nukeSandbox).not.toHaveBeenCalled()
+  if (outcome === 'success') deletion.onsuccess?.(new Event('success'))
+  else deletion.onerror?.(new Event('error'))
+  expect((await result).ok).toBe(outcome === 'success')
+  expect(nukeSandbox).toHaveBeenCalledOnce()
+})
 
-    const result = await manage([origin], [origin], false, true, false)
-    expect(result).toEqual({ ok: true })
-    expect(nuked).toEqual([origin])
-  })
+it('reads Carry SQL rows, former origins and offline bodies without counting unrelated databases', async () => {
+  const { dir, manage, IOUtils } = fixture()
+  const cache = new DatabaseSync(join(dir(former, 'cache'), 'caches.sqlite'))
+  cache.exec(`
+    CREATE TABLE storage(key,cache_id,namespace);
+    CREATE TABLE entries(cache_id,response_body_disk_size);
+    INSERT INTO entries VALUES(1,400),(1,100),(2,999),(3,60);
+    INSERT INTO storage VALUES('unrelated',2,0),(x'010203',2,0),('dsh-rc-assets-shell-v1',3,0);
+  `)
+  cache.prepare('INSERT INTO storage VALUES(?,1,0)').run(Buffer.from(assets, 'utf16le'))
+  cache.close()
+  const folder = dir(a, 'idb')
+  const path = join(folder, 'offline.sqlite')
+  for (const [file, name] of [
+    [path, database],
+    [join(folder, 'other.sqlite'), 'other'],
+  ] as const) {
+    const db = new DatabaseSync(file)
+    db.exec('CREATE TABLE database(name)')
+    db.prepare('INSERT INTO database VALUES(?)').run(name)
+    db.close()
+  }
+  writeFileSync(join(dir(a, 'idb/offline.files'), '1'), Buffer.alloc(150))
+  // A WAL can disappear after enumeration when Gecko checkpoints the database.
+  const children = IOUtils.getChildren
+  IOUtils.getChildren = (dir) => (dir === folder ? [...children(dir), path + '-wal'] : children(dir))
+  const stat = IOUtils.stat
+  IOUtils.stat = async (file) => (file === path + '-wal' ? { type: 'regular', size: 240 } : stat(file))
+  const result = await manage([a], [], false, false, false)
+  expect(result.partial).toBe(false)
+  expect(result.sites).toEqual(
+    expect.arrayContaining([
+      { origin: former, web: 560, offline: 0 },
+      { origin: a, web: 0, offline: statSync(path).size + 390 },
+    ]),
+  )
+  IOUtils.stat = stat
+  const partial = await manage([a], [], false, false, false)
+  expect(partial.partial).toBe(true)
+  expect(partial.sites).toContainEqual({ origin: a, web: 0, offline: statSync(path).size + 150 })
+})
 
-  it('reports ok:false on terminal IndexedDB onerror while still nuking sandbox', async () => {
-    const origin = 'https://pc-a.example'
-    const dir = '/profile/storage/default/https+++pc-a.example'
-    const { manage, nuked } = loadCarryStorage({
-      files: { [`${dir}/idb`]: { type: 'directory' } },
-      sandboxes: {
-        [origin]: {
-          deleteDatabase: () => (req) => {
-            queueMicrotask(() => {
-              req.error = new Error('disk full')
-              req.onerror?.()
-            })
-          },
-        },
-      },
-    })
+it('reports partial size on a corrupt cache index and retains independent network measurements', async () => {
+  const { dir, manage } = fixture([{ url: b + '/image' }])
+  writeFileSync(join(dir(a, 'cache'), 'caches.sqlite'), 'corrupt')
+  const result = await manage([a, b], [], false, false, false)
+  expect(result.partial).toBe(true)
+  expect(result.sites).toContainEqual({ origin: b, web: 120, offline: 0 })
+})
 
-    const result = await manage([origin], [origin], false, true, false)
-    expect(result).toEqual({ ok: false })
-    expect(nuked).toEqual([origin])
-  })
+it('retains known sites when Gecko cannot enumerate former origins', async () => {
+  const { manage, Services } = fixture([{ url: a + '/app' }])
+  Services.qms.listOrigins = () => {
+    throw new Error('unavailable')
+  }
+  const result = await manage([a], [], false, false, false)
+  expect(result.partial).toBe(true)
+  expect(result.sites).toContainEqual({ origin: a, web: 120, offline: 0 })
+})
 
-  it('isolates per-site SQLite, malformed keys, missing .files, listOrigins failure, and bad HTTP entries', async () => {
-    const good = 'https://good.example'
-    const broken = 'https://broken.example'
-    const lan = 'http://192.168.1.5:43128'
-    const goodDir = '/profile/storage/default/https+++good.example'
-    const brokenDir = '/profile/storage/default/https+++broken.example'
-    const lanDir = '/profile/storage/default/http+++192.168.1.5+43128'
+it('uses identical port and partition ownership for totals and deletion, leaving pinned and foreign caches alone', async () => {
+  const { manage, dir, caches, deleted } = fixture([
+    { url: a + '/own', partitionKey: '(http,192.168.1.5,43128)' },
+    { url: b + '/other' },
+    { url: a + '/embedded', partitionKey: '(http,192.168.1.5,43129)' },
+    { url: a + '/foreign', partitionKey: '(https,other.example)' },
+    { url: a + '/pinned', pinned: true },
+  ])
+  dir(a, 'cache')
+  dir(b, 'cache')
+  const measured = await manage([a, b], [], false, false, false)
+  expect(measured.sites).toEqual(
+    expect.arrayContaining([
+      { origin: a, web: 120, offline: 0 },
+      { origin: b, web: 120, offline: 0 },
+      { origin: '', web: 240, offline: 0 },
+    ]),
+  )
+  expect(await manage([a, b], [a], true, false, false)).toEqual({ ok: true })
+  expect(deleted).toEqual([a + '/own'])
+  expect(caches.get(a)).toEqual(new Set(['unrelated']))
+  expect(caches.get(b)).toEqual(new Set([assets, 'unrelated']))
+  expect(await manage([a, b], [], true, false, true)).toEqual({ ok: true })
+  expect(deleted.sort()).toEqual([a + '/embedded', a + '/foreign', a + '/own'])
+})
 
-    const { manage } = loadCarryStorage({
-      listedOrigins: 'error',
-      files: {
-        [`${goodDir}/cache/caches.sqlite`]: { type: 'regular' },
-        [`${goodDir}/idb`]: {
-          type: 'directory',
-          children: [
-            `${goodDir}/idb/corrupt.sqlite`,
-            `${goodDir}/idb/offline.sqlite`,
-            `${goodDir}/idb/offline.sqlite-wal`,
-            `${goodDir}/idb/offline.files`,
-          ],
-        },
-        [`${goodDir}/idb/offline.sqlite`]: { type: 'regular', size: 1200 },
-        [`${goodDir}/idb/offline.sqlite-wal`]: { type: 'regular', size: 300 },
-        [`${goodDir}/idb/offline.files`]: {
-          type: 'directory',
-          children: [`${goodDir}/idb/offline.files/1`, `${goodDir}/idb/offline.files/missing`],
-        },
-        [`${goodDir}/idb/offline.files/1`]: { type: 'regular', size: 500 },
-        [`${goodDir}/idb/offline.files/missing`]: { type: 'regular', statError: true },
-        [`${brokenDir}/cache/caches.sqlite`]: { type: 'regular' },
-        [`${brokenDir}/idb`]: { type: 'directory' }, // missing children -> getChildren throws
-        [`${lanDir}/cache/caches.sqlite`]: { type: 'regular' },
-      },
-      sqlite: {
-        [`${goodDir}/cache/caches.sqlite`]: {
-          rows: [
-            [utf16Bytes('dsh-rc-assets-v1'), 4000],
-            ['dsh-rc-assets-str', 1000],
-            [new Uint8Array([1, 2, 3]), 9999], // short odd blob must not throw RangeError
-            [utf16Bytes('unrelated-cache'), 8888],
-          ],
-        },
-        [`${goodDir}/idb/corrupt.sqlite`]: { error: true },
-        [`${goodDir}/idb/offline.sqlite`]: { rows: [['dsh-rc-offline-v1']] },
-        [`${brokenDir}/cache/caches.sqlite`]: { error: true },
-        [`${lanDir}/cache/caches.sqlite`]: { rows: [[utf16Bytes('dsh-rc-assets'), 2500]] },
-      },
-      networkEntries: [
-        // Own non-default port partition -> belongs to lan
-        {
-          url: `${lan}/app.js`,
-          bytes: 600,
-          alt: 100,
-          partitionKey: '(http,192.168.1.5,43128)',
-          schemelessSite: '192.168.1.5',
-        },
-        // Different port partition on same IP -> isolated to shared ('')
-        {
-          url: `${lan}/embed.js`,
-          bytes: 400,
-          partitionKey: '(http,192.168.1.5,9999)',
-          schemelessSite: '192.168.1.5',
-        },
-        // Cross-site partition -> isolated to shared ('')
-        {
-          url: `${good}/embed.js`,
-          bytes: 300,
-          partitionKey: '(https,third-party.example)',
-          schemelessSite: 'good.example',
-        },
-        // Malformed entry that throws during site lookup -> skipped cleanly
-        {
-          url: `${good}/bad.js`,
-          bytes: 777,
-          partitionKey: '(https,good.example)',
-          throwOnSite: true,
-        },
-      ],
-    })
-
-    const result = await manage([good, broken, lan], [], false, false, false)
-    expect(result.ok).toBe(true)
-    const byOrigin = Object.fromEntries((result.sites ?? []).map((s) => [s.origin, s]))
-    expect(byOrigin[good]).toEqual({ origin: good, web: 5000, offline: 2000 })
-    expect(byOrigin[broken]).toEqual({ origin: broken, web: 0, offline: 0 })
-    expect(byOrigin[lan]).toEqual({ origin: lan, web: 3200, offline: 0 })
-    expect(byOrigin['']).toEqual({ origin: '', web: 700, offline: 0 })
-  })
-
-  it('clears only the targeted computer and leaves other computers and shared entries untouched', async () => {
-    const pcA = 'http://192.168.1.5:43128'
-    const pcB = 'http://192.168.1.5:43129'
-    const dirA = '/profile/storage/default/http+++192.168.1.5+43128'
-    const { manage, deletedCaches, doomedUrls } = loadCarryStorage({
-      files: { [`${dirA}/cache`]: { type: 'directory' } },
-      sandboxes: {
-        [pcA]: { caches: { 'dsh-rc-assets-v1': true, unrelated: true } },
-      },
-      networkEntries: [
-        {
-          url: `${pcA}/a.js`,
-          bytes: 100,
-          partitionKey: '(http,192.168.1.5,43128)',
-          schemelessSite: '192.168.1.5',
-          syncDoom: true,
-        },
-        {
-          url: `${pcB}/b.js`,
-          bytes: 100,
-          partitionKey: '(http,192.168.1.5,43129)',
-          schemelessSite: '192.168.1.5',
-        },
-        {
-          url: `${pcA}/shared-embed.js`,
-          bytes: 100,
-          partitionKey: '(http,192.168.1.5,43129)',
-          schemelessSite: '192.168.1.5',
-        },
-      ],
-    })
-
-    const result = await manage([pcA, pcB], [pcA], true, false, false)
-    expect(result).toEqual({ ok: true })
-    expect(deletedCaches).toEqual([{ origin: pcA, name: 'dsh-rc-assets-v1' }])
-    expect(doomedUrls).toEqual([`${pcA}/a.js`])
-  })
+it.each([
+  { status: 1, ok: false },
+  { broken: true, ok: false },
+  { status: 2, ok: true },
+])('handles cache removal $status, synchronous failure $broken', async ({ ok, ...entry }) => {
+  const { manage } = fixture([{ url: a + '/image', ...entry }])
+  expect(await manage([a], [a], true, false, false)).toEqual({ ok })
 })

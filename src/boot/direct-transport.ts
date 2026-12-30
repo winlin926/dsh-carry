@@ -306,9 +306,7 @@ export function createDirectControl(options: {
       if (intercepted) return intercepted
     }
     const pending = baseRoutedFetch(input, init)
-    if (target?.origin === location.origin && method === 'POST') {
-      void pending.then((response) => cache.observeFetchResponse(target.pathname, method, response)).catch(() => {})
-    }
+    if (target?.origin === location.origin && method === 'POST') void cache.observeFetch(target.pathname, pending)
     return pending
   }
   // A comparison must never credit a fallback response to the line that failed.

@@ -12,105 +12,69 @@ import {
   type OfflineCacheState,
 } from '../src/boot/offline-protocol.js'
 import { installRecovery } from '../src/boot/recovery.js'
-import { clearBrowserCaches } from '../src/client/components/mobile-control-helpers.js'
 import { apply } from '../src/client/index.js'
 import { clearOfflineCache, OFFLINE_CACHE_DB } from '../src/pwa-paths.js'
 import { createRemoteRuntime } from '../src/remote-runtime.js'
 
-/** Minimal microtask-based in-memory IDBFactory for deterministic unit tests. */
-function createFakeIdb(initial?: Record<string, Map<string, unknown>>) {
-  const dbs = new Map<string, Map<string, Map<string, unknown>>>()
-  if (initial) {
-    const stores = new Map<string, Map<string, unknown>>()
-    for (const [storeName, entries] of Object.entries(initial)) stores.set(storeName, new Map(entries))
-    dbs.set(OFFLINE_CACHE_DB, stores)
-  }
-  const openHandles = new Set<{ close(): void; onversionchange: ((ev: Event) => void) | null }>()
-  let openCalls = 0
-  let deletedCount = 0
-
+// One snapshot database per test. A delete stays blocked until the last handle closes.
+function createFakeIdb(initial?: OfflineCacheState) {
+  let data = initial ? new Map([['v1', initial]]) : undefined
+  const handles = new Set<IDBDatabase>()
+  let release: (() => void) | undefined
+  const open = vi.fn((name: string) => {
+    if (name !== OFFLINE_CACHE_DB) throw new Error(name)
+    const request = {} as IDBOpenDBRequest
+    queueMicrotask(() => {
+      const fresh = !data
+      data ??= new Map()
+      const store = data
+      const db = {
+        createObjectStore() {},
+        close() {
+          handles.delete(db)
+          if (!handles.size) release?.()
+        },
+        transaction(name: string) {
+          if (!handles.has(db) || name !== 'state') throw new Error('Unavailable store')
+          return {
+            objectStore: () => ({
+              get(key: string) {
+                const read = { result: structuredClone(store.get(key)) } as IDBRequest
+                queueMicrotask(() => read.onsuccess?.(new Event('success')))
+                return read
+              },
+              put: (value: OfflineCacheState, key: string) => store.set(key, structuredClone(value)),
+            }),
+          }
+        },
+      } as unknown as IDBDatabase
+      handles.add(db)
+      Object.assign(request, { result: db })
+      if (fresh) request.onupgradeneeded?.(new Event('upgradeneeded') as IDBVersionChangeEvent)
+      request.onsuccess?.(new Event('success'))
+    })
+    return request
+  })
   const factory = {
-    open(name: string) {
-      openCalls++
-      const req: any = {
-        result: null,
-        error: null,
-        onupgradeneeded: null,
-        onsuccess: null,
-        onerror: null,
-        onblocked: null,
-      }
-      queueMicrotask(() => {
-        let stores = dbs.get(name)
-        const isNew = !stores
-        if (!stores) {
-          stores = new Map()
-          dbs.set(name, stores)
-        }
-        const db: any = {
-          closed: false,
-          onversionchange: null as ((ev: Event) => void) | null,
-          objectStoreNames: { contains: (s: string) => stores!.has(s) },
-          createObjectStore: (s: string) => {
-            if (!stores!.has(s)) stores!.set(s, new Map())
-            return {}
-          },
-          close() {
-            this.closed = true
-            openHandles.delete(this)
-          },
-          transaction(storeName: string) {
-            if (this.closed) throw new DOMException('Database is closed', 'InvalidStateError')
-            const bucket = stores!.get(storeName)
-            if (!bucket) throw new DOMException(`Missing store ${storeName}`, 'NotFoundError')
-            return {
-              objectStore: () => ({
-                get(key: string) {
-                  const getReq: any = { result: undefined, onsuccess: null, onerror: null }
-                  queueMicrotask(() => {
-                    const val = bucket.get(key)
-                    getReq.result = val === undefined ? undefined : structuredClone(val)
-                    getReq.onsuccess?.()
-                  })
-                  return getReq
-                },
-                put(value: unknown, key: string) {
-                  const putReq: any = { result: key, onsuccess: null, onerror: null }
-                  bucket.set(key, structuredClone(value))
-                  queueMicrotask(() => putReq.onsuccess?.())
-                  return putReq
-                },
-              }),
-            }
-          },
-        }
-        openHandles.add(db)
-        req.result = db
-        if (isNew) req.onupgradeneeded?.()
-        req.onsuccess?.()
-      })
-      return req
-    },
+    open,
     deleteDatabase(name: string) {
-      const req: any = { onsuccess: null, onerror: null, onblocked: null }
+      if (name !== OFFLINE_CACHE_DB) throw new Error(name)
+      const request = {} as IDBOpenDBRequest
       queueMicrotask(() => {
-        const deletion = Object.assign(new Event('versionchange'), { newVersion: null })
-        for (const handle of [...openHandles]) handle.onversionchange?.(deletion)
-        dbs.delete(name)
-        deletedCount++
-        req.onsuccess?.()
+        const event = Object.assign(new Event('versionchange'), { newVersion: null }) as IDBVersionChangeEvent
+        for (const db of handles) db.onversionchange?.(event)
+        release = () => {
+          release = undefined
+          data = undefined
+          request.onsuccess?.(new Event('success'))
+        }
+        if (!handles.size) release()
+        else request.onblocked?.(event)
       })
-      return req
+      return request
     },
   } as unknown as IDBFactory
-
-  return {
-    factory,
-    readRaw: (key = 'v1') => dbs.get(OFFLINE_CACHE_DB)?.get('state')?.get(key) as OfflineCacheState | undefined,
-    hasDb: () => dbs.has(OFFLINE_CACHE_DB),
-    openCalls: () => openCalls,
-    deletedCount: () => deletedCount,
-  }
+  return { factory, open, readRaw: () => data?.get('v1'), hasDb: () => !!data }
 }
 
 class FakeWebSocket extends EventTarget {
@@ -392,27 +356,49 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
       idb: throwingIdb,
     })
     expect(await blocked.ready).toBe(false)
-    await expect(clearOfflineCache()).resolves.toBeUndefined()
+    expect(await clearOfflineCache()).toBe(false)
   })
 
-  it('clearOfflineCache waits past transient onblocked until onsuccess completes', async () => {
-    let finished = false
-    const blockingIdb = {
-      deleteDatabase: vi.fn(() => {
-        const req: any = { onsuccess: null, onerror: null, onblocked: null }
-        queueMicrotask(() => {
-          req.onblocked?.()
-          setTimeout(() => {
-            finished = true
-            req.onsuccess?.()
-          }, 15)
-        })
-        return req
-      }),
-    } as unknown as IDBFactory
-    vi.stubGlobal('indexedDB', blockingIdb)
-    await clearOfflineCache()
-    expect(finished).toBe(true)
+  it('waits for other tabs to release their database and never confirms a timed-out deletion', async () => {
+    vi.useFakeTimers()
+    const idb = createFakeIdb(sampleState())
+    vi.stubGlobal('indexedDB', idb.factory)
+    const tab = idb.factory.open(OFFLINE_CACHE_DB)
+    await flushMicrotasks()
+    const result = vi.fn()
+    const clearing = clearOfflineCache().then(result)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(result).not.toHaveBeenCalled()
+    tab.result.close()
+    await clearing
+    expect(result).toHaveBeenCalledWith(true)
+    expect(idb.hasDb()).toBe(false)
+
+    const stuck = idb.factory.open(OFFLINE_CACHE_DB)
+    await flushMicrotasks()
+    const expired = clearOfflineCache()
+    await vi.runAllTimersAsync()
+    expect(await expired).toBe(false)
+    expect(idb.hasDb()).toBe(true)
+    stuck.result.close()
+  })
+
+  it('cannot hydrate from a pending open after clearing the workspace', async () => {
+    const idb = createFakeIdb(sampleState())
+    const cache = createOfflineCache({
+      globals: {},
+      idb: idb.factory,
+      unavailable: () => true,
+      liveFetch: vi.fn(),
+      openLiveMux: vi.fn(),
+      setVirtualHydration: vi.fn(),
+      onCutover: vi.fn(),
+    })
+    cache.wipeMemory()
+    expect(await cache.ready).toBe(false)
+    idb.factory.deleteDatabase(OFFLINE_CACHE_DB)
+    await flushMicrotasks()
+    expect(idb.hasDb()).toBe(false)
   })
 
   it('taps live mux frames + RPC responses, enforces 4-session LRU, and flushes on hidden/pagehide', async () => {
@@ -455,23 +441,25 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
       value: { type: 'ready', clientId: 'c1', host: { home: '/home/u1' } },
     })
 
-    cache.observeFetchResponse(
+    await cache.observeFetch(
       '/api/session/list',
-      'POST',
-      Response.json({
-        type: 'server-response',
-        rpcId: 'r1',
-        result: { ok: true, value: { items: [{ sessionId: 's1', running: true, updatedAt: 100 }] } },
-      }),
+      Promise.resolve(
+        Response.json({
+          type: 'server-response',
+          rpcId: 'r1',
+          result: { ok: true, value: { items: [{ sessionId: 's1', running: true, updatedAt: 100 }] } },
+        }),
+      ),
     )
-    cache.observeFetchResponse(
+    await cache.observeFetch(
       '/api/models/catalog',
-      'POST',
-      Response.json({
-        type: 'server-response',
-        rpcId: 'r2',
-        result: { ok: true, value: { groups: [{ id: 'g1' }] } },
-      }),
+      Promise.resolve(
+        Response.json({
+          type: 'server-response',
+          rpcId: 'r2',
+          result: { ok: true, value: { groups: [{ id: 'g1' }] } },
+        }),
+      ),
     )
 
     for (let i = 1; i <= 5; i++) {
@@ -507,7 +495,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
   })
 
   it('forgets pending offline writes after Android deletes the database without closing the current chat', async () => {
-    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idb = createFakeIdb(sampleState())
     const cache = createOfflineCache({
       globals: {},
       unavailable: () => true,
@@ -519,6 +507,8 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     })
     expect(await cache.ready).toBe(true)
     const mux = cache.openVirtualMux('wss://example.test/api/remote.mux')
+    const earlier = Promise.withResolvers<Response>()
+    const observed = cache.observeFetch('/api/models/catalog', earlier.promise)
     cache.recordRpcValue('/api/models/catalog', { groups: [] })
     idb.factory.deleteDatabase(OFFLINE_CACHE_DB)
     await flushMicrotasks()
@@ -531,6 +521,18 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     mux.send(JSON.stringify({ type: 'open', streamId: '1', endpoint: 'workspace/follow' }))
     await flushMicrotasks()
     expect(messages).toMatchObject([{ type: 'error' }])
+
+    // Fresh data can be cached again. An old response must not contaminate the new session.
+    const live = new FakeWebSocket('wss://example.test/api/remote.mux')
+    const tapped = cache.attachLiveTap(live as unknown as WebSocket)
+    live.emitOpen()
+    tapped.send(JSON.stringify({ type: 'open', streamId: 'ev', endpoint: '$events' }))
+    live.emitMessage({ type: 'item', streamId: 'ev', value: { type: 'ready', host: { home: 'new' } } })
+    earlier.resolve(Response.json({ type: 'server-response', result: { ok: true, value: { groups: ['stale'] } } }))
+    await observed
+    cache.flushNow()
+    await flushMicrotasks()
+    expect(idb.readRaw()).toMatchObject({ hostHome: 'new', modelCatalog: null })
   })
 
   it('fast online launch (<200ms) hands live WS straight to DSH with zero Virtual Gen 1 churn', async () => {
@@ -548,7 +550,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     vi.stubGlobal('location', new URL('https://example.test/'))
     vi.stubGlobal('navigator', { onLine: true, userAgent: 'Mozilla/5.0 Phone' })
 
-    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idb = createFakeIdb(sampleState())
     vi.stubGlobal('indexedDB', idb.factory)
 
     const liveFetch = vi.fn(async () => new Response(null, { status: 204 }))
@@ -632,7 +634,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     vi.stubGlobal('location', new URL('https://example.test/'))
     vi.stubGlobal('navigator', { onLine: false, userAgent: 'Mozilla/5.0 Phone' })
 
-    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idb = createFakeIdb(sampleState())
     vi.stubGlobal('indexedDB', idb.factory)
 
     const globals: Record<string, any> = { EventSource: class {} }
@@ -795,7 +797,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
         },
       },
     })
-    const idb = createFakeIdb({ state: new Map([['v1', seeded]]) })
+    const idb = createFakeIdb(seeded)
     vi.stubGlobal('indexedDB', idb.factory)
 
     const liveListCalls: string[] = []
@@ -965,7 +967,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     vi.stubGlobal('location', new URL('https://example.test/'))
     vi.stubGlobal('navigator', { onLine: true, userAgent: 'Mozilla/5.0 DshCarry/1.5' })
 
-    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idb = createFakeIdb(sampleState())
     vi.stubGlobal('indexedDB', idb.factory)
 
     const globals: Record<string, any> = { EventSource: class {} }
@@ -1021,7 +1023,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     vi.stubGlobal('window', new EventTarget())
     vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }))
 
-    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idb = createFakeIdb(sampleState())
     vi.stubGlobal('indexedDB', idb.factory)
 
     const dialed: FakeWebSocket[] = []
@@ -1068,7 +1070,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
   it('skips eager IDB open when skipInitialLoad is set (no ?rc_clear_cache=1 race)', async () => {
     vi.stubGlobal('window', new EventTarget())
     vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }))
-    const idb = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idb = createFakeIdb(sampleState())
     vi.stubGlobal('indexedDB', idb.factory)
 
     const globals: Record<string, any> = {}
@@ -1086,7 +1088,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
       idb: idb.factory,
     })
     expect(await cache.ready).toBe(false)
-    expect(idb.openCalls()).toBe(0)
+    expect(idb.open).not.toHaveBeenCalled()
     expect(globals.__DSH_RC_OFFLINE_READY__).toBe(false)
     expect(cache.canServeVirtualGen1()).toBe(false)
   })
@@ -1100,7 +1102,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     vi.stubGlobal('location', Object.assign(new URL('https://example.test/'), { reload }))
 
     // 1) hostHome mismatch during live $events ready
-    const idbHome = createFakeIdb({ state: new Map([['v1', sampleState({ hostHome: '/home/alice' })]]) })
+    const idbHome = createFakeIdb(sampleState({ hostHome: '/home/alice' }))
     vi.stubGlobal('indexedDB', idbHome.factory)
     const liveSock = new FakeWebSocket('wss://example.test/api/remote.mux')
     const homeCache = createOfflineCache({
@@ -1125,7 +1127,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     expect(idbHome.hasDb()).toBe(false)
 
     // 2) Fingerprint mismatch at boot
-    const idbMismatch = createFakeIdb({ state: new Map([['v1', sampleState({ fingerprint: 'fp-old-host' })]]) })
+    const idbMismatch = createFakeIdb(sampleState({ fingerprint: 'fp-old-host' }))
     vi.stubGlobal('indexedDB', idbMismatch.factory)
     const globals1: Record<string, any> = {}
     const mismatched = createOfflineCache({
@@ -1148,7 +1150,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
 
     // 3) Parallel pre-fetch receives 401 -> wipes IDB, invokes onRevoked, does NOT cut over
     vi.useFakeTimers()
-    const idbRevoked = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
+    const idbRevoked = createFakeIdb(sampleState())
     vi.stubGlobal('indexedDB', idbRevoked.factory)
     const standby = new FakeWebSocket('wss://example.test/api/remote.mux')
     const onCutover = vi.fn()
@@ -1175,13 +1177,8 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     expect(idbRevoked.hasDb()).toBe(false)
   })
 
-  it('wipes IndexedDB on 403 revocation (TRAP #7) and clearBrowserCaches()', async () => {
-    const win = Object.assign(new EventTarget(), {
-      caches: {
-        keys: async () => ['dsh-rc-assets-v1', 'dsh-rc-assets-shell-v1', 'unrelated'],
-        delete: vi.fn(async () => true),
-      },
-    })
+  it('wipes IndexedDB on 403 revocation (TRAP #7)', async () => {
+    const win = new EventTarget()
     const doc = Object.assign(new EventTarget(), {
       documentElement: { setAttribute: vi.fn(), removeAttribute: vi.fn() },
       body: { append: vi.fn() },
@@ -1200,13 +1197,8 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     vi.stubGlobal('location', new URL('https://example.test/'))
     vi.stubGlobal('navigator', { onLine: true })
 
-    const idb1 = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
-    vi.stubGlobal('indexedDB', idb1.factory)
-    expect(await clearBrowserCaches()).toBe(2)
-    expect(idb1.hasDb()).toBe(false)
-
-    const idb2 = createFakeIdb({ state: new Map([['v1', sampleState()]]) })
-    vi.stubGlobal('indexedDB', idb2.factory)
+    const idb = createFakeIdb(sampleState())
+    vi.stubGlobal('indexedDB', idb.factory)
     const runtime = createRemoteRuntime('public')
     installRecovery({
       runtime,
@@ -1219,7 +1211,7 @@ describe('offline-cache storage, fast online race, Gen 1 hydration, Gen 2 cutove
     await (win as unknown as { fetch: typeof fetch }).fetch('/api/session/list', { method: 'POST' })
     await flushMicrotasks()
     expect(runtime.api.getSnapshot().phase).toBe('blocked')
-    expect(idb2.hasDb()).toBe(false)
+    expect(idb.hasDb()).toBe(false)
   })
 
   it('triggers one-shot reconnect in Airplane Mode (TRAP #1), resyncs on cursor regression (TRAP #3), and falls back on deleted cached session (TRAP #6)', () => {

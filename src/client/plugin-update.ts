@@ -422,10 +422,9 @@ export class PluginUpdate {
     })
   }
   cancel(): void {
-    if (this.state.busy) return
+    if (!this.state.confirm) return
     this.patch({
       confirm: false,
-      phase: 'available',
       statusCode: 'available',
       messageText: t(`可更新到 ${this.state.latest}`, `Update available: ${this.state.latest}`),
       detailText: AVAILABLE_DETAIL_TEXT,
@@ -501,29 +500,30 @@ export class PluginUpdate {
       })
       return this.state
     }
-    // `restart-required` is the normal outcome: the profile already points at the new bytes.
+    return this.installed(target, application === 'restart-required')
+  }
+
+  private installed(target: string, restart: boolean, detail?: LocalizedText): UpdateSnapshot {
     this.patch({
       phase: 'installed',
-      statusCode: application === 'restart-required' ? 'installed-restart' : 'installed',
+      statusCode: restart ? 'installed-restart' : 'installed',
       busy: false,
       progress: null,
       latest: target,
       installed: target,
       checkedAt: this.now(),
-      messageText:
-        application === 'restart-required'
-          ? t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`)
-          : t(`已更新到 ${target}`, `Updated to ${target}`),
+      messageText: restart
+        ? t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`)
+        : t(`已更新到 ${target}`, `Updated to ${target}`),
       detailText:
-        application === 'restart-required'
-          ? t(
-              '现在可以手动重启 DSH；重启后本面板会显示新版本。',
-              'You can restart DSH now; this panel will show the new version after restart.',
-            )
-          : EMPTY_TEXT,
+        detail ??
+        (restart
+          ? t('现在可以手动重启 DSH，重启后本面板会显示新版本。', 'Restart DSH to see the new version in this panel.')
+          : EMPTY_TEXT),
     })
     return this.state
   }
+
   /**
    * A transport failure leaves the outcome unknown. Ask the manager what is installed instead of
    * installing again: a second call could race the first one.
@@ -537,46 +537,30 @@ export class PluginUpdate {
     const prefixZh = typeof reason === 'string' ? reason : (reason?.zh ?? '')
     const prefixEn = typeof reason === 'string' ? (/\p{Script=Han}/u.test(reason) ? '' : reason) : (reason?.en ?? '')
     const manager = verify ? this.manager() : null
-    if (manager) {
-      try {
-        const answer = await this.installedBundle(manager)
-        if (ticket === this.generation && answer.ok) {
-          if (answer.value?.version === target) {
-            this.patch({
-              phase: 'installed',
-              statusCode: 'installed-restart',
-              busy: false,
-              progress: null,
-              installed: target,
-              latest: target,
-              checkedAt: this.now(),
-              messageText: t(`已更新到 ${target}，重启 DSH 后生效`, `Updated to ${target} (restart DSH to apply)`),
-              detailText: t(
-                `${prefixZh ? `${prefixZh} ` : ''}更新请求的结果不确定，但插件管理器已报告新版本安装完成，不需要重复安装；请重启 DSH 后生效。`,
-                `${prefixEn ? `${prefixEn} ` : ''}The update request ended uncertain, but Plugin Manager reports the new version installed; no need to install again. Restart DSH to apply it.`,
-              ),
-            })
-            return this.state
-          }
-        }
-      } catch {
-        /* the manager is unreachable as well; report the uncertainty below */
-      }
-    }
-    if (ticket === this.generation) {
-      this.patch({
-        phase: 'error',
-        statusCode: 'uncertain',
-        busy: false,
-        progress: null,
-        messageText: t('更新结果不确定', 'Update status uncertain'),
-        detailText: t(
-          `${prefixZh ? `${prefixZh} ` : ''}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。若已安装新版本，请重启 DSH 后生效。`,
-          `${prefixEn ? `${prefixEn} ` : ''}Open DSH Plugin Manager to check the installed version before retrying. If the new version is installed, restart DSH to apply it.`,
+    const answer = manager && (await this.installedBundle(manager).catch(() => null))
+    if (ticket !== this.generation) return this.state
+    if (answer?.ok && answer.value?.version === target) {
+      return this.installed(
+        target,
+        true,
+        t(
+          `${prefixZh ? `${prefixZh} ` : ''}插件管理器已确认新版本安装完成，不需要重复安装。请重启 DSH 后生效。`,
+          `${prefixEn ? `${prefixEn} ` : ''}Plugin Manager confirmed the new version is installed. Restart DSH to apply it.`,
         ),
-        checkedAt: this.now(),
-      })
+      )
     }
+    this.patch({
+      phase: 'error',
+      statusCode: 'uncertain',
+      busy: false,
+      progress: null,
+      messageText: t('更新结果不确定', 'Update status uncertain'),
+      detailText: t(
+        `${prefixZh ? `${prefixZh} ` : ''}请打开 DSH 插件管理器确认已安装版本；确认前不要重复更新。若已安装新版本，请重启 DSH 后生效。`,
+        `${prefixEn ? `${prefixEn} ` : ''}Open DSH Plugin Manager to check the installed version before retrying. If the new version is installed, restart DSH to apply it.`,
+      ),
+      checkedAt: this.now(),
+    })
     return this.state
   }
 }

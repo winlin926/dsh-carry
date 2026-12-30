@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Agent, fetch as undiciFetch } from 'undici'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PREVIEW_WORKER_PATH, previewWorkerScript } from '../src/preview-worker.js'
 import {
   type CordisLikeContext,
   createPinnedLookup,
@@ -27,7 +26,7 @@ import {
   WebPushService,
 } from '../src/push/index.js'
 import { PUSH_FOREGROUND_GRACE_MS, PUSH_HEARTBEAT_INTERVAL_MS } from '../src/shared/push-timing.js'
-import { PWA_WORKER_PATH, unifiedWorkerScript } from '../src/pwa-paths.js'
+import { unifiedWorkerScript } from '../src/pwa-paths.js'
 
 interface TestClientSubscription {
   endpoint: string
@@ -662,18 +661,6 @@ describe('SessionPushObserver & WebPushService', () => {
 })
 
 describe('Unified Service Worker (PWA + Preview + Web Push)', () => {
-  it('returns identical script for /rc/pwa-sw.js and /rc/preview-worker.js', () => {
-    expect(PWA_WORKER_PATH).toBe('/rc/pwa-sw.js')
-    expect(PREVIEW_WORKER_PATH).toBe('/rc/preview-worker.js')
-    const pwa = unifiedWorkerScript()
-    const preview = previewWorkerScript()
-    expect(preview).toBe(pwa)
-    expect(pwa).toContain('workspace-preview')
-    expect(pwa).toContain('MessageChannel')
-    expect(pwa).toContain("addEventListener('push'")
-    expect(pwa).toContain("addEventListener('notificationclick'")
-  })
-
   it('executes push, dismiss, and notificationclick handlers cleanly in a mock SW scope', async () => {
     const listeners = new Map<string, (event: any) => void>()
     const shown: Array<{ title: string; options: Record<string, unknown> }> = []

@@ -1,3 +1,4 @@
+import appUpgrade from './browser/app-upgrade.ts?carry-inline'
 import type { PublicNodeKind } from './public-node.js'
 import { pairingScript } from './pages/pairing-script.js'
 import PAGE_CSS from './pages/style.css?carry-inline'
@@ -172,6 +173,9 @@ export function appUpgradeRequiredPage(
   const releases = JSON.stringify(ANDROID_APP_RELEASES_URL)
   return (
     head(title, language, 'upgrade') +
-    `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p><button id="update" type="button">${updateLabel}</button><button id="hosts" class="secondary" type="button" hidden>${switchLabel}</button></main><script>(function(){var r=false,h=document.getElementById('hosts');function sync(){var b=window.dshCarryNative;if(!b)return;if(!r&&typeof b.reportBootState==='function'){r=true;try{b.reportBootState('{"stage":"ready"}')}catch(e){}}if(h&&typeof b.openHostList==='function')h.hidden=false;}document.getElementById('update').onclick=function(){var b=window.dshCarryNative;if(b&&typeof b.openAppUpdate==='function'){try{if(b.openAppUpdate())return;}catch(e){}}window.open(${releases},'_blank','noopener');};if(h)h.onclick=function(){try{window.dshCarryNative&&window.dshCarryNative.openHostList();}catch(e){}};window.addEventListener('dsh-rc-native-ready',sync);sync();})()</script></body></html>`
+    `<body><main class="card"><span class="eyebrow">${pairingCopy[language].eyebrow}</span><h1>${title}</h1><p>${message}</p>
+      <button id="update" type="button">${updateLabel}</button>
+      <button id="hosts" class="secondary" type="button" hidden>${switchLabel}</button>
+    </main><script>(${appUpgrade})(${releases})</script></body></html>`
   )
 }

@@ -5,7 +5,8 @@
  * IndexedDB (`dsh-rc-offline-v1`). Offline launches hydrate Virtual Gen 1 at 0ms; online launches
  * race the real live WS first (200ms grace) so fast connections have zero double-hydration churn.
  */
-import { clearOfflineCache, OFFLINE_CACHE_DB } from '../pwa-paths.js'
+import { offlineDatabase } from './offline-database.js'
+import { clearOfflineCache } from '../pwa-paths.js'
 import {
   applySessionListEvent,
   extractAddressKey,
@@ -20,8 +21,6 @@ import {
   type SessionListValueLike,
 } from './offline-protocol.js'
 
-const STORE_NAME = 'state'
-const STATE_KEY = 'v1'
 const FLUSH_DEBOUNCE_MS = 500
 const PREFETCH_TIMEOUT_MS = 1200
 const PREFETCH_TTL_MS = 5000
@@ -255,18 +254,10 @@ export function createOfflineCache(options: OfflineCacheOptions) {
     skipInitialLoad = false,
     raceGraceMs = DEFAULT_RACE_GRACE_MS,
   } = options
-  const resolveIdb = (): IDBFactory | null => {
-    if (options.idb !== undefined) return options.idb
-    try {
-      return globalThis.indexedDB ?? null
-    } catch {
-      return null
-    }
-  }
-  const enabled = resolveIdb() !== null
-
-  let db: IDBDatabase | null = null
-  let dbOpening: Promise<IDBDatabase | null> | null = null
+  const database = offlineDatabase(options.idb, () => forgetSnapshot())
+  const enabled = database.enabled
+  // Reject reads and RPC replies that started before this snapshot was discarded.
+  let revision = 0
   let state: OfflineCacheState | null = null
   let dirty = false
   let flushTimer: ReturnType<typeof setTimeout> | undefined
@@ -290,62 +281,13 @@ export function createOfflineCache(options: OfflineCacheOptions) {
 
   globals.__DSH_RC_OFFLINE_READY__ = false
 
-  const openDb = (): Promise<IDBDatabase | null> => {
-    if (db) return Promise.resolve(db)
-    if (dbOpening) return dbOpening
-    const factory = resolveIdb()
-    if (!factory?.open) return Promise.resolve(null)
-    dbOpening = new Promise<IDBDatabase | null>((resolve) => {
-      let settled = false
-      const done = (result: IDBDatabase | null) => {
-        if (settled) return
-        settled = true
-        dbOpening = null
-        resolve(result)
-      }
-      try {
-        const req = factory.open(OFFLINE_CACHE_DB, 1)
-        req.onupgradeneeded = () => {
-          if (!req.result.objectStoreNames.contains(STORE_NAME)) req.result.createObjectStore(STORE_NAME)
-        }
-        req.onsuccess = () => {
-          if (settled) {
-            try {
-              req.result.close()
-            } catch {}
-            return
-          }
-          db = req.result
-          db.onversionchange = (event) => {
-            // Android may remove this origin's offline copy while the workspace stays open.
-            // Cancel pending writes without touching live sockets or the editor.
-            if (event.newVersion === null) forgetSnapshot()
-            db?.close()
-            db = null
-          }
-          done(db)
-        }
-        req.onerror = () => done(null)
-        req.onblocked = () => done(null)
-      } catch {
-        done(null)
-      }
-    })
-    return dbOpening
-  }
-
   const flushNow = (): void => {
     clearTimeout(flushTimer)
     flushTimer = undefined
     if (!dirty || !state?.hostHome) return
     const snapshot = state
     dirty = false
-    void openDb().then((database) => {
-      if (!database || state !== snapshot) return
-      try {
-        database.transaction(STORE_NAME, 'readwrite').objectStore(STORE_NAME).put(snapshot, STATE_KEY)
-      } catch {}
-    })
+    void database.write(snapshot)
   }
 
   const scheduleFlush = (): void => {
@@ -391,6 +333,7 @@ export function createOfflineCache(options: OfflineCacheOptions) {
   }
 
   const forgetSnapshot = (): void => {
+    revision++
     clearTimeout(flushTimer)
     flushTimer = undefined
     dirty = false
@@ -407,48 +350,28 @@ export function createOfflineCache(options: OfflineCacheOptions) {
     const virt = virtualSocket
     endVirtual()
     virt?.forceClose(1006, 'revoked', false)
-    try {
-      db?.close()
-    } catch {}
-    db = null
-    dbOpening = null
+    database.close()
   }
 
   globals.__DSH_RC_CLEAR_OFFLINE_CACHE__ = wipeMemory
   ;(globalThis as Record<string, unknown>).__DSH_RC_CLEAR_OFFLINE_CACHE__ = wipeMemory
 
-  const loadReady: Promise<boolean> =
-    enabled && !skipInitialLoad
-      ? openDb()
-          .then(
-            (database) =>
-              new Promise<OfflineCacheState | null>((resolve) => {
-                if (!database) return resolve(null)
-                try {
-                  const req = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(STATE_KEY)
-                  req.onsuccess = () => resolve((req.result as OfflineCacheState | undefined) ?? null)
-                  req.onerror = () => resolve(null)
-                } catch {
-                  resolve(null)
-                }
-              }),
-          )
-          .then((loaded) => {
-            if (!loaded || !db) return false
-            if (fingerprint && loaded.fingerprint && loaded.fingerprint !== fingerprint) {
-              void clearOfflineCache()
-              return false
-            }
-            if (!isHydratableState(loaded)) return false
-            if (!state) state = loaded
-            globals.__DSH_RC_OFFLINE_READY__ = true
-            try {
-              window.dispatchEvent(new Event('dsh-rc-offline-ready'))
-            } catch {}
-            return true
-          })
-          .catch(() => false)
-      : Promise.resolve(false)
+  async function loadSnapshot() {
+    if (!enabled || skipInitialLoad) return false
+    const start = revision
+    const loaded = await database.read()
+    if (revision !== start || !loaded) return false
+    if (fingerprint && loaded.fingerprint && loaded.fingerprint !== fingerprint) {
+      void clearOfflineCache()
+      return false
+    }
+    if (!isHydratableState(loaded)) return false
+    state ??= loaded
+    globals.__DSH_RC_OFFLINE_READY__ = true
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('dsh-rc-offline-ready'))
+    return true
+  }
+  const loadReady = loadSnapshot()
 
   const ensureState = (): OfflineCacheState => (state ??= emptyState('', fingerprint))
 
@@ -464,6 +387,7 @@ export function createOfflineCache(options: OfflineCacheOptions) {
   }
 
   const prefetchSessionList = async (): Promise<'ok' | 'revoked' | 'failed'> => {
+    const start = revision
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), PREFETCH_TIMEOUT_MS)
     try {
@@ -489,6 +413,7 @@ export function createOfflineCache(options: OfflineCacheOptions) {
         type?: string
         result?: { ok?: boolean; value?: SessionListValueLike }
       }
+      if (start !== revision) return 'failed'
       if (body?.type === 'server-response' && body.result?.ok === true && body.result.value) {
         prefetchedList = { value: body.result.value, expiresAt: Date.now() + PREFETCH_TTL_MS }
         recordRpcValue('/api/session/list', body.result.value)
@@ -917,18 +842,19 @@ export function createOfflineCache(options: OfflineCacheOptions) {
       if (pathname.startsWith('/api/') && unavailable()) return Promise.reject(new TypeError('Offline'))
       return undefined
     },
-    observeFetchResponse(pathname: string, method: string, response: Response): void {
-      if (!enabled || method !== 'POST' || !response.ok) return
-      if (pathname !== '/api/session/list' && pathname !== '/api/models/catalog') return
-      void response
-        .clone()
-        .json()
-        .then((body: { type?: string; result?: { ok?: boolean; value?: unknown } }) => {
-          if (body?.type === 'server-response' && body.result?.ok === true && body.result.value !== undefined) {
-            recordRpcValue(pathname, body.result.value)
-          }
-        })
-        .catch(() => {})
+    async observeFetch(pathname: string, pending: Promise<Response>) {
+      if (!enabled || (pathname !== '/api/session/list' && pathname !== '/api/models/catalog')) return
+      const start = revision
+      try {
+        const response = await pending
+        if (!response.ok || start !== revision) return
+        const body = await response.clone().json()
+        if (start === revision && body?.type === 'server-response' && body.result?.ok === true) {
+          recordRpcValue(pathname, body.result.value)
+        }
+      } catch {
+        // A failed or unreadable response leaves the current snapshot unchanged.
+      }
     },
     recordRpcValue,
     discardPending,
