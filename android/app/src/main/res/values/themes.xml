@@ -4,6 +4,14 @@
         <item name="android:windowBackground">@color/window_background</item>
     </style>
 
+    <!-- Match the composer's send button in the two DSH palettes. -->
+    <style name="Theme.DshCarry.GeckoLight">
+        <item name="android:colorAccent">#4176E6</item>
+    </style>
+    <style name="Theme.DshCarry.GeckoDark">
+        <item name="android:colorAccent">#7AAAFF</item>
+    </style>
+
     <style name="Theme.DshCarry.Picker" parent="Theme.DshCarry">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

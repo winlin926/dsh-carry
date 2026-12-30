@@ -1,6 +1,7 @@
 package com.winlin926.dshcarry.ui
 
 import android.app.Activity
+import android.app.Application
 import android.content.res.Configuration
 import android.content.res.Resources
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.winlin926.dshcarry.R
 import com.winlin926.dshcarry.data.AppThemePolicy
 import com.winlin926.dshcarry.data.AppThemeState
 
@@ -118,6 +120,11 @@ internal fun DshOverlayTheme(darkTheme: Boolean = rememberAppDarkTheme(), conten
 internal fun isNightMode(resources: Resources): Boolean {
     val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     return AppThemePolicy.resolveDarkTheme(AppThemeState.mode, systemDark)
+}
+
+/** Gecko reads the caret accent from the application theme when it refreshes system colors. */
+internal fun Application.syncGeckoAccent() {
+    setTheme(if (isNightMode(resources)) R.style.Theme_DshCarry_GeckoDark else R.style.Theme_DshCarry_GeckoLight)
 }
 
 /** Keeps status/navigation bar icon contrast in sync with the canvas, including live theme changes. */

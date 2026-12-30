@@ -164,6 +164,7 @@ class SettingsActivity : ComponentActivity() {
 
     private fun applyThemeMode(mode: AppThemeMode) {
         AppThemeState.set(applicationContext, mode)
+        application.syncGeckoAccent()
         GeckoRuntimeHolder.applyPreferredColorScheme(mode)
         syncSystemBarIcons()
     }
