@@ -109,9 +109,9 @@ Carry reuses versioned files at the same address. Supported HTTPS pages can open
 
 | DeepSeek Harness | Node.js |
 | --- | --- |
-| 0.4.0-rc.1, 0.4.0-rc.2, 0.4.1-alpha.1 | `^24.22.3` or `>=26.13.1` |
+| `>=0.4.0-rc.1 <0.5.0-0` | `^24.22.3` or `>=26.13.1` |
 
-DSH Carry v1.5.0 requires one of the DSH versions listed above and Android app v1.5.0 or newer. If the selected computer requires a newer app, tap **Update now** or **Switch device**. You can update in place without clearing the web cache or pairing again, including through a self-hosted relay. Your sign-in state, drafts, and settings are preserved.
+DSH Carry v1.5.0 supports DSH `0.4.x` starting from `0.4.0-rc.1` (below `0.5.0`) and requires Android app v1.5.0 or newer. If the selected computer requires a newer app, tap **Update now** or **Switch device**. You can update in place without clearing the web cache or pairing again, including through a self-hosted relay. Your sign-in state, drafts, and settings are preserved.
 
 ## Common questions
 

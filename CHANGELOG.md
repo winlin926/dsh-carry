@@ -41,7 +41,7 @@ DSH Carry v1.5.0 新增了手机端离线查看对话、Android 客户端后台�
 
 #### 升级与兼容性
 
-- 新增对 DSH 0.4.0-rc.2 和 0.4.1-alpha.1 的支持，继续支持 0.4.0-rc.1。使用更早版本时，请先升级 DSH。
+- 支持 DSH 0.4.x 系列（>=0.4.0-rc.1 <0.5.0-0），使用更早版本时，请先升级 DSH。
 - Node.js 版本要求调整为 24.22.3 及以上的 24.x 版本，或 26.13.1 及以上版本。
 - 可在 Android 客户端的「设置 → 检查更新」中升级，也可从 GitHub Releases 下载 APK 覆盖安装。原有配对和配置会保留，无需重新扫码。
 - 原有的「首选线路」设置将改为「自动选路」。如需限定连接方式，请在 Android 客户端的「设备详情」中重新选择。
@@ -85,7 +85,7 @@ The v1.5.0 desktop plugin requires Android app v1.5.0 or later. Update the app f
 
 #### Upgrade and Compatibility
 
-- Added support for DSH 0.4.0-rc.2 and 0.4.1-alpha.1. DSH 0.4.0-rc.1 remains supported. If you use an earlier version, update DSH first.
+- Supports DSH 0.4.x (>=0.4.0-rc.1 <0.5.0-0). If you use an earlier version, update DSH first.
 - Requires Node.js 24.x starting with 24.22.3, or Node.js 26.13.1 or later.
 - In the Android app, go to Settings → Check for updates, or download the APK from GitHub Releases and install it over the existing app. This keeps your paired computers and settings, so you don’t need to scan again.
 - Previous connection preferences now default to “Automatic”. To restrict a computer to LAN or public access, select a connection mode in “Device details” on Android.
