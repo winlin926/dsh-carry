@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../package.json' with { type: 'json' }
@@ -7,6 +7,7 @@ import { readAndroidManifest } from '../src/shared/android-manifest.ts'
 import {
   computeVersionCode,
   MIN_SDK,
+  normalizeSignerSha256,
   PACKAGE_ID,
   RELEASE_REPOSITORY,
   validateVersion,
@@ -15,6 +16,15 @@ import {
 // The installed v1.4.0 app checks both the manifest and the APK against this certificate.
 const releaseSigner = '836ffdea768d92d09333ca2c2353b2a3dd27fac9796574dd0e01c8b8914d06b1'
 const releases = `https://github.com/${RELEASE_REPOSITORY}/releases`
+
+export function verifyApkSigner(output, expectedSigner) {
+  // Build Tools 37 changed the signer labels. Read the verified certificate itself.
+  const certificates = output.match(/-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----/gs)
+  if (certificates?.length !== 1) throw new Error('Expected exactly one APK signing certificate from apksigner')
+  const signer = normalizeSignerSha256(new X509Certificate(certificates[0]).fingerprint256)
+  if (signer !== expectedSigner) throw new Error('APK signing certificate changed since v1.4.0')
+  return signer
+}
 
 export function verifySignedApk(file, version) {
   const tools = join(process.env.ANDROID_HOME, 'build-tools')
@@ -27,12 +37,10 @@ export function verifySignedApk(file, version) {
   if (!info.startsWith(expected) || !info.includes(`sdkVersion:'${MIN_SDK}'`)) {
     throw new Error(`APK package, version or minimum SDK does not match v${version}`)
   }
-  const certs = execFileSync('java', ['-jar', join(sdk, 'lib', 'apksigner.jar'), 'verify', '--print-certs', file], {
+  const certs = execFileSync('java', ['-jar', join(sdk, 'lib', 'apksigner.jar'), 'verify', '--print-certs-pem', file], {
     encoding: 'utf8',
   })
-  const signer = /^Signer #1 certificate SHA-256 digest: (\w+)$/m.exec(certs)?.[1]
-  if (signer !== releaseSigner) throw new Error('APK signing certificate changed since v1.4.0')
-  return signer
+  return verifyApkSigner(certs, releaseSigner)
 }
 
 export function checkRelease(release, { version, draft, tarball, readAsset }) {

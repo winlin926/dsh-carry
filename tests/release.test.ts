@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { checkRelease } from '../scripts/check-release.mjs'
+import { checkRelease, verifyApkSigner } from '../scripts/check-release.mjs'
 import { assembleUpdateManifest } from '../scripts/make-android-update-manifest.mjs'
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -14,6 +15,21 @@ const manifest = assembleUpdateManifest({
   size: content.length,
   sha256: sha256(content),
   notes: { zh: '更新', en: 'Update' },
+})
+
+const certificate = readFileSync(new URL('./fixtures/example.test.crt', import.meta.url), 'utf8')
+const fingerprint = '256c279c03a5800781c752006a5a6baa46f3191e47b303fcf1715be8590074e6'
+
+it.each(['Signer #1', 'V3.0 Signer:'])('reads the verified PEM with the %s label', (label) => {
+  const output = `${label} certificate SHA-256 digest: ${fingerprint}\n${certificate}`
+  expect(verifyApkSigner(output, fingerprint)).toBe(fingerprint)
+})
+
+it('rejects missing, ambiguous or mismatched certificates even with the expected printed digest', () => {
+  const digest = `Signer #1 certificate SHA-256 digest: ${manifest.signerSha256}\n`
+  expect(() => verifyApkSigner(digest, manifest.signerSha256)).toThrow(/exactly one/)
+  expect(() => verifyApkSigner(`${certificate}\n${certificate}`, fingerprint)).toThrow(/exactly one/)
+  expect(() => verifyApkSigner(digest + certificate, manifest.signerSha256)).toThrow(/changed since v1.4.0/)
 })
 
 function fixture(draft: boolean, overrides: Record<string, string> = {}) {
