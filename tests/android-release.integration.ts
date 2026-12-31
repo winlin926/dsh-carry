@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { createHash, X509Certificate } from 'node:crypto'
 import { test } from 'node:test'
 import pkg from '../package.json' with { type: 'json' }
 import { readApkManifest, verifyApkCertificates } from '../scripts/android-sdk.mjs'
@@ -17,18 +14,9 @@ test('the unsigned release APK has the expected package, version and minimum SDK
 })
 
 test('the debug APK can generate an update manifest but cannot pass the release signature check', () => {
-  const keystore = join(homedir(), '.android', 'debug.keystore')
-  const cert = execFileSync('keytool', [
-    '-exportcert',
-    '-keystore',
-    keystore,
-    '-storepass',
-    'android',
-    '-alias',
-    'androiddebugkey',
-  ])
-  const fingerprint = createHash('sha256').update(cert).digest('hex')
-  const signerSha256 = verifyApkSigner(verifyApkCertificates(debug), fingerprint)
+  const certificates = verifyApkCertificates(debug)
+  const fingerprint = createHash('sha256').update(new X509Certificate(certificates).raw).digest('hex')
+  const signerSha256 = verifyApkSigner(certificates, fingerprint)
   assert.throws(() => verifySignedApk(debug, pkg.version), /APK signing certificate changed/)
 
   const manifest = buildUpdateManifest({
