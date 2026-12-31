@@ -53,7 +53,8 @@ jobs:
           version: 10.28.0
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm lint
-      - uses: actions/setup-java@v4
+      - &setup-java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
@@ -112,10 +113,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
+      - *setup-java
+      - name: Install pinned APK tools
+        run: node scripts/android-sdk.mjs
       - uses: gradle/actions/setup-gradle@v4
       - name: Build signed release APK
         working-directory: android
@@ -207,6 +207,9 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@^11
+      - *setup-java
+      - name: Install pinned APK tools
+        run: node scripts/android-sdk.mjs
       - name: Require the matching public Android update before npm
         env:
           GH_TOKEN: ${{ github.token }}

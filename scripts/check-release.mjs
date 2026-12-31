@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { createHash, X509Certificate } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../package.json' with { type: 'json' }
 import { readAndroidManifest } from '../src/shared/android-manifest.ts'
+import { readApkManifest, verifyApkCertificates } from './android-sdk.mjs'
 import {
   computeVersionCode,
   MIN_SDK,
@@ -26,21 +27,21 @@ export function verifyApkSigner(output, expectedSigner) {
   return signer
 }
 
-export function verifySignedApk(file, version) {
-  const tools = join(process.env.ANDROID_HOME, 'build-tools')
-  const latest = readdirSync(tools)
-    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
-    .at(-1)
-  const sdk = join(tools, latest)
-  const info = execFileSync(join(sdk, 'aapt'), ['dump', 'badging', file], { encoding: 'utf8' })
-  const expected = `package: name='${PACKAGE_ID}' versionCode='${computeVersionCode(version)}' versionName='${version}'`
-  if (!info.startsWith(expected) || !info.includes(`sdkVersion:'${MIN_SDK}'`)) {
-    throw new Error(`APK package, version or minimum SDK does not match v${version}`)
+export function checkApkManifest(actual, version) {
+  const expected = {
+    packageId: PACKAGE_ID,
+    versionName: version,
+    versionCode: String(computeVersionCode(version)),
+    minSdk: String(MIN_SDK),
   }
-  const certs = execFileSync('java', ['-jar', join(sdk, 'lib', 'apksigner.jar'), 'verify', '--print-certs-pem', file], {
-    encoding: 'utf8',
-  })
-  return verifyApkSigner(certs, releaseSigner)
+  for (const [field, value] of Object.entries(expected)) {
+    if (actual[field] !== value) throw new Error(`APK ${field}: expected ${value}, got ${actual[field]}`)
+  }
+}
+
+export function verifySignedApk(file, version) {
+  checkApkManifest(readApkManifest(file), version)
+  return verifyApkSigner(verifyApkCertificates(file), releaseSigner)
 }
 
 export function checkRelease(release, { version, draft, tarball, readAsset }) {

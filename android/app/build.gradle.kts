@@ -55,6 +55,7 @@ android {
     sourceSets["main"].assets.srcDir(bridgeAssets)
     namespace = "com.winlin926.dshcarry"
     compileSdk = 36
+    buildToolsVersion = providers.gradleProperty("carryBuildToolsVersion").get()
 
     defaultConfig {
         applicationId = "com.winlin926.dshcarry"

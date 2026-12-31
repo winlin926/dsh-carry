@@ -14,9 +14,15 @@ on:
       - 'src/browser/**'
       - 'src/pwa-paths.ts'
       - 'scripts/make-android-update-manifest.mjs'
+      - 'scripts/android-sdk.mjs'
+      - 'scripts/check-release.mjs'
+      - 'tests/android-release.integration.ts'
+      - 'tests/release.test.ts'
       - 'tests/native-*.test.ts'
       - 'package.json'
+      - 'CHANGELOG.md'
       - '.github/workflows/android.yml'
+      - '.github/workflows/publish.yml'
   pull_request:
     paths: *android_paths
 
@@ -39,8 +45,13 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Install pinned APK tools
+        run: node ../scripts/android-sdk.mjs
       - name: Unit tests, lint, debug APK and unsigned R8 build
         run: chmod +x gradlew && ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
+      - name: Exercise release checks on the built APKs
+        working-directory: .
+        run: node --test tests/android-release.integration.ts
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:

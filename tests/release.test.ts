@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { checkRelease, verifyApkSigner } from '../scripts/check-release.mjs'
+import { checkApkManifest, checkRelease, verifyApkSigner } from '../scripts/check-release.mjs'
 import { assembleUpdateManifest } from '../scripts/make-android-update-manifest.mjs'
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -19,6 +19,11 @@ const manifest = assembleUpdateManifest({
 
 const certificate = readFileSync(new URL('./fixtures/example.test.crt', import.meta.url), 'utf8')
 const fingerprint = '256c279c03a5800781c752006a5a6baa46f3191e47b303fcf1715be8590074e6'
+
+it.each(['packageId', 'versionName', 'versionCode', 'minSdk'])('rejects the wrong APK %s', (field) => {
+  const fields = { packageId: manifest.packageId, versionName: '1.5.0', versionCode: '10500', minSdk: '26' }
+  expect(() => checkApkManifest({ ...fields, [field]: 'wrong' }, manifest.versionName)).toThrow(`APK ${field}`)
+})
 
 it.each(['Signer #1', 'V3.0 Signer:'])('reads the verified PEM with the %s label', (label) => {
   const output = `${label} certificate SHA-256 digest: ${fingerprint}\n${certificate}`
