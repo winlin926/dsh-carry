@@ -8,8 +8,10 @@ const { carryBuildToolsVersion, carryCommandLineToolsVersion } = parseEnv(
 )
 
 if (import.meta.main) {
+  // The runner provides sdkmanager here, outside PATH. Only use it to install the pinned packages.
+  const manager = join(process.env.ANDROID_HOME, 'cmdline-tools', 'latest', 'bin', 'sdkmanager')
   const packages = [`build-tools;${carryBuildToolsVersion}`, `cmdline-tools;${carryCommandLineToolsVersion}`]
-  execFileSync('sdkmanager', packages, { stdio: 'inherit' })
+  execFileSync(manager, packages, { stdio: 'inherit' })
 }
 
 export function readApkManifest(file) {
